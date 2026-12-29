@@ -240,6 +240,10 @@
     color: var(--bg);
   }
 
+  .voice-dock__mic {
+    flex: none;
+  }
+
   .voice-dock__talk {
     background: var(--ink);
     color: var(--bg);

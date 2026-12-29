@@ -765,7 +765,6 @@ export default function Composer(props: ComposerProps) {
     dictationHold = false;
     clearPress();
     void dictation.cancel();
-    stopVoiceDock();
   };
   const onCompanionStartVoice = (event: Event) => {
     const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;

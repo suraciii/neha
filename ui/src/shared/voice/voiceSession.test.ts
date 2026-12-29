@@ -134,6 +134,10 @@ class FakeContext {
       getTracks: () => [{ kind: "audio", stop: vi.fn() }],
     },
   };
+  readonly sources: Array<{
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
   resumed = 0;
   closed = false;
 
@@ -164,7 +168,9 @@ class FakeContext {
   }
 
   createMediaStreamSource() {
-    return { connect: vi.fn(), disconnect: vi.fn() };
+    const source = { connect: vi.fn(), disconnect: vi.fn() };
+    this.sources.push(source);
+    return source;
   }
 
   createMediaStreamDestination() {
@@ -392,13 +398,13 @@ beforeEach(() => {
   FakePeer.connectOnAnswer = true;
   FakePeer.failOnAnswer = false;
   vi.stubGlobal("RTCPeerConnection", undefined);
-  window.dispatchEvent(new Event("neha:window-hidden"));
 });
 
 afterEach(() => {
   stopVoiceSession();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  localStorage.clear();
   FakeWorkletNode.instances = [];
   FakeContext.instances = [];
   FakePeer.instances = [];
@@ -650,6 +656,395 @@ describe("voice session transport", () => {
     expect(env.callbacks.onClose).not.toHaveBeenCalled();
     expect(env.transport.closed).toBe(false);
     expect(env.session.phase()).toBe("listening");
+  });
+});
+
+describe("microphone selection", () => {
+  const defaultAudio = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
+  };
+
+  it("opens the saved microphone device with an exact constraint", async () => {
+    localStorage.setItem("neha.voice.mic", "usb-mic");
+    const env = setup();
+    await open(env);
+    expect(env.getUserMedia).toHaveBeenCalledWith({
+      audio: { ...defaultAudio, deviceId: { exact: "usb-mic" } },
+    });
+    env.session.hangUp();
+  });
+
+  it("falls back to the default microphone and clears a stale saved device", async () => {
+    localStorage.setItem("neha.voice.mic", "gone-mic");
+    const env = setup();
+    env.getUserMedia.mockRejectedValueOnce(
+      Object.assign(new Error("gone"), { name: "OverconstrainedError" }),
+    );
+    await open(env);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.getUserMedia.mock.calls[0]?.[0]).toEqual({
+      audio: { ...defaultAudio, deviceId: { exact: "gone-mic" } },
+    });
+    expect(env.getUserMedia.mock.calls[1]?.[0]).toEqual({ audio: defaultAudio });
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.aecActive()).toBe(true);
+    env.session.hangUp();
+  });
+
+  it("hot-switches the live capture to another microphone without ending the call", async () => {
+    const env = setup();
+    await open(env);
+    const oldNode = worklet("neha-pcm-capture");
+    const captureContext = FakeContext.instances[0];
+    const peersBefore = FakePeer.instances.length;
+    const secondTrack = { stop: vi.fn() };
+    const secondStream = {
+      getTracks: () => [secondTrack],
+      getAudioTracks: () => [secondTrack],
+    } as unknown as MediaStream;
+    env.getUserMedia.mockResolvedValueOnce(secondStream);
+
+    expect(await env.session.setInputDevice("mic-usb")).toEqual({
+      ok: true,
+      deviceId: "mic-usb",
+    });
+    expect(env.getUserMedia).toHaveBeenLastCalledWith({
+      audio: { ...defaultAudio, deviceId: { exact: "mic-usb" } },
+    });
+    expect(env.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(secondTrack.stop).not.toHaveBeenCalled();
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-usb");
+    expect(oldNode.port.onmessage).toBeNull();
+    expect(oldNode.connections).toEqual([]);
+    expect(captureContext?.sources[0]?.disconnect).toHaveBeenCalledTimes(1);
+
+    const captureNodes = FakeWorkletNode.instances.filter(
+      (instance) => instance.name === "neha-pcm-capture",
+    );
+    expect(captureNodes).toHaveLength(2);
+    expect(captureNodes[1]?.connections.length).toBeGreaterThan(0);
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+    expect(env.transport.closed).toBe(false);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.mode()).toBe("hands_free");
+    expect(env.session.aecActive()).toBe(true);
+    // Loopback AEC was not rebuilt, and the old node can no longer inject frames.
+    expect(FakePeer.instances.length).toBe(peersBefore);
+    const before = env.transport.binaryFrames().length;
+    oldNode.port.onmessage?.({
+      data: { type: "frame", rms: 0.2, peak: 0.2, buffer: pcmFrame(99) },
+    });
+    expect(env.transport.binaryFrames()).toHaveLength(before);
+
+    // The new capture still drives the same session and VAD.
+    const frame = (tag: number) => ({
+      data: { type: "frame", rms: 0.2, peak: 0.2, buffer: pcmFrame(tag) },
+    });
+    captureNodes[1]?.port.onmessage?.(frame(1));
+    captureNodes[1]?.port.onmessage?.(frame(2));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    expect(env.transport.binaryFrames().length).toBeGreaterThan(before);
+    env.session.hangUp();
+  });
+
+  it("ignores an earlier in-flight switch when a newer device is chosen", async () => {
+    const env = setup();
+    await open(env);
+    const firstTrack = { stop: vi.fn() };
+    const firstStream = {
+      getTracks: () => [firstTrack],
+      getAudioTracks: () => [firstTrack],
+    } as unknown as MediaStream;
+    const secondTrack = { stop: vi.fn() };
+    const secondStream = {
+      getTracks: () => [secondTrack],
+      getAudioTracks: () => [secondTrack],
+    } as unknown as MediaStream;
+    let resolveFirst: (stream: MediaStream) => void = () => {};
+    const firstPending = new Promise<MediaStream>((resolve) => {
+      resolveFirst = resolve;
+    });
+    env.getUserMedia.mockImplementationOnce(() => firstPending).mockResolvedValueOnce(secondStream);
+
+    const firstSwitch = env.session.setInputDevice("mic-first");
+    await Promise.resolve();
+    expect(await env.session.setInputDevice("mic-second")).toEqual({
+      ok: true,
+      deviceId: "mic-second",
+    });
+    resolveFirst(firstStream);
+    expect(await firstSwitch).toEqual({ ok: false, deviceId: null });
+
+    expect(firstTrack.stop).toHaveBeenCalledTimes(1);
+    expect(secondTrack.stop).not.toHaveBeenCalled();
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    expect(env.transport.closed).toBe(false);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-second");
+    expect(
+      FakeWorkletNode.instances.filter((instance) => instance.name === "neha-pcm-capture"),
+    ).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("keeps the old capture, preference, and reports a recoverable failure when a switch fails", async () => {
+    localStorage.setItem("neha.voice.mic", "mic-old");
+    const env = setup();
+    await open(env);
+    const oldNode = worklet("neha-pcm-capture");
+    const captureContext = FakeContext.instances[0];
+    env.getUserMedia.mockRejectedValueOnce(
+      Object.assign(new Error("busy"), { name: "NotReadableError" }),
+    );
+
+    expect(await env.session.setInputDevice("mic-busy")).toEqual({
+      ok: false,
+      deviceId: "mic-old",
+    });
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-old");
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "recording",
+      recoverable: true,
+    });
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    expect(env.tracks[0]?.stop).not.toHaveBeenCalled();
+    expect(oldNode.port.onmessage).not.toBeNull();
+    expect(oldNode.connections.length).toBeGreaterThan(0);
+    expect(captureContext?.sources[0]?.disconnect).not.toHaveBeenCalled();
+    expect(
+      FakeWorkletNode.instances.filter((instance) => instance.name === "neha-pcm-capture"),
+    ).toHaveLength(1);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.aecActive()).toBe(true);
+
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    env.session.hangUp();
+  });
+
+  it("falls back to the default input on a stale live switch and clears the preference", async () => {
+    const env = setup();
+    await open(env);
+    const secondTrack = { stop: vi.fn() };
+    const secondStream = {
+      getTracks: () => [secondTrack],
+      getAudioTracks: () => [secondTrack],
+    } as unknown as MediaStream;
+    env.getUserMedia
+      .mockRejectedValueOnce(Object.assign(new Error("gone"), { name: "NotFoundError" }))
+      .mockResolvedValueOnce(secondStream);
+
+    expect(await env.session.setInputDevice("gone-mic")).toEqual({
+      ok: true,
+      deviceId: null,
+    });
+    expect(env.getUserMedia).toHaveBeenLastCalledWith({ audio: defaultAudio });
+    expect(env.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(secondTrack.stop).not.toHaveBeenCalled();
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    expect(env.session.phase()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("discards a stale missing-device failure without clearing a newer preference or opening the default input", async () => {
+    const env = setup();
+    await open(env);
+    const secondTrack = { stop: vi.fn() };
+    const secondStream = {
+      getTracks: () => [secondTrack],
+      getAudioTracks: () => [secondTrack],
+    } as unknown as MediaStream;
+    let rejectFirst: (error: unknown) => void = () => {};
+    const firstPending = new Promise<MediaStream>((_, reject) => {
+      rejectFirst = reject;
+    });
+    env.getUserMedia.mockImplementationOnce(() => firstPending).mockResolvedValueOnce(secondStream);
+
+    const firstSwitch = env.session.setInputDevice("mic-first");
+    await Promise.resolve();
+    expect(await env.session.setInputDevice("mic-second")).toEqual({
+      ok: true,
+      deviceId: "mic-second",
+    });
+    rejectFirst(Object.assign(new Error("gone"), { name: "OverconstrainedError" }));
+    expect(await firstSwitch).toEqual({ ok: false, deviceId: null });
+
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    expect(env.getUserMedia.mock.calls.map((call) => call[0])).toEqual([
+      { audio: defaultAudio },
+      { audio: { ...defaultAudio, deviceId: { exact: "mic-first" } } },
+      { audio: { ...defaultAudio, deviceId: { exact: "mic-second" } } },
+    ]);
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-second");
+    expect(secondTrack.stop).not.toHaveBeenCalled();
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+    expect(env.session.phase()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("does not clear a newer preference when a stale-device fallback succeeds after it changed", async () => {
+    const env = setup();
+    await open(env);
+    const secondTrack = { stop: vi.fn() };
+    const secondStream = {
+      getTracks: () => [secondTrack],
+      getAudioTracks: () => [secondTrack],
+    } as unknown as MediaStream;
+    let resolveFallback: (stream: MediaStream) => void = () => {};
+    const fallbackPending = new Promise<MediaStream>((resolve) => {
+      resolveFallback = resolve;
+    });
+    env.getUserMedia
+      .mockRejectedValueOnce(Object.assign(new Error("gone"), { name: "NotFoundError" }))
+      .mockImplementationOnce(() => fallbackPending);
+
+    const switching = env.session.setInputDevice("gone-mic");
+    await flush();
+    localStorage.setItem("neha.voice.mic", "mic-newer");
+    resolveFallback(secondStream);
+    expect(await switching).toEqual({ ok: true, deviceId: null });
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-newer");
+    expect(secondTrack.stop).not.toHaveBeenCalled();
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+    env.session.hangUp();
+  });
+});
+
+describe("microphone hot-switch VAD state", () => {
+  function secondStream() {
+    const track = { stop: vi.fn() };
+    const stream = {
+      getTracks: () => [track],
+      getAudioTracks: () => [track],
+    } as unknown as MediaStream;
+    return { track, stream };
+  }
+
+  function newestCapture(): FakeWorkletNode {
+    const captures = FakeWorkletNode.instances.filter(
+      (instance) => instance.name === "neha-pcm-capture",
+    );
+    const capture = captures.at(-1);
+    if (!capture) throw new Error("no capture worklet was created");
+    return capture;
+  }
+
+  function sendFrame(node: FakeWorkletNode, rms: number, tag: number): void {
+    node.port.onmessage?.({
+      data: { type: "frame", rms, peak: rms, buffer: pcmFrame(tag) },
+    });
+  }
+
+  it("resets hands-free VAD counters and prebuffer on a live switch", async () => {
+    const env = setup();
+    await open(env);
+    const incoming = secondStream();
+    env.getUserMedia.mockResolvedValueOnce(incoming.stream);
+
+    // One loud frame arms the two-frame confirmation and enters the pre-roll.
+    emitCapture(0.2, pcmFrame(1));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    expect(await env.session.setInputDevice("mic-usb")).toEqual({
+      ok: true,
+      deviceId: "mic-usb",
+    });
+    const capture = newestCapture();
+    // One post-switch loud frame must not inherit the pre-switch count or
+    // pre-switch audio.
+    sendFrame(capture, 0.2, 2);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+    sendFrame(capture, 0.2, 3);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.mode()).toBe("hands_free");
+    env.session.hangUp();
+  });
+
+  it("resets the hands-free server-VAD noise gate on a live switch", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    const incoming = secondStream();
+    env.getUserMedia.mockResolvedValueOnce(incoming.stream);
+
+    // A loud frame opens the hangover, so a quiet frame would still pass if
+    // the old room gate leaked into the new microphone.
+    sendFrame(newestCapture(), 0.2, 1);
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    expect(await env.session.setInputDevice("mic-usb")).toEqual({
+      ok: true,
+      deviceId: "mic-usb",
+    });
+    const capture = newestCapture();
+    sendFrame(capture, 0, 2);
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    sendFrame(capture, 0.2, 3);
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    expect(env.session.phase()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("keeps push-to-talk mode and an active held utterance across a live switch", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    env.session.pressStart();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "push_to_talk" });
+    const incoming = secondStream();
+    env.getUserMedia.mockResolvedValueOnce(incoming.stream);
+
+    expect(await env.session.setInputDevice("mic-usb")).toEqual({
+      ok: true,
+      deviceId: "mic-usb",
+    });
+    expect(env.session.mode()).toBe("push_to_talk");
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "stop")).toBe(false);
+
+    sendFrame(newestCapture(), 0.2, 1);
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "stop")).toBe(true);
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    env.session.hangUp();
+  });
+
+  it("switches the microphone while muted without sending audio or losing the mute state", async () => {
+    const env = setup();
+    await open(env);
+    env.session.setMuted(true);
+    const incoming = secondStream();
+    env.getUserMedia.mockResolvedValueOnce(incoming.stream);
+
+    expect(await env.session.setInputDevice("mic-usb")).toEqual({
+      ok: true,
+      deviceId: "mic-usb",
+    });
+    expect(env.session.muted()).toBe(true);
+    expect(env.session.phase()).toBe("listening");
+    const capture = newestCapture();
+    sendFrame(capture, 0.5, 1);
+    sendFrame(capture, 0.5, 2);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    env.session.setMuted(false);
+    sendFrame(capture, 0.2, 3);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    sendFrame(capture, 0.2, 4);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    env.session.hangUp();
   });
 });
 
@@ -1890,14 +2285,14 @@ describe("voice session lifecycle and echo cancellation", () => {
     expect(FakePeer.instances.every((peer) => peer.closed)).toBe(true);
   });
 
-  it("hangs up when the page hides, the Electron window hides, or read-aloud takes over", async () => {
+  it("keeps a live call across page and window hiding until an explicit hang-up", async () => {
     const hidden = setup({ useSingleton: true });
     await open(hidden);
     expect(currentVoiceSession()).toBe(hidden.session);
     window.dispatchEvent(new Event("neha:window-hidden"));
-    expect(hidden.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
-    expect(hidden.tracks[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(currentVoiceSession()).toBeNull();
+    expect(hidden.callbacks.onClose).not.toHaveBeenCalled();
+    expect(hidden.tracks[0]?.stop).not.toHaveBeenCalled();
+    expect(currentVoiceSession()).toBe(hidden.session);
 
     const hiddenPage = setup({ useSingleton: true });
     await open(hiddenPage);
@@ -1907,18 +2302,19 @@ describe("voice session lifecycle and echo cancellation", () => {
     } finally {
       Object.defineProperty(document, "hidden", { configurable: true, value: false });
     }
+    expect(hiddenPage.callbacks.onClose).not.toHaveBeenCalled();
+    expect(hiddenPage.tracks[0]?.stop).not.toHaveBeenCalled();
+    expect(currentVoiceSession()).toBe(hiddenPage.session);
+
+    // The explicit hang-up is what closes the call; read-aloud takeover uses
+    // the same module-level stop.
+    stopVoiceSession();
     expect(hiddenPage.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
     expect(hiddenPage.tracks[0]?.stop).toHaveBeenCalledTimes(1);
-
-    const takenOver = setup({ useSingleton: true });
-    await open(takenOver);
-    stopVoiceSession();
-    expect(takenOver.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
-    expect(takenOver.tracks[0]?.stop).toHaveBeenCalledTimes(1);
     expect(currentVoiceSession()).toBeNull();
     // Stopping again is quiet.
     stopVoiceSession();
-    expect(takenOver.callbacks.onClose).toHaveBeenCalledTimes(1);
+    expect(hiddenPage.callbacks.onClose).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to direct playback when loopback AEC is unavailable and holds barge-in to hold-to-talk", async () => {

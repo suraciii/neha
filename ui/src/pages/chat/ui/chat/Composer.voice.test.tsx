@@ -88,6 +88,7 @@ interface FakeSession {
   pressEnd: ReturnType<typeof vi.fn>;
   setMode: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>;
+  setInputDevice: ReturnType<typeof vi.fn>;
 }
 
 interface OpenedSession {
@@ -108,6 +109,7 @@ function installVoiceSessions(): void {
       pressEnd: vi.fn(),
       setMode: vi.fn(),
       setMuted: vi.fn(),
+      setInputDevice: vi.fn(),
     };
     opened.push({ session, options });
     return session;
@@ -603,7 +605,7 @@ describe("the composer's voice conversation entry", () => {
     expect(query(screen.container, ".composer__input")).not.toBeNull();
   });
 
-  it("hangs up when the Chat changes, the window hides, the page hides, or the composer unmounts", async () => {
+  it("hangs up when the Chat changes or the composer unmounts, but keeps a live call when the window or page hides", async () => {
     const switched = mount();
     const switchedSession = await openDock(switched.container);
     flush(() => switched.setChat({ id: "chat2", bot: "b1" } as unknown as Chat));
@@ -614,7 +616,9 @@ describe("the composer's voice conversation entry", () => {
     const hiddenWindow = mount();
     const hiddenSession = await openDock(hiddenWindow.container);
     window.dispatchEvent(new Event("neha:window-hidden"));
-    expect(hiddenSession.session.hangUp).toHaveBeenCalled();
+    expect(hiddenSession.session.hangUp).not.toHaveBeenCalled();
+    expect(query(hiddenWindow.container, ".voice-dock")).not.toBeNull();
+    flush(() => hiddenSession.options.callbacks?.onClose?.({ reason: "hangup" }));
     await waitFor(() => expect(query(hiddenWindow.container, ".voice-dock")).toBeNull());
     hiddenWindow.view.unmount();
 
@@ -626,7 +630,9 @@ describe("the composer's voice conversation entry", () => {
     } finally {
       Object.defineProperty(document, "hidden", { configurable: true, value: false });
     }
-    expect(pageSession.session.hangUp).toHaveBeenCalled();
+    expect(pageSession.session.hangUp).not.toHaveBeenCalled();
+    expect(query(hiddenPage.container, ".voice-dock")).not.toBeNull();
+    flush(() => pageSession.options.callbacks?.onClose?.({ reason: "hangup" }));
     await waitFor(() => expect(query(hiddenPage.container, ".voice-dock")).toBeNull());
     hiddenPage.view.unmount();
 

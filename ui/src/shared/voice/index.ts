@@ -5,6 +5,7 @@ export * from "./coordinator";
 export * from "./dictation";
 export * from "./loopbackAec";
 export * from "./messages";
+export * from "./microphones";
 export * from "./pcmPlayer";
 export * from "./resample";
 export * from "./speech";

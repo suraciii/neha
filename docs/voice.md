@@ -229,8 +229,12 @@ the Space advertises it. It is not offered in Groups or Board Task threads.
    same records you see when typing.
 4. Select **Hang up** or **Switch to keyboard** to end voice and return to
    typing. Neither stops work or answers a pending card. To stop the task,
-   use **Stop** above the composer. Switching Chat or Bot, hiding the page,
-   or leaving the view also releases the microphone and stops playback.
+   use **Stop** above the composer. Switching Chat or Bot or leaving the view
+   also releases the microphone and stops playback. Hiding the tab or window
+   does not end an active voice conversation: the call keeps listening and
+   speaking in the background while its connection is alive, and **Hang up**
+   is the way to end it. Read-aloud and dictation still stop when the page is
+   hidden.
 
 The Dock shows **Connecting…**, **Scout is listening**, **Scout is thinking**,
 **Scout is speaking**, **Scout is working in the background**, **Ready to talk**
@@ -329,6 +333,13 @@ playing yet, the Space keeps the prefix that is already in order, skips the tail
 sentences, and speaks one short localized notice (**The details are in the
 chat.**) after the prefix instead of silently
 dropping part of the reply. The Chat message still holds the full text.
+
+When more than one microphone is available and the browser has granted
+microphone access, the Dock adds a **Microphone** menu and **Settings → Models
+→ Voice models** adds a **Microphone** block. The chosen input is remembered on
+this device for both voice conversations and dictation; choosing another input
+during a call switches capture without ending the conversation. The default
+follows the system input.
 
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a

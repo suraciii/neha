@@ -12,7 +12,7 @@
 // in tests without a browser or a server.
 
 import type { VoiceClientFrame } from "@/generated/voice";
-import type { VoiceSessionMode } from "@/shared/dictation";
+import { setVoiceMicDeviceId, type VoiceSessionMode, voiceMicDeviceId } from "@/shared/dictation";
 import { claimAudioChannel } from "./coordinator";
 import { LoopbackAec } from "./loopbackAec";
 import { resampleLinear } from "./resample";
@@ -170,6 +170,11 @@ export interface VoiceSession {
   bargeIn(): void;
   setMode(mode: VoiceSessionMode): void;
   setMuted(muted: boolean): void;
+  // Switches the live microphone without ending the conversation; resolves
+  // with the actual device now open (null means the system default), or
+  // `{ ok: false }` when the old capture was kept. The saved preference only
+  // changes on success.
+  setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult>;
   hangUp(): void;
   phase(): VoiceSessionPhase;
   state(): VoiceSessionState | null;
@@ -180,6 +185,13 @@ export interface VoiceSession {
   level(): VoiceSessionLevel;
   aecActive(): boolean;
   ready(): VoiceSessionReady | null;
+}
+
+export interface VoiceInputDeviceResult {
+  ok: boolean;
+  // The device actually in use after the call; null means the system default
+  // (including a stale-saved-device fallback).
+  deviceId: string | null;
 }
 
 export const VOICE_SESSION_CAPTURE_WORKLET_URL = "/pcm-capture.worklet.js";
@@ -470,6 +482,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let playbackNode: AudioWorkletNode | null = null;
   let loopback: LoopbackAec | null = null;
   let captureReady = false;
+  let captureSwitchId = 0;
 
   // Utterance state. In hands-free mode the energy gate opens and closes the
   // utterance; in hold-to-talk the pointer does.
@@ -915,44 +928,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
-  function onVisibilityChange(): void {
-    if (
-      typeof document !== "undefined" &&
-      (document.visibilityState === "hidden" || document.hidden)
-    ) {
-      hangUp();
-    }
-  }
-
-  function onWindowHidden(): void {
-    hangUp();
-  }
-
-  let lifecycleInstalled = false;
-
-  function installLifecycle(): void {
-    if (lifecycleInstalled) return;
-    if (typeof document === "undefined" && typeof window === "undefined") return;
-    lifecycleInstalled = true;
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-    if (typeof window !== "undefined") {
-      window.addEventListener("neha:window-hidden", onWindowHidden);
-    }
-  }
-
-  function removeLifecycle(): void {
-    if (!lifecycleInstalled) return;
-    lifecycleInstalled = false;
-    if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    }
-    if (typeof window !== "undefined") {
-      window.removeEventListener("neha:window-hidden", onWindowHidden);
-    }
-  }
-
   function clearPlayback(): void {
     const hadDeferred = deferredListening;
     resetPlaybackState();
@@ -970,32 +945,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function releaseAudio(): void {
-    stopStream(stream);
-    stream = null;
-    if (captureSource !== null) {
-      try {
-        captureSource.disconnect();
-      } catch {
-        // Disconnecting a released source is harmless.
-      }
-      captureSource = null;
-    }
-    if (captureNode !== null) {
-      const node = captureNode;
-      captureNode = null;
-      node.port.onmessage = null;
-      node.onprocessorerror = null;
-      try {
-        node.port.postMessage({ type: "reset" });
-      } catch {
-        // A closed port needs no reset.
-      }
-      try {
-        node.disconnect();
-      } catch {
-        // Disconnecting a released node is harmless.
-      }
-    }
+    teardownCapture();
     if (playbackNode !== null) {
       const node = playbackNode;
       playbackNode = null;
@@ -1044,7 +994,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     clearAwaitingFinal();
     clearBargePending();
     clearTimers();
-    removeLifecycle();
     releaseAudio();
     const socket = transport;
     transport = null;
@@ -1646,63 +1595,246 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     reportAec(true);
   }
 
-  async function startMicrophone(gen: number): Promise<void> {
-    const devices =
+  function captureAudioConstraints(deviceId: string | null): MediaTrackConstraints {
+    const base: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    };
+    return deviceId === null ? base : { ...base, deviceId: { exact: deviceId } };
+  }
+
+  function isMissingInputDeviceError(error: unknown): boolean {
+    if (typeof error !== "object" || error === null || !("name" in error)) return false;
+    const name = String((error as { name?: unknown }).name ?? "");
+    return (
+      name === "OverconstrainedError" || name === "NotFoundError" || name === "DevicesNotFoundError"
+    );
+  }
+
+  function failMicrophoneOpen(error: unknown, gen: number): void {
+    if (gen !== setupGeneration || closed) return;
+    const name = errorName(error);
+    const kind =
+      name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError"
+        ? "permission"
+        : "recording";
+    failFatal({ kind, recoverable: false });
+  }
+
+  function microphoneDevices() {
+    return (
       options.mediaDevices ??
-      (typeof navigator !== "undefined" ? navigator.mediaDevices : undefined);
+      (typeof navigator !== "undefined" ? navigator.mediaDevices : undefined)
+    );
+  }
+
+  async function requestMicrophoneStream(
+    devices: NonNullable<ReturnType<typeof microphoneDevices>>,
+    deviceId: string | null,
+  ): Promise<MediaStream> {
+    return devices.getUserMedia({ audio: captureAudioConstraints(deviceId) });
+  }
+
+  function detachCapture(node: AudioWorkletNode, source: MediaStreamAudioSourceNode | null): void {
+    node.port.onmessage = null;
+    node.onprocessorerror = null;
+    try {
+      node.port.postMessage({ type: "reset" });
+    } catch {
+      // A closed port needs no reset.
+    }
+    try {
+      node.disconnect();
+    } catch {
+      // Disconnecting a released node is harmless.
+    }
+    if (source !== null) {
+      try {
+        source.disconnect();
+      } catch {
+        // Disconnecting a released source is harmless.
+      }
+    }
+  }
+
+  function teardownCapture(): void {
+    const node = captureNode;
+    captureNode = null;
+    const source = captureSource;
+    captureSource = null;
+    if (node !== null) {
+      detachCapture(node, source);
+    } else if (source !== null) {
+      try {
+        source.disconnect();
+      } catch {
+        // Disconnecting a released source is harmless.
+      }
+    }
+    stopStream(stream);
+    stream = null;
+  }
+
+  function attachCapture(
+    mediaStream: MediaStream,
+  ): { node: AudioWorkletNode; source: MediaStreamAudioSourceNode } | null {
+    if (captureContext === null || workletNodeCtor === undefined) return null;
+    let node: AudioWorkletNode | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    try {
+      node = new workletNodeCtor(captureContext, "neha-pcm-capture", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: 1,
+      });
+      node.port.onmessage = (event) => handleCaptureMessage(event?.data);
+      node.onprocessorerror = () => undefined;
+      source = captureContext.createMediaStreamSource(mediaStream);
+      source.connect(node);
+      node.connect(captureContext.destination);
+      return { node, source };
+    } catch {
+      if (node !== null) detachCapture(node, source);
+      else if (source !== null) {
+        try {
+          source.disconnect();
+        } catch {
+          // Disconnecting a released source is harmless.
+        }
+      }
+      return null;
+    }
+  }
+
+  async function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
+    const preferred = deviceId === null || deviceId.trim() === "" ? null : deviceId.trim();
+    const previous = voiceMicDeviceId();
+    if (closed) return { ok: false, deviceId: previous };
+    if (!captureReady || captureContext === null || workletNodeCtor === undefined) {
+      // No live capture to swap: remember the choice for the next recording
+      // or conversation.
+      setVoiceMicDeviceId(preferred);
+      return { ok: true, deviceId: preferred };
+    }
+    const devices = microphoneDevices();
+    if (!devices || typeof devices.getUserMedia !== "function") {
+      return { ok: false, deviceId: previous };
+    }
+    const gen = setupGeneration;
+    const switchId = ++captureSwitchId;
+    const current = () => gen === setupGeneration && !closed && switchId === captureSwitchId;
+    let mediaStream: MediaStream;
+    let used: string | null = preferred;
+    try {
+      mediaStream = await requestMicrophoneStream(devices, preferred);
+    } catch (error) {
+      if (!current()) return { ok: false, deviceId: previous };
+      if (preferred === null || !isMissingInputDeviceError(error)) {
+        callbacks.onError?.({ kind: "recording", recoverable: true });
+        return { ok: false, deviceId: previous };
+      }
+      // The chosen microphone disappeared: fall back to the default input,
+      // but only while this attempt is still the current one.
+      try {
+        mediaStream = await requestMicrophoneStream(devices, null);
+      } catch {
+        if (!current()) return { ok: false, deviceId: previous };
+        callbacks.onError?.({ kind: "recording", recoverable: true });
+        return { ok: false, deviceId: previous };
+      }
+      used = null;
+    }
+    if (!current()) {
+      stopStream(mediaStream);
+      return { ok: false, deviceId: previous };
+    }
+    const capture = attachCapture(mediaStream);
+    if (capture === null) {
+      stopStream(mediaStream);
+      callbacks.onError?.({ kind: "recording", recoverable: true });
+      return { ok: false, deviceId: previous };
+    }
+    const oldNode = captureNode;
+    const oldSource = captureSource;
+    const oldStream = stream;
+    captureNode = capture.node;
+    captureSource = capture.source;
+    stream = mediaStream;
+    if (oldNode !== null) {
+      detachCapture(oldNode, oldSource);
+    } else if (oldSource !== null) {
+      try {
+        oldSource.disconnect();
+      } catch {
+        // Disconnecting a released source is harmless.
+      }
+    }
+    stopStream(oldStream);
+    // Frames, room noise, and VAD counters from the old device would belong
+    // to the wrong microphone; the new capture starts them cleanly.
+    prebuffer = [];
+    speechFrames = 0;
+    silenceFrames = 0;
+    resetNoiseGate();
+    // Commit the preference only after the new capture is live. A stale
+    // fallback clears only the failed saved id, never a newer saved choice.
+    if (used === null && preferred !== null) {
+      if (voiceMicDeviceId() === preferred) setVoiceMicDeviceId(null);
+    } else {
+      setVoiceMicDeviceId(used);
+    }
+    return { ok: true, deviceId: used };
+  }
+
+  async function startMicrophone(gen: number): Promise<void> {
+    const devices = microphoneDevices();
     if (!devices || typeof devices.getUserMedia !== "function") {
       if (gen === setupGeneration && !closed)
         failFatal({ kind: "unsupported", recoverable: false });
       return;
     }
+    const preferred = voiceMicDeviceId();
     let mediaStream: MediaStream;
+    let usedDefaultFallback = false;
     try {
-      mediaStream = await devices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
+      mediaStream = await requestMicrophoneStream(devices, preferred);
     } catch (error) {
       if (gen !== setupGeneration || closed) return;
-      const name = errorName(error);
-      const kind =
-        name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError"
-          ? "permission"
-          : "recording";
-      failFatal({ kind, recoverable: false });
-      return;
+      if (preferred === null || !isMissingInputDeviceError(error)) {
+        failMicrophoneOpen(error, gen);
+        return;
+      }
+      // The saved microphone disappeared: retry with the default input, but
+      // keep the saved choice until the fallback capture is actually ready.
+      try {
+        mediaStream = await requestMicrophoneStream(devices, null);
+      } catch (fallbackError) {
+        failMicrophoneOpen(fallbackError, gen);
+        return;
+      }
+      usedDefaultFallback = true;
     }
     if (gen !== setupGeneration || closed) {
       stopStream(mediaStream);
       return;
     }
-    stream = mediaStream;
-    try {
-      if (captureContext === null || workletNodeCtor === undefined) {
-        throw new Error("capture context is unavailable");
-      }
-      const node = new workletNodeCtor(captureContext, "neha-pcm-capture", {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        channelCount: 1,
-      });
-      captureNode = node;
-      node.port.onmessage = (event) => handleCaptureMessage(event?.data);
-      node.onprocessorerror = () => undefined;
-      const source = captureContext.createMediaStreamSource(mediaStream);
-      captureSource = source;
-      source.connect(node);
-      node.connect(captureContext.destination);
-      captureReady = true;
-    } catch {
+    if (usedDefaultFallback && preferred !== null && voiceMicDeviceId() === preferred) {
+      setVoiceMicDeviceId(null);
+    }
+    const capture = attachCapture(mediaStream);
+    if (capture === null) {
+      stopStream(mediaStream);
       if (gen === setupGeneration && !closed) {
         failFatal({ kind: "unsupported", recoverable: false });
       }
       return;
     }
+    stream = mediaStream;
+    captureNode = capture.node;
+    captureSource = capture.source;
+    captureReady = true;
     if (gen !== setupGeneration || closed) return;
     setPhase(displayPhaseForState(serverState ?? "listening"));
     if (settleStart !== null) {
@@ -1802,7 +1934,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (started) return startPromise;
     started = true;
     setPhase("connecting");
-    installLifecycle();
 
     // Gesture stack: the context is created and resumed synchronously and the
     // worklet modules start loading before any network or permission await.
@@ -1877,6 +2008,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     bargeIn,
     setMode,
     setMuted,
+    setInputDevice,
     hangUp,
     phase: () => phase,
     state: () => serverState,
@@ -1892,7 +2024,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
 // One voice conversation runs at a time across the whole page, like the
 // single read-aloud player. The Chat opens one, and surfaces that must yield
-// (read-aloud, hiding the window) call the module-level stop.
+// (read-aloud) call the module-level stop; hiding the window keeps the call.
 let currentSession: VoiceSession | null = null;
 
 export function currentVoiceSession(): VoiceSession | null {
