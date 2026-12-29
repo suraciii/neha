@@ -21,9 +21,11 @@ use serde_json::{Value, json};
 use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
 use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 use neha_record_sql::store::{ProjectedStore, SecretWrite};
+use neha_space_api::responses::{McpSignInState, McpSignInStatusResult};
 
 use super::{
-    Account, ApiError, CommandContext, Outcome, mcp_reader_reachable, replay_owned, store_error,
+    Account, ApiError, CommandContext, Outcome, json_error, mcp_reader_reachable, replay_owned,
+    store_error,
 };
 
 /// How long a browser sign-in stays usable, in seconds.
@@ -1146,9 +1148,13 @@ async fn sign_in_status_result(
             // An admitted flow is still in flight: its callback or command
             // line finish is exchanging the code, so its client keeps reading
             // the same pending answer it read before.
-            SignInStatus::Pending | SignInStatus::Executing => ("pending", pending.server, None),
-            SignInStatus::Finished { server } => ("finished", Some(*server), None),
-            SignInStatus::Failed { reason } => ("failed", pending.server, Some(reason.clone())),
+            SignInStatus::Pending | SignInStatus::Executing => {
+                (McpSignInState::Pending, pending.server, None)
+            }
+            SignInStatus::Finished { server } => (McpSignInState::Finished, Some(*server), None),
+            SignInStatus::Failed { reason } => {
+                (McpSignInState::Failed, pending.server, Some(reason.clone()))
+            }
         };
         let finished = match &pending.status {
             SignInStatus::Finished { server } => Some(*server),
@@ -1163,13 +1169,14 @@ async fn sign_in_status_result(
         None => false,
     };
 
-    Ok(json!({
-        "sign_in": sign_in,
-        "state": state,
-        "server": server,
-        "connected": connected,
-        "reason": reason,
-    }))
+    serde_json::to_value(McpSignInStatusResult {
+        sign_in,
+        state,
+        server,
+        connected,
+        reason,
+    })
+    .map_err(json_error)
 }
 
 /// Whether an authorization response's `iss` fits the plan.

@@ -17,9 +17,11 @@ use neha_bot::memory::{
 };
 use neha_record::state::{BotView, State};
 
+use neha_space_api::responses::MemoryRemoveResult;
+
 use crate::commands::{
-    CommandContext, Outcome, append, memory_entry_json, memory_limits_json, read, recorded_outcome,
-    replay_owned, store_error,
+    CommandContext, Outcome, append, json_error, memory_entry_json, memory_limits_json, read,
+    recorded_outcome, replay_owned, store_error,
 };
 
 /// Lists the memory entries of a Bot its owner reads, and the room each kind
@@ -282,7 +284,11 @@ pub(crate) async fn memory_remove(
         json!({"memory": entry.memory}),
     )
     .acting(account.id);
-    let result = json!({"memory": entry.memory, "user": account.id});
+    let result = serde_json::to_value(MemoryRemoveResult {
+        memory: entry.memory,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,

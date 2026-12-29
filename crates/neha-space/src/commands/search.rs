@@ -15,7 +15,7 @@ use neha::surface::{
 use crate::error::ApiError;
 use neha_record::state::{BotView, State, StateAccess};
 
-use super::{CommandContext, Outcome, json_error, store_error};
+use super::{CommandContext, Outcome, store_error};
 use crate::identity::Account;
 
 /// The newest matches one kind's group carries.
@@ -805,12 +805,7 @@ pub(crate) async fn search_command(
     arguments: neha::surface::Search,
 ) -> Result<Outcome, ApiError> {
     let result = search(context, account.id, &arguments).await?;
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 #[cfg(test)]

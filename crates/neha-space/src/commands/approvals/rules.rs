@@ -1,5 +1,7 @@
 //! Adds and removes the lasting rules an approval answer can create.
 
+use neha_space_api::responses::RuleRemoveResult;
+
 use super::*;
 
 /// The content of a rule as a command names it.
@@ -749,7 +751,11 @@ pub(crate) async fn rule_remove(
         json!({"rule": rule, "bot": view.bot, "user": account.id}),
     )
     .acting(account.id);
-    let result = json!({"rule": rule, "user": account.id});
+    let result = serde_json::to_value(RuleRemoveResult {
+        rule,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,

@@ -2,7 +2,7 @@
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::commands::{
     CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
@@ -13,7 +13,8 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::screens::control::{control_change_draft, notify_control_change};
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{ControlRequestRefusal, StateAccess};
+use neha_record::state::{ControlRequestRefusal, RunWaitView, StateAccess};
+use neha_space_api::responses::{ControlDecision, ControlDecisionStatus, ControlReleaseResult};
 
 /// Answers one run's takeover request.
 ///
@@ -148,7 +149,7 @@ pub(crate) async fn control_decide(
             fingerprint,
             account,
             &view,
-            "stale_request",
+            ControlDecisionStatus::StaleRequest,
         )
         .await;
     };
@@ -160,18 +161,22 @@ pub(crate) async fn control_decide(
             fingerprint,
             account,
             &view,
-            "already_resolved",
+            ControlDecisionStatus::AlreadyResolved,
         )
         .await;
     }
     let mut drafts = Vec::new();
-    let mut result = json!({
-        "run": run,
-        "user": account.id,
-        "request": request,
-    });
+    let mut decision = ControlDecision {
+        run,
+        user: account.id,
+        request: Some(request),
+        status: ControlDecisionStatus::TakingControl,
+        run_status: None,
+        waiting: None,
+        message: None,
+        text: None,
+    };
     if take_control {
-        result["status"] = json!("taking_control");
         // A second Take control for the same request is the same acceptance:
         // it records nothing new and answers with the state it found.
         if waiting.answer.is_some() {
@@ -182,7 +187,7 @@ pub(crate) async fn control_decide(
                 fingerprint,
                 account,
                 &view,
-                "taking_control",
+                ControlDecisionStatus::TakingControl,
             )
             .await;
         }
@@ -200,12 +205,13 @@ pub(crate) async fn control_decide(
             )
             .acting(account.id),
         );
-        let mut result_waiting = json!({
-            "reason": "control_request",
-            "text": waiting.text,
-            "answer": "take_control",
-            "request": request,
-        });
+        let mut result_waiting = RunWaitView {
+            reason: neha::record::RunWaitReason::ControlRequest,
+            text: waiting.text.clone(),
+            answer: Some(neha::record::ControlAnswer::TakeControl),
+            request: Some(request),
+            computer: None,
+        };
         // A User who already holds this screen (including inside the
         // reconnect grace) takes the screen by accepting: the accepted
         // request becomes the wait for control now, in the same append, so a
@@ -225,14 +231,16 @@ pub(crate) async fn control_decide(
                 )
                 .acting(account.id),
             );
-            result_waiting = json!({
-                "reason": "control",
-                "answer": "take_control",
-                "request": request,
-            });
+            result_waiting = RunWaitView {
+                reason: neha::record::RunWaitReason::Control,
+                text: None,
+                answer: Some(neha::record::ControlAnswer::TakeControl),
+                request: Some(request),
+                computer: None,
+            };
         }
-        result["waiting"] = result_waiting;
-        result["run_status"] = serde_json::to_value(view.status).map_err(json_error)?;
+        decision.waiting = Some(Some(result_waiting));
+        decision.run_status = Some(view.status);
     } else {
         // Not now is the User's words in the Chat; the run reads the sentence
         // the prompt carries and continues without them. An accepted request
@@ -263,12 +271,13 @@ pub(crate) async fn control_decide(
             neha::record::RunResumeReason::ControlRequestDeclined,
             neha_record::state::CONTROL_REQUEST_DECLINED_NOTE,
         ));
-        result["status"] = json!("declined");
-        result["message"] = json!(message);
-        result["text"] = json!(text);
-        result["run_status"] = json!(neha_record::state::RunStatus::Running);
-        result["waiting"] = Value::Null;
+        decision.status = ControlDecisionStatus::Declined;
+        decision.message = Some(message);
+        decision.text = Some(text.to_owned());
+        decision.run_status = Some(neha_record::state::RunStatus::Running);
+        decision.waiting = Some(None);
     }
+    let result = serde_json::to_value(decision).map_err(json_error)?;
     let queued = if take_control {
         Vec::new()
     } else {
@@ -310,15 +319,19 @@ async fn current_control_request(
     fingerprint: String,
     account: &Account,
     view: &neha_record::state::RunView,
-    status: &str,
+    status: ControlDecisionStatus,
 ) -> Result<Outcome, ApiError> {
-    let mut result = json!({
-        "run": view.id,
-        "user": account.id,
-        "status": status,
-        "run_status": view.status,
-    });
-    result["waiting"] = serde_json::to_value(&view.waiting).map_err(json_error)?;
+    let result = serde_json::to_value(ControlDecision {
+        run: view.id,
+        user: account.id,
+        request: None,
+        status,
+        run_status: Some(view.status),
+        waiting: Some(view.waiting.clone()),
+        message: None,
+        text: None,
+    })
+    .map_err(json_error)?;
     // An idempotent answer still owes a retry the same reply.
     context
         .store()
@@ -423,14 +436,19 @@ pub(crate) async fn control_release(
     pause_release_before_resume(change.computer()).await;
     let mut drafts = vec![control_change_draft(&change)];
     drafts.extend(resumed.iter().cloned());
-    let result = json!({
-        "user": account.id,
-        "bot": bot,
-        "computer": computer,
-        "session": change.session(),
-        "action": change.action(),
-        "resumed": !resumed.is_empty(),
-    });
+    let result = serde_json::to_value(ControlReleaseResult {
+        user: account.id,
+        bot,
+        computer,
+        session: Some(change.session().to_owned()),
+        action: change.action().to_owned(),
+        resumed: Some(!resumed.is_empty()),
+        run: None,
+        request: None,
+        message: None,
+        text: None,
+    })
+    .map_err(json_error)?;
     // The record takes the change and the resumes it settles before the live
     // lease moves or the Computer hears the release: a store failure leaves
     // the control held, so a retry records one release and wakes the run.
@@ -524,17 +542,19 @@ async fn release_unclaimed_control_request(
     pause_withdraw_before_answer(computer).await;
     let message = Id::new();
     let text = "Not now. Continue without me, and try another way if you can.";
-    let result = json!({
-        "user": account.id,
-        "bot": bot,
-        "computer": computer,
-        "session": Value::Null,
-        "action": "withdrawn",
-        "run": run.id,
-        "request": request,
-        "message": message,
-        "text": text,
-    });
+    let result = serde_json::to_value(ControlReleaseResult {
+        user: account.id,
+        bot,
+        computer,
+        session: None,
+        action: "withdrawn".to_owned(),
+        resumed: None,
+        run: Some(run.id),
+        request: Some(request),
+        message: Some(message),
+        text: Some(text.to_owned()),
+    })
+    .map_err(json_error)?;
     let drafts = vec![
         MessageDraft::user_reply(account.id, run.chat, message, text.to_owned(), run.id)
             .with_source_channel(source_channel)

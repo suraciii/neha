@@ -22,13 +22,17 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{CredentialRefusal, RunStatus, VaultView};
 use neha_record_sql::store::VaultValueWrite;
+use neha_space_api::responses::{
+    VaultDeclineResult, VaultEntryResult, VaultExpiredStatus, VaultSubmitResult,
+};
 
 #[cfg(test)]
 pub(super) use crate::vault::vault_entry_readable;
 pub(super) use crate::vault::{vault_list_json, vault_listing};
 
 use super::{
-    CommandContext, Outcome, append, append_with_vault, recorded_outcome, replay_owned, store_error,
+    CommandContext, Outcome, append, append_with_vault, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
@@ -415,7 +419,11 @@ pub(super) async fn vault_set(
     if structured || no_bots || hint.is_empty() {
         draft = draft.at_version(2);
     }
-    let result = json!({"entry": entry, "user": account.id});
+    let result = serde_json::to_value(VaultEntryResult {
+        entry,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append_with_vault(
         context.store(),
         account.id,
@@ -475,7 +483,11 @@ pub(super) async fn vault_remove(
         json!({"entry": entry}),
     )
     .acting(account.id);
-    let result = json!({"entry": entry, "user": account.id});
+    let result = serde_json::to_value(VaultEntryResult {
+        entry,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append_with_vault(
         context.store(),
         account.id,
@@ -605,7 +617,11 @@ pub(super) async fn vault_update(
         draft =
             EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data).at_version(2);
     }
-    let result = json!({"entry": view.entry, "user": account.id});
+    let result = serde_json::to_value(VaultEntryResult {
+        entry: view.entry,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -758,7 +774,11 @@ pub(super) async fn vault_replace(
     if structured || no_bots || view.hint.is_empty() {
         draft = draft.at_version(2);
     }
-    let result = json!({"entry": view.entry, "user": account.id});
+    let result = serde_json::to_value(VaultEntryResult {
+        entry: view.entry,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append_with_vault(
         context.store(),
         account.id,
@@ -888,12 +908,13 @@ pub(super) async fn vault_submit(
         )
     };
     if let Some(due) = due {
-        let result = json!({
-            "request": request.request,
-            "run": request.run,
-            "user": account.id,
-            "status": "expired",
-        });
+        let result = serde_json::to_value(VaultSubmitResult::Expired {
+            request: request.request,
+            run: request.run,
+            user: account.id,
+            status: VaultExpiredStatus::Expired,
+        })
+        .map_err(json_error)?;
         let appended = append(
             context.store(),
             account.id,
@@ -1428,12 +1449,13 @@ pub(super) async fn vault_decline(
         )
     };
     if let Some(due) = due {
-        let result = json!({
-            "request": request.request,
-            "run": request.run,
-            "user": account.id,
-            "status": "expired",
-        });
+        let result = serde_json::to_value(VaultDeclineResult::Expired {
+            request: request.request,
+            run: request.run,
+            user: account.id,
+            status: VaultExpiredStatus::Expired,
+        })
+        .map_err(json_error)?;
         let appended = append(
             context.store(),
             account.id,
@@ -1464,11 +1486,13 @@ pub(super) async fn vault_decline(
         }),
     )
     .acting(account.id);
-    let result = json!({
-        "request": request.request,
-        "run": request.run,
-        "user": account.id,
-    });
+    let result = serde_json::to_value(VaultDeclineResult::Declined {
+        request: request.request,
+        run: request.run,
+        user: account.id,
+        status: None,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,

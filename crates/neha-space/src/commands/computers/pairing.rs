@@ -189,14 +189,15 @@ pub(crate) async fn computer_add(
         missing_capabilities: None,
         update_progress: None,
     };
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &added,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let appended = match append(
         context.store(),
         account.id,
@@ -367,12 +368,7 @@ pub(crate) async fn list_computers(
             .collect()
     };
     fill_paired_computers(context.identity(), &mut computers).await?;
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(computers).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(computers)
 }
 
 /// Marks each Local Computer with this Space's pairing credential state.

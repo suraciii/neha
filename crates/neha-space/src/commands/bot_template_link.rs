@@ -354,12 +354,7 @@ pub(super) async fn bot_template_status(
 
 /// Wraps one read-only status answer as an outcome with no event.
 fn status_outcome(result: BotTemplateStatusResult) -> Result<Outcome, ApiError> {
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Revokes one owned Bot's public template link, closing its snapshot first.

@@ -867,12 +867,7 @@ pub(crate) async fn chat_suggestions(
 
 /// Wraps one answer in the read-only command outcome.
 fn answer(result: ChatSuggestionsResult) -> Result<Outcome, ApiError> {
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Builds the redacted context from the projection and Store.

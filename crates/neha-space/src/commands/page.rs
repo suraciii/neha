@@ -30,6 +30,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{HasGrants, StateAccess};
 use neha_record_sql::store::SecretWrite;
+use neha_space_api::responses::PageDeleteResult;
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, append_with_secrets, json_error,
@@ -373,7 +374,11 @@ pub(super) async fn page_delete(
         delete_public_link_assets(context, page, &link.token_hash).await?;
     }
     let (access, source_chat) = (view.access, Some(view.chat));
-    let result = json!({"page": page, "user": account.id});
+    let result = serde_json::to_value(PageDeleteResult {
+        page,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let data = PageDeleted {
         page,
         access,
@@ -663,12 +668,7 @@ pub(super) async fn page_show(
     if page.owner == account.id {
         page.public_link = owner_public_link(context, page.id).await?;
     }
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(page).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(page)
 }
 
 /// Reads up to `MAX_LIBRARY_ITEMS` Pages of one Conversation the viewer may
@@ -1075,17 +1075,11 @@ pub(super) async fn page_library(
         .filter(|file| state.reads_container(file.chat, account.id))
         .collect::<Vec<_>>();
     let pins = pins_among(pins, &pages, &files);
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(PageLibraryView {
-            bot,
-            pages,
-            files,
-            pins,
-        })
-        .map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(PageLibraryView {
+        bot,
+        pages,
+        files,
+        pins,
     })
 }
 

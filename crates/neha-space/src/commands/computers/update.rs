@@ -1,6 +1,8 @@
 //! Computer updates: geometry, Workspace changes, rename, execution policy,
 //! and permission requests.
 
+use neha_space_api::responses::ComputerPermissionRequestResult;
+
 use super::*;
 
 #[cfg(test)]
@@ -364,14 +366,15 @@ pub(crate) async fn computer_update(
     if geometry_change.is_some() {
         updated.screen_geometry = arguments.screen_geometry;
     }
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &updated,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let mut data = json!({"computer": arguments.computer, "sharing": sharing});
     if let Some(geometry) = geometry_change {
         data["screen_geometry"] = json!(geometry);
@@ -596,14 +599,15 @@ async fn local_workspace_update(
     };
     let mut updated = current.clone();
     updated.working_dir = canonical.clone();
-    let mut result = json!(viewed_computer(
+    let mut result = serde_json::to_value(viewed_computer(
         &updated,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     // `viewed_computer` overlays a Local Computer's last reported directory,
     // which is still the old one until the record commits; this outcome names
     // the canonical directory the daemon acknowledged.
@@ -720,14 +724,15 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
     }
     let mut updated = current.clone();
     updated.working_dir = workspace.clone();
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &updated,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let data = json!({
         "computer": current.id,
         "sharing": current.sharing,
@@ -812,14 +817,15 @@ pub(crate) async fn computer_rename(
     };
     let mut updated = current.clone();
     updated.name = name.clone();
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &updated,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::ComputerRenamed,
         Author::User(account.id),
@@ -901,14 +907,15 @@ pub(crate) async fn computer_execution_policy_set(
     }
     let mut updated = current;
     updated.execution_policy = Some(policy);
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &updated,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::LocalExecutionPolicySet,
         Author::User(account.id),
@@ -1014,10 +1021,5 @@ pub(crate) async fn computer_permission_request(
             ));
         }
     };
-    Ok(Outcome {
-        committed: None,
-        result: json!({ "message": message }),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(ComputerPermissionRequestResult { message })
 }

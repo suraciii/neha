@@ -52,14 +52,15 @@ pub(crate) async fn computer_set_update_policy(
     let current = owned_local_computer(context, account, computer)?;
     let mut updated = current.clone();
     updated.update_policy = Some(policy);
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &updated,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     // The payload carries the policy alone, so the event takes version 3: a
     // reader that predates the setting refuses it instead of silently keeping
     // the machine on its old policy.
@@ -108,12 +109,7 @@ pub(crate) async fn computer_apply_update(
 ) -> Result<Outcome, ApiError> {
     owned_local_computer(context, account, computer)?;
     let view = apply_update(context, computer).await?;
-    Ok(Outcome {
-        committed: None,
-        result: json!(view),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(view)
 }
 
 /// Returns the caller's Local Computer, refusing any other Computer as if it

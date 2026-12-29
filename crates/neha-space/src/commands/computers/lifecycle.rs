@@ -1,5 +1,7 @@
 //! Computer lifecycle: revoke, grants, wake, stop, admin inventory, and delete.
 
+use neha_space_api::responses::{ComputerDeleteResult, ComputerGrantResult, ComputerMachineResult};
+
 use super::*;
 
 /// Revokes a Local Computer's credential and disconnects its daemon.
@@ -77,19 +79,14 @@ pub(crate) async fn computer_revoke(
     // not erased from history or the list.
     view.paired = Some(false);
 
-    Ok(Outcome {
-        committed: None,
-        result: json!(viewed_computer(
-            &view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
-        )),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(viewed_computer(
+        &view,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
+        context.compute_meter(),
+    ))
 }
 
 /// Adds one Computer Grant from the owner.
@@ -236,11 +233,12 @@ async fn computer_grant(
         } else if !granted {
             view.granted_bots.retain(|known| *known != bot);
         }
-        json!(neha_space_api::responses::ComputerGrantResult {
+        serde_json::to_value(ComputerGrantResult {
             computer: view,
             bot,
             owner: account.id,
         })
+        .map_err(json_error)?
     };
     if !changed {
         context
@@ -390,18 +388,15 @@ pub(crate) async fn computer_wake(
     // of waiting for the manager's next recorded change.
     context.links().notify_change(computer);
 
-    Ok(Outcome {
-        committed: None,
-        result: json!({"computer": viewed_computer(
+    Outcome::read(ComputerMachineResult {
+        computer: viewed_computer(
             &view,
             context.runtime(),
             context.links(),
             context.ssh(),
             context.worker(),
-            context.compute_meter()
-        )}),
-        queued: Vec::new(),
-        events: Vec::new(),
+            context.compute_meter(),
+        ),
     })
 }
 
@@ -461,18 +456,15 @@ pub(crate) async fn computer_stop(
     crate::workers::archive::record_workspace_stop(context.store(), Some(worker), computer).await;
     context.links().notify_change(computer);
 
-    Ok(Outcome {
-        committed: None,
-        result: json!({"computer": viewed_computer(
+    Outcome::read(ComputerMachineResult {
+        computer: viewed_computer(
             &view,
             context.runtime(),
             context.links(),
             context.ssh(),
             context.worker(),
-            context.compute_meter()
-        )}),
-        queued: Vec::new(),
-        events: Vec::new(),
+            context.compute_meter(),
+        ),
     })
 }
 
@@ -801,22 +793,24 @@ pub(crate) async fn computer_admin_stop(
     crate::workers::archive::record_workspace_stop(context.store(), Some(worker), computer).await;
     context.links().notify_change(computer);
 
-    Ok(Outcome {
-        committed: None,
-        result: json!({"computer": viewed_computer(
-            &view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
-        )}),
+    Outcome::typed(
+        None,
+        ComputerMachineResult {
+            computer: viewed_computer(
+                &view,
+                context.runtime(),
+                context.links(),
+                context.ssh(),
+                context.worker(),
+                context.compute_meter(),
+            ),
+        },
         // The pumps wake after the command answers, so a cancelled Run
         // observes its end without the stop holding the lifecycle lock while
         // it waits.
         queued,
-        events: Vec::new(),
-    })
+        Vec::new(),
+    )
 }
 
 /// Deletes an empty Desktop and its Workspace.
@@ -1128,7 +1122,11 @@ async fn computer_delete_with_space(
         Author::User(account.id),
         json!({"computer": computer}),
     );
-    let result = json!({"computer": computer, "owner": account.id});
+    let result = serde_json::to_value(ComputerDeleteResult {
+        computer,
+        owner: account.id,
+    })
+    .map_err(json_error)?;
     let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
     drafts.extend(rule_drafts);
     drafts.push(draft);

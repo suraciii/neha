@@ -1,5 +1,7 @@
 //! Computer reset: the claim protocol, durable reset runs, and local clearing.
 
+use neha_space_api::responses::ComputerResetResult;
+
 use super::*;
 
 /// Clears a Hosted Computer's Workspace.
@@ -313,12 +315,13 @@ pub(crate) async fn computer_reset(
     // lost answer must still settle the row when the Supervisor later confirms
     // the reset; otherwise the row would stay NULL and a same-id retry could
     // clear the Workspace again after Runs resumed.
-    let result = json!({
-        "computer": computer,
-        "bots": bots,
-        "kind": "hosted",
-        "user": account.id,
-    });
+    let result = serde_json::to_value(ComputerResetResult {
+        computer,
+        bots,
+        kind: "hosted".to_owned(),
+        user: account.id,
+    })
+    .map_err(json_error)?;
     if let Some(worker) = context.worker() {
         // Leave `owned` in the outer scope so `reset` always drops before
         // `owned` releases `reset_claims`, even if cancelled while waiting on

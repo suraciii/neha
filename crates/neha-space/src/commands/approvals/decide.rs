@@ -3,6 +3,7 @@
 use super::*;
 use neha::record::{ApprovalScope, RunOrigin};
 use neha_record::state::{ApprovalRefusal, ApprovalView};
+use neha_space_api::responses::{ApprovalDecisionResult, ApprovalDecisionStatus};
 
 /// Answers an approval the acting User is shown.
 #[allow(clippy::too_many_arguments)]
@@ -320,8 +321,8 @@ pub(crate) async fn approval_decide(
     if lasting && view.reason == ApprovalReason::FirstUseLocal {
         // The owner's answer covers every Bot of theirs on this Computer; the
         // result names the scope so a client can say so.
-        result["scope"] = json!(ApprovalScope::LocalComputer {
-            computer: first_use_computer
+        result.scope = Some(ApprovalScope::LocalComputer {
+            computer: first_use_computer,
         });
     }
     if let Some(computer) = update_computer
@@ -342,7 +343,7 @@ pub(crate) async fn approval_decide(
                 .map(|computer| computer.sharing)
                 .ok_or_else(|| ApiError::internal("the Computer is gone"))?
         };
-        result["scope"] = json!(ApprovalScope::ComputerUpdate { computer });
+        result.scope = Some(ApprovalScope::ComputerUpdate { computer });
         drafts.push(
             EventDraft::new(
                 EventKind::ComputerUpdated,
@@ -402,13 +403,14 @@ pub(crate) async fn approval_decide(
             false,
         ));
     }
+    let result_value = serde_json::to_value(&result).map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
         command_id,
         fingerprint,
         drafts,
-        Some(result.clone()),
+        Some(result_value),
         None,
     )
     .await?;
@@ -421,12 +423,12 @@ pub(crate) async fn approval_decide(
             .release_first_use((view.bot, view.acting, first_use_computer));
     }
 
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+    Outcome::typed(
+        appended.events.last().map(|event| event.seq),
         result,
-        queued: vec![view.bot],
-        events: appended.events,
-    })
+        vec![view.bot],
+        appended.events,
+    )
 }
 
 /// Refuses a lasting answer to a card whose SSH Computer changed while it
@@ -733,12 +735,19 @@ async fn record_expiry(
     account: Id,
     due: neha_bot::expiry::DueRequest,
 ) -> Result<Outcome, ApiError> {
-    let result = json!({
-        "approval": approval,
-        "run": view.run,
-        "user": account,
-        "status": "expired",
-    });
+    let result = serde_json::to_value(ApprovalDecisionResult {
+        approval,
+        run: view.run,
+        user: account,
+        status: ApprovalDecisionStatus::Expired,
+        rules: None,
+        rule: None,
+        overridden: None,
+        grant: None,
+        scope: None,
+        read_grant: None,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account,
@@ -930,11 +939,11 @@ fn lasting_consequences(
     screen_rules: &Option<Vec<(Id, Option<&'static str>)>>,
     lasting_rule: Option<Id>,
     folders: LastingFolders<'_>,
-    result: &mut Value,
+    result: &mut ApprovalDecisionResult,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let mut drafts = Vec::new();
     if let Some(rules) = screen_rules {
-        result["rules"] = json!(rules.iter().map(|(rule, _)| *rule).collect::<Vec<_>>());
+        result.rules = Some(rules.iter().map(|(rule, _)| *rule).collect());
         for (rule, new_tool) in rules {
             // A tool an earlier answer's rule already covers stays covered by
             // that rule: the answer names it in `result.rules` and writes
@@ -971,7 +980,7 @@ fn lasting_consequences(
     } else if let Some(rule) = lasting_rule {
         let derived = recorded_derived_rule(view, path_style)?;
         ensure_lasting_target_exists(context, view, &derived)?;
-        result["rule"] = json!(rule);
+        result.rule = Some(rule);
         // The ask rule the User just answered is obsolete only when the
         // derived allow rule covers everything the ask rule covered; a
         // narrower allow rule lets the wider ask stay for the rest.
@@ -1023,7 +1032,7 @@ fn lasting_consequences(
             .acting(view.acting),
         );
         if let Some(overridden) = overridden {
-            result["overridden"] = json!(overridden);
+            result.overridden = Some(overridden);
             drafts.push(
                 EventDraft::new(
                     EventKind::RuleRemoved,
@@ -1053,7 +1062,7 @@ fn lasting_consequences(
             };
             grants_with_for(current, folder, path_style)?
         };
-        result["grant"] = json!(folder);
+        result.grant = Some(folder.to_owned());
         drafts.push(EventDraft::new(
             EventKind::BotUpdated,
             Author::User(view.acting),
@@ -1085,7 +1094,7 @@ fn lasting_consequences(
             };
             grants_with_for(current, folder, path_style)?
         };
-        result["read_grant"] = json!(folder);
+        result.read_grant = Some(folder.to_owned());
         drafts.push(EventDraft::new(
             EventKind::BotUpdated,
             Author::User(view.acting),
@@ -1108,7 +1117,7 @@ fn decision_draft(
     lasting: bool,
     lasting_rule: Option<Id>,
     outgoing_draft: Option<neha::record::OutgoingDraftValues>,
-) -> (EventDraft, Value) {
+) -> (EventDraft, ApprovalDecisionResult) {
     let mut data = json!({
         "approval": approval,
         "run": view.run,
@@ -1128,12 +1137,24 @@ fn decision_draft(
             EventDraft::new(EventKind::ApprovalDecided, Author::User(account), data).at_version(2);
     }
     let decision = decision.acting(account);
-    let result = json!({
-        "approval": approval,
-        "run": view.run,
-        "user": account,
-        "status": if allow { "allowed" } else { "denied" },
-    });
+    // The caller completes this answer with the rule, scope, and grant the
+    // decision produced; the declared type keeps those additions in contract.
+    let result = ApprovalDecisionResult {
+        approval,
+        run: view.run,
+        user: account,
+        status: if allow {
+            ApprovalDecisionStatus::Allowed
+        } else {
+            ApprovalDecisionStatus::Denied
+        },
+        rules: None,
+        rule: None,
+        overridden: None,
+        grant: None,
+        scope: None,
+        read_grant: None,
+    };
     (decision, result)
 }
 

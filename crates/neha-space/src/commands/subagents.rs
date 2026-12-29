@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use neha::id::Id;
-use serde_json::json;
-
 use crate::error::ApiError;
 use crate::identity::Account;
+use neha::id::Id;
 use neha_bot::run::drafts::{load_pending_approvals_for_runs, stop_drafts_with};
 use neha_record_sql::store::read::{SubagentQuery, SubagentRun};
+use neha_space_api::responses::{
+    SubagentListItem, SubagentListResult, SubagentShowResult, SubagentStopResult,
+};
 
 use crate::commands::runs::may_stop_run_identity;
 use crate::commands::{
@@ -75,37 +76,31 @@ pub(crate) async fn list(
     let mut items = Vec::new();
     for (subagent, runs) in grouped.iter().rev() {
         let latest = select_subagent_run(runs).expect("a grouped Subagent has a Run");
-        items.push(json!({
-            "subagent": subagent,
-            "title": latest.title,
-            "status": latest.status,
-            "runs": runs.len(),
-            "can_stop": may_stop_run_identity(
-                &state,
-                latest.bot,
-                latest.chat,
-                latest.acting,
-                latest.origin,
-                state
-                    .runs
-                    .get(&latest.id)
-                    .is_some_and(|run| {
+        items.push(SubagentListItem {
+            subagent: *subagent,
+            title: latest.title.clone().expect("a Subagent has a title"),
+            status: latest.status,
+            runs: runs.len(),
+            can_stop: Some(
+                may_stop_run_identity(
+                    &state,
+                    latest.bot,
+                    latest.chat,
+                    latest.acting,
+                    latest.origin,
+                    state.runs.get(&latest.id).is_some_and(|run| {
                         neha_record::state::State::run_is_board_claim_for_task(
                             run,
                             tasks_by_run.get(&run.id),
                         )
                     }),
-                account.id,
-            )
-            .is_ok(),
-        }));
+                    account.id,
+                )
+                .is_ok(),
+            ),
+        });
     }
-    Ok(Outcome {
-        committed: None,
-        result: json!({"subagents": items}),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(SubagentListResult { subagents: items })
 }
 
 /// Shows one Subagent; a caller who is not its Acting User reads the summary.
@@ -128,38 +123,30 @@ pub(crate) async fn show(
     let acting = run.acting == account.id;
     let output = acting.then_some(run.result.clone()).flatten();
     let error = acting.then_some(run.error.clone()).flatten();
-    Ok(Outcome {
-        committed: None,
-        result: json!({
-            "subagent": subagent,
-            "title": run.title,
-            "status": run.status,
-            "acting": run.acting,
-            "chat": run.chat,
-            "run": run.id,
-            "started_at": run.started_at,
-            "error": error,
-            "steps": run.steps,
-            "plan": run.plan,
-            "can_stop": may_stop_run_identity(
-                &state,
-                run.bot,
-                run.chat,
-                run.acting,
-                run.origin,
-                state
-                    .runs
-                    .get(&run.id)
-                    .is_some_and(|run| {
-                        neha_record::state::State::run_is_board_claim_for_task(run, active_task.as_ref())
-                    }),
-                account.id,
-            )
-            .is_ok(),
-            "output": output,
-        }),
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(SubagentShowResult {
+        subagent,
+        title: run.title.expect("a Subagent has a title"),
+        status: run.status,
+        acting: run.acting,
+        chat: run.chat,
+        run: run.id,
+        started_at: run.started_at,
+        error,
+        steps: run.steps,
+        plan: run.plan,
+        can_stop: may_stop_run_identity(
+            &state,
+            run.bot,
+            run.chat,
+            run.acting,
+            run.origin,
+            state.runs.get(&run.id).is_some_and(|run| {
+                neha_record::state::State::run_is_board_claim_for_task(run, active_task.as_ref())
+            }),
+            account.id,
+        )
+        .is_ok(),
+        output,
     })
 }
 
@@ -244,7 +231,12 @@ pub(crate) async fn stop(
         (latest, stopped)
     };
     let Some(stopped) = stopped else {
-        let result = json!({"subagent": subagent, "status": target.status});
+        let result = serde_json::to_value(SubagentStopResult {
+            subagent,
+            status: target.status,
+            runs: None,
+        })
+        .map_err(json_error)?;
         context
             .store()
             .record_command_result(command_id, fingerprint, account.id, result.clone())

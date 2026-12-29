@@ -197,13 +197,7 @@ pub(super) async fn web_search_get(
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let view = settings_view(context, account, None, None).await?;
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(view)
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(view)
 }
 
 /// Builds the sealed key write a set command carries, if any.
@@ -581,13 +575,7 @@ pub(super) async fn web_search_test(
 
 /// Wraps one diagnostic test result as a read-only command outcome.
 fn test_outcome(result: WebSearchTestResult) -> Result<Outcome, ApiError> {
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result)
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Explains why a scope's saved configuration resolved no search source.

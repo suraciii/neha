@@ -200,28 +200,29 @@ pub(crate) async fn bot_move(
         )
     };
     moved.access = access;
-    let mut result = json!({
-        "bot": moved,
-        "from": viewed_computer(
-                &from_view,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
-            ),
-        "to": viewed_computer(
-                &to_view,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
-            ),
-    });
-    if !visible_folder && let Some(object) = result["bot"].as_object_mut() {
-        object.remove("working_dir");
+    if !visible_folder {
+        moved.working_dir = None;
     }
+    let result = serde_json::to_value(neha_space_api::responses::BotMoveResult {
+        bot: moved,
+        from: viewed_computer(
+            &from_view,
+            context.runtime(),
+            context.links(),
+            context.ssh(),
+            context.worker(),
+            context.compute_meter(),
+        ),
+        to: viewed_computer(
+            &to_view,
+            context.runtime(),
+            context.links(),
+            context.ssh(),
+            context.worker(),
+            context.compute_meter(),
+        ),
+    })
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::BotMoved,
         Author::User(account.id),

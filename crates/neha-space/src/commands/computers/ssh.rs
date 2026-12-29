@@ -189,12 +189,7 @@ pub(crate) async fn computer_ssh_probe(
         context.links().notify_change(computer);
     }
 
-    Ok(Outcome {
-        committed: None,
-        result: json!(result),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// The most SSH Computers one User may own.
@@ -422,14 +417,15 @@ async fn computer_ssh_create_inner(
         None,
     )
     .map_err(ApiError::invalid_argument)?;
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &view,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::ComputerCreated,
         Author::User(account.id),
@@ -682,14 +678,15 @@ pub(crate) async fn computer_ssh_update(
     if reset_policy {
         answered.execution_policy = Some(LocalExecutionPolicy::AskEvery);
     }
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &answered,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let mut secret_writes = Vec::new();
     if let Some(secret) = &secret {
         secret_writes.push(

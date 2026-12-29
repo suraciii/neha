@@ -103,6 +103,7 @@ pub(crate) use neha_bot::run::{
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind};
 use neha::seq::Seq;
+use neha_space_api::responses::{RunStopResult, RunStopStatus};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -252,7 +253,11 @@ pub(crate) async fn run_stop(
     // an event after it.
     let gate = context.runs().gate(target.bot).await;
     let (target, status) = stop_target(context, account, run, true).await?;
-    let result = json!({"run": run, "status": RunStatus::Cancelled});
+    let result = serde_json::to_value(RunStopResult {
+        run,
+        status: RunStopStatus::Cancelled,
+    })
+    .map_err(json_error)?;
     match status {
         // A retried or repeated stop answers the same way: the run is stopped.
         // If a queued Run was already yielded to the background just before the
@@ -481,7 +486,11 @@ async fn settle_bound_task(
     run: Id,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
-    let result = json!({"run": run, "status": RunStatus::Cancelled});
+    let result = serde_json::to_value(RunStopResult {
+        run,
+        status: RunStopStatus::Cancelled,
+    })
+    .map_err(json_error)?;
     let view = context
         .store()
         .reader()

@@ -28,7 +28,7 @@ use neha_space_api::responses::{
 };
 
 use super::bot_template_fetch::{TemplateFetchError, fetch_template_url};
-use super::{CommandContext, Outcome, json_error, store_error};
+use super::{CommandContext, Outcome, store_error};
 
 /// Exports one owned Bot as a `.neha-bot` template file.
 ///
@@ -158,7 +158,7 @@ pub(super) async fn bot_template_preview(
         warnings: scan.hits,
         hard_blocked,
     };
-    read_outcome(result)
+    Outcome::read(result)
 }
 
 /// One template input source a preview or import names.
@@ -537,15 +537,5 @@ fn export_outcome(
         size,
         warnings,
     };
-    read_outcome(result)
-}
-
-/// Wraps one command result as an answer that records no event.
-fn read_outcome(result: impl serde::Serialize) -> Result<Outcome, ApiError> {
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }

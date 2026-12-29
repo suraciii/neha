@@ -54,6 +54,11 @@ fn grant_draft(
     ))
 }
 
+/// The declared answer of a Board write that names only its Board.
+fn board_result(board: Id) -> Result<Value, ApiError> {
+    serde_json::to_value(BoardResult { board }).map_err(json_error)
+}
+
 async fn append_board_change(
     command: CommandEnvelope<'_>,
     drafts: Vec<EventDraft>,
@@ -187,7 +192,7 @@ pub(crate) async fn board_create(
             GroupRole::Read,
         )?);
     }
-    append_board_change(command, drafts, json!({"board": board}), None).await
+    append_board_change(command, drafts, board_result(board)?, None).await
 }
 
 pub(crate) async fn board_grant(
@@ -507,7 +512,7 @@ async fn board_grant_inner(
         freed_bots.dedup();
     }
     drafts.push(draft);
-    let mut outcome = append_board_change(command, drafts, json!({"board": board}), None).await?;
+    let mut outcome = append_board_change(command, drafts, board_result(board)?, None).await?;
     if !outcome.events.is_empty() {
         crate::commands::runs::release_ended_executions(context, &outcome.events);
     }
@@ -820,7 +825,7 @@ async fn stop_board_and_append(
     task_state: TaskState,
     changes: Vec<EventDraft>,
 ) -> Result<(Outcome, Vec<Id>), ApiError> {
-    let result = json!({"board": board});
+    let result = board_result(board)?;
     stop_container_and_append(command, board, task_state, changes, result).await
 }
 
@@ -868,8 +873,7 @@ pub(crate) async fn board_archive(
             .extend(schedule_freed_bots(context, &freed_bots).await);
         return Ok(outcome);
     }
-    let mut outcome =
-        append_board_change(command, vec![draft], json!({"board": board}), None).await?;
+    let mut outcome = append_board_change(command, vec![draft], board_result(board)?, None).await?;
     // Restoration already holds the container lock; no second scheduler is needed.
     outcome.queued = schedule_container_locked(
         context.store(),
@@ -936,7 +940,7 @@ pub(crate) async fn board_canvas_save(
         author,
         serde_json::to_value(&save).map_err(json_error)?,
     );
-    let result = json!(neha_space_api::responses::GroupCanvasSaveResult {
+    let result = serde_json::to_value(neha_space_api::responses::GroupCanvasSaveResult {
         canvas: CanvasView {
             revision: save.revision,
             content: save.content,
@@ -944,7 +948,8 @@ pub(crate) async fn board_canvas_save(
             updated_by: author,
         },
         user: command.account.id,
-    });
+    })
+    .map_err(json_error)?;
     append_board_change(command, vec![draft], result, Some(at)).await
 }
 
@@ -1003,7 +1008,9 @@ pub(crate) async fn board_file_delete(
         Author::User(command.account.id),
         serde_json::to_value(FileDeleted { file, chat: board }).map_err(json_error)?,
     );
-    let result = json!(neha_space_api::responses::BoardFileDeleteResult { board, file });
+    let result =
+        serde_json::to_value(neha_space_api::responses::BoardFileDeleteResult { board, file })
+            .map_err(json_error)?;
     append_board_change(command, vec![draft], result, None).await
 }
 
@@ -1064,7 +1071,7 @@ pub(crate) async fn board_update(
             return Err(ApiError::forbidden("only the Board owner changes it"));
         }
     }
-    let result = json!({"board": board});
+    let result = board_result(board)?;
     let appended = append(
         context.store(),
         account.id,

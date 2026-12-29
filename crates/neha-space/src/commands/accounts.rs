@@ -8,7 +8,7 @@ use super::authority::{owns_space, require_still_administers};
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
 use neha_record::state::{State, UserView};
-use neha_space_api::responses::SpaceSettings;
+use neha_space_api::responses::{SpaceQuotasUpdateResult, SpaceSettings, SpaceUpdateResult};
 
 use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
@@ -312,12 +312,13 @@ pub(super) async fn space_update(
         payload["allow_personal_providers"] = json!(allow_personal);
     }
     let draft = EventDraft::new(EventKind::SpaceUpdated, Author::User(account.id), payload);
-    let result = json!({
-        "welcome_bot": true,
-        "automations_paused": automations_paused,
-        "allow_personal_providers": allow_personal,
-        "user": account.id
-    });
+    let result = serde_json::to_value(SpaceUpdateResult {
+        welcome_bot: true,
+        automations_paused,
+        allow_personal_providers: allow_personal,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = context
         .store()
         .append(
@@ -394,17 +395,14 @@ pub(super) async fn space_quotas_update(
             "hosted_computers_per_space": hosted_computers_per_space,
         }),
     );
-    let mut result = json!({
-        "hosted_computers_per_user": hosted_computers_per_user,
-        "hosted_computers_per_space": hosted_computers_per_space,
-        "user": account.id,
-    });
-    if let Some(max) = max_hosted_computers_per_user {
-        result["max_hosted_computers_per_user"] = json!(max);
-    }
-    if let Some(max) = max_hosted_computers_per_space {
-        result["max_hosted_computers_per_space"] = json!(max);
-    }
+    let result = serde_json::to_value(SpaceQuotasUpdateResult {
+        hosted_computers_per_user,
+        hosted_computers_per_space,
+        max_hosted_computers_per_user,
+        max_hosted_computers_per_space,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,

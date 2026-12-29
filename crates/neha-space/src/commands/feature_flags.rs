@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::error::ApiError;
+use crate::identity::Account;
 use neha::flags::{FeatureFlag, FlagEvaluation, FlagStage, LabsOverride, LabsScope, RunFlags};
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, LabsFlagSet};
@@ -11,10 +13,6 @@ use neha_record::state::State;
 use neha_space_api::responses::{
     FeatureFlagDetailView, FeatureFlagsResult, LabFlagView, LabsSetResult,
 };
-use serde_json::json;
-
-use crate::error::ApiError;
-use crate::identity::Account;
 
 use super::authority::require_still_administers;
 use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
@@ -198,13 +196,7 @@ pub(super) async fn feature_flags_command(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let result = resolve_feature_flags(context, account);
-    Ok(Outcome {
-        committed: None,
-        result: json!(result),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(resolve_feature_flags(context, account))
 }
 
 /// Strips the `"user"` replay-ownership tag a receipt recorded before schema
@@ -344,6 +336,8 @@ pub(super) async fn labs_set_command(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use neha::error::ErrorCode;
     use neha::flags::{FeatureFlag, FlagReason, FlagRule, FlagRuleSet, LabsScope};
     use neha::record::{Author, EventDraft, EventKind};

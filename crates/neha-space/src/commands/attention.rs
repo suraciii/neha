@@ -33,7 +33,7 @@ use serde_json::json;
 use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::short_field;
 use crate::commands::suggestions::Locale;
-use crate::commands::{CommandContext, Outcome, json_error, store_error};
+use crate::commands::{CommandContext, Outcome, store_error};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
@@ -125,12 +125,7 @@ pub(crate) async fn attention_list_command(
             computer_updates,
         }
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Returns every request that waits for `account`, oldest first, using
@@ -702,12 +697,7 @@ pub(crate) async fn digest_snapshot(
             computer_updates,
         }
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Marks every recent Board Task result the caller's digest lists as seen.
@@ -738,12 +728,7 @@ pub(crate) async fn digest_ack(
     let result = DigestAckResult {
         seen_at: watermark.at,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Builds the redacted JSON input of the digest summary.

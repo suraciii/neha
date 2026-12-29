@@ -423,12 +423,7 @@ fn inactive_status(bot: Id) -> BotTempChatStatusResult {
 }
 
 fn status_outcome(result: BotTempChatStatusResult) -> Result<Outcome, ApiError> {
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Creates (or returns an already active) 24-hour temporary chat link for one
@@ -650,10 +645,5 @@ pub(super) async fn bot_temp_chat_revoke(
     )
     .await?;
     let result = BotTempChatRevokeResult { bot, revoked };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }

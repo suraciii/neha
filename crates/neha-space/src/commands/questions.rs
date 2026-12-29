@@ -9,6 +9,8 @@ use crate::identity::Account;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{QuestionRefusal, RunStatus, StateAccess};
 
+use neha_space_api::responses::{QuestionDecideResult, QuestionDecideStatus};
+
 use crate::commands::{
     CommandContext, Outcome, append, can_use_bot_or_not_found, json_error, recorded_outcome,
     replay_owned, store_error,
@@ -126,12 +128,14 @@ pub(crate) async fn question_decide(
         )
     };
     if let Some(due) = due {
-        let result = json!({
-            "question": question,
-            "run": run.id,
-            "user": account.id,
-            "status": "expired",
-        });
+        let result = serde_json::to_value(QuestionDecideResult {
+            question,
+            run: Some(run.id),
+            user: account.id,
+            decision: None,
+            status: Some(QuestionDecideStatus::Expired),
+        })
+        .map_err(json_error)?;
         let appended = append(
             context.store(),
             account.id,
@@ -186,12 +190,14 @@ pub(crate) async fn question_decide(
             .into_draft(),
         );
     }
-    let result = json!({
-        "question": question,
-        "run": run.id,
-        "user": account.id,
-        "decision": decision,
-    });
+    let result = serde_json::to_value(QuestionDecideResult {
+        question,
+        run: Some(run.id),
+        user: account.id,
+        decision: Some(decision),
+        status: None,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,

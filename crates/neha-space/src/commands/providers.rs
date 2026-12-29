@@ -16,6 +16,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{ModelView, ProviderView, State};
 use neha_record_sql::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
+use neha_space_api::responses::CatalogVendor;
 
 use super::provider_metadata::{
     adapt_provider_models_for_protocol, edit_provider_models, ensure_event_fits,
@@ -23,7 +24,7 @@ use super::provider_metadata::{
 };
 use super::{
     CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
-    existing_outcome, json_error, recorded_outcome, store_error,
+    existing_outcome, recorded_outcome, store_error,
 };
 
 /// The longest Provider name an Admin may set, in UTF-8 bytes.
@@ -679,41 +680,29 @@ pub(super) async fn model_default(
 /// Lists every Provider the catalog knows.
 pub(super) async fn catalog_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
     let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
-    let providers: Vec<Value> = catalog
+    let providers: Vec<CatalogVendor> = catalog
         .providers()
-        .map(|provider| {
-            json!({
-                "id": provider.id,
-                "name": provider.name,
-                "npm": provider.npm,
-                "protocol": provider.protocol(),
-                "selectable": provider.selectable(),
-                "api": provider.base_url(),
-                "env": provider.env,
-                "doc": provider.doc,
-                "model_count": provider.models.len(),
-                "supports_speech": provider.supports_speech(),
-            })
+        .map(|provider| CatalogVendor {
+            id: provider.id.clone(),
+            name: provider.name.clone(),
+            npm: provider.npm.clone(),
+            protocol: provider.protocol(),
+            selectable: provider.selectable(),
+            api: provider.base_url(),
+            env: provider.env.clone(),
+            doc: provider.doc.clone(),
+            model_count: provider.models.len(),
+            supports_speech: provider.supports_speech(),
         })
         .collect();
 
-    Ok(Outcome {
-        committed: None,
-        result: Value::Array(providers),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(providers)
 }
 
 /// Shows the catalog cache state.
 pub(super) async fn catalog_status(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
     let status = context.catalog().status().await.map_err(catalog_error)?;
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(status).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(status)
 }
 
 /// Fetches the catalog again.
@@ -727,12 +716,7 @@ pub(super) async fn catalog_refresh(
         return existing_outcome(context.store(), command_id, record).await;
     }
     let refreshed = context.catalog().refresh().await.map_err(catalog_error)?;
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(refreshed).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(refreshed)
 }
 
 pub(super) fn catalog_error(error: crate::catalog::CatalogError) -> ApiError {
@@ -789,12 +773,7 @@ pub(super) async fn provider_list(
     if let Some(deployment) = deployment {
         providers.extend(deployment.providers);
     }
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(providers).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(providers)
 }
 
 /// Lists the Models visible to `account`: Deployment hosted, Space, and the
@@ -837,10 +816,5 @@ pub(super) async fn model_list(
     for model in &mut models {
         model.is_default = Some(model.id) == effective_default;
     }
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(models).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(models)
 }

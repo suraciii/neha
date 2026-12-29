@@ -191,6 +191,8 @@ use crate::commands::runs::VaultSelection;
 #[cfg(test)]
 use crate::commands::runs::finish_completion;
 pub(crate) use crate::commands::runs::hot_is_newer;
+#[cfg(feature = "test-support")]
+use crate::commands::runs::load_resume_continuation;
 #[cfg(test)]
 use crate::commands::runs::may_stop_run;
 pub(crate) use crate::commands::runs::prepare_recovery;
@@ -203,6 +205,8 @@ pub(crate) use crate::commands::runs::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::commands::runs::resume_run;
 pub(crate) use crate::commands::runs::stop_end_events;
+#[cfg(any(test, feature = "test-support"))]
+use crate::commands::runs::verify_recovered_action;
 #[cfg(test)]
 use crate::commands::runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, browsers_offered_in, mcp_declaration_fits,
@@ -237,8 +241,6 @@ use crate::commands::runs::{
 use crate::commands::runs::{history_messages, system_prompt, system_prompt_with_memories};
 #[cfg(test)]
 use crate::commands::runs::{lasting_rule_path_at, path_covers, persistable_grant};
-#[cfg(any(test, feature = "test-support"))]
-use crate::commands::runs::{load_resume_continuation, verify_recovered_action};
 #[cfg(test)]
 use crate::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 #[cfg(test)]
@@ -1568,6 +1570,15 @@ fn settle_retired_policy(value: &mut Value) {
 /// that one field only, never the whole result, so a historical row is never
 /// deserialized into a response type. `fallback` reads an older result's
 /// command-specific owner marker when the standard one is absent.
+///
+/// Rolling-upgrade note: the legacy fallback exists for rows an N-1 (schema
+/// 77) Pod wrote before this build served commands. New receipts
+/// intentionally stop carrying the non-contract `"user"` marker — only a
+/// response type's own `user` field stays — so during the expand→contract
+/// window a retry of a new receipt that lands on an N-1 Pod is refused with
+/// 403 for the modules that used to inject the marker; the command itself
+/// already committed, and the refusal disappears once contract retires the
+/// N-1 readers.
 pub(crate) fn recorded_actor(
     record: &CommandRecord,
     fallback: impl FnOnce(&Value) -> Option<Id>,

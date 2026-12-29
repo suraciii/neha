@@ -505,14 +505,15 @@ pub(crate) async fn computer_create(
     check_desktop_quota(context, account)?;
     let view = new_hosted(context, account, name, arguments.sharing, false)?;
     let workspace = std::path::PathBuf::from(&view.working_dir);
-    let result = json!(viewed_computer(
+    let result = serde_json::to_value(viewed_computer(
         &view,
         context.runtime(),
         context.links(),
         context.ssh(),
         context.worker(),
         context.compute_meter(),
-    ));
+    ))
+    .map_err(json_error)?;
     let draft = computer_created(account.id, &view);
     #[cfg(test)]
     pause_hosted_create_before_append(command_id).await;

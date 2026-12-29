@@ -29,6 +29,11 @@ use neha_record::state::{
     ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State, StateAccess,
 };
 use neha_record_sql::store::ProjectedStore;
+use neha_space_api::responses::{
+    ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCreateResult,
+    GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
+    GroupMemberResult, GroupUpdateResult,
+};
 
 use super::{
     CommandContext, FileReservation, FileUpload, Outcome, append, can_use_bot_or_not_found,
@@ -129,12 +134,13 @@ pub(crate) async fn group_create(
             .map_err(json_error)?,
         ));
     }
-    let result = json!({
-        "group": group,
-        "created": true,
-        "user": account.id,
-        "public": arguments.public,
-    });
+    let result = serde_json::to_value(GroupCreateResult {
+        group,
+        created: true,
+        user: account.id,
+        public: arguments.public,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -211,8 +217,11 @@ pub(crate) async fn group_update(
         neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
         other => ApiError::invalid_argument(other.to_string()),
     })?;
-    let mut result = json!({"group": update.group});
-    result["user"] = json!(account.id);
+    let result = serde_json::to_value(GroupUpdateResult {
+        group: update.group,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -318,7 +327,11 @@ pub(crate) async fn group_member_add(
         })
         .map_err(json_error)?,
     );
-    let result = json!({"group": group, "user": account.id});
+    let result = serde_json::to_value(GroupMemberResult {
+        group,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -594,7 +607,11 @@ async fn remove_group_member(
         Author::User(account.id),
         serde_json::to_value(GroupGrantRevoked { group, principal }).map_err(json_error)?,
     ));
-    let result = json!({"group": group, "user": account.id});
+    let result = serde_json::to_value(GroupLeaveResult {
+        group,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -685,7 +702,8 @@ pub(crate) async fn group_archive(
         serde_json::to_value(neha::record::GroupArchived { group, archived })
             .map_err(json_error)?,
     );
-    let result = json!({"group": group, "archived": archived});
+    let result =
+        serde_json::to_value(GroupArchiveResult { group, archived }).map_err(json_error)?;
     if archived {
         let (mut outcome, freed_bots) = crate::commands::board::stop_container_and_append(
             super::CommandEnvelope {
@@ -829,7 +847,12 @@ pub(crate) async fn group_delete(
             "was_public": public,
         }),
     ));
-    let result = json!({"group": group, "deleted": true, "user": account.id});
+    let result = serde_json::to_value(GroupDeleteResult {
+        group,
+        deleted: true,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -924,7 +947,12 @@ pub(crate) async fn chat_open(
         background: None,
         last_message_preview: None,
     };
-    let result = json!({"chat": view, "user": account.id, "created": true});
+    let result = serde_json::to_value(ChatOpenResult {
+        chat: view,
+        user: account.id,
+        created: true,
+    })
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::ChatCreated,
         Author::User(account.id),
@@ -978,12 +1006,11 @@ async fn open_chat_outcome(
         return Ok(None);
     };
 
-    Ok(Some(Outcome {
-        committed: None,
-        result: json!({"chat": chat, "user": account.id, "created": false}),
-        queued: Vec::new(),
-        events: Vec::new(),
-    }))
+    Ok(Some(Outcome::read(ChatOpenResult {
+        chat,
+        user: account.id,
+        created: false,
+    })?))
 }
 
 /// A validated File whose bytes are already in the store.
@@ -1131,12 +1158,7 @@ pub(crate) async fn record_prepared_file(
         .await
         .map_err(store_error)?;
     if let Some(recorded) = recorded {
-        return Ok(Outcome {
-            committed: None,
-            result: serde_json::to_value(recorded).map_err(json_error)?,
-            queued: Vec::new(),
-            events: Vec::new(),
-        });
+        return Outcome::read(recorded);
     }
     let data = FileAdded {
         file: Id::new(),
@@ -1179,12 +1201,7 @@ pub(crate) async fn record_prepared_file(
         seq: event.seq,
     };
 
-    Ok(Outcome {
-        committed: Some(event.seq),
-        result: serde_json::to_value(summary).map_err(json_error)?,
-        queued: Vec::new(),
-        events: appended.events,
-    })
+    Outcome::typed(Some(event.seq), summary, Vec::new(), appended.events)
 }
 
 fn require_file_post(state: &State, owner: Id, chat: Id) -> Result<(), ApiError> {
@@ -1661,12 +1678,13 @@ pub(crate) async fn group_grant_set(
         })
         .map_err(json_error)?,
     );
-    let result = json!({
-        "group": group,
-        "principal": principal,
-        "role": role,
-        "user": account.id,
-    });
+    let result = serde_json::to_value(GroupGrantSetResult {
+        group,
+        user: account.id,
+        principal: Some(principal),
+        role: Some(role),
+    })
+    .map_err(json_error)?;
     drafts.push(draft);
     let appended = append(
         context.store(),
@@ -1842,11 +1860,12 @@ async fn revoke_everyone(
         })
         .map_err(json_error)?,
     );
-    let result = json!({
-        "group": group,
-        "principal": {"kind": "everyone"},
-        "user": account.id,
-    });
+    let result = serde_json::to_value(GroupGrantRevokeResult {
+        group,
+        user: account.id,
+        principal: Some(GroupPrincipal::Everyone),
+    })
+    .map_err(json_error)?;
     drafts.push(draft);
     let appended = append(
         context.store(),
@@ -1941,12 +1960,13 @@ pub(crate) async fn group_bot_subscribe(
         })
         .map_err(json_error)?,
     );
-    let result = json!({
-        "group": group,
-        "bot": bot,
-        "subscription": subscription,
-        "user": account.id,
-    });
+    let result = serde_json::to_value(GroupBotSubscribeResult {
+        group,
+        bot,
+        subscription,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
