@@ -214,7 +214,7 @@ describe("modelCuration", () => {
   it("never prefers or ranks realtime Models as a default", () => {
     const realtime = {
       ...model("gpt-realtime", { tools: true, release_date: "2026-11-20" }),
-      realtime: "OpenAiRealtime" as const,
+      realtime: "open_ai_realtime" as const,
     };
     const chat = model("gpt-chat");
     expect(isPreferredDefault(realtime, "openai")).toBe(false);

@@ -966,6 +966,7 @@ impl TalkerCoordinator {
             Some((runs, waits)) => {
                 self.runs = runs;
                 self.waits = waits;
+                self.record_tail.track_runs(self.runs.keys().copied());
                 if !self.has_active_main_run() && self.working_tool.is_some() {
                     self.working_tool = None;
                 }
@@ -1335,6 +1336,11 @@ impl TalkerCoordinator {
             }
             RealtimeDialogEvent::Usage(usage) => {
                 self.meter.record_realtime_attempt(0, usage, None).await;
+                // The settled response is now reflected in the fresh budget
+                // the next renewal reads; the next hold covers only audio
+                // sent after this settlement plus the base allowance.
+                self.input_audio_bytes = 0;
+                self.output_audio_bytes = 0;
             }
             RealtimeDialogEvent::Error(error) => {
                 tracing::warn!(

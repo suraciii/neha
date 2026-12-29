@@ -956,7 +956,7 @@ describe("ProviderConnectForm", () => {
       [
         {
           ...previewModel("gpt-realtime", { tools: false }),
-          realtime: "OpenAiRealtime",
+          realtime: "open_ai_realtime",
         },
       ],
       "gpt-realtime",

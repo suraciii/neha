@@ -489,12 +489,12 @@ describe("voice-only Models", () => {
     expect(isVoiceOnlyModel(null)).toBe(false);
     expect(isVoiceOnlyModel({ speech: null, realtime: null })).toBe(false);
     expect(isVoiceOnlyModel({ speech: "transcribe" })).toBe(true);
-    expect(isVoiceOnlyModel({ realtime: "OpenAiRealtime" })).toBe(true);
+    expect(isVoiceOnlyModel({ realtime: "open_ai_realtime" })).toBe(true);
     const chat = model({ id: "m-chat", provider: "p1" });
     const speech = model({ id: "m-tts", provider: "p1", speech: "synthesize" });
     const realtime = {
       ...model({ id: "m-live", provider: "p1", tools: true }),
-      realtime: "OpenAiRealtime" as const,
+      realtime: "open_ai_realtime" as const,
     };
     expect(modelUsable(chat, [])).toBe(true);
     expect(modelUsable(speech, [])).toBe(false);
