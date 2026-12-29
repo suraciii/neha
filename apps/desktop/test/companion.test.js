@@ -1954,7 +1954,7 @@ function createPlatformOrbHarness(platform, options = {}) {
     { id: 1, bounds: primaryWorkArea, workArea: primaryWorkArea },
   ];
   let cursor = options.initialCursor ?? { x: 1360, y: 760 };
-  /** @type {Array<{ opts: Record<string, unknown>, bounds: { x: number, y: number, width: number, height: number }, visible: boolean, focused: boolean, showCalls: number, showInactiveCalls: number, setBoundsCalls: number, emitBlurOnShow: boolean, events: Map<string, () => void>, wcEvents: Map<string, () => void> }>} */
+  /** @type {Array<{ opts: Record<string, unknown>, bounds: { x: number, y: number, width: number, height: number }, visible: boolean, focused: boolean, showCalls: number, showInactiveCalls: number, setBoundsCalls: number, moveTopCalls: number, opacity: number, ignoreMouse: boolean, emitBlurOnShow: boolean, events: Map<string, () => void>, wcEvents: Map<string, () => void> }>} */
   const windows = [];
 
   class PlatformWindow {
@@ -1967,6 +1967,9 @@ function createPlatformOrbHarness(platform, options = {}) {
       this.showCalls = 0;
       this.showInactiveCalls = 0;
       this.setBoundsCalls = 0;
+      this.moveTopCalls = 0;
+      this.opacity = 1;
+      this.ignoreMouse = false;
       this.emitBlurOnShow = false;
       this.events = new Map();
       this.wcEvents = new Map();
@@ -2016,7 +2019,15 @@ function createPlatformOrbHarness(platform, options = {}) {
       this.visible = false;
       this.focused = false;
     }
-    moveTop() {}
+    setOpacity(next) {
+      this.opacity = next;
+    }
+    setIgnoreMouseEvents(next) {
+      this.ignoreMouse = next;
+    }
+    moveTop() {
+      this.moveTopCalls += 1;
+    }
     focus() {
       this.focused = true;
     }
@@ -2205,6 +2216,38 @@ test("Windows guards open-time and orb blur races and raises an unfocused bar wi
     assert.equal(barWin.showCalls, showsBefore + 1);
     assert.equal(barWin.setBoundsCalls, boundsBefore);
     assert.deepEqual(barWin.getBounds(), display1Bounds);
+  } finally {
+    runtime.shell.destroyCompanion();
+  }
+});
+
+test("Windows bar stays beneath focusable overlay only while dodging and re-raises on drag end", () => {
+  const runtime = createPlatformOrbHarness("win32");
+  try {
+    runtime.shell.syncCompanion();
+    runtime.shell.openCompanionBar({ startPicker: true });
+    const barWin = runtime.windows.find((w) => w.bounds.width !== 80 && w.bounds.width < 1000);
+    const overlayWin = runtime.windows.find((w) => w.bounds.width === 1440);
+    assert.ok(barWin && overlayWin);
+
+    // While not dodging, focusing the overlay re-raises barWindow above it.
+    const topBeforeFocus = barWin.moveTopCalls;
+    overlayWin.events.get("focus")?.();
+    assert.equal(barWin.moveTopCalls, topBeforeFocus + 1);
+
+    // While dodging during a drag, focusing the overlay does not re-raise barWindow.
+    runtime.shell.handleCompanionAction({ type: "setPickerDragging", active: true });
+    assert.equal(barWin.opacity, 0.18);
+    assert.equal(barWin.ignoreMouse, true);
+    const topDuringDrag = barWin.moveTopCalls;
+    overlayWin.events.get("focus")?.();
+    assert.equal(barWin.moveTopCalls, topDuringDrag);
+
+    // Exiting drag dodge restores opacity, mouse events, and re-raises barWindow on top.
+    runtime.shell.handleCompanionAction({ type: "setPickerDragging", active: false });
+    assert.equal(barWin.opacity, 1);
+    assert.equal(barWin.ignoreMouse, false);
+    assert.equal(barWin.moveTopCalls, topDuringDrag + 1);
   } finally {
     runtime.shell.destroyCompanion();
   }

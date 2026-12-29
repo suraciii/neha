@@ -10,31 +10,41 @@
 #![allow(unsafe_code)]
 
 use std::{
-    ffi::OsString, io, mem::size_of, os::windows::ffi::OsStringExt, path::Path, ptr::null_mut,
+    ffi::OsString,
+    io,
+    mem::size_of,
+    os::windows::ffi::OsStringExt,
+    path::Path,
+    ptr::null_mut,
+    time::{Duration, Instant},
 };
 
 use scopeguard::guard;
-use windows::Win32::{
-    Foundation::{HWND as WIN_HWND, POINT},
-    System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoUninitialize,
+use windows::{
+    Win32::{
+        Foundation::{HWND as WIN_HWND, POINT},
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        },
+        UI::Accessibility::{
+            CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+            IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+            UIA_AppBarControlTypeId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+            UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+            UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+            UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
+            UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
+            UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
+            UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_PaneControlTypeId,
+            UIA_RadioButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
+            UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+            UIA_TextPatternId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
+            UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+            UIA_WindowControlTypeId,
+        },
     },
-    UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-        IUIAutomationValuePattern, UIA_AppBarControlTypeId, UIA_ButtonControlTypeId,
-        UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-        UIA_CustomControlTypeId, UIA_DataGridControlTypeId, UIA_DataItemControlTypeId,
-        UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId,
-        UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
-        UIA_ImageControlTypeId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-        UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
-        UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId, UIA_StatusBarControlTypeId,
-        UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId,
-        UIA_TextControlTypeId, UIA_TextPatternId, UIA_TitleBarControlTypeId,
-        UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
-        UIA_ValuePatternId, UIA_WindowControlTypeId,
-    },
+    core::Interface as _,
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND as SYS_HWND, LPARAM, RECT as SYS_RECT},
@@ -49,9 +59,10 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         WindowsAndMessaging::{
-            EnumWindows, GA_ROOT, GetAncestor, GetSystemMetrics, GetWindowRect, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            EnumChildWindows, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetSystemMetrics,
+            GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
         },
     },
 };
@@ -60,6 +71,32 @@ use super::{
     CapturedRegion, HitChain, MAX_ANCESTOR_DEPTH, MAX_TEXT_PREVIEW_CHARS, PermissionsStatus,
     PickerBackend, RawElement, Rect, crop_rgba_to_captured_region,
 };
+
+const UIA_CONNECTION_TIMEOUT_MS: u32 = 150;
+const UIA_TRANSACTION_TIMEOUT_MS: u32 = 250;
+const HWND_PING_TIMEOUT_MS: u32 = 50;
+const MAX_DESCENT_DEPTH: usize = 64;
+const MAX_SIBLINGS_PER_LEVEL: usize = 512;
+const MAX_BRANCHES_PER_LEVEL: usize = 3;
+const MAX_VISITED_NODES: usize = 600;
+const MAX_DESCENT_DURATION: Duration = Duration::from_millis(90);
+const MAX_MATERIALIZED_ELEMENTS: usize = 32;
+const MAX_TEXT_PATTERN_LEAF_DEPTH: usize = 3;
+
+fn create_uia_client() -> Option<IUIAutomation> {
+    let automation: IUIAutomation = unsafe {
+        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+            .ok()?
+    };
+    if let Ok(a2) = automation.cast::<IUIAutomation2>() {
+        unsafe {
+            let _ = a2.SetConnectionTimeout(UIA_CONNECTION_TIMEOUT_MS);
+            let _ = a2.SetTransactionTimeout(UIA_TRANSACTION_TIMEOUT_MS);
+        }
+    }
+    Some(automation)
+}
 
 pub(super) struct NativePicker {
     com_initialized: bool,
@@ -73,8 +110,7 @@ impl NativePicker {
         }
         let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let com_initialized = com_hr.is_ok();
-        let automation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
+        let automation = create_uia_client();
         Self {
             com_initialized,
             automation,
@@ -83,8 +119,7 @@ impl NativePicker {
 
     fn automation(&mut self) -> io::Result<&IUIAutomation> {
         if self.automation.is_none() {
-            self.automation =
-                unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
+            self.automation = create_uia_client();
         }
         self.automation
             .as_ref()
@@ -134,7 +169,21 @@ impl PickerBackend for NativePicker {
                 return Ok(None);
             };
             target_pid = win.pid;
-            if let Ok(root) = unsafe { automation.ElementFromHandle(WIN_HWND(win.hwnd)) } {
+            // For Chromium/Edge/Electron windows, anchor directly at the visible
+            // `Chrome_RenderWidgetHostHWND` beneath `(px, py)`: calling
+            // `ElementFromHandle` on it wakes Chromium's lazy UIA DOM tree cleanly
+            // without raw `WM_GETOBJECT` leaks and skips outer browser chrome.
+            if let Some(child_hwnd) = find_render_widget_child(win.hwnd, px, py)
+                && is_window_responsive(child_hwnd)
+                && let Ok(child_root) =
+                    unsafe { automation.ElementFromHandle(WIN_HWND(child_hwnd)) }
+            {
+                elements = descend_element_chain(&automation, &child_root, x, y);
+            }
+            if elements.is_empty()
+                && is_window_responsive(win.hwnd)
+                && let Ok(root) = unsafe { automation.ElementFromHandle(WIN_HWND(win.hwnd)) }
+            {
                 elements = descend_element_chain(&automation, &root, x, y);
             }
         } else {
@@ -456,7 +505,78 @@ fn control_type_role(control_type: UIA_CONTROLTYPE_ID) -> &'static str {
     }
 }
 
-fn read_uia_element(element: &IUIAutomationElement) -> Option<RawElement> {
+struct ChildHwndSearch {
+    x: i32,
+    y: i32,
+    best: Option<(SYS_HWND, f64)>,
+}
+
+unsafe extern "system" fn enum_render_widget_proc(hwnd: SYS_HWND, lparam: LPARAM) -> i32 {
+    let state = unsafe { &mut *(lparam as *mut ChildHwndSearch) };
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut rect = SYS_RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        if state.x < rect.left
+            || state.x >= rect.right
+            || state.y < rect.top
+            || state.y >= rect.bottom
+        {
+            return 1;
+        }
+        let width = f64::from(rect.right) - f64::from(rect.left);
+        let height = f64::from(rect.bottom) - f64::from(rect.top);
+        if width < 8.0 || height < 8.0 {
+            return 1;
+        }
+        let mut class_buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if len <= 0 {
+            return 1;
+        }
+        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        if class_name.starts_with("Chrome_RenderWidgetHostHWND") {
+            let area = width * height;
+            if state.best.is_none_or(|(_, best_area)| area < best_area) {
+                state.best = Some((hwnd, area));
+            }
+        }
+        1
+    }
+}
+
+fn find_render_widget_child(parent: SYS_HWND, x: i32, y: i32) -> Option<SYS_HWND> {
+    let mut state = ChildHwndSearch { x, y, best: None };
+    unsafe {
+        let _ = EnumChildWindows(
+            parent,
+            Some(enum_render_widget_proc),
+            (&raw mut state) as LPARAM,
+        );
+    }
+    state.best.map(|(hwnd, _)| hwnd)
+}
+
+fn is_window_responsive(hwnd: SYS_HWND) -> bool {
+    let mut result = 0usize;
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            HWND_PING_TIMEOUT_MS,
+            &raw mut result,
+        ) != 0
+    }
+}
+
+fn read_uia_bounds(element: &IUIAutomationElement) -> Option<Rect> {
     let rect = unsafe { element.CurrentBoundingRectangle().ok()? };
     let bounds = Rect {
         x: f64::from(rect.left),
@@ -464,9 +584,14 @@ fn read_uia_element(element: &IUIAutomationElement) -> Option<RawElement> {
         width: f64::from(rect.right) - f64::from(rect.left),
         height: f64::from(rect.bottom) - f64::from(rect.top),
     };
-    if !bounds.is_valid() {
-        return None;
-    }
+    bounds.is_valid().then_some(bounds)
+}
+
+fn read_uia_element(
+    element: &IUIAutomationElement,
+    allow_text_pattern: bool,
+) -> Option<RawElement> {
+    let bounds = read_uia_bounds(element)?;
     let role = unsafe { element.CurrentControlType().ok() }
         .map(control_type_role)
         .unwrap_or("group")
@@ -474,6 +599,8 @@ fn read_uia_element(element: &IUIAutomationElement) -> Option<RawElement> {
     let is_password =
         unsafe { element.CurrentIsPassword().ok() }.is_some_and(|flag| flag.as_bool());
 
+    let query_text_pattern =
+        allow_text_pattern && !matches!(role.as_str(), "window" | "document" | "pane");
     let (title, value) = if is_password {
         (None, None)
     } else {
@@ -488,14 +615,19 @@ fn read_uia_element(element: &IUIAutomationElement) -> Option<RawElement> {
                 .map(|b| String::from_utf16_lossy(&b))
                 .filter(|s| !s.trim().is_empty())
         }
-        .or_else(|| unsafe {
-            element
-                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-                .ok()
-                .and_then(|pat| pat.DocumentRange().ok())
-                .and_then(|range| range.GetText(MAX_TEXT_PREVIEW_CHARS as i32).ok())
-                .map(|b| String::from_utf16_lossy(&b))
-                .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if !query_text_pattern {
+                return None;
+            }
+            unsafe {
+                element
+                    .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .ok()
+                    .and_then(|pat| pat.DocumentRange().ok())
+                    .and_then(|range| range.GetText(MAX_TEXT_PREVIEW_CHARS as i32).ok())
+                    .map(|b| String::from_utf16_lossy(&b))
+                    .filter(|s| !s.trim().is_empty())
+            }
         });
         (name, value)
     };
@@ -518,17 +650,17 @@ fn collect_ancestor_chain(
 ) -> Vec<RawElement> {
     let mut elements = Vec::new();
     let Ok(walker) = (unsafe { automation.ControlViewWalker() }) else {
-        if let Some(raw) = read_uia_element(leaf) {
+        if let Some(raw) = read_uia_element(leaf, true) {
             elements.push(raw);
         }
         return elements;
     };
     let mut current = Some(leaf.clone());
-    for _ in 0..MAX_ANCESTOR_DEPTH {
+    for depth in 0..MAX_ANCESTOR_DEPTH {
         let Some(node) = current else {
             break;
         };
-        if let Some(raw) = read_uia_element(&node) {
+        if let Some(raw) = read_uia_element(&node, depth <= MAX_TEXT_PATTERN_LEAF_DEPTH) {
             let is_window = raw.role == "window";
             elements.push(raw);
             if is_window {
@@ -540,62 +672,109 @@ fn collect_ancestor_chain(
     elements
 }
 
-/// Descends a target window's UIA ControlView tree by pruning subtrees whose
-/// bounding rectangles do not contain `(x, y)`. Returns elements leaf-first so
-/// Chromium/Electron DOM blocks remain highlightable beneath an interactive
-/// transparent overlay window.
+struct DescentSearch<'a> {
+    walker: &'a IUIAutomationTreeWalker,
+    x: f64,
+    y: f64,
+    deadline: Instant,
+    visited: usize,
+    best_path: Vec<IUIAutomationElement>,
+    best_area: f64,
+    best_depth: usize,
+}
+
+impl DescentSearch<'_> {
+    fn budget_exhausted(&self) -> bool {
+        self.visited >= MAX_VISITED_NODES || Instant::now() >= self.deadline
+    }
+
+    fn record_candidate(&mut self, path: &[IUIAutomationElement], area: f64) {
+        let depth = path.len();
+        let strictly_smaller = area < self.best_area - 1.0;
+        let similar_and_deeper = (area - self.best_area).abs() <= 1.0 && depth > self.best_depth;
+        if self.best_path.is_empty() || strictly_smaller || similar_and_deeper {
+            self.best_path = path.to_vec();
+            self.best_area = area;
+            self.best_depth = depth;
+        }
+    }
+
+    fn dfs(&mut self, node: &IUIAutomationElement, path: &mut Vec<IUIAutomationElement>) {
+        if path.len() >= MAX_DESCENT_DEPTH || self.budget_exhausted() {
+            return;
+        }
+        let Ok(first_child) = (unsafe { self.walker.GetFirstChildElement(node) }) else {
+            return;
+        };
+        let mut cursor = Some(first_child);
+        let mut containing: Vec<(IUIAutomationElement, f64)> = Vec::new();
+        for _ in 0..MAX_SIBLINGS_PER_LEVEL {
+            if self.budget_exhausted() {
+                break;
+            }
+            let Some(child) = cursor else {
+                break;
+            };
+            self.visited += 1;
+            if let Some(bounds) = read_uia_bounds(&child)
+                && bounds.contains(self.x, self.y)
+            {
+                containing.push((child.clone(), bounds.area()));
+            }
+            cursor = unsafe { self.walker.GetNextSiblingElement(&child).ok() };
+        }
+        if containing.is_empty() {
+            return;
+        }
+        containing.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (child, area) in containing.into_iter().take(MAX_BRANCHES_PER_LEVEL) {
+            if self.budget_exhausted() {
+                break;
+            }
+            path.push(child.clone());
+            self.record_candidate(path, area);
+            self.dfs(&child, path);
+            path.pop();
+        }
+    }
+}
+
+/// Descends a target window's UIA ControlView tree with a budgeted multi-branch
+/// search that reads only bounding rectangles during traversal and materializes
+/// rich UIA metadata only along the tightest winning path.
 fn descend_element_chain(
     automation: &IUIAutomation,
     root: &IUIAutomationElement,
     x: f64,
     y: f64,
 ) -> Vec<RawElement> {
-    const MAX_SIBLINGS_PER_LEVEL: usize = 128;
-
-    let mut path_top_down: Vec<RawElement> = Vec::new();
-    if let Some(raw) = read_uia_element(root) {
-        path_top_down.push(raw);
-    }
     let Ok(walker) = (unsafe { automation.ControlViewWalker() }) else {
-        return path_top_down;
+        return read_uia_element(root, true).into_iter().collect();
     };
+    let mut path = vec![root.clone()];
+    let mut search = DescentSearch {
+        walker: &walker,
+        x,
+        y,
+        deadline: Instant::now() + MAX_DESCENT_DURATION,
+        visited: 0,
+        best_path: path.clone(),
+        best_area: read_uia_bounds(root).map_or(f64::INFINITY, |b| b.area()),
+        best_depth: 1,
+    };
+    search.dfs(root, &mut path);
 
-    let mut current = root.clone();
-    for _ in 0..MAX_ANCESTOR_DEPTH {
-        let Ok(first_child) = (unsafe { walker.GetFirstChildElement(&current) }) else {
-            break;
-        };
-        let mut cursor = Some(first_child);
-        let mut best: Option<(IUIAutomationElement, f64)> = None;
-        for _ in 0..MAX_SIBLINGS_PER_LEVEL {
-            let Some(child) = cursor else {
-                break;
-            };
-            if let Ok(rect) = unsafe { child.CurrentBoundingRectangle() } {
-                let bounds = Rect {
-                    x: f64::from(rect.left),
-                    y: f64::from(rect.top),
-                    width: f64::from(rect.right) - f64::from(rect.left),
-                    height: f64::from(rect.bottom) - f64::from(rect.top),
-                };
-                if bounds.contains(x, y) {
-                    let area = bounds.area();
-                    if best.as_ref().is_none_or(|(_, best_area)| area < *best_area) {
-                        best = Some((child.clone(), area));
-                    }
-                }
-            }
-            cursor = unsafe { walker.GetNextSiblingElement(&child).ok() };
+    let mut elements = Vec::new();
+    for (depth_from_leaf, elem) in search
+        .best_path
+        .into_iter()
+        .rev()
+        .take(MAX_MATERIALIZED_ELEMENTS)
+        .enumerate()
+    {
+        if let Some(raw) = read_uia_element(&elem, depth_from_leaf <= MAX_TEXT_PATTERN_LEAF_DEPTH) {
+            elements.push(raw);
         }
-        let Some((next_elem, _)) = best else {
-            break;
-        };
-        if let Some(next_raw) = read_uia_element(&next_elem) {
-            path_top_down.push(next_raw);
-        }
-        current = next_elem;
     }
-
-    path_top_down.reverse();
-    path_top_down
+    elements
 }

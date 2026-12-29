@@ -15,6 +15,9 @@ const PROBE_TIMEOUT_MS = 250;
 const CAPTURE_TIMEOUT_MS = 5_000;
 const WHEEL_DRIFT_RESET_PX = 24;
 const SMALL_RECT_EDGE_PX = 32;
+const MIN_DRAG_RECT_PX = 6;
+const COARSE_MIN_WIDTH_DIP = 360;
+const COARSE_MIN_HEIGHT_DIP = 240;
 const DRAG_TEXT_MAX_AREA_RATIO = 1.5;
 const PICKER_IDLE_REAP_MS = 30_000;
 const PICKER_STOP_TIMEOUT_MS = 400;
@@ -176,8 +179,9 @@ function shouldAttachDragText(hit, bounds) {
  * @param {unknown} raw
  * @param {string} platform
  * @param {import("electron").Screen | undefined} screen
+ * @param {{ userStepped?: boolean }} [options]
  */
-function normalizeHitTarget(raw, platform, screen) {
+function normalizeHitTarget(raw, platform, screen, options = {}) {
   if (!raw || typeof raw !== "object") return null;
   const src = /** @type {Record<string, unknown>} */ (raw);
   const nativeBounds = sanitizeRect(src.bounds);
@@ -185,6 +189,11 @@ function normalizeHitTarget(raw, platform, screen) {
   const bounds = nativeRectToDip(nativeBounds, platform, screen);
   const isPassword = src.is_password === true;
   const cleanUrl = !isPassword ? sanitizeChipLine(src.url, 1024) : "";
+  const coarse =
+    src.coarse === true &&
+    options.userStepped !== true &&
+    bounds.width >= COARSE_MIN_WIDTH_DIP &&
+    bounds.height >= COARSE_MIN_HEIGHT_DIP;
   return {
     pid: typeof src.pid === "number" && Number.isInteger(src.pid) ? src.pid : 0,
     appName: sanitizeChipLine(src.app_name, 120),
@@ -198,6 +207,7 @@ function normalizeHitTarget(raw, platform, screen) {
         : "",
     bounds,
     isPassword,
+    coarse,
     level:
       typeof src.level === "number" && Number.isInteger(src.level) ? Math.max(0, src.level) : 0,
     maxLevel:
@@ -619,6 +629,7 @@ function createPointAndChatController({
   /** @type {ReturnType<typeof normalizeHitTarget>} */
   let target = null;
   let level = 0;
+  let userStepped = false;
   /** @type {{ x: number, y: number } | null} */
   let lastPoint = null;
   /** @type {{ x: number, y: number } | null} */
@@ -707,6 +718,8 @@ function createPointAndChatController({
 
       let win = overlayWindows.get(display.id)?.win;
       if (!win || win.isDestroyed?.()) {
+        const isMac = process.platform === "darwin";
+        const isWin = process.platform === "win32";
         win = new BrowserWindow({
           x: b.x,
           y: b.y,
@@ -722,7 +735,13 @@ function createPointAndChatController({
           fullscreenable: false,
           skipTaskbar: true,
           alwaysOnTop: true,
-          focusable: false,
+          // Keep the Windows overlay focusable as a Win32 toolbar window
+          // (WS_EX_TOOLWINDOW, out of taskbar & Alt+Tab) so left-click drag,
+          // pointer capture, Escape, and Alt work reliably; keep macOS
+          // non-activating with acceptFirstMouse enabled.
+          focusable: !isMac,
+          ...(isWin ? { type: "toolbar" } : {}),
+          ...(isMac ? { acceptFirstMouse: true } : {}),
           show: false,
           webPreferences: {
             preload: path.join(__dirname, "preload.js"),
@@ -746,6 +765,11 @@ function createPointAndChatController({
         lockCompanionNavigation(win, "companion-picker.html");
         const overlay = win;
         const capturedDisplayId = display.id;
+        overlay.on?.("focus", () => {
+          // On Windows, activating a topmost overlay raises it above the Quick
+          // Ask bar unless we immediately keep the bar on top when not dodging.
+          if (active) onBeforeBarTop();
+        });
         overlay.on?.("closed", () => {
           if (overlayWindows.get(capturedDisplayId)?.win === overlay) {
             overlayWindows.delete(capturedDisplayId);
@@ -852,7 +876,7 @@ function createPointAndChatController({
         level: requestedLevel,
       });
       if (gen !== sessionGen || !active) return null;
-      const next = normalizeHitTarget(raw, process.platform, screen);
+      const next = normalizeHitTarget(raw, process.platform, screen, { userStepped });
       target = next;
       if (next) level = next.level;
       errorCode = null;
@@ -866,6 +890,17 @@ function createPointAndChatController({
     }
   }
 
+  /** @param {{ x: number, y: number }} point */
+  function resetWheelIfDrifted(point) {
+    if (!wheelAnchor) return false;
+    const dist = Math.hypot(point.x - wheelAnchor.x, point.y - wheelAnchor.y);
+    if (dist <= WHEEL_DRIFT_RESET_PX) return false;
+    level = 0;
+    userStepped = false;
+    wheelAnchor = null;
+    return true;
+  }
+
   async function drainHoverQueue() {
     if (hoverInFlight) return;
     hoverInFlight = true;
@@ -873,13 +908,7 @@ function createPointAndChatController({
       while (queuedHover && active && !capturing) {
         const nextPoint = queuedHover;
         queuedHover = null;
-        if (wheelAnchor) {
-          const dist = Math.hypot(nextPoint.x - wheelAnchor.x, nextPoint.y - wheelAnchor.y);
-          if (dist > WHEEL_DRIFT_RESET_PX) {
-            level = 0;
-            wheelAnchor = null;
-          }
-        }
+        resetWheelIfDrifted(nextPoint);
         lastPoint = nextPoint;
         await runHitTest(nextPoint, level);
       }
@@ -899,6 +928,7 @@ function createPointAndChatController({
     active = true;
     target = null;
     level = 0;
+    userStepped = false;
     wheelAnchor = null;
     errorCode = null;
     ensureOverlayWindows();
@@ -914,6 +944,7 @@ function createPointAndChatController({
     active = false;
     target = null;
     level = 0;
+    userStepped = false;
     lastPoint = null;
     wheelAnchor = null;
     queuedHover = null;
@@ -961,6 +992,7 @@ function createPointAndChatController({
     const maxLevel = target?.maxLevel ?? 8;
     const step = delta > 0 ? 1 : -1;
     level = Math.max(0, Math.min(maxLevel, level + step));
+    userStepped = true;
     wheelAnchor = { x: anchor.x, y: anchor.y };
     lastPoint = { x: anchor.x, y: anchor.y };
     await runHitTest(anchor, level);
@@ -1058,14 +1090,20 @@ function createPointAndChatController({
     capturing = true;
     onStateChange();
     try {
+      const drifted = resetWheelIfDrifted(anchor);
       let chosen = target;
       const stale =
-        !chosen || !chosen.bounds || queuedHover !== null || !pointInBounds(anchor, chosen.bounds);
+        drifted ||
+        !chosen ||
+        !chosen.bounds ||
+        queuedHover !== null ||
+        !pointInBounds(anchor, chosen.bounds);
       if (stale) {
         queuedHover = null;
         chosen = await runHitTest(anchor, level);
       }
       if (gen !== sessionGen || !active || !chosen) return { ok: false };
+      if (chosen.coarse) return { ok: false };
       if (chosen.isPassword) {
         errorCode = "password_protected";
         onStateChange();
@@ -1127,7 +1165,9 @@ function createPointAndChatController({
   async function selectRect(rawBounds) {
     if (!active || capturing) return { ok: false };
     const bounds = sanitizeRect(rawBounds);
-    if (!bounds || bounds.width < 8 || bounds.height < 8) return { ok: false };
+    if (!bounds || bounds.width < MIN_DRAG_RECT_PX || bounds.height < MIN_DRAG_RECT_PX) {
+      return { ok: false };
+    }
 
     const gen = sessionGen;
     queuedHover = null;
