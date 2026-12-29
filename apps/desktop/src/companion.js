@@ -19,7 +19,8 @@ const BAR_MIN_HEIGHT = 84;
 const BAR_MAX_HEIGHT = 640;
 const BAR_EDGE_MARGIN = 16;
 const BAR_SUBMITTING_TIMEOUT_MS = 10_000;
-const ORB_BLUR_GUARD_MS = 200;
+const ORB_BLUR_GUARD_MS = 350;
+const BAR_OPEN_BLUR_GUARD_MS = 250;
 
 const MAX_SNAPSHOT_BOTS = 64;
 const MAX_HISTORY_TURNS = 3;
@@ -496,9 +497,13 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @type {{ offsetX: number, offsetY: number } | null} */
   let barDragGrab = null;
   let barDragMoved = false;
+  /** @type {{ offsetX: number, offsetY: number } | null} */
+  let orbDragGrab = null;
+  let barOpening = false;
   /** @type {string | null} */
   let dismissedReplyRequestId = null;
-  let lastBlurDismissAt = 0;
+  let lastBlurDismissAt = -Infinity;
+  let lastBarOpenAt = -Infinity;
   /** @type {{ spaceKey: string, requestId: string, priorReplyRequestId: string | null, timer: ReturnType<typeof setTimeout> | null } | null} */
   let barSubmitting = null;
   let displayListenersInstalled = false;
@@ -951,6 +956,8 @@ function createCompanionShell({ ctx, electron, lib }) {
     const savedPos = companionConfig().orbPosition;
     const workArea = displayWorkAreaFor(savedPos);
     const pos = clampOrbPosition(savedPos, workArea, { size: ORB_WINDOW_SIZE });
+    const isMac = process.platform === "darwin";
+    const isWin = process.platform === "win32";
     const win = new BrowserWindow({
       x: pos.x,
       y: pos.y,
@@ -965,7 +972,15 @@ function createCompanionShell({ ctx, electron, lib }) {
       fullscreenable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
-      focusable: false,
+      // On Windows, `focusable: false` (WS_EX_NOACTIVATE) breaks left-mouse
+      // click/drag delivery on transparent frameless windows and blocks
+      // foreground handoff to Quick Ask. Keep the Windows orb focusable with
+      // `type: "toolbar"` (WS_EX_TOOLWINDOW, hidden from taskbar and Alt+Tab)
+      // and reveal it via `showInactive()`; on macOS keep non-activating
+      // floating behavior with `acceptFirstMouse: true`.
+      focusable: !isMac,
+      ...(isWin ? { type: "toolbar" } : {}),
+      ...(isMac ? { acceptFirstMouse: true } : {}),
       show: false,
       webPreferences: {
         preload: path.join(__dirname, "preload.js"),
@@ -1072,7 +1087,11 @@ function createCompanionShell({ ctx, electron, lib }) {
       win.on("blur", () => {
         // Dismiss calmly on click outside only when unpinned and idle so active
         // replies, captured chips, or Pinned workflows never vanish mid-task.
+        const openBlurGuarded =
+          barOpening ||
+          (process.platform === "win32" && Date.now() - lastBarOpenAt < BAR_OPEN_BLUR_GUARD_MS);
         if (
+          !openBlurGuarded &&
           barWindow === win &&
           !win.isDestroyed() &&
           win.isVisible() &&
@@ -1216,12 +1235,18 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     barVisible = true;
     broadcastCompanionState();
-    win.show();
-    if (typeof win.setAlwaysOnTop === "function") {
-      win.setAlwaysOnTop(true, "pop-up-menu");
+    lastBarOpenAt = Date.now();
+    barOpening = true;
+    try {
+      if (typeof win.setAlwaysOnTop === "function") {
+        win.setAlwaysOnTop(true, "pop-up-menu");
+      }
+      win.show();
+      win.moveTop?.();
+      if (typeof win.focus === "function") win.focus();
+    } finally {
+      barOpening = false;
     }
-    win.moveTop?.();
-    if (typeof win.focus === "function") win.focus();
   }
 
   function clearActiveSnapshotEphemera({ clearHistory = true } = {}) {
@@ -1267,6 +1292,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (orbWindow !== win) return;
     orbWindow = null;
     orbLoaded = false;
+    orbDragGrab = null;
     if (destroy && !win.isDestroyed?.()) {
       win.destroy?.();
     }
@@ -1336,11 +1362,18 @@ function createCompanionShell({ ctx, electron, lib }) {
   function focusBarWindow() {
     if (!isEnabled() || !barWindow || barWindow.isDestroyed() || !barWindow.isVisible?.()) return;
     setBarDodging(false);
-    if (typeof barWindow.setAlwaysOnTop === "function") {
-      barWindow.setAlwaysOnTop(true, "pop-up-menu");
+    lastBarOpenAt = Date.now();
+    barOpening = true;
+    try {
+      if (typeof barWindow.setAlwaysOnTop === "function") {
+        barWindow.setAlwaysOnTop(true, "pop-up-menu");
+      }
+      barWindow.show?.();
+      barWindow.moveTop?.();
+      barWindow.focus?.();
+    } finally {
+      barOpening = false;
     }
-    barWindow.moveTop?.();
-    barWindow.focus?.();
   }
 
   function toggleCompanionBar() {
@@ -1586,7 +1619,13 @@ function createCompanionShell({ ctx, electron, lib }) {
       return { ok: true };
     }
     if (type === "toggleBarFromOrb") {
+      orbDragGrab = null;
       if (barWindow && !barWindow.isDestroyed() && barWindow.isVisible()) {
+        const focused = typeof barWindow.isFocused === "function" ? barWindow.isFocused() : true;
+        if (!focused) {
+          focusBarWindow();
+          return { ok: true };
+        }
         if (!barPinned && !picker.isActive() && !hasActiveContextOrWork()) {
           closeCompanionBar();
         } else {
@@ -1713,13 +1752,36 @@ function createCompanionShell({ ctx, electron, lib }) {
       openOrbContextMenu();
       return { ok: true };
     }
-    if (type === "moveOrb" || type === "saveOrbPosition") {
-      const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
-      const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
+    if (type === "startOrbDrag") {
       if (!orbWindow || orbWindow.isDestroyed()) return { ok: false };
       const current = orbWindow.getBounds();
-      const candidate = { x: current.x + dx, y: current.y + dy };
-      const workArea = displayWorkAreaFor(candidate);
+      if (screen && typeof screen.getCursorScreenPoint === "function") {
+        const cursor = screen.getCursorScreenPoint();
+        orbDragGrab = { offsetX: cursor.x - current.x, offsetY: cursor.y - current.y };
+      } else {
+        orbDragGrab = null;
+      }
+      return { ok: true };
+    }
+    if (type === "moveOrb" || type === "saveOrbPosition") {
+      if (!orbWindow || orbWindow.isDestroyed()) return { ok: false };
+      const current = orbWindow.getBounds();
+      let candidate;
+      let displayAnchor;
+      if (orbDragGrab && screen && typeof screen.getCursorScreenPoint === "function") {
+        const cursor = screen.getCursorScreenPoint();
+        displayAnchor = cursor;
+        candidate = {
+          x: cursor.x - orbDragGrab.offsetX,
+          y: cursor.y - orbDragGrab.offsetY,
+        };
+      } else {
+        const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
+        const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
+        candidate = { x: current.x + dx, y: current.y + dy };
+        displayAnchor = candidate;
+      }
+      const workArea = displayWorkAreaFor(displayAnchor);
       const clamped = clampOrbPosition(candidate, workArea, {
         size: ORB_WINDOW_SIZE,
         snap: type === "saveOrbPosition",
@@ -1731,6 +1793,7 @@ function createCompanionShell({ ctx, electron, lib }) {
         height: ORB_WINDOW_SIZE,
       });
       if (type === "saveOrbPosition") {
+        orbDragGrab = null;
         ctx.writeModel(selection.setCompanion(ctx.model, { orbPosition: clamped }));
       }
       return { ok: true, position: clamped };
@@ -2020,6 +2083,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     removeDisplayListeners();
     setBarDodging(false);
     barDragGrab = null;
+    orbDragGrab = null;
     barPinned = false;
     clearBarSubmitting();
     picker.destroy({ force: force || ctx.quitting === true });

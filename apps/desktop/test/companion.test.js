@@ -1947,3 +1947,265 @@ test("companion shell reports live voice to the bar/tray and routes stopVoice to
     ],
   );
 });
+
+function createPlatformOrbHarness(platform, options = {}) {
+  const primaryWorkArea = options.primaryWorkArea ?? { x: 0, y: 0, width: 1440, height: 900 };
+  const displays = options.displays ?? [
+    { id: 1, bounds: primaryWorkArea, workArea: primaryWorkArea },
+  ];
+  let cursor = options.initialCursor ?? { x: 1360, y: 760 };
+  /** @type {Array<{ opts: Record<string, unknown>, bounds: { x: number, y: number, width: number, height: number }, visible: boolean, focused: boolean, showCalls: number, showInactiveCalls: number, setBoundsCalls: number, emitBlurOnShow: boolean, events: Map<string, () => void>, wcEvents: Map<string, () => void> }>} */
+  const windows = [];
+
+  class PlatformWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.focused = false;
+      this.destroyed = false;
+      this.showCalls = 0;
+      this.showInactiveCalls = 0;
+      this.setBoundsCalls = 0;
+      this.emitBlurOnShow = false;
+      this.events = new Map();
+      this.wcEvents = new Map();
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        on: (ev, cb) => this.wcEvents.set(ev, cb),
+        setWindowOpenHandler: () => {},
+        send: () => {},
+      };
+      windows.push(this);
+    }
+    on(ev, cb) {
+      this.events.set(ev, cb);
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    isFocused() {
+      return this.focused;
+    }
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setBounds(next) {
+      this.setBoundsCalls += 1;
+      this.bounds = { ...next };
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    show() {
+      this.showCalls += 1;
+      this.visible = true;
+      if (this.emitBlurOnShow) {
+        this.focused = false;
+        this.events.get("blur")?.();
+      }
+    }
+    showInactive() {
+      this.showInactiveCalls += 1;
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+      this.focused = false;
+    }
+    moveTop() {}
+    focus() {
+      this.focused = true;
+    }
+    destroy() {
+      this.destroyed = true;
+      this.visible = false;
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+  }
+
+  let model = selection.setCompanion(selection.emptyModel(), { enabled: true });
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "__launcher__",
+    activeKey: selection.LOCAL_KEY,
+    model,
+    spaces: new Map([[selection.LOCAL_KEY, { key: selection.LOCAL_KEY, view: null }]]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "This computer",
+    writeModel(next) {
+      model = next;
+      this.model = next;
+    },
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: PlatformWindow,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister() {} },
+      screen: {
+        getPrimaryDisplay: () => displays[0],
+        getAllDisplays: () => displays,
+        getCursorScreenPoint: () => cursor,
+        getDisplayNearestPoint: (pt) =>
+          displays.find(
+            (display) =>
+              pt &&
+              pt.x >= display.workArea.x &&
+              pt.x < display.workArea.x + display.workArea.width &&
+              pt.y >= display.workArea.y &&
+              pt.y < display.workArea.y + display.workArea.height,
+          ) ?? displays[0],
+      },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform, env: {} },
+      selection,
+      URL,
+    },
+  });
+  return {
+    shell,
+    windows,
+    getModel: () => model,
+    setCursor: (next) => {
+      cursor = next;
+    },
+  };
+}
+
+test("orb window uses focusable toolbar with showInactive on Windows and non-focusable acceptFirstMouse on macOS", () => {
+  const winRuntime = createPlatformOrbHarness("win32");
+  try {
+    winRuntime.shell.syncCompanion();
+    const winOrb = winRuntime.windows.at(-1);
+    assert.equal(winOrb.opts.focusable, true);
+    assert.equal(winOrb.opts.type, "toolbar");
+    assert.equal(winOrb.opts.skipTaskbar, true);
+    assert.equal(winOrb.opts.acceptFirstMouse, undefined);
+    winOrb.wcEvents.get("did-finish-load")?.();
+    assert.equal(winOrb.showInactiveCalls, 1);
+    assert.equal(winOrb.showCalls, 0);
+  } finally {
+    winRuntime.shell.destroyCompanion();
+  }
+
+  const macRuntime = createPlatformOrbHarness("darwin");
+  try {
+    macRuntime.shell.syncCompanion();
+    const macOrb = macRuntime.windows.at(-1);
+    assert.equal(macOrb.opts.focusable, false);
+    assert.equal(macOrb.opts.type, undefined);
+    assert.equal(macOrb.opts.acceptFirstMouse, true);
+  } finally {
+    macRuntime.shell.destroyCompanion();
+  }
+});
+
+test("cursor-anchored orb drag tracks cursor coordinates directly, snaps on drop, and resets grab on orb click", () => {
+  const runtime = createPlatformOrbHarness("win32");
+  try {
+    runtime.shell.syncCompanion();
+    const orb = runtime.windows.at(-1);
+    const startBounds = orb.getBounds();
+
+    // Dragging from the initial press point keeps the exact cursor grab offset.
+    runtime.setCursor({ x: startBounds.x + 24, y: startBounds.y + 24 });
+    assert.deepEqual(runtime.shell.handleCompanionAction({ type: "startOrbDrag" }), { ok: true });
+    runtime.setCursor({ x: 420, y: 260 });
+    runtime.shell.handleCompanionAction({ type: "moveOrb", dx: 0, dy: 0 });
+    assert.deepEqual(orb.getBounds(), { x: 396, y: 236, width: 80, height: 80 });
+
+    runtime.setCursor({ x: 34, y: 260 });
+    const saved = runtime.shell.handleCompanionAction({ type: "saveOrbPosition", dx: 0, dy: 0 });
+    assert.equal(saved.ok, true);
+    assert.deepEqual(saved.position, { x: 8, y: 236 });
+    assert.deepEqual(runtime.getModel().companion.orbPosition, { x: 8, y: 236 });
+
+    // A plain click clears the grab anchor acquired on pointerdown so later dx/dy moves stay clean.
+    runtime.setCursor({ x: 32, y: 260 });
+    runtime.shell.handleCompanionAction({ type: "startOrbDrag" });
+    runtime.shell.handleCompanionAction({ type: "toggleBarFromOrb" });
+    runtime.setCursor({ x: 900, y: 500 });
+    runtime.shell.handleCompanionAction({ type: "moveOrb", dx: 20, dy: 10 });
+    assert.deepEqual(orb.getBounds(), { x: 28, y: 246, width: 80, height: 80 });
+  } finally {
+    runtime.shell.destroyCompanion();
+  }
+});
+
+test("Windows guards open-time and orb blur races and raises an unfocused bar without teleporting across displays", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const display1 = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 0, width: 1440, height: 900 },
+  };
+  const display2 = {
+    id: 2,
+    bounds: { x: 1440, y: 0, width: 1440, height: 900 },
+    workArea: { x: 1440, y: 0, width: 1440, height: 900 },
+  };
+  const runtime = createPlatformOrbHarness("win32", {
+    displays: [display1, display2],
+    initialCursor: { x: 300, y: 300 },
+  });
+  try {
+    runtime.shell.syncCompanion();
+    runtime.shell.openCompanionBar();
+    const barWin = runtime.windows.at(-1);
+    const display1Bounds = barWin.getBounds();
+
+    // 1. Both synchronous blur during show() and async blur within BAR_OPEN_BLUR_GUARD_MS stay open.
+    barWin.hide();
+    barWin.emitBlurOnShow = true;
+    runtime.shell.handleCompanionAction({ type: "toggleBarFromOrb" });
+    assert.equal(barWin.visible, true);
+    assert.equal(barWin.focused, true);
+
+    barWin.emitBlurOnShow = false;
+    t.mock.timers.tick(100);
+    barWin.events.get("blur")?.();
+    assert.equal(barWin.visible, true);
+
+    // 2. Once past BAR_OPEN_BLUR_GUARD_MS, blur auto-dismisses and ORB_BLUR_GUARD_MS (350ms)
+    // prevents clicking the orb from immediately bouncing the bar back open.
+    t.mock.timers.tick(200);
+    barWin.events.get("blur")?.();
+    assert.equal(barWin.visible, false);
+
+    t.mock.timers.tick(300);
+    runtime.shell.handleCompanionAction({ type: "toggleBarFromOrb" });
+    assert.equal(barWin.visible, false);
+
+    t.mock.timers.tick(100);
+    runtime.shell.handleCompanionAction({ type: "toggleBarFromOrb" });
+    assert.equal(barWin.visible, true);
+
+    // 3. Clicking the orb on Display 2 while an already-visible bar on Display 1 is unfocused
+    // raises and focuses it in place without teleporting its bounds to Display 2.
+    runtime.setCursor({ x: 2000, y: 400 });
+    barWin.focused = false;
+    const showsBefore = barWin.showCalls;
+    const boundsBefore = barWin.setBoundsCalls;
+    runtime.shell.handleCompanionAction({ type: "toggleBarFromOrb" });
+    assert.equal(barWin.visible, true);
+    assert.equal(barWin.focused, true);
+    assert.equal(barWin.showCalls, showsBefore + 1);
+    assert.equal(barWin.setBoundsCalls, boundsBefore);
+    assert.deepEqual(barWin.getBounds(), display1Bounds);
+  } finally {
+    runtime.shell.destroyCompanion();
+  }
+});

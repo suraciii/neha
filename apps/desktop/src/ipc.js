@@ -983,7 +983,7 @@ function createIpc({ ctx, electron, lib }) {
       "switchSpace",
       "transcribeDictation",
     ]),
-    orb: new Set(["moveOrb", "openOrbMenu", "saveOrbPosition", "toggleBarFromOrb"]),
+    orb: new Set(["moveOrb", "openOrbMenu", "saveOrbPosition", "startOrbDrag", "toggleBarFromOrb"]),
     picker: new Set([
       "pickerCancel",
       "pickerHover",
