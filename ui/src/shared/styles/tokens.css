@@ -119,6 +119,8 @@
     --elev-dialog: 0 0 0 1px rgb(10 10 10 / 8%), 0 24px 64px rgb(0 0 0 / 16%);
     --scrim: rgba(0, 0, 0, 0.25);
     --picker-scrim: rgba(0, 0, 0, 0.14);
+    /* Non-zero alpha floor keeps Windows layered overlay cutout holes hit-testable. */
+    --picker-hit-shield: rgba(0, 0, 0, 0.008);
     /* Keyboard focus must stand apart from selection and pointer feedback. */
     --focus: #0877e5;
     --focus-ring: 0 0 0 2px var(--focus);
@@ -356,6 +358,7 @@
     --elev-dialog: 0 0 0 1px rgb(255 255 255 / 12%), 0 24px 64px rgb(0 0 0 / 60%);
     --scrim: rgba(0, 0, 0, 0.6);
     --picker-scrim: rgba(0, 0, 0, 0.14);
+    --picker-hit-shield: rgba(0, 0, 0, 0.008);
     --focus: #65afff;
 
     /* The screen's desktop frame is the same dark surface in both palettes: a

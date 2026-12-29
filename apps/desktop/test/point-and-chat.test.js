@@ -826,3 +826,232 @@ test("selectRect passes probe timeoutMs to client, breaks on timeout, gates hove
   assert.equal(captureCalls, 1);
   controller.destroy();
 });
+
+test("overlay window uses focusable toolbar on Windows with bar-top guard and non-focusable acceptFirstMouse on macOS", () => {
+  function runPlatform(platform) {
+    /** @type {Array<{ opts: Record<string, unknown>, events: Map<string, () => void> }>} */
+    const overlays = [];
+    let barTopCalls = 0;
+
+    class OverlayWindow {
+      constructor(opts) {
+        this.opts = opts;
+        this.events = new Map();
+        this.destroyed = false;
+        this.webContents = {
+          isDestroyed: () => this.destroyed,
+          on: () => {},
+          setWindowOpenHandler: () => {},
+        };
+        overlays.push(this);
+      }
+      on(ev, cb) {
+        this.events.set(ev, cb);
+      }
+      isDestroyed() {
+        return this.destroyed;
+      }
+      setAlwaysOnTop() {}
+      setVisibleOnAllWorkspaces() {}
+      setContentProtection() {}
+      showInactive() {}
+      hide() {}
+      destroy() {
+        this.destroyed = true;
+      }
+      loadURL() {
+        return Promise.resolve();
+      }
+    }
+
+    const controller = createPointAndChatController({
+      ctx: { binaryPath: () => "/bin/neha", quitting: false, log: () => {} },
+      electron: {
+        app: { getAppMetrics: () => [] },
+        BrowserWindow: OverlayWindow,
+        screen: {
+          getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+        },
+        shell: { openExternal: async () => {} },
+      },
+      lib: /** @type {any} */ ({
+        path: require("node:path"),
+        process: { platform, pid: 1000, env: {} },
+        spawn: () => {
+          throw new Error("should not spawn");
+        },
+        cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
+      }),
+      isSupported: () => true,
+      companionPageUrl: (file) => `neha://ui/${file}`,
+      lockCompanionNavigation: () => {},
+      onStateChange: () => {},
+      onBeforeBarTop: () => {
+        barTopCalls += 1;
+      },
+      pickerClient: /** @type {any} */ ({
+        isAlive: () => false,
+        pid: () => null,
+        permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
+        hitTest: async () => null,
+        captureRegion: async () => null,
+        stop: () => {},
+      }),
+    });
+    controller.start();
+    const win = overlays[0];
+    const topBeforeFocus = barTopCalls;
+    win.events.get("focus")?.();
+    controller.destroy();
+    return { opts: win.opts, focusRaisedBar: barTopCalls === topBeforeFocus + 1 };
+  }
+
+  const winRes = runPlatform("win32");
+  assert.equal(winRes.opts.focusable, true);
+  assert.equal(winRes.opts.type, "toolbar");
+  assert.equal(winRes.opts.acceptFirstMouse, undefined);
+  assert.equal(winRes.focusRaisedBar, true);
+
+  const macRes = runPlatform("darwin");
+  assert.equal(macRes.opts.focusable, false);
+  assert.equal(macRes.opts.type, undefined);
+  assert.equal(macRes.opts.acceptFirstMouse, true);
+});
+
+test("coarse DIP floor keeps small windows clickable, suppresses oversized fallback until wheel step, and accepts 6px drag strips", async () => {
+  // Small utility window (< 360x240 DIP) stays non-coarse even when Rust marks coarse: true.
+  const smallUtility = normalizeHitTarget(
+    {
+      pid: 10,
+      app_name: "Calculator",
+      window_title: "Calculator",
+      role: "window",
+      label: "Calculator",
+      bounds: { x: 100, y: 100, width: 320, height: 220 },
+      is_password: false,
+      coarse: true,
+      level: 0,
+      max_level: 0,
+    },
+    "darwin",
+    undefined,
+  );
+  assert.equal(smallUtility?.coarse, false);
+
+  let captureCount = 0;
+  const fakeClient = /** @type {any} */ ({
+    isAlive: () => true,
+    pid: () => 500,
+    permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
+    hitTest: async () => ({
+      pid: 20,
+      app_name: "Microsoft Edge",
+      window_title: "Exam.pdf",
+      role: "document",
+      label: "Exam.pdf",
+      text_preview: "",
+      bounds: { x: 0, y: 80, width: 1200, height: 760 },
+      is_password: false,
+      coarse: true,
+      level: 0,
+      max_level: 0,
+    }),
+    captureRegion: async ({ bounds }) => {
+      captureCount += 1;
+      return {
+        media_type: "image/png",
+        width: bounds.width,
+        height: bounds.height,
+        base64: "QQ==",
+      };
+    },
+    stop: () => {},
+  });
+
+  /** @type {Array<() => void>} */
+  const stateWaiters = [];
+  const nextStateChange = () =>
+    new Promise((resolve) => {
+      stateWaiters.push(() => resolve(undefined));
+    });
+
+  const controller = createPointAndChatController({
+    ctx: { binaryPath: () => "/bin/neha", quitting: false, log: () => {} },
+    electron: {
+      app: { getAppMetrics: () => [] },
+      BrowserWindow: class {
+        constructor() {
+          this.webContents = {
+            isDestroyed: () => false,
+            on: () => {},
+            setWindowOpenHandler: () => {},
+          };
+        }
+        on() {}
+        isDestroyed() {
+          return false;
+        }
+        setAlwaysOnTop() {}
+        setVisibleOnAllWorkspaces() {}
+        setContentProtection() {}
+        showInactive() {}
+        hide() {}
+        destroy() {}
+        loadURL() {
+          return Promise.resolve();
+        }
+      },
+      screen: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+      },
+      shell: { openExternal: async () => {} },
+    },
+    lib: /** @type {any} */ ({
+      path: require("node:path"),
+      process: { platform: "win32", pid: 1000, env: {} },
+      spawn: () => {
+        throw new Error("should use injected client");
+      },
+      cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
+    }),
+    isSupported: () => true,
+    companionPageUrl: (file) => `neha://ui/${file}`,
+    lockCompanionNavigation: () => {},
+    onStateChange: () => {
+      while (stateWaiters.length > 0) stateWaiters.shift()?.();
+    },
+    onBeforeBarTop: () => {},
+    pickerClient: fakeClient,
+  });
+
+  controller.start();
+  const initialHover = nextStateChange();
+  controller.hover({ x: 400, y: 400 });
+  await initialHover;
+  assert.equal(controller.stateView().picker.target?.coarse, true);
+
+  // Accidental click on suppressed coarse fallback does not capture the whole page.
+  const ignoredClick = await controller.selectAt({ x: 400, y: 400 });
+  assert.deepEqual(ignoredClick, { ok: false });
+  assert.equal(captureCount, 0);
+
+  // Explicit wheel step reveals even a single-rung (max_level === 0) coarse container.
+  await controller.stepLevel(1, { x: 400, y: 400 });
+  assert.equal(controller.stateView().picker.target?.coarse, false);
+  const explicitSelect = await controller.selectAt({ x: 400, y: 400 });
+  assert.equal(explicitSelect.ok, true);
+  assert.equal(captureCount, 1);
+
+  // Moving more than WHEEL_DRIFT_RESET_PX resets userStepped back to quiet coarse mode.
+  const driftedHover = nextStateChange();
+  controller.hover({ x: 600, y: 400 });
+  await driftedHover;
+  assert.equal(controller.stateView().picker.target?.coarse, true);
+
+  // Thin 6px-tall single-line drag crop succeeds.
+  const thinCrop = await controller.selectRect({ x: 120, y: 200, width: 240, height: 6 });
+  assert.equal(thinCrop.ok, true);
+  assert.equal(captureCount, 2);
+
+  controller.destroy();
+});

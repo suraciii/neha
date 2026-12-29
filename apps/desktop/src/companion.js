@@ -525,6 +525,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (barWindow && !barWindow.isDestroyed?.()) {
       barWindow.setOpacity?.(next ? 0.18 : 1);
       barWindow.setIgnoreMouseEvents?.(next);
+      if (!next && barWindow.isVisible?.()) {
+        if (typeof barWindow.setAlwaysOnTop === "function") {
+          barWindow.setAlwaysOnTop(true, "pop-up-menu");
+        }
+        barWindow.moveTop?.();
+      }
     }
   }
 
@@ -585,7 +591,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       broadcastCompanionState();
     },
     onBeforeBarTop: () => {
-      if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
+      if (!barDodging && barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
         if (typeof barWindow.setAlwaysOnTop === "function") {
           barWindow.setAlwaysOnTop(true, "pop-up-menu");
         }

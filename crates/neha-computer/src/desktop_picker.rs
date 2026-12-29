@@ -175,6 +175,11 @@ pub struct HitTarget {
     pub text_preview: String,
     pub bounds: Rect,
     pub is_password: bool,
+    /// True when `level == 0` landed on a coarse page/window container covering
+    /// most of its window; the shell applies a DIP size floor so small utility
+    /// windows still highlight while giant fallback frames stay quiet for drag-crop.
+    #[serde(default)]
+    pub coarse: bool,
     pub level: usize,
     pub max_level: usize,
 }
@@ -519,6 +524,15 @@ fn is_inline_leaf_role(role: &str) -> bool {
     matches!(role, "statictext" | "text" | "inline" | "generic")
 }
 
+/// Coarse page/window containers that stay available in the scroll-wheel ladder
+/// but should never be auto-promoted into from an inline text leaf on `level == 0`.
+fn is_coarse_container_role(role: &str) -> bool {
+    matches!(
+        role,
+        "window" | "document" | "webarea" | "rootwebarea" | "scrollarea" | "pane" | "landmarkmain"
+    )
+}
+
 fn is_semantic_block_role(role: &str) -> bool {
     matches!(
         role,
@@ -737,8 +751,8 @@ pub fn snap_hit_chain(chain: &HitChain, level: usize) -> Option<HitTarget> {
     }
 
     // Choose a natural landing index (`base_idx`) for `level == 0`: if the leaf
-    // is a small inline text run, promote it to the closest semantic block
-    // ancestor whose area stays smaller than a full-window takeover.
+    // is a small inline text run, promote it to the closest compact semantic
+    // block ancestor without ever jumping into coarse page/window containers.
     let window_area = chain
         .window_bounds
         .map(|b| b.area())
@@ -750,10 +764,10 @@ pub fn snap_hit_chain(chain: &HitChain, level: usize) -> Option<HitTarget> {
             || (leaf.bounds.width < 24.0 && leaf.bounds.height < 24.0);
         if leaf_is_tiny_or_inline {
             for (idx, (el, role, _)) in candidates.iter().enumerate().skip(1) {
-                if role == "window" {
+                if is_coarse_container_role(role) {
                     break;
                 }
-                let reasonable_size = window_area <= 0.0 || el.bounds.area() <= window_area * 0.65;
+                let reasonable_size = window_area <= 0.0 || el.bounds.area() <= window_area * 0.35;
                 if is_semantic_block_role(role) && reasonable_size {
                     base_idx = idx;
                     break;
@@ -766,6 +780,10 @@ pub fn snap_hit_chain(chain: &HitChain, level: usize) -> Option<HitTarget> {
     let max_level = ladder.len().saturating_sub(1);
     let clamped_level = level.min(max_level);
     let (selected, selected_role, selected_pw) = &ladder[clamped_level];
+    let coarse = clamped_level == 0
+        && is_coarse_container_role(selected_role)
+        && window_area > 0.0
+        && selected.bounds.area() >= window_area * 0.55;
 
     // If the selected container has no direct text of its own, fall back to the
     // hit leaf's text (unless password-protected!).
@@ -804,6 +822,7 @@ pub fn snap_hit_chain(chain: &HitChain, level: usize) -> Option<HitTarget> {
         text_preview,
         bounds: selected.bounds,
         is_password: *selected_pw,
+        coarse,
         level: clamped_level,
         max_level,
     })
@@ -1040,6 +1059,54 @@ mod tests {
         };
         let target = snap_hit_chain(&chain, 0).expect("clamped list");
         assert_eq!(target.bounds, rect(20.0, 100.0, 400.0, 700.0));
+    }
+
+    #[test]
+    fn keeps_inline_text_tight_instead_of_auto_promoting_into_coarse_or_oversized_containers() {
+        let mut text = raw("Text", rect(120.0, 210.0, 180.0, 22.0));
+        text.value = Some("Question 17: Prove the inequality".into());
+
+        // A 50% group exceeds the 35% auto-promotion cap; a Document is coarse.
+        let oversized_group = raw("Group", rect(60.0, 100.0, 900.0, 600.0));
+        let document = raw("Document", rect(20.0, 80.0, 1380.0, 800.0));
+
+        let chain = HitChain {
+            pid: 77,
+            app_name: "Google Chrome".into(),
+            window_title: "Math Exam".into(),
+            window_bounds: Some(rect(0.0, 0.0, 1440.0, 900.0)),
+            elements: vec![text.clone(), oversized_group, document],
+        };
+
+        let level0 = snap_hit_chain(&chain, 0).expect("level 0 stays on text");
+        assert_eq!(level0.role, "text");
+        assert_eq!(level0.bounds, text.bounds);
+        assert!(!level0.coarse);
+        // Coarse containers remain reachable via explicit wheel stepping.
+        let level2 = snap_hit_chain(&chain, 2).expect("level 2 reaches document");
+        assert_eq!(level2.role, "document");
+        assert!(!level2.coarse);
+    }
+
+    #[test]
+    fn marks_large_level0_coarse_container_fallback_without_marking_compact_elements() {
+        let doc = raw("Document", rect(0.0, 60.0, 1400.0, 840.0));
+        let chain = HitChain {
+            pid: 88,
+            app_name: "Microsoft Edge".into(),
+            window_title: "Scanned Paper.pdf".into(),
+            window_bounds: Some(rect(0.0, 0.0, 1440.0, 900.0)),
+            elements: vec![doc],
+        };
+
+        let level0 = snap_hit_chain(&chain, 0).expect("coarse document");
+        assert_eq!(level0.role, "document");
+        assert!(level0.coarse);
+
+        // Explicit step up to window (`level > 0`) is never suppressed as coarse.
+        let level1 = snap_hit_chain(&chain, 1).expect("explicit window");
+        assert_eq!(level1.role, "window");
+        assert!(!level1.coarse);
     }
 
     #[test]
