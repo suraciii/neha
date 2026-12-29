@@ -245,6 +245,7 @@ export interface ShellContext {
   lastCatalogSync: number;
   relayReporter: RelayReporter;
   sleepBlocker: SleepBlocker;
+  voiceSleepBlocker?: SleepBlocker;
 
   // --- Windows, views, and navigation (windows.js) ------------------------
   activeView: () => WebContentsView | null;
@@ -302,6 +303,7 @@ export interface ShellContext {
   returnToRootSpace: () => Promise<void>;
   returnToRootSpaceAt: (url: unknown) => Promise<void>;
   retryLoadError: () => Promise<boolean>;
+  setSpaceVoiceActive: (spaceKey: string, active: boolean) => boolean;
   setOnline: (entry: SpaceEntry, online: boolean) => void;
   settleEntry: (entry: SpaceEntry, url: string) => void;
   showLauncher: () => void;

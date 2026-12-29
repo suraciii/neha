@@ -815,6 +815,14 @@ pub(crate) const V77_SCHEMA: &[&str] = &[
 pub(crate) const V78_SCHEMA: &[&str] =
     &["ALTER TABLE commands ADD COLUMN IF NOT EXISTS actor_id TEXT"];
 
+/// The additive schema 79 `computer_workspace_archives.multipart_upload_id`
+/// column, also used by `--expand` and convergence.
+///
+/// The column is nullable: a schema 78 writer keeps its explicit column lists,
+/// and a schema-79 writer fills it only once `min_reader_version` reaches 79.
+pub(crate) const V79_SCHEMA: &[&str] =
+    &["ALTER TABLE computer_workspace_archives ADD COLUMN IF NOT EXISTS multipart_upload_id TEXT"];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1028,6 +1036,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V78_SCHEMA {
+        push(statement);
+    }
+    for statement in V79_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

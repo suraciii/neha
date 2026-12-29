@@ -40,6 +40,8 @@ mod pty;
 #[cfg(windows)]
 mod pty_windows;
 mod shell;
+#[cfg(feature = "daemon")]
+pub(crate) use shell::worker_tool_capabilities;
 mod toolchain_path;
 #[cfg(windows)]
 mod windows_fs;

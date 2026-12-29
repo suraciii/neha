@@ -122,7 +122,9 @@ where
             }
         }
         neha::record::RunOrigin::ProcessEvent => {
-            data.external_taint == Some(false) && data.origin_automation.is_none()
+            data.origin_automation.is_none()
+                && (data.external_taint == Some(false)
+                    || parse_process_wake_attended(data.origin, data.input.as_deref()))
         }
         neha::record::RunOrigin::Automation => false,
     };
@@ -268,6 +270,36 @@ pub fn parse_process_wake_thread(
 
 pub(super) fn process_wake_thread(data: &neha::record::RunQueued) -> Option<Id> {
     parse_process_wake_thread(data.origin, data.input.as_deref())
+}
+
+/// Parses whether a process wake recorded watched-origin trust in its own
+/// input header.
+///
+/// A solo watched wake may still carry inherited external taint (for
+/// anti-exfiltration, Automation gates, and Auto review) without losing
+/// `OwnerWatched` trust. Recording `[neha-wake] trust=watched` in the system
+/// header after `[background process <session>]` keeps the two axes
+/// independent on replay without adding a wire field an older reader would
+/// refuse. Only the leading system header lines (at most 3) are inspected,
+/// stopping at the first non-header line so untrusted process output under
+/// `Last output:` can never spoof it.
+#[must_use]
+pub fn parse_process_wake_attended(origin: neha::record::RunOrigin, input: Option<&str>) -> bool {
+    if origin != neha::record::RunOrigin::ProcessEvent {
+        return false;
+    }
+    let Some(input) = input else {
+        return false;
+    };
+    for line in input.lines().take(3) {
+        if line == "[neha-wake] trust=watched" {
+            return true;
+        }
+        if !line.starts_with("[neha-wake] ") && !line.starts_with("[background process ") {
+            break;
+        }
+    }
+    false
 }
 
 /// Projects one `RunStarted` event into its Run and Conversation state.

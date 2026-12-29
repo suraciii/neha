@@ -104,6 +104,8 @@ const PROXY_DELEGATED: &str = "this deployment routes tenant egress through an H
 
 /// The Space's SSH connections.
 pub struct SshPool {
+    #[cfg(test)]
+    pub(super) publish_pauses: neha_record::pause::PauseMap<Id>,
     secrets: Arc<dyn SshCredentialStore>,
     /// The Deployment's tenant egress policy: whether a private address is
     /// reachable, and which private addresses the Operator named.
@@ -433,6 +435,8 @@ impl SshPool {
             ..russh::client::Config::default()
         });
         let pool = Arc::new(Self {
+            #[cfg(test)]
+            publish_pauses: Default::default(),
             secrets,
             allow_private: policy.allow_private,
             allowlist: policy.allowlist,
@@ -927,7 +931,7 @@ impl SshPool {
         // A test pauses here, after the dial signed in and before its result
         // is published, so a change can be interleaved with the publish.
         #[cfg(test)]
-        pause_before_publish(target.computer).await;
+        self.publish_pauses.hit(&target.computer).await;
         let now = Instant::now();
         let mut handle = Some(handle);
         let published = {
@@ -1276,40 +1280,6 @@ impl Connection {
     /// How many actions hold this connection right now (tests only).
     pub(super) fn in_use_for_test(&self) -> usize {
         self.in_use.load(Ordering::SeqCst)
-    }
-}
-
-/// One test's hold on a connection's publish step.
-#[cfg(test)]
-type PublishPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(test)]
-static PUBLISH_PAUSES: Mutex<Option<HashMap<Id, PublishPause>>> = Mutex::new(None);
-
-/// Pauses one Computer's next publish, after its dial signed in and before the
-/// connection is inserted.
-#[cfg(test)]
-pub(super) fn pause_before_publish_for_test(computer: Id) -> PublishPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    PUBLISH_PAUSES
-        .lock()
-        .expect("publish pauses")
-        .get_or_insert_with(HashMap::new)
-        .insert(computer, pause.clone());
-    pause
-}
-
-#[cfg(test)]
-async fn pause_before_publish(computer: Id) {
-    let pause = PUBLISH_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&computer)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
     }
 }
 

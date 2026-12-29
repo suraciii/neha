@@ -976,6 +976,7 @@ function createIpc({ ctx, electron, lib }) {
       "setBarDictating",
       "setBarDrafting",
       "setBarPinned",
+      "setVoiceMuted",
       "startBarDrag",
       "startVoice",
       "stopVoice",

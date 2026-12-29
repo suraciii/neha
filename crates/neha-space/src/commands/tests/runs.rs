@@ -2118,7 +2118,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     let mut owner_account = account(false);
     owner_account.id = owner;
     crate::commands::feature_flags::labs_set_command(
-        &space.context(),
+        &space.context().accounts_env(),
         &owner_account,
         Id::new(),
         "enable-local-app-control".into(),
@@ -2281,7 +2281,7 @@ async fn unattended_app_act_is_refused_in_preflight_even_with_ask_rule_or_secret
     let mut owner_account = account(false);
     owner_account.id = owner;
     crate::commands::feature_flags::labs_set_command(
-        &space.context(),
+        &space.context().accounts_env(),
         &owner_account,
         Id::new(),
         "enable-local-app-control-unattended".into(),
@@ -6139,6 +6139,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         role: neha::role::Role::Owner,
     };
     let context = space.context();
+    let context = context.runs_env();
     let listed = crate::commands::subagents::list(&context, &account, chat, None)
         .await
         .unwrap();
@@ -12639,7 +12640,7 @@ async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
         ..crate::commands::fixtures::account(true)
     };
     let outcome = crate::commands::runs::run_stop(
-        &space.context(),
+        &space.context().runs_env(),
         &account,
         Id::new(),
         format!("run.stop:{run}"),
@@ -12872,7 +12873,7 @@ async fn stopping_a_private_run_ends_its_live_descendants_atomically() {
         ..crate::commands::fixtures::account(true)
     };
     let outcome = crate::commands::runs::run_stop(
-        &space.context(),
+        &space.context().runs_env(),
         &account,
         Id::new(),
         format!("run.stop:{run}"),
@@ -13059,7 +13060,7 @@ async fn stopping_a_group_run_ends_its_live_subagents() {
         ..crate::commands::fixtures::account(true)
     };
     let outcome = crate::commands::runs::run_stop(
-        &space.context(),
+        &space.context().runs_env(),
         &account,
         Id::new(),
         format!("run.stop:{parent}"),
@@ -13131,7 +13132,7 @@ async fn stopping_one_subagent_leaves_its_parent_and_sibling_active() {
         ..crate::commands::fixtures::account(true)
     };
     let outcome = crate::commands::runs::run_stop(
-        &space.context(),
+        &space.context().runs_env(),
         &account,
         Id::new(),
         format!("run.stop:{child_a}"),

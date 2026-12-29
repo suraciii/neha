@@ -56,6 +56,19 @@ spec:
               value: neha-workers
             - name: NEHA_WORKER_IMAGE
               value: neha-worker:dev
+            # Worker binary injection is off by default: Worker Pods keep the
+            # single-image contract and run the business image's own Worker
+            # executable. Set NEHA_K8S_WORKER_INJECT_MODE to init-container or
+            # image-volume together with NEHA_WORKER_BIN_IMAGE to run the
+            # trusted binary from a read-only /opt/neha/bin mount instead.
+            - name: NEHA_K8S_WORKER_INJECT_MODE
+              value: "off"
+            - name: NEHA_WORKER_BIN_IMAGE
+              value: ""
+            # Comma-separated image prefixes allowed for Worker image
+            # overrides. Empty allows only the default NEHA_WORKER_IMAGE.
+            - name: NEHA_WORKER_IMAGE_ALLOWLIST
+              value: ""
             - name: NEHA_WORKER_STORAGE_CLASS
               value: neha-rwo
             - name: NEHA_WORKER_RUNTIME_CLASS

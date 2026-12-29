@@ -197,7 +197,7 @@ async fn run_import_source(
     plugins: Option<Vec<&str>>,
 ) -> Result<Outcome, ApiError> {
     super::super::bot_template_import::bot_template_import(
-        &space.context(),
+        &space.context().bots_env(),
         account,
         command,
         fingerprint.to_owned(),

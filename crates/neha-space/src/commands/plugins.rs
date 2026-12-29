@@ -1616,74 +1616,38 @@ fn skill_event_data(
 /// Test-only pauses between a package's rule snapshot and its append.
 #[cfg(feature = "test-support")]
 pub(crate) mod rule_cleanup_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
 
-    type Pause = (Arc<Notify>, Arc<Notify>);
-    static PAUSES: Mutex<Option<HashMap<Id, Pause>>> = Mutex::new(None);
+    static PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
     /// Installs a pause before one package command appends its rule cleanup.
     #[allow(dead_code)]
-    pub(crate) fn pause_for_test(command: Id) -> Pause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        PAUSES
-            .lock()
-            .expect("plugin rule cleanup pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(command, pause.clone());
-        pause
+    pub(crate) fn pause_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+        PAUSES.arm(command)
     }
 
     /// Waits while the command holds its library and approvals locks.
     pub(super) async fn before_append(command: Id) {
-        let pause = PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
+        PAUSES.hit(&command).await;
     }
 }
 
 /// Test-only pauses before package removal takes its role lock.
 #[cfg(feature = "test-support")]
 pub(crate) mod remove_role_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
 
-    type Pause = (Arc<Notify>, Arc<Notify>);
-    static PAUSES: Mutex<Option<HashMap<Id, Pause>>> = Mutex::new(None);
+    static PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
     /// Installs a pause before one removal's role check.
     #[allow(dead_code)]
-    pub(crate) fn pause_for_test(command: Id) -> Pause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        PAUSES
-            .lock()
-            .expect("plugin removal role pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(command, pause.clone());
-        pause
+    pub(crate) fn pause_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+        PAUSES.arm(command)
     }
 
     /// Waits before the command acquires `roles`.
     pub(crate) async fn before_roles(command: Id) {
-        let pause = PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
+        PAUSES.hit(&command).await;
     }
 }
 

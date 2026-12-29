@@ -11,11 +11,14 @@
 
 use std::collections::BTreeMap;
 
-use neha::cluster::{PublicHostError, expected_workspace, valid_identifier};
+use neha::cluster::{PublicHostError, WorkerImageAllowlist, expected_workspace, valid_identifier};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::{Resources, RuntimeMode, StorageBackend, is_docker_name};
+use crate::worker_bin::{
+    WORKER_BIN_BINARY, WORKER_BIN_CLEANUP_ARG, WORKER_BIN_IMAGE_BINARY, WORKER_BIN_MOUNT,
+};
 use crate::workspace::{host_bind_path, volume_subpath_for};
 
 /// The positive marker every Local-mode container and volume carries.
@@ -83,6 +86,9 @@ pub const WORKER_EGRESS_GUARD_LABEL_VALUE: &str = "1";
 
 /// The hardened tmpfs mount options for a Worker's `/tmp`.
 pub const WORKER_TMPFS_OPTIONS: &str = "rw,noexec,nosuid,nodev,size=256m";
+
+/// The Worker subcommand an injected entry point runs.
+pub const WORKER_RUN_ARG: &str = "worker";
 
 /// The `key=value` ownership marker, as a label filter names it.
 #[must_use]
@@ -174,6 +180,11 @@ pub struct WorkerTarget {
     pub mode: RuntimeMode,
     /// The image used when the Space names none.
     pub image: String,
+    /// Operator-approved prefixes for Worker image overrides.
+    pub image_allowlist: WorkerImageAllowlist,
+    /// The read-only Worker binary volume to mount at `/opt/neha/bin`, when
+    /// binary injection is enabled.
+    pub worker_bin_volume: Option<String>,
     /// How Workspaces are mounted into Workers.
     pub storage: StorageBackend,
     /// The Docker network the Worker joins.
@@ -269,62 +280,36 @@ pub fn plan_worker(
     };
     let image = match request.image {
         Some(image) => {
-            neha::cluster::validate_worker_image(Some(image))
+            target
+                .image_allowlist
+                .check(&target.image, Some(image))
                 .map_err(|error| WorkerError::bad(error.to_string()))?;
             image.trim().to_owned()
         }
-        None => target.image.clone(),
-    };
-    let (volume, binds, mounts) = match &target.storage {
-        StorageBackend::PerComputerVolume { volume_prefix } => {
-            let volume = volume_name(volume_prefix, request.space_id, request.computer);
-            if !is_docker_name(&volume) {
-                return Err(WorkerError::bad(
-                    "the Workspace volume name is not a Docker volume name",
-                ));
-            }
-            let mount = Mount {
-                kind: "volume".to_owned(),
-                source: volume.clone(),
-                target: "/workspace".to_owned(),
-                volume_options: None,
-            };
-            (Some(volume), None, Some(vec![mount]))
-        }
-        StorageBackend::HostBind { host_data_dir, .. } => {
-            let host_path = host_bind_path(host_data_dir, request.computer, request.space_id)
+        None => {
+            target
+                .image_allowlist
+                .check(&target.image, None)
                 .map_err(|error| WorkerError::bad(error.to_string()))?;
-            (None, Some(vec![format!("{host_path}:/workspace:rw")]), None)
-        }
-        StorageBackend::SharedVolumeSubpath {
-            workspaces_volume,
-            spaces_volume,
-            ..
-        } => {
-            let source = match request.space_id {
-                Some(_) => spaces_volume.as_deref().ok_or_else(|| {
-                    WorkerError::bad("NEHA_SPACES_VOLUME is not configured for this Workspace")
-                })?,
-                None => workspaces_volume.as_deref().ok_or_else(|| {
-                    WorkerError::bad("NEHA_WORKSPACES_VOLUME is not configured for this Workspace")
-                })?,
-            };
-            if !is_docker_name(source) {
-                return Err(WorkerError::bad(
-                    "a Workspace volume name is not a Docker volume name",
-                ));
-            }
-            let subpath = volume_subpath_for(request.computer, request.space_id)
-                .map_err(|error| WorkerError::bad(error.to_string()))?;
-            let mount = Mount {
-                kind: "volume".to_owned(),
-                source: source.to_owned(),
-                target: "/workspace".to_owned(),
-                volume_options: Some(VolumeOptions { subpath }),
-            };
-            (None, None, Some(vec![mount]))
+            target.image.clone()
         }
     };
+    let mut workspace = workspace_mounts(&target.storage, request.computer, request.space_id)
+        .map_err(|error| WorkerError::bad(error.to_string()))?;
+    if let Some(worker_bin) = &target.worker_bin_volume {
+        workspace.mounts.get_or_insert_with(Vec::new).push(Mount {
+            kind: "volume".to_owned(),
+            source: worker_bin.clone(),
+            target: WORKER_BIN_MOUNT.to_owned(),
+            volume_options: Some(VolumeOptions {
+                subpath: None,
+                no_copy: Some(true),
+            }),
+            read_only: Some(true),
+        });
+    }
+    let (volume, binds, mounts) = (workspace.volume, workspace.binds, workspace.mounts);
+    let injected = target.worker_bin_volume.is_some();
     let labels = owner_labels(target.mode, request.computer, request.space_id);
     let mut environment = vec![
         format!("NEHA_WORKER_SPACE_URL={}", target.space_url),
@@ -347,7 +332,12 @@ pub fn plan_worker(
             WORKER_USER.to_owned()
         },
         env: environment,
+        entrypoint: injected.then(|| vec![WORKER_BIN_BINARY.to_owned()]),
+        cmd: injected.then(|| vec![WORKER_RUN_ARG.to_owned()]),
         working_dir: "/workspace".to_owned(),
+        healthcheck: injected.then(|| Healthcheck {
+            test: vec!["NONE".to_owned()],
+        }),
         labels,
         host_config: HostConfig {
             binds,
@@ -374,6 +364,7 @@ pub fn plan_worker(
             restart_policy: RestartPolicy {
                 name: "no".to_owned(),
             },
+            log_config: None,
         },
     };
     Ok(WorkerPlan {
@@ -381,6 +372,91 @@ pub fn plan_worker(
         volume,
         config,
     })
+}
+
+/// The Workspace mount of a Computer, shared by Workers and transfer containers.
+pub struct WorkspaceMount {
+    /// The per-Computer Workspace volume name, in volume storage modes.
+    pub volume: Option<String>,
+    /// Host bind mounts (Standalone bind-mount mode only).
+    pub binds: Option<Vec<String>>,
+    /// Volume mounts (Local and Standalone shared-volume `Subpath` modes).
+    pub mounts: Option<Vec<Mount>>,
+}
+
+/// Builds the one Workspace mount for a Computer from the storage backend.
+pub fn workspace_mounts(
+    storage: &StorageBackend,
+    computer: &str,
+    space_id: Option<&str>,
+) -> Result<WorkspaceMount, WorkerError> {
+    match storage {
+        StorageBackend::PerComputerVolume { volume_prefix } => {
+            let volume = volume_name(volume_prefix, space_id, computer);
+            if !is_docker_name(&volume) {
+                return Err(WorkerError::bad(
+                    "the Workspace volume name is not a Docker volume name",
+                ));
+            }
+            let mount = Mount {
+                kind: "volume".to_owned(),
+                source: volume.clone(),
+                target: "/workspace".to_owned(),
+                volume_options: None,
+                read_only: None,
+            };
+            Ok(WorkspaceMount {
+                volume: Some(volume),
+                binds: None,
+                mounts: Some(vec![mount]),
+            })
+        }
+        StorageBackend::HostBind { host_data_dir, .. } => {
+            let host_path = host_bind_path(host_data_dir, computer, space_id)
+                .map_err(|error| WorkerError::bad(error.to_string()))?;
+            Ok(WorkspaceMount {
+                volume: None,
+                binds: Some(vec![format!("{host_path}:/workspace:rw")]),
+                mounts: None,
+            })
+        }
+        StorageBackend::SharedVolumeSubpath {
+            workspaces_volume,
+            spaces_volume,
+            ..
+        } => {
+            let source = match space_id {
+                Some(_) => spaces_volume.as_deref().ok_or_else(|| {
+                    WorkerError::bad("NEHA_SPACES_VOLUME is not configured for this Workspace")
+                })?,
+                None => workspaces_volume.as_deref().ok_or_else(|| {
+                    WorkerError::bad("NEHA_WORKSPACES_VOLUME is not configured for this Workspace")
+                })?,
+            };
+            if !is_docker_name(source) {
+                return Err(WorkerError::bad(
+                    "a Workspace volume name is not a Docker volume name",
+                ));
+            }
+            let subpath = volume_subpath_for(computer, space_id)
+                .map_err(|error| WorkerError::bad(error.to_string()))?;
+            let mount = Mount {
+                kind: "volume".to_owned(),
+                source: source.to_owned(),
+                target: "/workspace".to_owned(),
+                volume_options: Some(VolumeOptions {
+                    subpath: Some(subpath),
+                    no_copy: None,
+                }),
+                read_only: None,
+            };
+            Ok(WorkspaceMount {
+                volume: None,
+                binds: None,
+                mounts: Some(vec![mount]),
+            })
+        }
+    }
 }
 
 /// The body of `POST /containers/create`.
@@ -396,12 +472,30 @@ pub struct CreateContainer {
     pub user: String,
     /// The Worker environment entries (`auto` adds the guard request).
     pub env: Vec<String>,
+    /// An explicit container entry point, for Supervisor transfer containers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<Vec<String>>,
+    /// Explicit command arguments, for Supervisor transfer containers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<Vec<String>>,
     /// The directory the Worker starts in.
     pub working_dir: String,
+    /// An explicit health check, used to disable a business image's own check
+    /// for injected Workers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub healthcheck: Option<Healthcheck>,
     /// The labels that identify the Worker.
     pub labels: BTreeMap<String, String>,
     /// Isolation, resources, and the one mount.
     pub host_config: HostConfig,
+}
+
+/// Docker's health-check configuration.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Healthcheck {
+    /// The check command; `["NONE"]` disables the image's check.
+    pub test: Vec<String>,
 }
 
 /// The isolation and resource limits of a Worker.
@@ -445,6 +539,20 @@ pub struct HostConfig {
     pub init: bool,
     /// A Worker never restarts by itself.
     pub restart_policy: RestartPolicy,
+    /// The container log driver, when it differs from the daemon default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_config: Option<LogConfig>,
+}
+
+/// A Docker log driver and its options.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct LogConfig {
+    /// The log driver name.
+    #[serde(rename = "Type")]
+    pub kind: String,
+    /// Driver options such as the size bound.
+    pub config: BTreeMap<String, String>,
 }
 
 /// One volume mounted into a Worker.
@@ -461,6 +569,9 @@ pub struct Mount {
     /// Optional volume options (`Subpath` in shared-volume mode).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_options: Option<VolumeOptions>,
+    /// Whether the mount is read-only (transfer credential volumes are).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
 }
 
 /// Options for mounting a verified subpath of a shared Docker named volume.
@@ -468,7 +579,11 @@ pub struct Mount {
 #[serde(rename_all = "PascalCase")]
 pub struct VolumeOptions {
     /// The verified Computer subpath inside the shared volume.
-    pub subpath: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
+    /// Whether Docker skips copying image content into a newly created volume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_copy: Option<bool>,
 }
 
 /// Docker's restart policy.
@@ -494,6 +609,52 @@ pub fn reset_container_config(
     image: &str,
     volume: &str,
 ) -> serde_json::Value {
+    reset_config(
+        mode,
+        computer,
+        space_id,
+        image,
+        volume,
+        &["/bin/sh", "-c"],
+        &[
+            "rm -rf -- /workspace/* /workspace/.[!.]* /workspace/..?* && chown 10001:10001 /workspace",
+        ],
+    )
+}
+
+/// The body of the reset helper when Worker binary injection is enabled.
+///
+/// The helper no longer runs the business image's shell as root. It runs the
+/// trusted Worker binary, whose `--internal-cleanup` empties `/workspace`
+/// without following symlinks.
+#[must_use]
+pub fn cleanup_container_config(
+    mode: RuntimeMode,
+    computer: &str,
+    space_id: Option<&str>,
+    worker_bin_image: &str,
+    volume: &str,
+) -> serde_json::Value {
+    reset_config(
+        mode,
+        computer,
+        space_id,
+        worker_bin_image,
+        volume,
+        &[WORKER_BIN_IMAGE_BINARY],
+        &[WORKER_BIN_CLEANUP_ARG],
+    )
+}
+
+fn reset_config(
+    mode: RuntimeMode,
+    computer: &str,
+    space_id: Option<&str>,
+    image: &str,
+    volume: &str,
+    entrypoint: &[&str],
+    cmd: &[&str],
+) -> serde_json::Value {
     let mut labels = BTreeMap::from([
         (
             RESET_HELPER_LABEL.to_owned(),
@@ -510,8 +671,8 @@ pub fn reset_container_config(
     json!({
         "Image": image,
         "Labels": labels,
-        "Entrypoint": ["/bin/sh", "-c"],
-        "Cmd": ["rm -rf -- /workspace/* /workspace/.[!.]* /workspace/..?* && chown 10001:10001 /workspace"],
+        "Entrypoint": entrypoint,
+        "Cmd": cmd,
         "User": "0:0",
         "WorkingDir": "/",
         "HostConfig": {
@@ -640,6 +801,8 @@ mod tests {
         WorkerTarget {
             mode: RuntimeMode::Local,
             image: "ghcr.io/suraciii/neha-worker:2026.12.1".to_owned(),
+            image_allowlist: WorkerImageAllowlist::default(),
+            worker_bin_volume: None,
             storage: StorageBackend::PerComputerVolume {
                 volume_prefix: "neha-local-ws".to_owned(),
             },
@@ -657,6 +820,8 @@ mod tests {
         WorkerTarget {
             mode: RuntimeMode::Standalone,
             image: "neha-worker:dev".to_owned(),
+            image_allowlist: WorkerImageAllowlist::default(),
+            worker_bin_volume: None,
             storage: StorageBackend::HostBind {
                 host_data_dir: PathBuf::from("/var/lib/neha/data"),
                 workspaces_dir: PathBuf::from("/workspaces"),
@@ -731,6 +896,68 @@ mod tests {
                 "neha.worker": "1",
             })
         );
+        assert!(config.get("Entrypoint").is_none());
+        assert!(config.get("Cmd").is_none());
+        assert!(config.get("Healthcheck").is_none());
+    }
+
+    #[test]
+    fn an_injected_worker_runs_the_absolute_binary_without_inheriting_image_configuration() {
+        let mut target = local_target();
+        target.worker_bin_volume = Some("neha-worker-bin-example".to_owned());
+        let plan = plan_worker(&request(&format!("workspaces/{COMPUTER}")), &target).unwrap();
+        let config = value(&plan);
+        assert_eq!(config["Image"], target.image);
+        assert_eq!(config["Entrypoint"], json!([WORKER_BIN_BINARY]));
+        assert_eq!(config["Cmd"], json!([WORKER_RUN_ARG]));
+        assert_eq!(config["Healthcheck"], json!({"Test": ["NONE"]}));
+        assert_eq!(config["User"], WORKER_USER);
+        assert_eq!(config["WorkingDir"], "/workspace");
+        let host = &config["HostConfig"];
+        let mounts = host["Mounts"].as_array().unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(
+            mounts[0],
+            json!({
+                "Type": "volume",
+                "Source": plan.volume.as_deref().unwrap(),
+                "Target": "/workspace",
+            })
+        );
+        assert_eq!(
+            mounts[1],
+            json!({
+                "Type": "volume",
+                "Source": "neha-worker-bin-example",
+                "Target": WORKER_BIN_MOUNT,
+                "VolumeOptions": {"NoCopy": true},
+                "ReadOnly": true,
+            })
+        );
+        assert_eq!(host["CapDrop"], json!(["ALL"]));
+        assert!(host.get("CapAdd").is_none());
+    }
+
+    #[test]
+    fn an_injected_auto_worker_keeps_guard_privileges_and_environment() {
+        let mut target = standalone_bind_target(Some("neha.example.com"));
+        target.egress_guard = true;
+        target.worker_bin_volume = Some("neha-worker-bin-example".to_owned());
+        let plan = plan_worker(&request(&format!("workspaces/{COMPUTER}")), &target).unwrap();
+        let config = value(&plan);
+        assert_eq!(config["User"], WORKER_GUARD_USER);
+        assert_eq!(
+            config["HostConfig"]["CapAdd"],
+            json!(WORKER_GUARD_CAPABILITIES)
+        );
+        assert!(
+            config["Env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1")))
+        );
+        assert_eq!(config["Entrypoint"], json!([WORKER_BIN_BINARY]));
+        assert_eq!(config["Cmd"], json!([WORKER_RUN_ARG]));
     }
 
     #[test]
@@ -925,13 +1152,15 @@ mod tests {
         let workspace = format!("workspaces/{COMPUTER}");
         let mut with_image = request(&workspace);
         with_image.image = Some(" neha-worker:dev ");
-        let plan = plan_worker(&with_image, &local_target()).unwrap();
+        let mut target = local_target();
+        target.image_allowlist = "neha-worker:".parse().unwrap();
+        let plan = plan_worker(&with_image, &target).unwrap();
         assert_eq!(value(&plan)["Image"], "neha-worker:dev");
 
         let workspace = format!("workspaces/{COMPUTER}");
         let mut blank = request(&workspace);
         blank.image = Some("  ");
-        assert!(plan_worker(&blank, &local_target()).is_err());
+        assert!(plan_worker(&blank, &target).is_err());
     }
 
     #[test]

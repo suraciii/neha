@@ -20,6 +20,7 @@ function fakeSession() {
     setMuted: vi.fn(),
     setInputDevice: vi.fn(),
     hangUp: vi.fn(),
+    releaseScreenControl: vi.fn(),
   };
 }
 
@@ -32,6 +33,9 @@ function mount(
     canAnswerAloud?: boolean;
     transcript?: string | null;
     aecActive?: boolean;
+    screenControlled?: boolean;
+    screenOpen?: boolean;
+    onOpenScreen?: () => void;
   } = {},
 ) {
   const [phase, setPhase] = createSignal<VoiceSessionPhase>(options.phase ?? "listening");
@@ -43,6 +47,8 @@ function mount(
   const [level, setLevel] = createSignal<VoiceSessionLevel>({ rms: 0, peak: 0 });
   const [transcript, setTranscript] = createSignal<string | null>(options.transcript ?? null);
   const [aecActive, setAecActive] = createSignal<boolean | undefined>(options.aecActive);
+  const [screenControlled, setScreenControlled] = createSignal(options.screenControlled ?? false);
+  const [screenOpen, setScreenOpen] = createSignal(options.screenOpen ?? false);
   const [waitInView, setWaitInView] = createSignal(false);
   const session = fakeSession();
   const onExit = vi.fn();
@@ -56,6 +62,9 @@ function mount(
       phase={phase()}
       mode={mode()}
       engine={engine()}
+      screenControlled={screenControlled()}
+      screenOpen={screenOpen()}
+      onOpenScreen={options.onOpenScreen}
       muted={muted()}
       level={level()}
       waiting={waiting()}
@@ -81,6 +90,8 @@ function mount(
     setPhase: (value: VoiceSessionPhase) => flush(() => setPhase(value)),
     setMode: (value: VoiceSessionMode) => flush(() => setMode(value)),
     setEngine: (value: VoiceSessionEngine) => flush(() => setEngine(value)),
+    setScreenControlled: (value: boolean) => flush(() => setScreenControlled(value)),
+    setScreenOpen: (value: boolean) => flush(() => setScreenOpen(value)),
     setMuted: (value: boolean) => flush(() => setMuted(value)),
     setWaiting: (value: VoiceSessionWait | null) => flush(() => setWaiting(value)),
     setError: (value: VoiceSessionFailure | null) => flush(() => setError(value)),
@@ -180,6 +191,85 @@ describe("VoiceDock", () => {
     dock.setError({ kind: "voice-delegation-blocked", recoverable: true });
     expect(dock.view.getByRole("alert").textContent).toContain(
       "请先处理当前待处理事项，再试一次。",
+    );
+  });
+
+  it("shows the controlled-Screen prompt with I'm done and Open screen while the mic stays live", () => {
+    const onOpenScreen = vi.fn();
+    const dock = mount({ screenControlled: true, screenOpen: false, onOpenScreen });
+    const prompt = dock.view.getByText(
+      "You are controlling the Screen. Say I'm done or select I'm done.",
+    );
+    expect(prompt.getAttribute("aria-live")).toBe("polite");
+    // The prompt does not read as a wait or pause: the state and microphone
+    // controls stay live, and a hold-to-talk press is still available.
+    expect(dock.view.container.textContent).not.toContain("Voice input paused");
+    expect(dock.view.container.textContent).not.toContain("Waiting for you");
+    expect(dock.view.getByRole("status").textContent).toContain("Scout is listening");
+    expect(
+      dock.view.getByRole<HTMLButtonElement>("button", { name: "Mute microphone" }).disabled,
+    ).toBe(false);
+    dock.setMode("push_to_talk");
+    expect(
+      dock.view.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" }).disabled,
+    ).toBe(false);
+
+    const done = dock.view.getByRole("button", { name: "I'm done" });
+    const open = dock.view.getByRole("button", { name: "Open screen" });
+    expect(done.getAttribute("aria-label")).toBe("I'm done");
+    expect(open.getAttribute("aria-label")).toBe("Open screen");
+    flush(() => fireEvent.click(done));
+    expect(dock.session.releaseScreenControl).toHaveBeenCalledTimes(1);
+    flush(() => fireEvent.click(open));
+    expect(onOpenScreen).toHaveBeenCalledTimes(1);
+
+    // An already-open Screen needs no Open screen action; I'm done remains.
+    dock.setScreenOpen(true);
+    expect(dock.view.queryByRole("button", { name: "Open screen" })).toBeNull();
+    expect(dock.view.getByRole("button", { name: "I'm done" })).toBeTruthy();
+
+    // Returning the Screen removes the prompt without touching the call.
+    dock.setScreenControlled(false);
+    expect(dock.view.queryByText(/You are controlling the Screen/)).toBeNull();
+    expect(dock.view.queryByRole("button", { name: "I'm done" })).toBeNull();
+  });
+
+  it("keeps the controlled-Screen text and actions available at 320 and 390 widths", () => {
+    const originalWidth = window.innerWidth;
+    try {
+      for (const width of [320, 390]) {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        const dock = mount({ screenControlled: true, screenOpen: false, onOpenScreen: vi.fn() });
+        expect(dock.view.getByText(/You are controlling the Screen/)).toBeTruthy();
+        expect(dock.view.getByRole("button", { name: "I'm done" })).toBeTruthy();
+        expect(dock.view.getByRole("button", { name: "Open screen" })).toBeTruthy();
+        dock.view.unmount();
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
+  it("renders the controlled-Screen prompt and buttons in Chinese", () => {
+    const dock = mount({ screenControlled: true, screenOpen: false, onOpenScreen: vi.fn() });
+    flush(() => setLocale("zh-CN"));
+    expect(dock.view.getByText(t("chatActions.voiceDock.screenControlled"))).toBeTruthy();
+    expect(dock.view.getByRole("button", { name: t("screen.done") })).toBeTruthy();
+    expect(
+      dock.view.getByRole("button", { name: t("chatActions.voiceDock.openScreen") }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the Screen-controlled error calm and localized", () => {
+    const dock = mount();
+    dock.setPhase("failed");
+    dock.setError({ kind: "screen-controlled", recoverable: true });
+    expect(dock.view.getByRole("alert").textContent).toContain(
+      "You are controlling the Screen. Select I'm done to return it to the Bot.",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(dock.view.getByRole("alert").textContent).toContain(
+      "你正在控制屏幕，请先点按“我用完了”。",
     );
   });
 

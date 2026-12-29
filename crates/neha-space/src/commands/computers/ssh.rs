@@ -3,79 +3,42 @@
 use super::*;
 use neha::record::LocalExecutionPolicy;
 
-/// One test's hold on a step of an SSH Computer command.
 #[cfg(test)]
-pub(super) type SshPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
+static SSH_PROBE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 #[cfg(test)]
-static SSH_PROBE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(test)]
-static SSH_UPDATE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
-    std::sync::Mutex::new(None);
+static SSH_UPDATE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Pauses one saved Computer's probe after its settings are cloned and before
 /// its stored credential is read.
 #[cfg(test)]
-pub(crate) fn pause_ssh_probe_before_credential_for_test(computer: Id) -> SshPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    SSH_PROBE_PAUSES
-        .lock()
-        .expect("SSH probe pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_ssh_probe_before_credential_for_test(
+    computer: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    SSH_PROBE_PAUSES.arm(computer)
 }
 
 #[cfg(test)]
 async fn pause_ssh_probe_before_credential(computer: Id) {
-    let pause = SSH_PROBE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&computer)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    SSH_PROBE_PAUSES.hit(&computer).await;
 }
 
 /// Pauses one update after its eviction and before its append lands.
 #[cfg(test)]
-pub(crate) fn pause_ssh_update_before_append_for_test(command: Id) -> SshPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    SSH_UPDATE_PAUSES
-        .lock()
-        .expect("SSH update pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(command, pause.clone());
-    pause
+pub(crate) fn pause_ssh_update_before_append_for_test(
+    command: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    SSH_UPDATE_PAUSES.arm(command)
 }
 
 #[cfg(test)]
 async fn pause_ssh_update_before_append(command: Id) {
-    let pause = SSH_UPDATE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    SSH_UPDATE_PAUSES.hit(&command).await;
 }
 
 /// Dials an SSH host once and reports what it learned.
 pub(crate) async fn computer_ssh_probe(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     arguments: ComputerSshProbe,
 ) -> Result<Outcome, ApiError> {
@@ -101,11 +64,13 @@ pub(crate) async fn computer_ssh_probe(
         // status.
         let use_stored = provided.is_none();
         let ((recorded, stored), generation) = context
-            .ssh()
+            .computers
+            .ssh
             .consistent(computer, || async {
                 let recorded = {
                     let state = context
-                        .state()
+                        .core
+                        .state
                         .read()
                         .map_err(|_| "the Space state is locked".to_owned())?;
                     let view = state.computers.get(&computer).ok_or_else(|| {
@@ -125,7 +90,8 @@ pub(crate) async fn computer_ssh_probe(
                 let stored = if use_stored {
                     Some(
                         context
-                            .secrets()
+                            .secrets
+                            .provider_keys
                             .ssh_credential(computer)
                             .await
                             .map_err(|_| "cannot read the SSH credential".to_owned())?
@@ -169,7 +135,8 @@ pub(crate) async fn computer_ssh_probe(
             .map_err(ApiError::invalid_argument)?;
     }
     let result = context
-        .ssh()
+        .computers
+        .ssh
         .probe(
             computer,
             expected_generation,
@@ -186,7 +153,7 @@ pub(crate) async fn computer_ssh_probe(
     // The answer carries what this process last observed of the Computer, so
     // an open view refreshes now instead of at its next poll.
     if let Some(computer) = computer {
-        context.links().notify_change(computer);
+        context.computers.links.notify_change(computer);
     }
 
     Outcome::read(result)
@@ -209,14 +176,15 @@ fn ssh_auth_kind(secret: &SshSecret) -> SshAuthKind {
 /// recorded. It sends no credential, so a host that presents another key never
 /// sees one. An unreachable host and a different key are both refused.
 async fn confirm_host_key(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     host: &str,
     port: u16,
     username: &str,
     host_key_fingerprint: &str,
 ) -> Result<(), ApiError> {
     let result = context
-        .ssh()
+        .computers
+        .ssh
         .probe(
             None,
             None,
@@ -257,7 +225,7 @@ async fn confirm_host_key(
 
 /// Creates an SSH Computer and seals its credential beside the Record.
 pub(crate) async fn computer_ssh_create(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -287,7 +255,7 @@ pub(crate) async fn computer_ssh_create(
 /// behind, and a success leaves no ephemeral credential or sealed row for the
 /// Run to clean up.
 pub(crate) async fn computer_ssh_create_after_probe(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -309,7 +277,7 @@ pub(crate) async fn computer_ssh_create_after_probe(
 /// Creates an SSH Computer, optionally removing the one-off Vault entry it
 /// imported from in the same transaction.
 async fn computer_ssh_create_inner(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -318,15 +286,15 @@ async fn computer_ssh_create_inner(
     verify_network: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     // Serialize with Bot creation and moves, so the quota count and the new
     // Computer cannot race another one.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -357,7 +325,8 @@ async fn computer_ssh_create_inner(
         .map_err(ApiError::invalid_argument)?;
     let owned = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -375,11 +344,11 @@ async fn computer_ssh_create_inner(
     // SSH host, and one whose policy names no reachable address for it would
     // record a Computer every action refuses. Both are answered before the
     // record names one.
-    if let Some(refusal) = context.ssh().dial_refusal() {
+    if let Some(refusal) = context.computers.ssh.dial_refusal() {
         return Err(ApiError::invalid_argument(refusal));
     }
     if verify_network {
-        let security = &context.config().policy.security;
+        let security = &context.core.config.policy.security;
         crate::net::resolve_outbound_tcp(
             &host,
             port,
@@ -419,11 +388,11 @@ async fn computer_ssh_create_inner(
     .map_err(ApiError::invalid_argument)?;
     let result = serde_json::to_value(viewed_computer(
         &view,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     ))
     .map_err(json_error)?;
     let draft = EventDraft::new(
@@ -443,7 +412,8 @@ async fn computer_ssh_create_inner(
     // The credential is sealed into the same transaction as the event: a
     // failed append leaves neither behind.
     let secret_write = context
-        .secrets()
+        .secrets
+        .provider_keys
         .seal_ssh_credential_write(computer, &secret)
         .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?;
     let mut drafts = vec![draft];
@@ -465,9 +435,9 @@ async fn computer_ssh_create_inner(
             .with_result(result.clone())
             .with_secret_writes(vec![secret_write])
             .with_vault_writes(vault_writes);
-    let appended = crate::commands::append_request(context.store(), request).await?;
+    let appended = crate::commands::append_request(context.core.store, request).await?;
     if appended.existing {
-        return replay_owned_computer(context.store(), command_id, &fingerprint, account)
+        return replay_owned_computer(context.core.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
     }
@@ -482,26 +452,27 @@ async fn computer_ssh_create_inner(
 
 /// Changes one SSH Computer's connection settings.
 pub(crate) async fn computer_ssh_update(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: ComputerSshUpdate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let (current, current_policy) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -566,10 +537,10 @@ pub(crate) async fn computer_ssh_update(
     neha_ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     if host != recorded.host {
-        if let Some(refusal) = context.ssh().dial_refusal() {
+        if let Some(refusal) = context.computers.ssh.dial_refusal() {
             return Err(ApiError::invalid_argument(refusal));
         }
-        let security = &context.config().policy.security;
+        let security = &context.core.config.policy.security;
         crate::net::resolve_outbound_tcp(
             &host,
             port,
@@ -620,7 +591,8 @@ pub(crate) async fn computer_ssh_update(
     if sharing_changed && sharing == ComputerSharing::Exclusive {
         let users = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             computer_users(&state, current.id).len()
@@ -664,12 +636,12 @@ pub(crate) async fn computer_ssh_update(
     // landed (successfully or not): a probe or runtime snapshot taken meanwhile
     // waits, so it never pairs the evicted settings with the next generation,
     // nor the old settings with the credential this command is about to store.
-    let _changing = context.ssh().changing(current.id).await;
+    let _changing = context.computers.ssh.changing(current.id).await;
     // Forget the cached connection before the update is appended, so the pool
     // never hands an action a connection made with the settings this command
     // is about to replace; a failed append costs only a redial. The recorded
     // answer then reports the state the next action will find.
-    context.ssh().evict(current.id);
+    context.computers.ssh.evict(current.id);
     let mut answered = current.clone();
     answered.name = name;
     answered.sharing = sharing;
@@ -680,18 +652,19 @@ pub(crate) async fn computer_ssh_update(
     }
     let result = serde_json::to_value(viewed_computer(
         &answered,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     ))
     .map_err(json_error)?;
     let mut secret_writes = Vec::new();
     if let Some(secret) = &secret {
         secret_writes.push(
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .seal_ssh_credential_write(current.id, secret)
                 .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?,
         );
@@ -701,7 +674,7 @@ pub(crate) async fn computer_ssh_update(
     #[cfg(test)]
     pause_ssh_update_before_append(command_id).await;
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -711,9 +684,9 @@ pub(crate) async fn computer_ssh_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.links().notify_change(current.id);
+    context.computers.links.notify_change(current.id);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

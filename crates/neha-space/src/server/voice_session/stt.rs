@@ -111,6 +111,15 @@ impl Conversation {
                     .as_deref()
                     .is_some_and(|formats| formats.iter().any(|format| format == "mp3"));
             }
+            VoiceClientFrame::ReleaseScreenControl => {
+                if super::release_screen_control(&self.server, &self.account, self.bot).await {
+                    self.send(text_frame(VoiceServerFrame::ScreenControl {
+                        controlled: false,
+                        open_screen: false,
+                    }))
+                    .await;
+                }
+            }
             VoiceClientFrame::Playback { .. } | VoiceClientFrame::BargeInAt { .. } => {
                 // A Cascade conversation never selected the native engine, so a
                 // playback clock or precise barge carries no meaning here.

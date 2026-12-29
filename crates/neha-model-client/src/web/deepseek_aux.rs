@@ -1,7 +1,7 @@
 //! Run one search with the active DeepSeek Model. Never include the Chat
 //! history or client tools, and never turn Model prose into trusted sources.
 
-use eventsource_stream::Eventsource;
+use eventsource_stream2::Eventsource;
 use futures_util::StreamExt;
 use neha::model::{WebActivityRecord, WebSource};
 use neha::surface::ProviderProtocol;

@@ -716,7 +716,7 @@ async fn a_blocked_write_is_aborted_by_cancel() {
     let cancel = CancelToken::new();
     let shutdown = CancelToken::new();
     let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"});
-    let write = write_message(&mut writer, &message, Some(&cancel), &shutdown);
+    let write = write_message(&mut writer, &message, Some(&cancel), &shutdown, None);
     tokio::pin!(write);
     tokio::select! {
         _ = &mut write => panic!("a pending write cannot complete"),
@@ -1319,7 +1319,7 @@ for line in sys.stdin:
         };
         let marker = directory.path().join("marker");
         let pid = wait_for_pid_file(&marker, "the slow call reached the server").await;
-        let queued = notify_call_wait_for_test(44);
+        let queued = host.notify_call_wait_for_test(44);
         let second = {
             let host = host.clone();
             tokio::spawn(async move {
@@ -1363,8 +1363,8 @@ for line in sys.stdin:
     async fn a_cancel_arriving_during_request_registration_is_not_lost() {
         let directory = tempfile::tempdir().unwrap();
         let host = load_host(directory.path());
-        let (begin_entered, begin_release) = pause_begin_request_for_test(BEGIN_HOOK_ID);
-        let (after_entered, after_release) = pause_call_after_begin_for_test(BEGIN_HOOK_ID);
+        let (begin_entered, begin_release) = host.pause_begin_request_for_test(BEGIN_HOOK_ID);
+        let (after_entered, after_release) = host.pause_call_after_begin_for_test(BEGIN_HOOK_ID);
         let call = {
             let host = host.clone();
             tokio::spawn(async move {
@@ -1407,7 +1407,7 @@ for line in sys.stdin:
         // Warm the server so the next write is the `tools/call` frame
         // rather than the handshake.
         host.list_tools("fake").await.unwrap();
-        let (write_entered, write_release) = pause_write_for_test(WRITE_HOOK_ID);
+        let (write_entered, write_release) = host.pause_write_for_test(WRITE_HOOK_ID);
         let call = {
             let host = host.clone();
             tokio::spawn(async move {

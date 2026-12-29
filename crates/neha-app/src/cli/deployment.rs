@@ -260,13 +260,9 @@ pub(super) async fn run(command: DeploymentCommand) -> Result<()> {
 /// PostgreSQL deployment named by `NEHA_DATABASE_URL`.
 async fn reset_password(account: &str, data: Option<&Path>, password_stdin: bool) -> Result<()> {
     let password = read_new_password(password_stdin)?;
-    let database_url = postgres_url()?;
-    #[cfg(feature = "postgres")]
-    if let Some(url) = database_url.as_deref() {
+    if let Some(url) = postgres_url()?.as_deref() {
         return reset_password_in_postgres(url, account, &password).await;
     }
-    #[cfg(not(feature = "postgres"))]
-    let _ = database_url;
     let root = offline_root(data)?;
     ensure_stopped(&root)?;
     let recovered = neha_host::recover_password(&root, account, &password)
@@ -278,13 +274,9 @@ async fn reset_password(account: &str, data: Option<&Path>, password_stdin: bool
 
 /// Removes a locked-out Account's Authenticator on a stopped deployment.
 async fn reset_authenticator(account: &str, data: Option<&Path>) -> Result<()> {
-    let database_url = postgres_url()?;
-    #[cfg(feature = "postgres")]
-    if let Some(url) = database_url.as_deref() {
+    if let Some(url) = postgres_url()?.as_deref() {
         return reset_authenticator_in_postgres(url, account).await;
     }
-    #[cfg(not(feature = "postgres"))]
-    let _ = database_url;
     let root = offline_root(data)?;
     ensure_stopped(&root)?;
     let recovered = neha_host::recover_authenticator(&root, account)
@@ -294,7 +286,6 @@ async fn reset_authenticator(account: &str, data: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "postgres")]
 async fn reset_password_in_postgres(url: &str, account: &str, password: &str) -> Result<()> {
     let recovered = neha_host::recover_password_postgres(url, account, password)
         .await
@@ -303,7 +294,6 @@ async fn reset_password_in_postgres(url: &str, account: &str, password: &str) ->
     Ok(())
 }
 
-#[cfg(feature = "postgres")]
 async fn reset_authenticator_in_postgres(url: &str, account: &str) -> Result<()> {
     let recovered = neha_host::recover_authenticator_postgres(url, account)
         .await
@@ -324,9 +314,6 @@ pub(super) fn postgres_url() -> Result<Option<String>> {
     if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
         bail!("NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL");
     }
-    #[cfg(not(feature = "postgres"))]
-    bail!("this build does not support PostgreSQL; use a server build for a Cluster deployment");
-    #[cfg(feature = "postgres")]
     Ok(Some(value.to_owned()))
 }
 

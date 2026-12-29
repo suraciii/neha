@@ -1039,6 +1039,8 @@ mod tests {
                 audio_input_per_million: 32_000_000,
                 audio_output_per_million: 64_000_000,
                 cached_text_input_per_million: Some(400_000),
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };
@@ -1050,6 +1052,7 @@ mod tests {
             output_text_tokens: 200_000,
             output_audio_tokens: 100_000,
             cached_input_tokens: 250_000,
+            image_input_tokens: 0,
         };
         let (cost, savings, status) =
             calculate_realtime_billing(ProviderScope::Space, Some(&rates), usage, None);

@@ -28,7 +28,7 @@ use neha_space_api::responses::{
 };
 
 use super::bot_template_fetch::{TemplateFetchError, fetch_template_url};
-use super::{CommandContext, Outcome, store_error};
+use super::{BotsEnv, Outcome, store_error};
 
 /// Exports one owned Bot as a `.neha-bot` template file.
 ///
@@ -37,7 +37,7 @@ use super::{CommandContext, Outcome, store_error};
 /// and re-scanned before its canonical bytes are stored and returned, so a
 /// hand-edited template cannot slip a credential past the scan.
 pub(super) async fn bot_template_export(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     _command_id: Id,
     _fingerprint: String,
@@ -45,7 +45,8 @@ pub(super) async fn bot_template_export(
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(bot) = state.owned_bot(arguments.bot, account.id) else {
@@ -81,7 +82,7 @@ pub(super) async fn bot_template_export(
 /// The preview never refuses hard-blocked credentials: it reports them with
 /// `hard_blocked` so the client can show where they are and disable import.
 pub(super) async fn bot_template_preview(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     _command_id: Id,
     _fingerprint: String,
@@ -109,11 +110,16 @@ pub(super) async fn bot_template_preview(
     if let Some(canonical) = canonical
         && !hard_blocked
     {
-        context.blobs().put_bot_template(&file, &canonical).await?;
+        context
+            .files
+            .blobs
+            .put_bot_template(&file, &canonical)
+            .await?;
     }
     let plugins = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         template
@@ -154,7 +160,7 @@ pub(super) async fn bot_template_preview(
         template: summary,
         plugins,
         can_install_plugins: account.is_admin,
-        skills_instructions_only: context.config().skills.instructions_only,
+        skills_instructions_only: context.core.config.skills.instructions_only,
         warnings: scan.hits,
         hard_blocked,
     };
@@ -199,8 +205,8 @@ pub(super) fn template_source(
 ///
 /// A link answering 404 or 410 is gone; every other fetch refusal gets the one
 /// sentence that tells the caller to download the file and upload it instead.
-async fn fetch_template_link(context: &CommandContext<'_>, url: &str) -> Result<Vec<u8>, ApiError> {
-    match fetch_template_url(&context.config().policy.security, url).await {
+async fn fetch_template_link(context: &BotsEnv<'_>, url: &str) -> Result<Vec<u8>, ApiError> {
+    match fetch_template_url(&context.core.config.policy.security, url).await {
         Ok(bytes) => Ok(bytes),
         Err(TemplateFetchError::Unavailable) => Err(ApiError::not_found(
             "This template link is no longer available.",
@@ -214,7 +220,7 @@ async fn fetch_template_link(context: &CommandContext<'_>, url: &str) -> Result<
 /// Fetches and validates one public template link into its template and
 /// canonical bytes.
 pub(super) async fn read_template_link(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     url: &str,
 ) -> Result<(BotTemplate, Vec<u8>), ApiError> {
     let bytes = fetch_template_link(context, url).await?;
@@ -236,13 +242,13 @@ fn masked_plugin_text(text: &str, max_chars: usize) -> String {
 /// Reads and validates one stored template file, answering a missing file as
 /// a plain not-found rather than a store failure.
 pub(super) async fn read_template_file(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     file: &str,
 ) -> Result<(BotTemplate, Vec<u8>), ApiError> {
     if !neha::file::is_sha256(file) {
         return Err(ApiError::not_found("no such template file"));
     }
-    let bytes = match context.blobs().get_bot_template(file).await {
+    let bytes = match context.files.blobs.get_bot_template(file).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Err(ApiError::not_found("no such template file")),
         Err(error @ neha_blob::blobs::BlobsError::BotTemplateTooLarge) => {
@@ -292,13 +298,14 @@ fn template_invalid(error: impl std::fmt::Display) -> ApiError {
 
 /// Builds the raw snapshot of one Bot's whitelisted state.
 async fn export_raw(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     bot_id: Id,
 ) -> Result<Outcome, ApiError> {
     let (bot, skills, plugin_names) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
@@ -330,7 +337,8 @@ async fn export_raw(
         (bot, skills, plugin_names)
     };
     let guidelines = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_memories_where(
             bot_id,
@@ -391,29 +399,38 @@ async fn export_raw(
     let scan = refuse_hard_blocks(&template)?;
     let bytes = template.to_canonical_bytes().map_err(template_invalid)?;
     let digest = neha::blob::digest(&bytes);
-    context.blobs().put_bot_template(&digest, &bytes).await?;
+    context
+        .files
+        .blobs
+        .put_bot_template(&digest, &bytes)
+        .await?;
     export_outcome(&template, digest, bytes.len() as u64, scan.hits)
 }
 
 /// Re-validates one named template file and stores its canonical bytes.
-async fn export_file(context: &CommandContext<'_>, file: &str) -> Result<Outcome, ApiError> {
+async fn export_file(context: &BotsEnv<'_>, file: &str) -> Result<Outcome, ApiError> {
     let (template, _input) = read_template_file(context, file).await?;
     let scan = refuse_hard_blocks(&template)?;
     let bytes = template.to_canonical_bytes().map_err(template_invalid)?;
     let digest = neha::blob::digest(&bytes);
-    context.blobs().put_bot_template(&digest, &bytes).await?;
+    context
+        .files
+        .blobs
+        .put_bot_template(&digest, &bytes)
+        .await?;
     export_outcome(&template, digest, bytes.len() as u64, scan.hits)
 }
 
 /// Exports the newest template draft card staged in the owner's 1:1 Chat.
 async fn export_draft(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     bot_id: Id,
 ) -> Result<Outcome, ApiError> {
     let chat = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.chat_with(bot_id, account.id).map(|chat| chat.id)
@@ -445,14 +462,15 @@ fn no_template_draft() -> ApiError {
 /// Draft card or reaches the start of the Chat. A malformed or Import card is
 /// skipped; only a parsed Draft card answers.
 async fn latest_draft_reference(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     chat: Id,
 ) -> Result<Option<BotTemplateCardReference>, ApiError> {
     const MESSAGES_PER_PAGE: usize = 200;
     let mut before: Option<Seq> = None;
     loop {
         let page = context
-            .store()
+            .core
+            .store
             .reader()
             .message_page(neha_record::store::read::MessagePageQuery {
                 chat,
@@ -493,12 +511,10 @@ async fn latest_draft_reference(
 }
 
 /// Reads one stored Skill text, refusing a missing or altered blob.
-async fn read_stored_skill_text(
-    context: &CommandContext<'_>,
-    sha256: &str,
-) -> Result<String, ApiError> {
+async fn read_stored_skill_text(context: &BotsEnv<'_>, sha256: &str) -> Result<String, ApiError> {
     let bytes = context
-        .blobs()
+        .files
+        .blobs
         .get(sha256)
         .await
         .map_err(|_| ApiError::internal("the skill's stored bytes could not be read"))?;

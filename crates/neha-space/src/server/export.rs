@@ -23,12 +23,7 @@ use neha_record::state::{FileView, MessageView, StateAccess as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::error::ApiError;
-#[cfg(feature = "postgres")]
-use crate::transfer::prepare_postgres_export;
-use crate::transfer::{
-    ExportGuard, OwnedBlobSource, SpaceExportMeta, TransferError, prepare_sqlite_export,
-    write_archive_to_writer,
-};
+use crate::transfer::{ExportGuard, SpaceExportMeta, TransferError, write_archive_to_writer};
 
 use super::{Authed, SPACE_EXPORT_HOST_SCHEMA_VERSION, SpaceServer};
 
@@ -98,36 +93,10 @@ pub(super) async fn export_space(
         .await
         .map_err(|_| ApiError::internal("the Space export could not be started"))?;
 
-    let (prepared, blobs) = {
-        #[cfg(feature = "postgres")]
-        {
-            if let Some(pool) = server.pg_pool.as_ref() {
-                let prepared = prepare_postgres_export(pool, space_id, &meta, &tmp_dir).await;
-                (
-                    prepared,
-                    OwnedBlobSource::Store(Arc::clone(&server.plane.blobs)),
-                )
-            } else {
-                let prepared = prepare_sqlite_export(&server.home.db_path(), &meta, &tmp_dir).await;
-                (
-                    prepared,
-                    OwnedBlobSource::Local {
-                        root: server.home.blobs_dir(),
-                    },
-                )
-            }
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            let prepared = prepare_sqlite_export(&server.home.db_path(), &meta, &tmp_dir).await;
-            (
-                prepared,
-                OwnedBlobSource::Local {
-                    root: server.home.blobs_dir(),
-                },
-            )
-        }
-    };
+    let (prepared, blobs) = server
+        .backend
+        .prepare_export(&server.home, space_id, &meta, &tmp_dir, &server.plane.blobs)
+        .await;
     let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {

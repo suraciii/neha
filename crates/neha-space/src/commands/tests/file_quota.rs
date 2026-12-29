@@ -83,9 +83,14 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     let (_owner, _bot, chat, _run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
     space.plane.file_quota.set_limit_for_test(Some(10));
 
-    let first = prepare_file(&space.context(), owner, chat, upload("first.txt", b"1234"))
-        .await
-        .unwrap();
+    let first = prepare_file(
+        &space.context().chats_env(),
+        owner,
+        chat,
+        upload("first.txt", b"1234"),
+    )
+    .await
+    .unwrap();
     record_prepared_file(
         space.plane.store.as_ref(),
         &space.plane.state,
@@ -105,7 +110,7 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     // Channel inbound media uses `prepare_file`; seven more bytes would pass
     // the ordinary File limit but not this Space's remaining six bytes.
     let channel_error = prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         owner,
         chat,
         upload("channel.txt", b"1234567"),
@@ -117,7 +122,7 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
 
     let stream_error = prepare_file_stream(
-        &space.context(),
+        &space.context().chats_env(),
         owner,
         chat,
         "stream.txt".to_owned(),
@@ -136,7 +141,7 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     assert_no_scratch(&space);
 
     let last = prepare_file_stream(
-        &space.context(),
+        &space.context().chats_env(),
         owner,
         chat,
         "last.txt".to_owned(),
@@ -162,9 +167,14 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     );
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
 
-    let full = prepare_file(&space.context(), owner, chat, upload("full.txt", b"x"))
-        .await
-        .unwrap_err();
+    let full = prepare_file(
+        &space.context().chats_env(),
+        owner,
+        chat,
+        upload("full.txt", b"x"),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(full.code(), ErrorCode::Quota);
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
 }
@@ -176,6 +186,7 @@ async fn concurrent_streams_cannot_share_one_remaining_capacity() {
     let (_owner, _bot, chat, _run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
     space.plane.file_quota.set_limit_for_test(Some(10));
     let context = space.context();
+    let context = context.chats_env();
 
     let (first, second) = tokio::join!(
         prepare_file_stream(
@@ -232,7 +243,7 @@ async fn a_failed_record_append_releases_the_reservation_and_records_no_file() {
         .record
         .refuse_next_append_before_commit_for_test("file.add");
     let prepared = prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         owner,
         chat,
         upload("failed.txt", b"123456"),
@@ -318,7 +329,7 @@ async fn a_release_during_the_used_bytes_read_retries_before_admitting() {
     let owner = Id::new();
     let (_owner, _bot, chat, _run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
     let stored = prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         owner,
         chat,
         upload("stored.txt", b"123456"),

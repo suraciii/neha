@@ -239,7 +239,7 @@ pub(crate) async fn run_once(plane: &CommandPlane, clocks: &mut AutoUpdateClocks
         }
         clocks.eligible_since.remove(&computer);
         let context = plane.context(Id::new());
-        if let Err(error) = apply_update(&context, computer).await {
+        if let Err(error) = apply_update(&context.computers_env(), computer).await {
             tracing::info!(
                 target: "neha::computer",
                 event = "computer.update.auto_refused",

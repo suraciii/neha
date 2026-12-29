@@ -53,7 +53,7 @@ async fn seed_member(space: &TestSpace, display_name: &str, is_admin: bool) -> I
 #[tokio::test]
 async fn the_space_reports_its_name_origin_and_supported_computers() {
     let space = TestSpace::open().await;
-    let info = space_info(&space.context()).await.unwrap();
+    let info = space_info(&space.context().accounts_env()).await.unwrap();
     assert_eq!(info.name, None, "the fixture directory names no Space");
     assert_eq!(
         info.origin, "http://neha-test.localhost:8080",
@@ -93,7 +93,7 @@ async fn the_space_reports_its_name_origin_and_supported_computers() {
 async fn a_local_space_stops_being_solo_local_once_a_second_member_joins() {
     let space = TestSpace::open().await;
     seed_members(&space, 1, true).await;
-    let info = space_info(&space.context()).await.unwrap();
+    let info = space_info(&space.context().accounts_env()).await.unwrap();
     assert_eq!(info.deployment_mode, Some(DeploymentMode::Local));
     assert!(
         info.solo_local,
@@ -104,7 +104,7 @@ async fn a_local_space_stops_being_solo_local_once_a_second_member_joins() {
     assert_eq!(value["solo_local"], true);
 
     seed_members(&space, 1, false).await;
-    let info = space_info(&space.context()).await.unwrap();
+    let info = space_info(&space.context().accounts_env()).await.unwrap();
     assert_eq!(info.deployment_mode, Some(DeploymentMode::Local));
     assert!(
         !info.solo_local,
@@ -124,7 +124,10 @@ async fn a_member_leaving_restores_solo_local() {
     let owner = seed_member(&space, "Owner", true).await;
     let member = seed_member(&space, "Member", false).await;
     assert!(
-        !space_info(&space.context()).await.unwrap().solo_local,
+        !space_info(&space.context().accounts_env())
+            .await
+            .unwrap()
+            .solo_local,
         "two members keep collaboration"
     );
     assert!(!space.plane.solo_local());
@@ -140,7 +143,7 @@ async fn a_member_leaving_restores_solo_local() {
             json!({}),
         )
         .await;
-    let info = space_info(&space.context()).await.unwrap();
+    let info = space_info(&space.context().accounts_env()).await.unwrap();
     assert!(
         info.solo_local,
         "the remaining owner is solo again after the second member leaves"
@@ -174,6 +177,7 @@ async fn a_server_deployment_reports_its_mode_and_is_never_solo_local() {
     seed_members(&space, 1, true).await;
     for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
         let context = space.context_builder().deployment(deployment).build();
+        let context = context.accounts_env();
         let info = space_info(&context).await.unwrap();
         assert_eq!(info.deployment_mode, Some(deployment));
         assert!(
@@ -190,7 +194,7 @@ async fn a_server_deployment_reports_its_mode_and_is_never_solo_local() {
 async fn a_public_only_deployment_reports_public_ssh_hosts_only() {
     let mut space = TestSpace::open().await;
     space.update_config(|config| config.policy.security.allow_private_endpoints = false);
-    let info = space_info(&space.context()).await.unwrap();
+    let info = space_info(&space.context().accounts_env()).await.unwrap();
     assert!(info.computers.ssh.public_hosts_only);
     assert!(
         info.computers.ssh.available,
@@ -209,6 +213,7 @@ async fn a_delegated_outbound_proxy_refuses_ssh_with_its_reason() {
         SshEgress::of(&config.policy.security),
     );
     let context = space.context_builder().config(&config).ssh(&ssh).build();
+    let context = context.accounts_env();
     let info = space_info(&context).await.unwrap();
     assert!(!info.computers.ssh.available);
     assert!(
@@ -234,12 +239,15 @@ async fn the_external_origin_wins_over_the_browser_origin() {
         .external_origin(Some("https://space.example.com/".to_owned()))
         .build();
     assert_eq!(
-        space_info(&context).await.unwrap().origin,
+        space_info(&context.accounts_env()).await.unwrap().origin,
         "https://space.example.com",
         "the authoritative external origin loses its trailing slash"
     );
     assert_eq!(
-        space_info(&space.context()).await.unwrap().origin,
+        space_info(&space.context().accounts_env())
+            .await
+            .unwrap()
+            .origin,
         "http://neha-test.localhost:8080"
     );
 }
@@ -248,7 +256,7 @@ async fn the_external_origin_wins_over_the_browser_origin() {
 async fn hosted_support_follows_the_hosted_backend() {
     let space = TestSpace::open().await;
     assert!(
-        !space_info(&space.context_without_hosted_backend())
+        !space_info(&space.context_without_hosted_backend().accounts_env())
             .await
             .unwrap()
             .computers
@@ -263,7 +271,7 @@ async fn hosted_support_follows_the_hosted_backend() {
     ))
     .unwrap();
     assert!(
-        space_info(&space.context_with_worker(&worker))
+        space_info(&space.context_with_worker(&worker).accounts_env())
             .await
             .unwrap()
             .computers
@@ -313,7 +321,8 @@ async fn the_management_tool_reads_the_same_summary() {
     )
     .await
     .expect("space_info is served without approval");
-    let expected = serde_json::to_value(space_info(&space.context()).await.unwrap()).unwrap();
+    let expected =
+        serde_json::to_value(space_info(&space.context().accounts_env()).await.unwrap()).unwrap();
     assert_eq!(
         answer, expected,
         "the management read path and the command share one builder"
@@ -325,7 +334,7 @@ async fn space_settings_publishes_authoritative_solo_local() {
     let space = TestSpace::open().await;
     seed_members(&space, 1, true).await;
 
-    let solo = super::super::accounts::space_settings(&space.context(), None)
+    let solo = super::super::accounts::space_settings(&space.context().accounts_env(), None)
         .await
         .unwrap();
     assert_eq!(solo.result["hosted"], json!(false));
@@ -333,6 +342,7 @@ async fn space_settings_publishes_authoritative_solo_local() {
 
     for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
         let context = space.context_builder().deployment(deployment).build();
+        let context = context.accounts_env();
         let hosted = super::super::accounts::space_settings(&context, None)
             .await
             .unwrap();
@@ -341,9 +351,10 @@ async fn space_settings_publishes_authoritative_solo_local() {
     }
 
     seed_members(&space, 1, false).await;
-    let shared_local = super::super::accounts::space_settings(&space.context(), None)
-        .await
-        .unwrap();
+    let shared_local =
+        super::super::accounts::space_settings(&space.context().accounts_env(), None)
+            .await
+            .unwrap();
     assert_eq!(shared_local.result["hosted"], json!(false));
     assert_eq!(shared_local.result["solo_local"], json!(false));
 }

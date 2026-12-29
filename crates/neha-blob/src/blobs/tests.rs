@@ -2595,6 +2595,48 @@ fn workspace_archive_operations_reject_non_canonical_keys() {
                 ),
                 "delete must reject {bad:?}"
             );
+            assert!(
+                matches!(
+                    blobs.create_multipart_upload(bad).await,
+                    Err(BlobsError::InvalidArchiveKey)
+                ),
+                "create multipart must reject {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs
+                        .presign_upload_part(
+                            bad,
+                            "upload",
+                            1,
+                            super::WORKSPACE_ARCHIVE_PRESIGN_TTL,
+                        )
+                        .await,
+                    Err(BlobsError::InvalidArchiveKey)
+                ),
+                "presign part must reject {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.list_parts(bad, "upload").await,
+                    Err(BlobsError::InvalidArchiveKey)
+                ),
+                "list parts must reject {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.complete_multipart_upload(bad, "upload", &[]).await,
+                    Err(BlobsError::InvalidArchiveKey)
+                ),
+                "complete multipart must reject {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.abort_multipart_upload(bad, "upload").await,
+                    Err(BlobsError::InvalidArchiveKey)
+                ),
+                "abort multipart must reject {bad:?}"
+            );
         }
 
         assert_eq!(store.delete_attempts(), 0);
@@ -2940,5 +2982,317 @@ fn s3_stat_permission_denied_fails_without_writing_or_leaking_staging() {
             "failed stat must not leave staging or destination objects: {:?}",
             store_keys(&store)
         );
+    });
+}
+
+#[test]
+fn archive_keys_accept_gzip_and_zstd_while_writes_stay_gzip() {
+    let computer = Id::new();
+    let nonce = "0123456789ab";
+    let gzip = super::workspace_archive_key(computer, 7, nonce);
+    let zstd = format!("workspaces/{computer}/gen-7-{nonce}.tar.zst");
+
+    assert_eq!(gzip, format!("workspaces/{computer}/gen-7-{nonce}.tar.gz"));
+    assert_eq!(super::worker_archive_key_generation(&gzip), Some(7));
+    assert_eq!(super::worker_archive_key_generation(&zstd), Some(7));
+    for bad in [
+        format!("workspaces/{computer}/gen-7-{nonce}.tgz"),
+        format!("workspaces/{computer}/gen-7-{nonce}.tar.zstx"),
+        format!("workspaces/{computer}/gen-7-{nonce}.tar.gz.bak"),
+    ] {
+        assert_eq!(super::worker_archive_key_generation(&bad), None, "{bad}");
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn zstd_archive_keys_are_stored_listed_and_presigned() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, _store) = fake_s3_blobs("zstd-archive").await;
+        let key = format!("workspaces/{}/gen-2-0123456789ab.tar.zst", Id::new());
+        blobs
+            .operator
+            .write(&key, b"zstd-bytes".to_vec())
+            .await
+            .unwrap();
+
+        assert_eq!(blobs.workspace_archive_head(&key).await.unwrap(), 10);
+        let listed = blobs.list_workspace_archive_objects().await.unwrap();
+        assert!(
+            listed.iter().any(|object| object.key == key),
+            "the zstd archive is listed: {listed:?}"
+        );
+        let read = blobs
+            .presign_workspace_archive_read(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+            .await
+            .unwrap();
+        assert!(read.uri.contains(".tar.zst"), "{}", read.uri);
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn multipart_support_requires_a_signing_s3_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_root, local) = local_blobs(&directory);
+    assert!(!local.supports_multipart());
+    let key = super::workspace_archive_key(Id::new(), 1, "0123456789ab");
+    let error = test_s3::block_on(local.create_multipart_upload(&key)).unwrap_err();
+    assert!(matches!(error, BlobsError::MultipartUnsupported));
+
+    test_s3::block_on(async {
+        let s3 = crate::test_fake_s3::FakeS3::start().await;
+        let storage = s3.s3_storage("neha", "without-credentials");
+        let blobs = Blobs::open_without_credentials(&storage).unwrap();
+        assert!(!blobs.supports_multipart());
+        let error = blobs.create_multipart_upload(&key).await.unwrap_err();
+        assert!(matches!(error, BlobsError::MultipartUnsupported));
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_multipart_upload_paginates_lists_completes_and_reads_an_open_range() {
+    use crate::test_fake_s3::FakeS3;
+
+    test_s3::block_on(async {
+        let s3 = FakeS3::start().await;
+        s3.register_credentials("test", "test");
+        let store = s3.store().clone();
+        store.set_list_parts_page_size(2);
+        let storage = s3.s3_storage("neha", "multipart-round-trip");
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+        assert!(blobs.supports_multipart());
+
+        let key = format!("workspaces/{}/gen-5-0123456789ab.tar.zst", Id::new());
+        let upload_id = blobs.create_multipart_upload(&key).await.unwrap();
+        assert_eq!(store.pending_uploads(), 1);
+
+        let chunks: [&[u8]; 5] = [b"first", b"second-part", b"third", b"fourth-part", b"fifth"];
+        let client = reqwest::Client::new();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let part = blobs
+                .presign_upload_part(
+                    &key,
+                    &upload_id,
+                    index as u32 + 1,
+                    super::WORKSPACE_ARCHIVE_PRESIGN_TTL,
+                )
+                .await
+                .unwrap();
+            let mut request = client.put(&part.uri).body(chunk.to_vec());
+            for (name, value) in &part.headers {
+                request = request.header(name, value);
+            }
+            let response = request.send().await.unwrap();
+            assert!(
+                response.status().is_success(),
+                "part {} upload failed: {}",
+                index + 1,
+                response.status()
+            );
+        }
+        assert_eq!(store.part_uploads(), chunks.len());
+
+        let parts = blobs.list_parts(&key, &upload_id).await.unwrap();
+        assert_eq!(
+            parts
+                .iter()
+                .map(|part| part.part_number)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            parts.iter().map(|part| part.size).collect::<Vec<_>>(),
+            chunks
+                .iter()
+                .map(|chunk| chunk.len() as u64)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            store.list_parts_requests(),
+            3,
+            "five parts with pages of two take three ListParts calls"
+        );
+
+        blobs
+            .complete_multipart_upload(&key, &upload_id, &parts)
+            .await
+            .unwrap();
+        assert_eq!(store.pending_uploads(), 0);
+        let expected: Vec<u8> = chunks.concat();
+        assert_eq!(
+            blobs.workspace_archive_head(&key).await.unwrap(),
+            expected.len() as u64
+        );
+
+        let read = blobs
+            .presign_workspace_archive_read(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+            .await
+            .unwrap();
+        let offset = 7;
+        let response = client
+            .get(&read.uri)
+            .header("Range", format!("bytes={offset}-"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-range")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            &format!("bytes {offset}-{}/{}", expected.len() - 1, expected.len())
+        );
+        assert_eq!(
+            response.bytes().await.unwrap().to_vec(),
+            expected[offset..],
+            "the open-ended range resumes at the interrupted offset"
+        );
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_multipart_abort_is_idempotent_and_missing_uploads_are_not_errors() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("multipart-abort").await;
+        let key = super::workspace_archive_key(Id::new(), 1, "0123456789ab");
+        let upload_id = blobs.create_multipart_upload(&key).await.unwrap();
+        assert_eq!(store.pending_uploads(), 1);
+
+        blobs
+            .abort_multipart_upload(&key, &upload_id)
+            .await
+            .unwrap();
+        assert_eq!(store.pending_uploads(), 0);
+        assert_eq!(store.aborted_uploads(), 1);
+
+        blobs
+            .abort_multipart_upload(&key, &upload_id)
+            .await
+            .expect("aborting an already absent upload is the requested state");
+        assert_eq!(
+            store.aborted_uploads(),
+            1,
+            "the repeated abort did not abort another upload"
+        );
+        blobs
+            .abort_multipart_upload(&key, "never-created")
+            .await
+            .unwrap();
+
+        assert!(
+            blobs
+                .list_parts(&key, "never-created")
+                .await
+                .unwrap_err()
+                .is_missing()
+        );
+        assert!(
+            blobs
+                .complete_multipart_upload(&key, "never-created", &[])
+                .await
+                .unwrap_err()
+                .is_missing()
+        );
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn multipart_upload_ids_with_reserved_query_characters_round_trip() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("multipart-upload-id").await;
+        let key = super::workspace_archive_key(Id::new(), 1, "0123456789ab");
+        let upload_id = "u+1/2=";
+        store.uploads.lock().unwrap().insert(
+            upload_id.to_owned(),
+            std::collections::BTreeMap::from([(1_usize, b"part".to_vec())]),
+        );
+
+        let parts = blobs.list_parts(&key, upload_id).await.unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].part_number, 1);
+        blobs.abort_multipart_upload(&key, upload_id).await.unwrap();
+        assert_eq!(store.pending_uploads(), 0);
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_complete_200_xml_error_is_not_success() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("multipart-200-error").await;
+        let key = super::workspace_archive_key(Id::new(), 2, "abcdef012345");
+        let upload_id = blobs.create_multipart_upload(&key).await.unwrap();
+        let part = blobs
+            .presign_upload_part(&key, &upload_id, 1, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+        let mut request = client.put(&part.uri).body(b"payload".to_vec());
+        for (name, value) in &part.headers {
+            request = request.header(name, value);
+        }
+        assert!(request.send().await.unwrap().status().is_success());
+        let parts = blobs.list_parts(&key, &upload_id).await.unwrap();
+
+        store.set_complete_200_error(true);
+        let error = blobs
+            .complete_multipart_upload(&key, &upload_id, &parts)
+            .await
+            .unwrap_err();
+        assert!(!error.is_missing(), "{error}");
+        assert_eq!(
+            store.pending_uploads(),
+            1,
+            "a 200 XML Error leaves the upload active for a retry"
+        );
+
+        store.set_complete_200_error(false);
+        blobs
+            .complete_multipart_upload(&key, &upload_id, &parts)
+            .await
+            .unwrap();
+        assert_eq!(store.pending_uploads(), 0);
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_suspended_multipart_control_request_times_out() {
+    use crate::test_fake_s3::FakeS3;
+
+    test_s3::block_on(async {
+        let s3 = FakeS3::start().await;
+        let store = s3.store().clone();
+        s3.register_credentials("test", "test");
+        super::set_test_s3_timeout_for_endpoint(
+            s3.endpoint(),
+            std::time::Duration::from_millis(300),
+        );
+        let storage = s3.s3_storage("neha", "multipart-timeout");
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+        let key = super::workspace_archive_key(Id::new(), 1, "0123456789ab");
+
+        store.set_stall(true);
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            blobs.create_multipart_upload(&key),
+        )
+        .await
+        .expect("a hung multipart request must time out")
+        .unwrap_err();
+        assert!(error.is_unavailable(), "{error}");
+        assert!(store.stall_hits() >= 1, "the request reached the stall");
+
+        store.set_stall(false);
+        store.release_stalled();
     });
 }

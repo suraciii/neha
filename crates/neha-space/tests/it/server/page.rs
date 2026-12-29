@@ -511,13 +511,13 @@ async fn a_page_that_turns_private_during_leave_still_revokes_its_public_link() 
     let member_a = neha_space::test_support::server::authenticated(&running, &member_a_token)
         .await
         .account;
-    let (started, release) = neha_space::test_support::server::pause_page_transfer(member_a_id);
+    let pause = neha_space::test_support::server::pause_page_transfer(member_a_id);
     let running = std::sync::Arc::new(running);
     let leaving_running = std::sync::Arc::clone(&running);
     let leaving = tokio::spawn(async move {
         neha_space::test_support::server::remove_account(&leaving_running, &member_a, 1).await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the departure reached the Page transfer pause");
 
@@ -532,7 +532,7 @@ async fn a_page_that_turns_private_during_leave_still_revokes_its_public_link() 
         },
     )
     .await;
-    release.notify_one();
+    pause.release();
     tokio::time::timeout(std::time::Duration::from_secs(10), leaving)
         .await
         .expect("the departure finished")

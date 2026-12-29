@@ -1009,7 +1009,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
         // Stop, release, and cancel all end the claim: none is written.
         refused(
             crate::commands::run_stop(
-                &space.context(),
+                &space.context().runs_env(),
                 &account,
                 Id::new(),
                 "stop".to_owned(),
@@ -1043,7 +1043,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
         );
         refused(
             crate::commands::board::task_cancel(
-                &space.context(),
+                &space.context().board_env(),
                 &account,
                 Id::new(),
                 "cancel".to_owned(),
@@ -1146,7 +1146,7 @@ async fn canceling_a_task_ends_each_run_and_action_exactly_once() {
             ..account(false)
         };
         let canceled = crate::commands::board::task_cancel(
-            &space.context(),
+            &space.context().board_env(),
             &account,
             Id::new(),
             "cancel".to_owned(),
@@ -1373,7 +1373,7 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
     };
     crate::commands::board::board_archive(
         crate::commands::CommandEnvelope {
-            context: &space.context(),
+            context: &space.context().board_env(),
             account: &owner_account,
             command_id: Id::new(),
             fingerprint: "archive-undelivered".to_owned(),
@@ -1405,7 +1405,7 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
     );
 
     crate::commands::board::board_delete(
-        &space.context(),
+        &space.context().board_env(),
         &owner_account,
         Id::new(),
         "delete-undelivered".to_owned(),
@@ -2165,6 +2165,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
     let bot_id = grant_revoke.bot;
     let revoke_result = crate::commands::command_root(async move {
         let context = revoke_plane.context(Id::new());
+        let context = context.computers_env();
         crate::commands::computer_grant_remove(
             &context,
             &owner_account,

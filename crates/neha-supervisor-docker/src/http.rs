@@ -19,10 +19,12 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use neha::cluster::transfer::CancelArchiveQuery;
 use neha::cluster::{
-    CAPACITY_PRESSURE_HEADER, CreateWorkerRequest, CreateWorkerResponse, ResetAcceptedResponse,
-    ResetStatusResponse, SpaceWorkersQuery, StartWorkerRequest, StartWorkerResponse,
-    StartWorkerStatus, WorkerQuery, valid_identifier,
+    ArchiveRequest, ArchiveStatusResponse, CAPACITY_PRESSURE_HEADER, CreateWorkerRequest,
+    CreateWorkerResponse, ResetAcceptedResponse, ResetStatusResponse, RestoreRequest,
+    RestoreStatusResponse, SpaceWorkersQuery, StartWorkerRequest, StartWorkerResponse,
+    StartWorkerStatus, TransferAcceptedResponse, WorkerQuery, valid_identifier,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -96,6 +98,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/v1/workers/{computer}/reset",
             get(reset_status).post(reset_worker),
+        )
+        .route(
+            "/v1/workers/{computer}/archive",
+            get(archive_status)
+                .post(archive_worker)
+                .delete(cancel_archive),
+        )
+        .route(
+            "/v1/workers/{computer}/restore",
+            get(restore_status).post(restore_worker),
         )
         .route("/v1/workers/{computer}", delete(delete_worker))
         .route(
@@ -349,6 +361,119 @@ async fn reset_status(
     Ok(Json(ResetStatusResponse { state, generation }).into_response())
 }
 
+async fn archive_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
+    let request: ArchiveRequest = request_body(&body)?;
+    let request = request
+        .validated(
+            &computer,
+            space_id.as_deref(),
+            state.supervisor.public_base(),
+        )
+        .map_err(Error::BadRequest)?;
+    let generation = state
+        .supervisor
+        .archive_worker(&computer, epoch, request)
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(TransferAcceptedResponse { generation }),
+    )
+        .into_response())
+}
+
+async fn cancel_archive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    query: Result<Query<CancelArchiveQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<StatusCode, Error> {
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let Query(query) = query.map_err(query_error)?;
+    let space_id = query
+        .space_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
+    state
+        .supervisor
+        .cancel_archive_worker(
+            &computer,
+            space_id.as_deref(),
+            epoch,
+            query.generation.get(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn archive_status(
+    State(state): State<Arc<AppState>>,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Error> {
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
+    let status: ArchiveStatusResponse = state
+        .supervisor
+        .archive_status(&computer, space_id.as_deref())
+        .await?;
+    Ok(Json(status).into_response())
+}
+
+async fn restore_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
+    let request: RestoreRequest = request_body(&body)?;
+    let request = request
+        .validated(
+            &computer,
+            space_id.as_deref(),
+            state.supervisor.public_base(),
+        )
+        .map_err(Error::BadRequest)?;
+    let generation = state
+        .supervisor
+        .restore_worker(&computer, epoch, request)
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(TransferAcceptedResponse { generation }),
+    )
+        .into_response())
+}
+
+async fn restore_status(
+    State(state): State<Arc<AppState>>,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Error> {
+    let computer = identifier(&computer, "computer")?;
+    let space_id = worker_space_id(query)?;
+    let status: RestoreStatusResponse = state
+        .supervisor
+        .restore_status(&computer, space_id.as_deref())
+        .await?;
+    Ok(Json(status).into_response())
+}
+
 async fn delete_worker(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -596,6 +721,8 @@ mod tests {
         let settings = Settings {
             mode: RuntimeMode::Local,
             image: "neha-worker:test".to_owned(),
+            worker_bin: None,
+            image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
             pull_missing: true,
             storage: crate::config::StorageBackend::PerComputerVolume {
                 volume_prefix: "neha-local-ws".to_owned(),
@@ -999,6 +1126,8 @@ mod tests {
             Settings {
                 mode: RuntimeMode::Local,
                 image: "neha-worker:test".to_owned(),
+                worker_bin: None,
+                image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
                 pull_missing: false,
                 storage: crate::config::StorageBackend::PerComputerVolume {
                     volume_prefix: "neha-local-ws".to_owned(),
@@ -1659,6 +1788,21 @@ mod tests {
             (Method::POST, "/v1/workers".to_owned(), create_body()),
             (
                 Method::POST,
+                format!("/v1/workers/{COMPUTER}/archive"),
+                Body::empty(),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/workers/{COMPUTER}/archive?generation=1"),
+                Body::empty(),
+            ),
+            (
+                Method::POST,
+                format!("/v1/workers/{COMPUTER}/restore"),
+                Body::empty(),
+            ),
+            (
+                Method::POST,
                 format!("/v1/workers/{COMPUTER}/start"),
                 Body::empty(),
             ),
@@ -1793,9 +1937,16 @@ mod tests {
     #[tokio::test]
     async fn unauthenticated_requests_answer_401_before_routing() {
         let (app, _, _) = app(true);
+        let archive = format!("/v1/workers/{COMPUTER}/archive");
+        let restore = format!("/v1/workers/{COMPUTER}/restore");
         for (method, path) in [
             (Method::GET, "/v1/unknown"),
             (Method::GET, "/v1/workers"),
+            (Method::GET, archive.as_str()),
+            (Method::POST, archive.as_str()),
+            (Method::DELETE, archive.as_str()),
+            (Method::GET, restore.as_str()),
+            (Method::POST, restore.as_str()),
             (Method::POST, "/healthz"),
             (Method::PUT, "/v1/local-space"),
             (
@@ -1835,6 +1986,16 @@ mod tests {
         let (app, _, docker) = app(true);
         let space = "01a22339-d491-72c4-96c4-aa076e308e2f";
         for (method, path) in [
+            (Method::POST, format!("/v1/workers/{COMPUTER}/archive")),
+            (Method::POST, format!("/v1/workers/{COMPUTER}/restore")),
+            (
+                Method::DELETE,
+                format!("/v1/workers/{COMPUTER}/archive?generation=0"),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/workers/{COMPUTER}/archive?generation=1&force=true"),
+            ),
             (
                 Method::GET,
                 format!("/v1/workers/{COMPUTER}/reset?space_id=%ff"),
@@ -1908,6 +2069,8 @@ mod tests {
         let settings = Settings {
             mode: RuntimeMode::Standalone,
             image: "neha-worker:dev".to_owned(),
+            worker_bin: None,
+            image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
             pull_missing: false,
             storage: crate::config::StorageBackend::HostBind {
                 host_data_dir: host_data.path().to_path_buf(),

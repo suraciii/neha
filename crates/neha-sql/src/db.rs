@@ -20,16 +20,12 @@ use neha::time::Timestamp;
 use sqlx::Row as _;
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
-
-#[cfg(feature = "postgres")]
-use sqlx::postgres::PgRow;
-#[cfg(feature = "postgres")]
-use tokio::sync::OwnedSemaphorePermit;
-#[cfg(feature = "postgres")]
 use uuid::Uuid;
 
 #[cfg(feature = "postgres")]
-pub use sqlx::postgres::{PgConnection, PgPool};
+mod postgres;
+#[cfg(feature = "postgres")]
+pub use postgres::{PgConnection, PgPool, ScopedPgTx, set_space_config};
 
 /// Maps a SQL backend failure into the pure schema error, preserving
 /// PostgreSQL deadlock (`40P01`) classification for retryable callers.
@@ -50,7 +46,6 @@ pub fn schema_database(error: sqlx::Error) -> neha::schema::SchemaError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     Sqlite,
-    #[cfg(feature = "postgres")]
     Postgres,
 }
 
@@ -59,7 +54,6 @@ impl Dialect {
     pub const fn is_postgres(self) -> bool {
         match self {
             Self::Sqlite => false,
-            #[cfg(feature = "postgres")]
             Self::Postgres => true,
         }
     }
@@ -77,6 +71,8 @@ pub enum LockKey<'a> {
     HostOperatorClaim,
     /// Elects one Host maintenance runner per schema (`734_220_099`, non-blocking).
     HostMaintenance,
+    /// Elects a maintenance runner for a non-default compute pool in this schema.
+    HostPoolMaintenance(&'a str),
     /// Elects one Push Relay maintenance runner per schema (`734_220_113`, non-blocking).
     PushRelayMaintenance,
     /// Serializes per-Space transfer mutations (`734_220_104`).
@@ -108,13 +104,9 @@ pub enum DbVal<'a> {
     I32(Option<i32>),
     Bool(Option<bool>),
     F64(Option<f64>),
-    #[cfg(feature = "postgres")]
     Uuid(Option<Uuid>),
-    #[cfg(feature = "postgres")]
     TextArray(Vec<String>),
-    #[cfg(feature = "postgres")]
     I32Array(Vec<i32>),
-    #[cfg(feature = "postgres")]
     I64Array(Vec<i64>),
 }
 
@@ -256,7 +248,6 @@ impl From<Option<Timestamp>> for DbVal<'_> {
     }
 }
 
-#[cfg(feature = "postgres")]
 impl From<Uuid> for DbVal<'_> {
     fn from(value: Uuid) -> Self {
         Self::Uuid(Some(value))
@@ -268,7 +259,6 @@ impl From<Uuid> for DbVal<'_> {
 #[derive(Debug)]
 pub struct Sql<'a> {
     dialect: Dialect,
-    #[cfg(feature = "postgres")]
     space_id: Option<Uuid>,
     sql: String,
     values: Vec<DbVal<'a>>,
@@ -280,7 +270,6 @@ impl<'a> Sql<'a> {
     pub fn new(dialect: Dialect) -> Self {
         Self {
             dialect,
-            #[cfg(feature = "postgres")]
             space_id: None,
             sql: String::with_capacity(128),
             values: Vec::new(),
@@ -289,8 +278,12 @@ impl<'a> Sql<'a> {
     }
 
     /// Creates a Space-scoped builder on PostgreSQL or an unscoped builder on SQLite.
-    #[cfg(feature = "postgres")]
     pub fn scoped(dialect: Dialect, space_id: Option<Uuid>) -> Self {
+        let space_id = if dialect.is_postgres() {
+            space_id
+        } else {
+            None
+        };
         Self {
             dialect,
             space_id,
@@ -384,7 +377,6 @@ impl<'a> Sql<'a> {
                 }
                 self.sql.push(')');
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 let owned = values.iter().map(|v| v.as_ref().to_owned()).collect();
                 self.sql.push_str("= ANY(");
@@ -416,7 +408,6 @@ impl<'a> Sql<'a> {
                 }
                 self.sql.push(')');
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 self.sql.push_str("= ANY(");
                 self.values.push(DbVal::I32Array(values.to_vec()));
@@ -438,7 +429,6 @@ impl<'a> Sql<'a> {
                 self.bind(json);
                 self.sql.push_str("))");
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 let owned = values.iter().map(|v| v.as_ref().to_owned()).collect();
                 self.sql.push_str("= ANY(");
@@ -462,15 +452,12 @@ impl<'a> Sql<'a> {
     /// In a Space-scoped PostgreSQL query, appends `<a>.space_id = <b>.space_id AND `
     /// so correlated joins stay on composite `(space_id, ...)` indexes. No-op on SQLite.
     pub fn join_space(&mut self, left_alias: &'static str, right_alias: &'static str) -> &mut Self {
-        #[cfg(feature = "postgres")]
         if self.space_id.is_some() {
             self.sql.push_str(left_alias);
             self.sql.push_str(".space_id = ");
             self.sql.push_str(right_alias);
             self.sql.push_str(".space_id AND ");
         }
-        #[cfg(not(feature = "postgres"))]
-        let _ = (left_alias, right_alias);
         self
     }
 
@@ -548,7 +535,6 @@ impl<'a> Sql<'a> {
     /// In a Space-scoped PostgreSQL query, appends `space_id, ` (useful for
     /// `INSERT INTO ... (space_id, ...) SELECT ...`). No-op on SQLite.
     pub fn push_space_col(&mut self) -> &mut Self {
-        #[cfg(feature = "postgres")]
         if self.space_id.is_some() {
             self.sql.push_str("space_id, ");
         }
@@ -558,7 +544,6 @@ impl<'a> Sql<'a> {
     /// In a Space-scoped PostgreSQL query, binds `space_id` followed by `, `
     /// (paired with [`Self::push_space_col`]). No-op on SQLite.
     pub fn bind_space_col(&mut self) -> &mut Self {
-        #[cfg(feature = "postgres")]
         if let Some(space_id) = self.space_id {
             self.bind(space_id);
             self.sql.push_str(", ");
@@ -569,7 +554,6 @@ impl<'a> Sql<'a> {
     /// In a Space-scoped PostgreSQL query, appends `space_id = $N AND ` and
     /// binds the active `space_id`. No-op on SQLite or unscoped queries.
     pub fn where_space(&mut self) -> &mut Self {
-        #[cfg(feature = "postgres")]
         if let Some(space_id) = self.space_id {
             self.sql.push_str("space_id = ");
             self.bind(space_id);
@@ -581,22 +565,18 @@ impl<'a> Sql<'a> {
     /// In a Space-scoped PostgreSQL query, appends `<alias>.space_id = $N AND `
     /// and binds the active `space_id`. No-op on SQLite or unscoped queries.
     pub fn where_space_of(&mut self, alias: &'static str) -> &mut Self {
-        #[cfg(feature = "postgres")]
         if let Some(space_id) = self.space_id {
             self.sql.push_str(alias);
             self.sql.push_str(".space_id = ");
             self.bind(space_id);
             self.sql.push_str(" AND ");
         }
-        #[cfg(not(feature = "postgres"))]
-        let _ = alias;
         self
     }
 
     /// In a Space-scoped PostgreSQL query, appends ` WHERE space_id = $N` and
     /// binds the active `space_id`. No-op on SQLite or unscoped queries.
     pub fn where_space_only(&mut self) -> &mut Self {
-        #[cfg(feature = "postgres")]
         if let Some(space_id) = self.space_id {
             self.sql.push_str(" WHERE space_id = ");
             self.bind(space_id);
@@ -609,7 +589,6 @@ impl<'a> Sql<'a> {
     pub fn on_conflict(&mut self, columns: &[&'static str]) -> &mut Self {
         self.sql.push_str(" ON CONFLICT (");
         let mut first = true;
-        #[cfg(feature = "postgres")]
         if self.space_id.is_some() {
             self.sql.push_str("space_id");
             first = false;
@@ -634,7 +613,6 @@ impl<'a> Sql<'a> {
     fn push_placeholder(&mut self) {
         match self.dialect {
             Dialect::Sqlite => self.sql.push('?'),
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 use std::fmt::Write as _;
                 let _ = write!(&mut self.sql, "${}", self.values.len());
@@ -672,13 +650,9 @@ impl<'s, 'q> InsertBuilder<'s, 'q> {
         sql.sql.push_str(self.table);
         sql.sql.push_str(" (");
 
-        #[cfg(feature = "postgres")]
         let scoped_id = if self.scoped { sql.space_id } else { None };
-        #[cfg(not(feature = "postgres"))]
-        let _ = self.scoped;
 
         let mut first = true;
-        #[cfg(feature = "postgres")]
         if scoped_id.is_some() {
             sql.sql.push_str("space_id");
             first = false;
@@ -693,7 +667,6 @@ impl<'s, 'q> InsertBuilder<'s, 'q> {
         sql.sql.push_str(") VALUES (");
 
         let mut first_val = true;
-        #[cfg(feature = "postgres")]
         if let Some(space_id) = scoped_id {
             sql.bind(space_id);
             first_val = false;
@@ -714,40 +687,36 @@ impl<'s, 'q> InsertBuilder<'s, 'q> {
 pub enum DbRow {
     Sqlite(SqliteRow),
     #[cfg(feature = "postgres")]
-    Postgres(PgRow),
+    Postgres(sqlx::postgres::PgRow),
+}
+
+// SQLx binds Decode to the concrete database. Keep the common, identically
+// typed getters static; integer widths and booleans differ and stay explicit.
+macro_rules! read_column {
+    ($row:expr, $column:expr) => {
+        match $row {
+            DbRow::Sqlite(row) => row.try_get($column),
+            #[cfg(feature = "postgres")]
+            DbRow::Postgres(row) => row.try_get($column),
+        }
+    };
 }
 
 impl DbRow {
     pub fn get_str(&self, col: &str) -> Result<String, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
+        read_column!(self, col)
     }
 
     pub fn get_opt_str(&self, col: &str) -> Result<Option<String>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
+        read_column!(self, col)
     }
 
     pub fn get_i64(&self, col: &str) -> Result<i64, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
+        read_column!(self, col)
     }
 
     pub fn get_opt_i64(&self, col: &str) -> Result<Option<i64>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
+        read_column!(self, col)
     }
 
     /// Reads an `INTEGER` column declared `INT4` on PostgreSQL and `INTEGER` on
@@ -776,19 +745,11 @@ impl DbRow {
     }
 
     pub fn get_bytes(&self, col: &str) -> Result<Vec<u8>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
+        read_column!(self, col)
     }
 
     pub fn get_opt_bytes(&self, col: &str) -> Result<Option<Vec<u8>>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
+        read_column!(self, col)
     }
 
     /// Reads an integer `0`/`1` flag column on either backend.
@@ -821,43 +782,23 @@ impl DbRow {
     }
 
     pub fn col_str(&self, index: usize) -> Result<String, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(index),
-        }
+        read_column!(self, index)
     }
 
     pub fn col_opt_str(&self, index: usize) -> Result<Option<String>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(index),
-        }
+        read_column!(self, index)
     }
 
     pub fn col_i64(&self, index: usize) -> Result<i64, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(index),
-        }
+        read_column!(self, index)
     }
 
     pub fn col_opt_i64(&self, index: usize) -> Result<Option<i64>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(index),
-        }
+        read_column!(self, index)
     }
 
     pub fn col_bytes(&self, index: usize) -> Result<Vec<u8>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(index),
-        }
+        read_column!(self, index)
     }
 
     pub fn col_bool(&self, index: usize) -> Result<bool, sqlx::Error> {
@@ -880,30 +821,31 @@ pub enum DbExec<'a> {
     Sqlite(&'a mut SqliteConnection),
     #[cfg(feature = "postgres")]
     Postgres {
-        conn: &'a mut PgConnection,
+        conn: &'a mut sqlx::postgres::PgConnection,
         space_id: Option<Uuid>,
     },
 }
 
 impl<'a> DbExec<'a> {
-    /// Returns the active dialect.
     #[inline]
-    pub const fn dialect(&self) -> Dialect {
+    const fn scope(&self) -> (Dialect, Option<Uuid>) {
         match self {
-            Self::Sqlite(_) => Dialect::Sqlite,
+            Self::Sqlite(_) => (Dialect::Sqlite, None),
             #[cfg(feature = "postgres")]
-            Self::Postgres { .. } => Dialect::Postgres,
+            Self::Postgres { space_id, .. } => (Dialect::Postgres, *space_id),
         }
     }
 
+    /// Returns the active dialect.
+    #[inline]
+    pub const fn dialect(&self) -> Dialect {
+        self.scope().0
+    }
+
     /// Returns the active Space UUID when executing inside a Space-scoped PostgreSQL context.
-    #[cfg(feature = "postgres")]
     #[inline]
     pub const fn space_id(&self) -> Option<Uuid> {
-        match self {
-            Self::Sqlite(_) => None,
-            Self::Postgres { space_id, .. } => *space_id,
-        }
+        self.scope().1
     }
 
     /// Borrows the underlying SQLite connection for dialect-specific SQL (e.g., FTS5, entity batching).
@@ -918,11 +860,8 @@ impl<'a> DbExec<'a> {
     /// Creates a [`Sql`] builder configured for this executor's dialect and
     /// optional Space scope without borrowing `self`.
     pub fn sql<'q>(&self) -> Sql<'q> {
-        match self {
-            Self::Sqlite(_) => Sql::new(Dialect::Sqlite),
-            #[cfg(feature = "postgres")]
-            Self::Postgres { space_id, .. } => Sql::scoped(Dialect::Postgres, *space_id),
-        }
+        let (dialect, space_id) = self.scope();
+        Sql::scoped(dialect, space_id)
     }
 
     /// Executes a statement and returns the affected row count.
@@ -934,7 +873,7 @@ impl<'a> DbExec<'a> {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { conn, .. } => {
-                let query = build_pg_query(&sql);
+                let query = postgres::build_pg_query(&sql);
                 Ok(query.execute(&mut **conn).await?.rows_affected())
             }
         }
@@ -949,7 +888,9 @@ impl<'a> DbExec<'a> {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { conn, .. } => {
-                let rows = build_pg_query(&sql).fetch_all(&mut **conn).await?;
+                let rows = postgres::build_pg_query(&sql)
+                    .fetch_all(&mut **conn)
+                    .await?;
                 Ok(rows.into_iter().map(DbRow::Postgres).collect())
             }
         }
@@ -963,7 +904,7 @@ impl<'a> DbExec<'a> {
                 .await
                 .map(DbRow::Sqlite),
             #[cfg(feature = "postgres")]
-            Self::Postgres { conn, .. } => build_pg_query(&sql)
+            Self::Postgres { conn, .. } => postgres::build_pg_query(&sql)
                 .fetch_one(&mut **conn)
                 .await
                 .map(DbRow::Postgres),
@@ -978,7 +919,7 @@ impl<'a> DbExec<'a> {
                 .await
                 .map(|row| row.map(DbRow::Sqlite)),
             #[cfg(feature = "postgres")]
-            Self::Postgres { conn, .. } => build_pg_query(&sql)
+            Self::Postgres { conn, .. } => postgres::build_pg_query(&sql)
                 .fetch_optional(&mut **conn)
                 .await
                 .map(|row| row.map(DbRow::Postgres)),
@@ -1037,7 +978,7 @@ impl<'a> DbExec<'a> {
                 Ok(())
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres { conn, .. } => lock_pg(conn, key).await,
+            Self::Postgres { conn, .. } => postgres::lock_pg(conn, key).await,
         }
     }
 
@@ -1050,140 +991,8 @@ impl<'a> DbExec<'a> {
                 Ok(true)
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres { conn, .. } => try_lock_pg(conn, key).await,
+            Self::Postgres { conn, .. } => postgres::try_lock_pg(conn, key).await,
         }
-    }
-}
-
-/// A single-Space PostgreSQL transaction that acquires the per-Space fairness
-/// semaphore, verifies the fencing lease (for writes), and runs
-/// `SELECT set_config('neha.space_id', $1, true)` once at `begin`.
-#[cfg(feature = "postgres")]
-pub struct ScopedPgTx {
-    tx: sqlx::Transaction<'static, sqlx::Postgres>,
-    space_id: Uuid,
-    _permit: Option<OwnedSemaphorePermit>,
-}
-
-#[cfg(feature = "postgres")]
-impl ScopedPgTx {
-    /// Opens a read-only Space-scoped PostgreSQL transaction with RLS active.
-    ///
-    /// `BEGIN READ ONLY` runs before `set_config` so the database engine itself
-    /// rejects any write attempted through this transaction.
-    pub async fn begin_read(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        let permit = crate::postgres::space_semaphore(space_id)
-            .acquire_owned()
-            .await
-            .map_err(|_| sqlx::Error::PoolClosed)?;
-        let mut tx = pool
-            .begin_with(sqlx::AssertSqlSafe("BEGIN READ ONLY"))
-            .await?;
-        let uuid = *space_id.as_uuid();
-        set_space_config(&mut tx, uuid).await?;
-        Ok(Self {
-            tx,
-            space_id: uuid,
-            _permit: Some(permit),
-        })
-    }
-
-    /// Opens a `REPEATABLE READ READ ONLY` Space-scoped PostgreSQL snapshot
-    /// transaction. `SET TRANSACTION` runs before `set_config` because
-    /// PostgreSQL requires isolation level setup before the first statement.
-    pub async fn begin_repeatable_read(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        let permit = crate::postgres::space_semaphore(space_id)
-            .acquire_owned()
-            .await
-            .map_err(|_| sqlx::Error::PoolClosed)?;
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        let uuid = *space_id.as_uuid();
-        set_space_config(&mut tx, uuid).await?;
-        Ok(Self {
-            tx,
-            space_id: uuid,
-            _permit: Some(permit),
-        })
-    }
-
-    /// Opens an unfenced Space-scoped PostgreSQL read-write transaction (used
-    /// for offline/channel maintenance that does not hold a Space writer lease).
-    pub async fn begin_space_tx(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        let permit = crate::postgres::space_semaphore(space_id)
-            .acquire_owned()
-            .await
-            .map_err(|_| sqlx::Error::PoolClosed)?;
-        let mut tx = pool.begin().await?;
-        let uuid = *space_id.as_uuid();
-        set_space_config(&mut tx, uuid).await?;
-        Ok(Self {
-            tx,
-            space_id: uuid,
-            _permit: Some(permit),
-        })
-    }
-
-    /// Opens a Space-scoped control-pool transaction without acquiring the
-    /// per-Space business fairness semaphore (used for lease/fencing checks).
-    pub async fn begin_control(control_pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        let mut tx = control_pool.begin().await?;
-        let uuid = *space_id.as_uuid();
-        set_space_config(&mut tx, uuid).await?;
-        Ok(Self {
-            tx,
-            space_id: uuid,
-            _permit: None,
-        })
-    }
-
-    /// Builds a Space-scoped transaction from already-acquired parts.
-    ///
-    /// Callers that enforce fencing leases (the Space lease in `neha-space`)
-    /// keep that check outside this crate and hand the begun transaction, its
-    /// Space UUID, and the optional fairness permit to this constructor. A
-    /// `Some` permit keeps the per-Space fairness capacity held until the
-    /// transaction commits, rolls back, or is dropped.
-    pub fn from_parts(
-        tx: sqlx::Transaction<'static, sqlx::Postgres>,
-        space_id: Uuid,
-        permit: Option<OwnedSemaphorePermit>,
-    ) -> Self {
-        Self {
-            tx,
-            space_id,
-            _permit: permit,
-        }
-    }
-
-    /// Returns the Space this transaction is scoped to.
-    pub fn space_id(&self) -> Id {
-        Id::from_uuid(self.space_id).expect("ScopedPgTx space ids come from Id")
-    }
-
-    /// Returns a Space-scoped [`DbExec`] borrowing this transaction.
-    pub fn exec(&mut self) -> DbExec<'_> {
-        DbExec::Postgres {
-            conn: &mut self.tx,
-            space_id: Some(self.space_id),
-        }
-    }
-
-    /// Borrows the underlying PostgreSQL connection for dialect-specific SQL.
-    pub fn conn_mut(&mut self) -> &mut PgConnection {
-        &mut self.tx
-    }
-
-    /// Commits the transaction.
-    pub async fn commit(self) -> Result<(), sqlx::Error> {
-        self.tx.commit().await
-    }
-
-    /// Rolls back the transaction.
-    pub async fn rollback(self) -> Result<(), sqlx::Error> {
-        self.tx.rollback().await
     }
 }
 
@@ -1199,18 +1008,6 @@ pub enum DbRead {
 impl DbRead {
     pub async fn acquire_sqlite(pool: &SqlitePool) -> Result<Self, sqlx::Error> {
         Ok(Self::Sqlite(pool.acquire().await?))
-    }
-
-    #[cfg(feature = "postgres")]
-    pub async fn acquire_postgres(pool: &PgPool) -> Result<Self, sqlx::Error> {
-        Ok(Self::Postgres(pool.acquire().await?))
-    }
-
-    #[cfg(feature = "postgres")]
-    pub async fn begin_space_postgres(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        Ok(Self::ScopedPostgres(
-            ScopedPgTx::begin_read(pool, space_id).await?,
-        ))
     }
 
     pub fn exec(&mut self) -> DbExec<'_> {
@@ -1249,31 +1046,6 @@ impl DbTx {
     /// Starts a deferred read snapshot transaction on SQLite (`BEGIN`).
     pub async fn begin_sqlite_read(pool: &SqlitePool) -> Result<Self, sqlx::Error> {
         Ok(Self::Sqlite(pool.begin().await?))
-    }
-
-    /// Starts an unscoped PostgreSQL transaction (for Control Plane tables).
-    #[cfg(feature = "postgres")]
-    pub async fn begin_postgres(pool: &PgPool) -> Result<Self, sqlx::Error> {
-        Ok(Self::Postgres(pool.begin().await?))
-    }
-
-    /// Starts an unscoped `REPEATABLE READ READ ONLY` PostgreSQL snapshot
-    /// transaction (for multi-query Control Plane read aggregates).
-    #[cfg(feature = "postgres")]
-    pub async fn begin_postgres_repeatable_read(pool: &PgPool) -> Result<Self, sqlx::Error> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        Ok(Self::Postgres(tx))
-    }
-
-    /// Starts an unfenced Space-scoped PostgreSQL transaction.
-    #[cfg(feature = "postgres")]
-    pub async fn begin_space_tx(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        Ok(Self::ScopedPostgres(
-            ScopedPgTx::begin_space_tx(pool, space_id).await?,
-        ))
     }
 
     pub fn exec(&mut self) -> DbExec<'_> {
@@ -1331,91 +1103,6 @@ pub fn batch_chunks<T>(dialect: Dialect, items: &[T]) -> impl Iterator<Item = &[
     items.chunks(chunk_size)
 }
 
-/// Sets the transaction-local `neha.space_id` GUC that forced row-level
-/// security policies read on PostgreSQL.
-///
-/// Callers assembling a scoped transaction outside this crate (for example a
-/// fenced lease-checked transaction) use this so the RLS session parameter is
-/// set exactly once at transaction start.
-#[cfg(feature = "postgres")]
-pub async fn set_space_config(conn: &mut PgConnection, space_id: Uuid) -> Result<(), sqlx::Error> {
-    // The transaction-local statement_timeout replaces the removed startup
-    // `options=-c statement_timeout` parameter (PgBouncer transaction pooling
-    // rejects startup options); it is set in the same round trip as the RLS
-    // Space id.
-    let statement_timeout = crate::postgres::SPACE_STATEMENT_TIMEOUT_MS.to_string();
-    sqlx::query(
-        "SELECT set_config('neha.space_id', $1, true), \
-         set_config('statement_timeout', $2, true)",
-    )
-    .bind(space_id.to_string())
-    .bind(statement_timeout)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-#[cfg(feature = "postgres")]
-fn pg_lock_args(key: LockKey<'_>) -> (&'static str, Option<String>) {
-    match key {
-        LockKey::HostDeviceLogin => ("734_220_010", None),
-        LockKey::HostOperatorClaim => (
-            "734_220_011, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
-        LockKey::HostMaintenance => (
-            "734_220_099, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
-        LockKey::PushRelayMaintenance => (
-            "734_220_113, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
-        LockKey::HostSpaceTransfer(space_id) => {
-            ("734_220_104, hashtext($1)", Some(space_id.to_owned()))
-        }
-        LockKey::SpaceOwnerCreate(space_id) => {
-            ("734_220_105, hashtext($1)", Some(space_id.to_owned()))
-        }
-        LockKey::SpacePairing(space_id) => {
-            ("hashtext($1)", Some(format!("neha:pairing:{space_id}")))
-        }
-        LockKey::HostEmail(email) => ("hashtextextended($1, 0)", Some(email.to_owned())),
-        LockKey::HostCapacity => ("hashtext('neha:host-capacity')", None),
-        LockKey::HostSpaceDirectory(space_id) => {
-            ("hashtextextended($1, 0)", Some(space_id.to_owned()))
-        }
-        LockKey::HostPlugins => ("734_220_112", None),
-        LockKey::HostPushRelayGc => (
-            "734_220_114, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
-    }
-}
-
-#[cfg(feature = "postgres")]
-async fn lock_pg(conn: &mut PgConnection, key: LockKey<'_>) -> Result<(), sqlx::Error> {
-    let (args, param) = pg_lock_args(key);
-    let sql = format!("SELECT pg_advisory_xact_lock({args})");
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    if let Some(param) = param {
-        query = query.bind(param);
-    }
-    query.execute(conn).await?;
-    Ok(())
-}
-
-#[cfg(feature = "postgres")]
-async fn try_lock_pg(conn: &mut PgConnection, key: LockKey<'_>) -> Result<bool, sqlx::Error> {
-    let (args, param) = pg_lock_args(key);
-    let sql = format!("SELECT pg_try_advisory_xact_lock({args})");
-    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
-    if let Some(param) = param {
-        query = query.bind(param);
-    }
-    query.fetch_one(conn).await
-}
-
 fn build_sqlite_query<'q>(
     sql: &'q Sql<'q>,
 ) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
@@ -1430,34 +1117,9 @@ fn build_sqlite_query<'q>(
             DbVal::I32(v) => query.bind(*v),
             DbVal::Bool(v) => query.bind(*v),
             DbVal::F64(v) => query.bind(*v),
-            #[cfg(feature = "postgres")]
             DbVal::Uuid(_) | DbVal::TextArray(_) | DbVal::I32Array(_) | DbVal::I64Array(_) => {
                 unreachable!("PostgreSQL-only DbVal bound to SQLite query")
             }
-        };
-    }
-    query
-}
-
-#[cfg(feature = "postgres")]
-fn build_pg_query<'q>(
-    sql: &'q Sql<'q>,
-) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.sql.as_str())).persistent(sql.persistent);
-    for value in &sql.values {
-        query = match value {
-            DbVal::Text(v) => query.bind(*v),
-            DbVal::OwnedText(v) => query.bind(v.as_deref()),
-            DbVal::Bytes(v) => query.bind(*v),
-            DbVal::OwnedBytes(v) => query.bind(v.as_deref()),
-            DbVal::I64(v) => query.bind(*v),
-            DbVal::I32(v) => query.bind(*v),
-            DbVal::Bool(v) => query.bind(*v),
-            DbVal::F64(v) => query.bind(*v),
-            DbVal::Uuid(v) => query.bind(*v),
-            DbVal::TextArray(v) => query.bind(v.as_slice()),
-            DbVal::I32Array(v) => query.bind(v.as_slice()),
-            DbVal::I64Array(v) => query.bind(v.as_slice()),
         };
     }
     query
@@ -1501,7 +1163,6 @@ mod tests {
         assert_eq!(q.values.len(), 2);
     }
 
-    #[cfg(feature = "postgres")]
     #[test]
     fn postgres_sql_builder_emits_numbered_params_space_scope_and_locks() {
         let space_id = *Id::new().as_uuid();
@@ -1534,58 +1195,5 @@ mod tests {
         );
         assert_eq!(select.values.len(), 3);
         assert!(select.persistent);
-    }
-
-    #[cfg(feature = "postgres")]
-    #[test]
-    fn postgres_lock_keys_are_distinct() {
-        use std::collections::BTreeSet;
-
-        let all = [
-            LockKey::HostDeviceLogin,
-            LockKey::HostOperatorClaim,
-            LockKey::HostMaintenance,
-            LockKey::PushRelayMaintenance,
-            LockKey::HostSpaceTransfer("sample"),
-            LockKey::SpaceOwnerCreate("sample"),
-            LockKey::SpacePairing("sample"),
-            LockKey::HostEmail("sample"),
-            LockKey::HostCapacity,
-            LockKey::HostSpaceDirectory("sample"),
-            LockKey::HostPlugins,
-            LockKey::HostPushRelayGc,
-        ];
-        // Exhaustiveness anchor: adding a new LockKey variant fails to compile
-        // until it is also included in `all` above.
-        for key in &all {
-            match key {
-                LockKey::HostDeviceLogin
-                | LockKey::HostOperatorClaim
-                | LockKey::HostMaintenance
-                | LockKey::PushRelayMaintenance
-                | LockKey::HostSpaceTransfer(_)
-                | LockKey::SpaceOwnerCreate(_)
-                | LockKey::SpacePairing(_)
-                | LockKey::HostEmail(_)
-                | LockKey::HostCapacity
-                | LockKey::HostSpaceDirectory(_)
-                | LockKey::HostPlugins
-                | LockKey::HostPushRelayGc => {}
-            }
-        }
-        let mut seen = BTreeSet::new();
-        for key in all {
-            let sig = pg_lock_args(key);
-            // Note: HostEmail and HostSpaceDirectory share `hashtextextended($1, 0)`
-            // over disjoint key domains (emails vs UUID space ids); every static
-            // numeric/namespace key must be strictly unique.
-            if matches!(key, LockKey::HostSpaceDirectory(_)) {
-                continue;
-            }
-            assert!(
-                seen.insert(sig.clone()),
-                "duplicate PostgreSQL advisory lock key for {key:?}: {sig:?}"
-            );
-        }
     }
 }

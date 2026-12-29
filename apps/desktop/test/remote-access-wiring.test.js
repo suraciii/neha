@@ -236,6 +236,86 @@ test("sleep prevention follows the three Remote Access rules and releases on qui
   assert.equal(main.ctx.sleepBlocker.active(), false);
 });
 
+test("a voice call holds its own sleep blocker and unthrottles only its Space, independently of Remote Access", (t) => {
+  const calls = [];
+  const running = new Set();
+  let nextId = 1;
+  const powerSaveBlocker = {
+    start(type) {
+      const id = nextId;
+      nextId += 1;
+      running.add(id);
+      calls.push(["start", type, id]);
+      return id;
+    },
+    isStarted(id) {
+      return running.has(id);
+    },
+    stop(id) {
+      running.delete(id);
+      calls.push(["stop", id]);
+    },
+  };
+  const main = createWiringShell(t, { powerSaveBlocker });
+  setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  main.ctx.server = {};
+  main.ctx.updateSleepPrevention();
+  assert.deepEqual(calls, [["start", "prevent-app-suspension", 1]]);
+
+  const spaceKey = "https://voice.example";
+  const throttling = [];
+  main.ctx.spaces.set(spaceKey, {
+    key: spaceKey,
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        send: () => {},
+        setBackgroundThrottling: (allowed) => throttling.push(allowed),
+      },
+    },
+  });
+  const snapshot = (active) => ({
+    signedIn: true,
+    bots: [{ id: "b1", name: "Neha", primary: true }],
+    voice: {
+      active,
+      botId: active ? "b1" : null,
+      phase: active ? "listening" : "idle",
+      muted: false,
+      canVoice: true,
+      canDictate: true,
+    },
+  });
+
+  // The call starts a second blocker and relaxes its hidden Space view; Remote
+  // Access keeps the blocker it already owns.
+  main.ctx.updateCompanionSnapshot(spaceKey, snapshot(true));
+  assert.deepEqual(throttling, [false]);
+  assert.deepEqual(calls, [
+    ["start", "prevent-app-suspension", 1],
+    ["start", "prevent-app-suspension", 2],
+  ]);
+  assert.equal(main.ctx.sleepBlocker.active(), true);
+
+  // Hanging up releases only the voice blocker and restores throttling.
+  main.ctx.updateCompanionSnapshot(spaceKey, snapshot(false));
+  assert.deepEqual(throttling, [false, true]);
+  assert.deepEqual(calls.at(-1), ["stop", 2]);
+  assert.equal(main.ctx.sleepBlocker.active(), true);
+
+  // Quitting while a call is live releases both blockers and restores the view.
+  main.ctx.updateCompanionSnapshot(spaceKey, snapshot(true));
+  assert.deepEqual(calls.at(-1), ["start", "prevent-app-suspension", 3]);
+  main.handlers.get("will-quit")();
+  assert.deepEqual(throttling, [false, true, false, true]);
+  assert.deepEqual(calls.slice(-2), [
+    ["stop", 3],
+    ["stop", 1],
+  ]);
+  assert.equal(main.ctx.sleepBlocker.active(), false);
+  assert.equal(running.size, 0);
+});
+
 test("Remote access settings… focuses the trusted launcher at the section query", (t) => {
   const main = createWiringShell(t);
   const loads = [];

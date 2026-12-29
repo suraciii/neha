@@ -31,15 +31,9 @@ static FORCED_STARTUP_EXPIRIES: std::sync::Mutex<Option<std::collections::HashMa
 static STARTUP_ENQUEUES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
     std::sync::Mutex::new(None);
 
-/// One installed startup scan pause.
-#[cfg(feature = "test-support")]
-type StartupGatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
 /// Test-only pauses at the startup enqueue gate.
 #[cfg(feature = "test-support")]
-static STARTUP_GATE_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, StartupGatePause>>,
-> = std::sync::Mutex::new(None);
+static STARTUP_GATE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Forces the next startup scan to carry one due Bot into the enqueue gate.
 #[cfg(feature = "test-support")]
@@ -55,17 +49,8 @@ pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
 
 /// Pauses the next startup scan at the enqueue gate for one Space.
 #[cfg(feature = "test-support")]
-pub fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    STARTUP_GATE_PAUSES
-        .lock()
-        .expect("startup gate pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(space, pause.clone());
-    pause
+pub fn pause_startup_enqueue_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
+    STARTUP_GATE_PAUSES.arm(space)
 }
 
 /// Test-only synthetic due Bot that reaches the watcher enqueue gate.
@@ -80,9 +65,7 @@ static WATCHER_ENQUEUES: std::sync::Mutex<Option<std::collections::HashMap<Id, V
 
 /// Test-only pauses at the watcher enqueue gate.
 #[cfg(feature = "test-support")]
-static WATCHER_GATE_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, StartupGatePause>>,
-> = std::sync::Mutex::new(None);
+static WATCHER_GATE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Forces the running watcher to carry one Bot into the enqueue gate.
 #[cfg(feature = "test-support")]
@@ -98,17 +81,8 @@ pub fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
 
 /// Pauses the running watcher at its enqueue gate for one Space.
 #[cfg(feature = "test-support")]
-pub fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    WATCHER_GATE_PAUSES
-        .lock()
-        .expect("watcher gate pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(space, pause.clone());
-    pause
+pub fn pause_watcher_enqueue_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
+    WATCHER_GATE_PAUSES.arm(space)
 }
 
 /// Returns the Bots the watcher enqueued for one Space, and clears them.
@@ -125,14 +99,8 @@ pub fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
 /// Pauses at the watcher enqueue gate, when a test installed a pause.
 #[cfg(feature = "test-support")]
 pub async fn pause_watcher_enqueue(space: Option<Id>) {
-    let Some(space) = space else { return };
-    let pause = WATCHER_GATE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    if let Some(space) = space {
+        WATCHER_GATE_PAUSES.hit(&space).await;
     }
 }
 
@@ -177,14 +145,8 @@ pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
 /// Pauses at the startup enqueue gate, when a test installed a pause.
 #[cfg(feature = "test-support")]
 pub async fn pause_startup_enqueue(space: Option<Id>) {
-    let Some(space) = space else { return };
-    let pause = STARTUP_GATE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    if let Some(space) = space {
+        STARTUP_GATE_PAUSES.hit(&space).await;
     }
 }
 

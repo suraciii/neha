@@ -1,7 +1,5 @@
 //! The real `neha serve` entry point on an empty Local Deployment.
 
-#[cfg(feature = "postgres")]
-use std::net::SocketAddr;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -626,6 +624,9 @@ async fn a_refused_local_space_store_exits_three_with_the_structured_startup_err
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {
+    use neha_net::test_support::{LoopbackForwarder, bind_loopback_listeners};
+    use std::net::SocketAddr;
+
     let Some(pg) = crate::pg_fixture::StandalonePg::new().await else {
         eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1259,6 +1260,3 @@ async fn deployment_doctor_and_setup_url_guide_lifecycle_and_reuse_token_across_
             .any(|action| action["actor"] == json!("agent"))
     );
 }
-
-#[cfg(feature = "postgres")]
-use neha_net::test_support::{LoopbackForwarder, bind_loopback_listeners};

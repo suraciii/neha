@@ -26,13 +26,13 @@ const REDACTION_WITHHELD_ERROR: &str = "the Computer MCP server failed to list i
 
 /// Reads one owner's Computer-local MCP server configuration.
 pub(crate) async fn computer_mcp_config_get(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
-    let _change = context.locks().workspace_change(computer).await;
+    let _change = context.core.locks.workspace_change(computer).await;
     let link = mcp_config_link(context, account, computer)?;
-    let request = context.links().next_id();
+    let request = context.computers.links.next_id();
     let answer = match tokio::time::timeout(WORKSPACE_CHANGE_TIMEOUT, link.mcp_config_get(request))
         .await
     {
@@ -54,7 +54,7 @@ pub(crate) async fn computer_mcp_config_get(
 /// Space records nothing: a Set is an idempotent whole-table replacement, so
 /// there is no event and no rollback.
 pub(crate) async fn computer_mcp_config_set(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
     servers: Vec<ComputerMcpServerConfig>,
@@ -62,9 +62,9 @@ pub(crate) async fn computer_mcp_config_set(
     // The same validation the daemon runs, so a giant or invalid table never
     // enters the Computer's channel.
     neha_computer::local::mcp::config_from_servers(&servers).map_err(ApiError::invalid_argument)?;
-    let _change = context.locks().workspace_change(computer).await;
+    let _change = context.core.locks.workspace_change(computer).await;
     let link = mcp_config_link(context, account, computer)?;
-    let request = context.links().next_id();
+    let request = context.computers.links.next_id();
     let answer = match tokio::time::timeout(
         WORKSPACE_CHANGE_TIMEOUT,
         link.mcp_config_set(request, servers),
@@ -91,7 +91,7 @@ pub(crate) async fn computer_mcp_config_set(
 /// to the Space's Record. Every failure message and tool description passes
 /// through the Computer's Vault exposure scrubber so no secret ever leaks.
 pub(crate) async fn computer_mcp_test(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
     server: String,
@@ -101,15 +101,15 @@ pub(crate) async fn computer_mcp_test(
     let link = mcp_config_link(context, account, computer)?;
 
     let listed = link.mcp_list_live(&server).await;
-    context.links().notify_change(computer);
+    context.computers.links.notify_change(computer);
 
     // Resolve the Computer's exposed Vault values *after* the daemon answers so
     // any secret exposed during a slow cold start is also covered. Fail closed:
     // if the redaction set cannot be verified, withhold tool entries and error text.
     let scrubber = neha_bot::run::redaction::redaction_values(
-        context.state(),
-        context.store().backend(),
-        Some(context.secrets()),
+        context.core.state,
+        context.core.store.backend(),
+        Some(context.secrets.provider_keys),
         account.id,
         computer,
         &neha_vault::VaultSelection::default(),
@@ -206,13 +206,14 @@ fn clean_test_text(raw: &str, max_chars: usize) -> String {
 /// offline Computer has no live link; each gets a readable refusal before any
 /// frame is sent.
 fn mcp_config_link(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Arc<ComputerLink>, ApiError> {
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -230,7 +231,7 @@ fn mcp_config_link(
                 "an SSH Computer has no daemon channel and does not support Computer MCP; configure local MCP servers on a Local or Hosted Computer instead",
             ));
         }
-        "hosted" if !context.links().hosted_workers() => {
+        "hosted" if !context.computers.links.hosted_workers() => {
             return Err(ApiError::invalid_argument(
                 "this Hosted Computer runs inside the Space and has no daemon channel, so it cannot read or change Computer MCP servers",
             ));
@@ -242,7 +243,7 @@ fn mcp_config_link(
             ));
         }
     }
-    let link = context.links().link(computer).ok_or_else(|| {
+    let link = context.computers.links.link(computer).ok_or_else(|| {
         ApiError::invalid_argument(
             "This computer is offline. Connect it before reading or changing its MCP servers.",
         )

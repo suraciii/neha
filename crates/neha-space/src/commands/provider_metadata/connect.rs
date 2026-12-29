@@ -27,7 +27,7 @@ struct ProviderWrite {
 }
 
 pub(in crate::commands) async fn provider_add(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -43,14 +43,14 @@ pub(in crate::commands) async fn provider_add(
         .map(checked_provider_name)
         .transpose()?;
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let outcome = {
-        let _provider_write = context.locks().provider_writes().await;
+        let _provider_write = context.core.locks.provider_writes().await;
         if let Some(outcome) =
-            replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+            replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -117,7 +117,7 @@ pub(in crate::commands) async fn provider_add(
 }
 
 pub(in crate::commands) async fn provider_connect(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -137,14 +137,14 @@ pub(in crate::commands) async fn provider_connect(
         ));
     }
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let outcome = {
-        let _provider_write = context.locks().provider_writes().await;
+        let _provider_write = context.core.locks.provider_writes().await;
         if let Some(outcome) =
-            replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+            replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -191,13 +191,14 @@ pub(in crate::commands) async fn provider_connect(
 }
 
 fn check_connect_authority(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     personal: bool,
 ) -> Result<Option<Id>, ApiError> {
     if personal {
         let allowed = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .allow_personal_providers();
@@ -262,7 +263,7 @@ fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
 
 /// Records a Provider and its encrypted key.
 async fn record_provider(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -285,18 +286,20 @@ async fn record_provider(
     // exists: the Admin chooses a new default from the Model list instead.
     // A Deployment default counts even before the first Space Provider.
     let policy = context
-        .store()
+        .core
+        .store
         .usage()
         .quota_policy()
         .await
         .map_err(store_error)?;
     let deployment = try_load_deployment_catalog(
-        context.delegated_models(),
-        Some((context.identity(), account.id)),
+        context.billing.delegated_models(context.core.space_id),
+        Some((context.core.identity, account.id)),
     )
     .await?;
     let has_default = context
-        .state()
+        .core
+        .state
         .read()
         .map(|state| {
             effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
@@ -370,7 +373,7 @@ async fn record_provider(
         (None, None, None)
     };
     let models: Vec<RecordedModel> = entries.into_iter().map(|(_, data)| data).collect();
-    let _decisions = context.locks().approvals().await;
+    let _decisions = context.core.locks.approvals().await;
     let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
     let mut data = json!({
         "provider": provider,
@@ -399,7 +402,8 @@ async fn record_provider(
     })
     .map_err(json_error)?;
     let secret_write = context
-        .secrets()
+        .secrets
+        .provider_keys
         .seal_provider_key_write(provider, &api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     // The connection's name is a Provider update beside the add, so the
@@ -430,14 +434,14 @@ async fn record_provider(
     // the new Space default wins atomically.
     if owner.is_none() && default_model.is_some() {
         request = request.with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
-            updated_at: context.expiry().clock().now().as_microseconds(),
+            updated_at: context.core.expiry.clock().now().as_microseconds(),
             updated_by: Some(account.id),
         });
     }
-    let _commit = context.locks().provider_commit().await;
-    let appended = append_request(context.store(), request).await?;
+    let _commit = context.core.locks.provider_commit().await;
+    let appended = append_request(context.core.store, request).await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {

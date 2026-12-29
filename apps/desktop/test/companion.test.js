@@ -2131,8 +2131,9 @@ function createPlatformOrbHarness(platform, options = {}) {
     ctx,
     electron: {
       BrowserWindow: PlatformWindow,
-      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      Menu: options.Menu ?? { buildFromTemplate: () => ({ popup() {} }) },
       globalShortcut: { register: () => true, unregister() {} },
+      powerSaveBlocker: options.powerSaveBlocker,
       screen: {
         getPrimaryDisplay: () => displays[0],
         getAllDisplays: () => displays,
@@ -2157,6 +2158,7 @@ function createPlatformOrbHarness(platform, options = {}) {
   });
   return {
     shell,
+    ctx,
     windows,
     getModel: () => model,
     setCursor: (next) => {
@@ -2319,5 +2321,330 @@ test("Windows bar stays beneath focusable overlay only while dodging and re-rais
     assert.equal(barWin.moveTopCalls, topDuringDrag + 1);
   } finally {
     runtime.shell.destroyCompanion();
+  }
+});
+
+test("companion voice controls stay in the Bar while Neha is hidden and target the calling Space", () => {
+  const sent = [];
+  const localKey = selection.LOCAL_KEY;
+  const hostedKey = "https://hosted.example";
+  const makeSpaceView = (key) => ({
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ key, channel, payload }),
+    },
+  });
+  const localView = makeSpaceView(localKey);
+  const hostedView = makeSpaceView(hostedKey);
+  const menus = [];
+  const runtime = createPlatformOrbHarness("darwin", {
+    Menu: {
+      buildFromTemplate: (template) => {
+        menus.push(template);
+        return { popup() {} };
+      },
+    },
+  });
+  const { shell, ctx } = runtime;
+  ctx.spaces.get(localKey).view = localView;
+  ctx.spaces.set(hostedKey, { key: hostedKey, view: hostedView });
+  let mainShown = 0;
+  ctx.showMainWindow = () => {
+    mainShown += 1;
+  };
+
+  try {
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+    });
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "b2", name: "Scout", primary: true }],
+    });
+
+    // The Bar owns the call: starting voice leaves it open and keeps the main
+    // window hidden while the Space view receives the command.
+    shell.openCompanionBar();
+    const barWindow = runtime.windows.at(-1);
+    assert.equal(barWindow.visible, true);
+    sent.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "startVoice", botId: "b1" }), {
+      ok: true,
+    });
+    assert.equal(mainShown, 0);
+    assert.equal(barWindow.visible, true);
+    assert.equal(shell.companionStateView().barVisible, true);
+    assert.deepEqual(
+      sent.map(({ key, channel, payload }) => ({ key, channel, payload })),
+      [
+        {
+          key: localKey,
+          channel: CHANNELS.companionCommand,
+          payload: { type: "startVoice", botId: "b1" },
+        },
+      ],
+    );
+
+    // The Orb menu takes the same path: no main window, no closed Bar.
+    sent.length = 0;
+    shell.syncCompanion();
+    shell.handleCompanionAction({ type: "openOrbMenu" });
+    const voiceItem = menus.at(-1)?.find((item) => item.label === "Start Voice Chat");
+    assert.ok(voiceItem);
+    voiceItem.click();
+    assert.equal(mainShown, 0);
+    assert.equal(barWindow.visible, true);
+    assert.deepEqual(
+      sent.map(({ key, payload }) => ({ key, payload })),
+      [{ key: localKey, payload: { type: "startVoice", botId: "b1" } }],
+    );
+
+    // A live call in the Bar's Space keeps the Bar open on blur so its mute and
+    // hang-up controls stay reachable while the main window is hidden.
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      voice: { active: true, botId: "b1", phase: "listening", muted: false },
+    });
+    barWindow.events.get("blur")?.();
+    assert.equal(barWindow.visible, true);
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      voice: { active: false, botId: null, phase: "idle", muted: false },
+    });
+
+    // Mute follows the Space holding the call, never the active Space (local).
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "b2", name: "Scout", primary: true }],
+      voice: {
+        active: true,
+        botId: "b2",
+        phase: "listening",
+        muted: false,
+        canVoice: true,
+        canDictate: true,
+      },
+    });
+    sent.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "setVoiceMuted", muted: true }), {
+      ok: true,
+      muted: true,
+    });
+    assert.deepEqual(
+      sent.map(({ key, payload }) => ({ key, payload })),
+      [{ key: hostedKey, payload: { type: "setVoiceMuted", muted: true } }],
+    );
+    sent.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "setVoiceMuted", muted: false }), {
+      ok: true,
+      muted: false,
+    });
+    assert.deepEqual(
+      sent.map(({ key, payload }) => ({ key, payload })),
+      [{ key: hostedKey, payload: { type: "setVoiceMuted", muted: false } }],
+    );
+
+    // Hang up keeps routing to the calling Space as well.
+    sent.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "stopVoice" }), { ok: true });
+    assert.deepEqual(
+      sent.map(({ key, payload }) => ({ key, payload })),
+      [{ key: hostedKey, payload: { type: "stopVoice" } }],
+    );
+
+    // With no live call, mute is a no-op and never falls back to the active Space.
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "b2", name: "Scout", primary: true }],
+      voice: { active: false, botId: null, phase: "idle", muted: false },
+    });
+    sent.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "setVoiceMuted", muted: true }), {
+      ok: false,
+    });
+    assert.deepEqual(shell.handleCompanionAction({ type: "setVoiceMuted", muted: "yes" }), {
+      ok: false,
+    });
+    assert.deepEqual(sent, []);
+
+    // When the active Space cannot receive the command, the Bar stays and
+    // Neha opens so the User can start the call there.
+    ctx.spaces.get(localKey).view = null;
+    assert.deepEqual(shell.handleCompanionAction({ type: "startVoice", botId: "b1" }), {
+      ok: false,
+    });
+    assert.equal(barWindow.visible, true);
+    assert.equal(mainShown, 1);
+    assert.deepEqual(sent, []);
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("companion voice keep-alive follows live snapshots, restores throttling, and isolates its sleep blocker", () => {
+  const localKey = selection.LOCAL_KEY;
+  const hostedKey = "https://hosted.example";
+  let localDestroyed = false;
+  const hookCalls = [];
+  const powerCalls = [];
+  let nextBlockerId = 31;
+  const powerSaveBlocker = {
+    start(type) {
+      const id = nextBlockerId;
+      nextBlockerId += 1;
+      powerCalls.push(["start", type, id]);
+      return id;
+    },
+    isStarted: () => true,
+    stop(id) {
+      powerCalls.push(["stop", id]);
+    },
+  };
+  const remoteBlockerCalls = [];
+  const makeSpaceView = (isDestroyed) => ({
+    webContents: { isDestroyed, send: () => {} },
+  });
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "launcher",
+    activeKey: localKey,
+    model: selection.emptyModel(),
+    spaces: new Map([
+      [localKey, { key: localKey, view: makeSpaceView(() => localDestroyed) }],
+      [hostedKey, { key: hostedKey, view: makeSpaceView(() => false) }],
+    ]),
+    tray: { update() {} },
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "Space",
+    writeModel(next) {
+      this.model = next;
+    },
+    installMenu() {},
+    showMainWindow() {},
+    setSpaceVoiceActive: (key, active) => {
+      hookCalls.push([key, active]);
+      return true;
+    },
+    sleepBlocker: {
+      apply: (...args) => remoteBlockerCalls.push(["apply", ...args]),
+      release: () => remoteBlockerCalls.push(["release"]),
+    },
+    log() {},
+  };
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: class {},
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister() {} },
+      screen: {
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      },
+      powerSaveBlocker,
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+    },
+  });
+  const bots = [
+    { id: "b1", name: "Neha", primary: true },
+    { id: "b2", name: "Scout", primary: true },
+  ];
+  const voice = (active) => ({
+    active,
+    botId: active ? "b1" : null,
+    phase: active ? "listening" : "idle",
+    muted: false,
+    canVoice: true,
+    canDictate: true,
+  });
+
+  try {
+    // An idle snapshot changes nothing.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(false) });
+    assert.deepEqual(hookCalls, []);
+    assert.deepEqual(powerCalls, []);
+
+    // One live call relaxes its Space view once and starts the voice blocker.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls, [[localKey, true]]);
+    assert.deepEqual(powerCalls, [["start", "prevent-app-suspension", 31]]);
+    assert.deepEqual(remoteBlockerCalls, []);
+
+    // Repeated snapshots and a second live Space share the same blocker.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls, [[localKey, true]]);
+    shell.updateCompanionSnapshot(hostedKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls, [
+      [localKey, true],
+      [hostedKey, true],
+    ]);
+    assert.equal(powerCalls.length, 1);
+
+    // Ending one call restores only its Space; the blocker lasts until the last
+    // call ends.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(false) });
+    assert.deepEqual(hookCalls.at(-1), [localKey, false]);
+    assert.equal(powerCalls.length, 1);
+    shell.updateCompanionSnapshot(hostedKey, { signedIn: true, bots, voice: voice(false) });
+    assert.deepEqual(hookCalls.at(-1), [hostedKey, false]);
+    assert.deepEqual(powerCalls.at(-1), ["stop", 31]);
+    const settledHookCalls = hookCalls.length;
+    const settledPowerCalls = powerCalls.length;
+    shell.updateCompanionSnapshot(hostedKey, { signedIn: true, bots, voice: voice(false) });
+    assert.equal(hookCalls.length, settledHookCalls);
+    assert.equal(powerCalls.length, settledPowerCalls);
+
+    // Signing out drops live voice even if the page still reports it.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls.at(-1), [localKey, true]);
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: false,
+      bots,
+      voice: voice(true),
+    });
+    assert.deepEqual(hookCalls.at(-1), [localKey, false]);
+    assert.deepEqual(powerCalls.at(-1), ["stop", 32]);
+
+    // A destroyed view releases its keep-alive even before a new snapshot.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls.at(-1), [localKey, true]);
+    localDestroyed = true;
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls.at(-1), [localKey, false]);
+    assert.deepEqual(powerCalls.at(-1), ["stop", 33]);
+    localDestroyed = false;
+
+    // Forgetting a snapshot (navigation, removal) releases the call as well.
+    shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls.at(-1), [localKey, true]);
+    shell.forgetCompanionSnapshot(localKey);
+    assert.deepEqual(hookCalls.at(-1), [localKey, false]);
+    assert.deepEqual(powerCalls.at(-1), ["stop", 34]);
+
+    // Teardown restores throttling, releases the voice blocker, and is
+    // idempotent; Remote Access's blocker is never touched.
+    shell.updateCompanionSnapshot(hostedKey, { signedIn: true, bots, voice: voice(true) });
+    assert.deepEqual(hookCalls.at(-1), [hostedKey, true]);
+    shell.destroyCompanion();
+    assert.deepEqual(hookCalls.at(-1), [hostedKey, false]);
+    assert.deepEqual(powerCalls.at(-1), ["stop", 35]);
+    const finalHookCalls = hookCalls.length;
+    const finalPowerCalls = powerCalls.length;
+    shell.destroyCompanion();
+    assert.equal(hookCalls.length, finalHookCalls);
+    assert.equal(powerCalls.length, finalPowerCalls);
+    assert.deepEqual(remoteBlockerCalls, []);
+  } finally {
+    shell.destroyCompanion();
   }
 });

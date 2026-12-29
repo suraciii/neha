@@ -30,7 +30,7 @@ import { ApiError, api } from "@/shared/http";
 import { locale } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { actionLabel } from "@/shared/lib/tools";
-import { stopVoiceSession, voiceCallSummary } from "@/shared/voice";
+import { currentVoiceSession, stopVoiceSession, voiceCallSummary } from "@/shared/voice";
 import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
@@ -763,6 +763,12 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       })();
       return;
     }
+    if (command.type === "setVoiceMuted") {
+      // The live session publishes its mute state to the voice summary, so the
+      // snapshot effect updates the Bar without the shell reaching the Composer.
+      currentVoiceSession()?.setMuted(command.muted);
+      return;
+    }
     if (command.type === "stopVoice") {
       // Stopping the call leaves the Bot's Run and any waiting Card alone;
       // the Composer closes the Dock through the session's normal onClose.
@@ -836,6 +842,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         deps.commands.supportsVoiceSession() &&
         isFeatureEnabled(deps.shellState.featureFlags, "voice_realtime");
       const liveVoice = voiceCallSummary();
+      const voiceFailed = signedIn && liveVoice.phase === "failed";
       const voiceActive =
         liveVoice.active && liveVoice.phase !== "failed" && liveVoice.phase !== "closed";
       const voiceChat =
@@ -857,7 +864,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         voice: {
           active: voiceActive,
           botId: voiceBotId,
-          phase: voiceActive ? liveVoice.phase : "idle",
+          phase: voiceActive ? liveVoice.phase : voiceFailed ? "failed" : "idle",
           muted: voiceActive ? liveVoice.muted : false,
           canVoice,
           canDictate,

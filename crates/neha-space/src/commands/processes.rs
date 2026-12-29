@@ -21,7 +21,7 @@ use neha::surface::{
     BackgroundProcessView,
 };
 
-use super::{ApiError, CommandContext, Outcome};
+use super::{ApiError, ComputersEnv, Outcome};
 use neha::time::Timestamp;
 use neha_bot::run::conversation::{
     clear_transient_live_fields, decode_snapshot, fit_turn, scrub_turn, snapshot_json,
@@ -65,18 +65,20 @@ const STOP_CONVERSATION_TIMEOUT: std::time::Duration = if cfg!(any(test, feature
 
 /// Lists the background processes one caller may see.
 pub(crate) async fn background_process_list(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: Id,
     filter: BackgroundProcessList,
 ) -> Result<Outcome, ApiError> {
     let summaries = context
-        .store()
+        .core
+        .store
         .processes()
         .background_processes_all_summaries()
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if filter.thread.is_some() && filter.chat.is_none() {
@@ -145,7 +147,7 @@ pub(crate) async fn background_process_list(
 
 /// Reads one process's rendered terminal or raw stream.
 pub(crate) async fn background_process_inspect(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: Id,
     request: BackgroundProcessInspect,
 ) -> Result<Outcome, ApiError> {
@@ -226,7 +228,7 @@ pub(crate) async fn background_process_inspect(
 /// Bot, and Thread permission domain, and only when each earlier turn ended
 /// before the next one started.
 async fn inspect_conversation(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: Id,
     row: &BackgroundProcessRow,
 ) -> Result<Outcome, ApiError> {
@@ -289,7 +291,8 @@ async fn inspect_conversation(
             // A person's stop is the reason the exit path recorded. The answer
             // the reader gets and the one kept for later must agree with it.
             if context
-                .processes()
+                .computers
+                .processes
                 .peek_user_stopped(row.computer_id, &row.session_id)
             {
                 turn.status = CodingTurnStatus::Stopped;
@@ -308,7 +311,8 @@ async fn inspect_conversation(
             // The Computer still held the session; keep the scrubbed turn for
             // the reader that arrives after the session is released.
             let _ = context
-                .store()
+                .core
+                .store
                 .processes()
                 .set_background_conversation(
                     row.computer_id,
@@ -340,7 +344,8 @@ async fn inspect_conversation(
     )];
     if let Some(session_id) = effective_agent_session_id.as_deref() {
         let rows = context
-            .store()
+            .core
+            .store
             .processes()
             .background_processes_for_conversation(
                 row.computer_id,
@@ -563,13 +568,13 @@ fn row_agent_kind(row: &BackgroundProcessRow) -> Option<CodingAgentKind> {
 
 /// Resolves the current-key scrubber one stored conversation snapshot needs.
 async fn resolve_snapshot_scrubber(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     row: &BackgroundProcessRow,
 ) -> Result<Scrubbed, ApiError> {
     neha_bot::run::redaction::snapshot_scrubber(
-        context.state(),
-        context.store().backend(),
-        Some(context.secrets()),
+        context.core.state,
+        context.core.store.backend(),
+        Some(context.secrets.provider_keys),
         row.acting_user_id,
         row.bot_id,
         row.computer_id,
@@ -580,11 +585,15 @@ async fn resolve_snapshot_scrubber(
 
 /// Reads one live coding conversation turn from the Computer that holds it.
 async fn read_conversation_turn(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     row: &BackgroundProcessRow,
 ) -> Result<Option<CodingConversationTurn>, String> {
     let bot = row.bot_id.to_string();
-    if let Some(manager) = context.local_process_managers().get(row.computer_id) {
+    if let Some(manager) = context
+        .computers
+        .local_process_managers
+        .get(row.computer_id)
+    {
         return manager
             .conversation(
                 neha_computer::SessionOwner::Background {
@@ -596,7 +605,8 @@ async fn read_conversation_turn(
             .await;
     }
     context
-        .links()
+        .computers
+        .links
         .conversation(row.computer_id, &bot, &row.owner_key, &row.session_id)
         .await
 }
@@ -649,17 +659,18 @@ fn stream_text(stdout: &str, stderr: &str) -> String {
 /// cannot be named is withheld: the Space cannot prove the output is free of
 /// a value the process still holds, so it must not answer the raw text.
 async fn inspect_scrubber(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: Id,
     row: &BackgroundProcessRow,
 ) -> Result<neha_bot::run::redaction::Scrubbed, ApiError> {
     let launch = match context
-        .processes()
+        .computers
+        .processes
         .launch_secrets(row.computer_id, &row.session_id)
     {
         Some(launch) => launch,
         None => neha_bot::process_events::load_launch_secrets(
-            context.secrets(),
+            context.secrets.provider_keys,
             row.computer_id,
             &row.session_id,
         )
@@ -671,9 +682,9 @@ async fn inspect_scrubber(
         })?,
     };
     neha_bot::run::redaction::inspect_scrubber(
-        context.state(),
-        context.store().backend(),
-        Some(context.secrets()),
+        context.core.state,
+        context.core.store.backend(),
+        Some(context.secrets.provider_keys),
         account,
         row.computer_id,
         &launch,
@@ -694,7 +705,7 @@ async fn inspect_scrubber(
 /// only once the stop was accepted. The read is bounded: a Computer that does
 /// not answer loses its snapshot, never the stop.
 async fn capture_stopping_conversation(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     row: &BackgroundProcessRow,
 ) -> Option<String> {
     if row.conversation_snapshot.is_some() || row_agent_kind(row).is_none() {
@@ -717,7 +728,7 @@ async fn capture_stopping_conversation(
 
 /// Stops one process the caller may stop.
 pub(crate) async fn background_process_stop(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: Id,
     request: BackgroundProcessStop,
 ) -> Result<Outcome, ApiError> {
@@ -726,11 +737,13 @@ pub(crate) async fn background_process_stop(
     // was already built, and re-reading the row under the gate cannot insert
     // a mark for an exit another path just recorded.
     let _gate = context
-        .processes()
+        .computers
+        .processes
         .terminal_gate(request.computer, &request.session_id)
         .await;
     let row = context
-        .store()
+        .core
+        .store
         .processes()
         .background_process(request.computer, request.session_id.clone())
         .await
@@ -751,22 +764,26 @@ pub(crate) async fn background_process_stop(
         // see why the process ended. Concurrent stops share this mark; a
         // failure rolls it back only when no attempt remains or succeeded.
         context
-            .processes()
+            .computers
+            .processes
             .mark_user_stopped(row.computer_id, &row.session_id);
         if let Err(error) = stop_row(context, &row) {
             context
-                .processes()
+                .computers
+                .processes
                 .finish_user_stop(row.computer_id, &row.session_id, false);
             return Err(error);
         }
         context
-            .processes()
+            .computers
+            .processes
             .finish_user_stop(row.computer_id, &row.session_id, true);
         if let Some(snapshot) = stopped_snapshot {
             let agent_session_id =
                 decode_snapshot(&snapshot).and_then(|stored| stored.agent_session_id);
             if let Err(error) = context
-                .store()
+                .core
+                .store
                 .processes()
                 .set_background_conversation(
                     row.computer_id,
@@ -787,7 +804,8 @@ pub(crate) async fn background_process_stop(
         }
     }
     context
-        .links()
+        .computers
+        .links
         .notify_background_changed(row.computer_id, Some(row.acting_user_id));
     let result = BackgroundProcessStopResult {
         session_id: row.session_id,
@@ -798,13 +816,14 @@ pub(crate) async fn background_process_stop(
 
 /// Loads one row the caller may inspect.
 async fn readable_row(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: Id,
     computer: Id,
     session: &str,
 ) -> Result<BackgroundProcessRow, ApiError> {
     let row = context
-        .store()
+        .core
+        .store
         .processes()
         .background_process(computer, session.to_owned())
         .await
@@ -812,7 +831,8 @@ async fn readable_row(
         .ok_or_else(|| ApiError::not_found("this background process is not recorded"))?;
     let readable = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         row.acting_user_id == account && state.reads_container(row.chat_id, account)
@@ -840,11 +860,11 @@ fn can_inspect_row(
 /// authorized it keeps control even after their Bot access is withdrawn, the
 /// Computer's owner controls its resources, and a Bot's owner may clean up a
 /// process whose author no longer has access. A Space Admin gets no path.
-fn can_stop_row(context: &CommandContext<'_>, account: Id, row: &BackgroundProcessRow) -> bool {
+fn can_stop_row(context: &ComputersEnv<'_>, account: Id, row: &BackgroundProcessRow) -> bool {
     if row.acting_user_id == account {
         return true;
     }
-    let Ok(state) = context.state().read() else {
+    let Ok(state) = context.core.state.read() else {
         return false;
     };
     if state
@@ -1011,12 +1031,16 @@ fn session_no_longer_held(message: &str) -> bool {
 
 /// Reads one row from its Computer and parses the process answer.
 async fn read_reply(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     row: &BackgroundProcessRow,
     view: BackgroundProcessView,
 ) -> Result<neha_computer::ProcessReply, InspectError> {
     let bot = row.bot_id.to_string();
-    if let Some(manager) = context.local_process_managers().get(row.computer_id) {
+    if let Some(manager) = context
+        .computers
+        .local_process_managers
+        .get(row.computer_id)
+    {
         return manager
             .peek(
                 neha_computer::SessionOwner::Background {
@@ -1059,9 +1083,9 @@ async fn read_reply(
 }
 
 /// Stops one row on its Computer.
-fn stop_row(context: &CommandContext<'_>, row: &BackgroundProcessRow) -> Result<(), ApiError> {
+fn stop_row(context: &ComputersEnv<'_>, row: &BackgroundProcessRow) -> Result<(), ApiError> {
     let bot = row.bot_id.to_string();
-    if let Some(manager) = context.processes().manager_if_any(row.computer_id) {
+    if let Some(manager) = context.computers.processes.manager_if_any(row.computer_id) {
         manager.stop_scope(&bot, Some(&row.owner_key), Some(&row.session_id));
         return Ok(());
     }
@@ -1075,11 +1099,11 @@ fn stop_row(context: &CommandContext<'_>, row: &BackgroundProcessRow) -> Result<
 }
 
 fn live_link<'a>(
-    context: &'a CommandContext<'_>,
+    context: &'a ComputersEnv<'_>,
     computer: Id,
     verb: &str,
 ) -> Result<crate::computer_channel::ComputerChannel<'a>, ApiError> {
-    let Some(link) = context.links().channel(computer) else {
+    let Some(link) = context.computers.links.channel(computer) else {
         return Err(ApiError::unavailable(format!(
             "this Computer is disconnected; it cannot {verb} right now"
         )));

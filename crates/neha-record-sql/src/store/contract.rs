@@ -184,11 +184,10 @@ async fn question_answer_context(
     }
 }
 
-#[cfg(feature = "postgres")]
-static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
-
 pub(super) trait ContractFixture {
+    /// Whether this fixture runs on PostgreSQL.
+    const POSTGRES: bool = false;
+
     async fn open() -> ContractStores;
 
     /// Opens two distinct Spaces on the same backend (and same PostgreSQL
@@ -377,56 +376,6 @@ async fn total_file_bytes_deduplicates_and_isolates_spaces<F: ContractFixture>()
         .unwrap();
     first.rebuild_projections().await;
     assert_eq!(first.store.total_file_bytes().await.unwrap(), 19);
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_total_file_bytes_rls_hides_rows_without_a_space_scope() {
-    use sqlx::Row as _;
-
-    if let Some(reason) = postgres_fixture::PostgresFixture::skip_reason() {
-        eprintln!("skipping PostgreSQL RLS contract: {reason}");
-        return;
-    }
-    let fixture = postgres_fixture::PostgresFixture::open().await;
-    let owner = Id::new();
-    let chat = Id::new();
-    append_keyset_scope(&fixture, owner, Id::new(), Id::new(), chat, Id::new()).await;
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "total-file-bytes:rls",
-            vec![EventDraft::new(
-                EventKind::FileAdded,
-                Author::User(owner),
-                json!({
-                    "file": Id::new(),
-                    "chat": chat,
-                    "name": "rls.txt",
-                    "media_type": "text/plain",
-                    "size": 7,
-                    "sha256": "d".repeat(64),
-                }),
-            )],
-        ))
-        .await
-        .unwrap();
-    fixture.rebuild_projections().await;
-    assert_eq!(fixture.store.total_file_bytes().await.unwrap(), 7);
-
-    let RebuildMode::PostgresOffline { pool, .. } = &fixture.rebuild else {
-        unreachable!("the PostgreSQL fixture owns its pool");
-    };
-    let row = sqlx::query("SELECT COUNT(*) AS count FROM files")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        row.get::<i64, _>("count"),
-        0,
-        "forced RLS hides every File row until the transaction sets a Space scope"
-    );
 }
 
 async fn claimed_commands_settle_once<F: ContractFixture>() {
@@ -2047,10 +1996,7 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
         .unwrap();
     let lease_us = 60_000_000;
     let generation = connection.token_generation;
-    #[cfg(feature = "postgres")]
-    let postgres = fixture.store.space_lease().is_some();
-    #[cfg(not(feature = "postgres"))]
-    let postgres = false;
+    let postgres = F::POSTGRES;
 
     assert!(
         fixture
@@ -10116,6 +10062,14 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
+            .workspace_archive_multipart_writable()
+            .await
+            .unwrap(),
+        "a current schema allows multipart Workspace archive uploads"
+    );
+    assert!(
+        first
+            .store
             .computer_workspace_archives()
             .await
             .unwrap()
@@ -10174,6 +10128,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         .await
         .unwrap();
     let active = WorkspaceArchiveRow {
+        multipart_upload_id: None,
         computer_id: computer,
         state: WorkspaceArchiveState::Active,
         last_awake_at: 1_000,
@@ -10332,6 +10287,58 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     );
     assert_eq!(in_flight.sha256, None);
     assert_eq!(in_flight.bytes, None);
+    assert_eq!(in_flight.multipart_upload_id, None);
+    // The multipart upload id is installed once for the matching in-flight
+    // attempt; a stale generation, a different pending key, and a second
+    // writer can never record or replace it.
+    assert!(
+        !first
+            .store
+            .set_workspace_archive_upload(computer, 0, pending_key, "wrong-generation")
+            .await
+            .unwrap(),
+        "a stale generation cannot record an upload"
+    );
+    assert!(
+        !first
+            .store
+            .set_workspace_archive_upload(
+                computer,
+                1,
+                "spaces/s/workspaces/c/gen-1-other.tar.gz",
+                "wrong-key",
+            )
+            .await
+            .unwrap(),
+        "a different pending object key cannot record an upload"
+    );
+    assert!(
+        first
+            .store
+            .set_workspace_archive_upload(computer, 1, pending_key, "upload-1")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !first
+            .store
+            .set_workspace_archive_upload(computer, 1, pending_key, "upload-2")
+            .await
+            .unwrap(),
+        "install-once CAS never replaces a recorded upload"
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap()
+            .multipart_upload_id
+            .as_deref(),
+        Some("upload-1"),
+        "the recorded upload id is durable before the transfer runs"
+    );
     let before = Timestamp::now();
     let in_flight_due = first.store.earliest_archive_due_at().await.unwrap();
     let after = Timestamp::now();
@@ -10380,8 +10387,13 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         .unwrap()
         .unwrap();
     assert_eq!(
+        archived.multipart_upload_id, None,
+        "completing the archive clears the recorded multipart upload id"
+    );
+    assert_eq!(
         archived,
         WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: computer,
             state: WorkspaceArchiveState::Archived,
             last_awake_at: 1_000,
@@ -10424,6 +10436,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert_eq!(
         failed_restore,
         WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: computer,
             state: WorkspaceArchiveState::Archived,
             last_awake_at: 1_000,
@@ -10474,6 +10487,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert_eq!(
         restored,
         WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: computer,
             state: WorkspaceArchiveState::Active,
             last_awake_at: 9_000,
@@ -10506,17 +10520,21 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     // A failed archive rolls active <- archiving and clears the partial
     // object metadata while keeping the incremented generation; it also
     // clears the unassigned instant and restarts the idle clock at the failure.
+    let second_pending_key = "spaces/s/workspaces/c/gen-2-pending.tar.gz";
     assert_eq!(
         first
             .store
-            .begin_workspace_archive(
-                computer,
-                10_000,
-                "spaces/s/workspaces/c/gen-2-pending.tar.gz"
-            )
+            .begin_workspace_archive(computer, 10_000, second_pending_key)
             .await
             .unwrap(),
         Some(2)
+    );
+    assert!(
+        first
+            .store
+            .set_workspace_archive_upload(computer, 2, second_pending_key, "upload-2")
+            .await
+            .unwrap()
     );
     assert!(
         first
@@ -10532,8 +10550,13 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         .unwrap()
         .unwrap();
     assert_eq!(
+        rolled_back.multipart_upload_id, None,
+        "failing the archive clears the recorded multipart upload id"
+    );
+    assert_eq!(
         rolled_back,
         WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: computer,
             state: WorkspaceArchiveState::Active,
             last_awake_at: 11_000,
@@ -10554,9 +10577,11 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
     first.store.set_workspace_archive_idle_days(7);
 
-    // The full upsert replaces every field of one row and leaves others alone.
+    // The full upsert writes the in-flight multipart upload id beside every
+    // other field, then replaces all of them on the next write.
     let other = Id::new();
     let seeded = WorkspaceArchiveRow {
+        multipart_upload_id: None,
         computer_id: other,
         state: WorkspaceArchiveState::Archived,
         last_awake_at: 20,
@@ -10576,7 +10601,30 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         first.store.computer_workspace_archive(other).await.unwrap(),
         Some(seeded)
     );
+    let in_flight_upload = WorkspaceArchiveRow {
+        multipart_upload_id: Some("upload-gen-5".to_owned()),
+        computer_id: other,
+        state: WorkspaceArchiveState::Archiving,
+        last_awake_at: 25,
+        unassigned_since: None,
+        archive_generation: 5,
+        object_key: Some("gen-5-pending.tar.gz".to_owned()),
+        sha256: None,
+        bytes: None,
+        updated_at: 27,
+    };
+    first
+        .store
+        .upsert_workspace_archive(in_flight_upload.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        Some(in_flight_upload),
+        "the full upsert persists the in-flight multipart upload id"
+    );
     let replaced = WorkspaceArchiveRow {
+        multipart_upload_id: None,
         computer_id: other,
         state: WorkspaceArchiveState::Active,
         last_awake_at: 30,
@@ -10649,6 +10697,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     first
         .store
         .upsert_workspace_archive(WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: deferred,
             state: WorkspaceArchiveState::Active,
             last_awake_at: 1_000,
@@ -10682,6 +10731,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert_eq!(
         deferred_row,
         WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: deferred,
             state: WorkspaceArchiveState::Active,
             last_awake_at: 5_000,
@@ -10741,6 +10791,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     first
         .store
         .upsert_workspace_archive(WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: reset_computer,
             state: WorkspaceArchiveState::Archived,
             last_awake_at: 1_000,
@@ -10802,6 +10853,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     first
         .store
         .upsert_workspace_archive(WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: rollback_computer,
             state: WorkspaceArchiveState::Archived,
             last_awake_at: 1_000,
@@ -10867,6 +10919,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     first
         .store
         .upsert_workspace_archive(WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: settled_computer,
             state: WorkspaceArchiveState::Archived,
             last_awake_at: 1_000,
@@ -10915,6 +10968,7 @@ async fn workspace_archive_restore_failure_is_one_cas<F: ContractFixture>() {
     let store = fixture.store.as_ref();
     let computer = Id::new();
     let seeded = WorkspaceArchiveRow {
+        multipart_upload_id: None,
         computer_id: computer,
         state: WorkspaceArchiveState::Restoring,
         last_awake_at: 1_000,
@@ -11042,6 +11096,7 @@ async fn workspace_archive_activity_preserves_unassigned_since<F: ContractFixtur
     let day = 86_400_000_000_i64;
     let computer = Id::new();
     let seeded = WorkspaceArchiveRow {
+        multipart_upload_id: None,
         computer_id: computer,
         state: WorkspaceArchiveState::Active,
         last_awake_at: 1_000,

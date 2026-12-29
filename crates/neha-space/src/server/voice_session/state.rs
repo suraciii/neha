@@ -619,12 +619,11 @@ pub(super) fn read_chat_state(server: &SpaceServer, chat: Id) -> Option<ChatReco
                 speak_eligible(run.quiet, run.subagent, run.origin),
             ),
         );
-        if let Some(wait) = active.get(&run.id) {
-            waits.push(super::record_tail::waiting_from_active(
-                &state,
-                run.id,
-                wait.clone(),
-            ));
+        if let Some(wait) = active.get(&run.id)
+            && let Some(wait) =
+                super::record_tail::waiting_from_active(&state, run.id, wait.clone())
+        {
+            waits.push(wait);
         }
     }
     Some((runs, waits))

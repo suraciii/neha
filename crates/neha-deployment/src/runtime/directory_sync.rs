@@ -8,7 +8,6 @@ use neha::id::Id;
 use neha::seq::Seq;
 
 use neha_host::store::HostSpace;
-#[cfg(feature = "postgres")]
 use neha_host::types::DIRECTORY_DRIFT_CLUSTER_INTERVAL;
 use neha_host::types::{DIRECTORY_DRIFT_SCAN_LIMIT, DIRECTORY_DRIFT_SYNC_LIMIT, HostingError};
 
@@ -58,7 +57,6 @@ impl DeploymentRuntime {
             || self.placement.is_node_draining()
     }
 
-    #[cfg(feature = "postgres")]
     pub(crate) fn cluster_drift_reconcile_due(&self) -> bool {
         self.directory_drift
             .lock()
@@ -67,7 +65,6 @@ impl DeploymentRuntime {
             .is_none_or(|last| last.elapsed() >= DIRECTORY_DRIFT_CLUSTER_INTERVAL)
     }
 
-    #[cfg(feature = "postgres")]
     pub(crate) fn mark_cluster_drift_reconcile_ran(&self) {
         self.directory_drift
             .lock()
@@ -187,7 +184,7 @@ impl DeploymentRuntime {
         let mut cold_ids = Vec::new();
         for space in &window {
             #[cfg(any(test, feature = "test-support"))]
-            if has_offline_directory_pause(space.id) {
+            if self.cp.has_offline_directory_pause_for_test(space.id) {
                 continue;
             }
             if !open_seqs.contains_key(&space.id) {
@@ -227,7 +224,7 @@ impl DeploymentRuntime {
         let mut drifted = Vec::new();
         for space in &window {
             #[cfg(any(test, feature = "test-support"))]
-            if has_offline_directory_pause(space.id) {
+            if self.cp.has_offline_directory_pause_for_test(space.id) {
                 continue;
             }
             if let Some(&roster_seq) = open_seqs.get(&space.id) {
@@ -494,7 +491,9 @@ impl DeploymentRuntime {
 
         for (idx, space) in spaces.iter().enumerate() {
             #[cfg(any(test, feature = "test-support"))]
-            if has_directory_sync_failure(space.id) || has_offline_directory_pause(space.id) {
+            if has_directory_sync_failure(space.id)
+                || self.cp.has_offline_directory_pause_for_test(space.id)
+            {
                 needs_sync.push(idx);
                 continue;
             }

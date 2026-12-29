@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 78 rollout objects upgrade an existing
+//! list. The additive schema 70 through 79 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -23,8 +23,8 @@ pub use neha::schema::{
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
     DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
     MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version,
+    parse_schema_build_label, schema_build_label,
 };
 
 pub use neha_sql::db::schema_database;
@@ -422,6 +422,7 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ),
     ("bots", &["starter_prompts_json"]),
     ("computers", &["update_policy"]),
+    ("computer_workspace_archives", &["multipart_upload_id"]),
     (
         "background_processes",
         &[
@@ -1124,6 +1125,19 @@ pub const VERSION_SEVENTY_SEVEN_STATEMENTS: &[&str] = &[
 pub const VERSION_SEVENTY_EIGHT_STATEMENTS: &[&str] =
     &["ALTER TABLE commands ADD COLUMN actor_id TEXT"];
 
+/// Version 79 adds the nullable `computer_workspace_archives.multipart_upload_id`
+/// column.
+///
+/// The column persists the in-flight S3 multipart upload of a Workspace
+/// archive. Writers start a multipart archive and fill it only once
+/// `min_reader_version` reaches [`WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION`],
+/// so a schema 78 reader keeps its explicit column lists during a mixed-version
+/// rollout. The fresh baseline does not name it: a version-0 database reaches
+/// the column through this same step, so a fresh and an upgraded Space share
+/// one shape.
+pub const VERSION_SEVENTY_NINE_STATEMENTS: &[&str] =
+    &["ALTER TABLE computer_workspace_archives ADD COLUMN multipart_upload_id TEXT"];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1556,6 +1570,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_SIX_STATEMENTS,
     VERSION_SEVENTY_SEVEN_STATEMENTS,
     VERSION_SEVENTY_EIGHT_STATEMENTS,
+    VERSION_SEVENTY_NINE_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

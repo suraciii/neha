@@ -83,3 +83,65 @@ test("a shell without Electron's powerSaveBlocker is a safe no-op", () => {
   assert.equal(blocker.active(), false);
   assert.doesNotThrow(() => blocker.release());
 });
+
+test("independent blockers start, stop, and release without touching each other", () => {
+  const calls = [];
+  const running = new Set();
+  let nextId = 7;
+  const logs = [];
+  const powerSaveBlocker = {
+    start(type) {
+      const id = nextId;
+      nextId += 1;
+      running.add(id);
+      calls.push(["start", type, id]);
+      return id;
+    },
+    isStarted(id) {
+      return running.has(id);
+    },
+    stop(id) {
+      running.delete(id);
+      calls.push(["stop", id]);
+    },
+  };
+  const remote = createSleepBlocker({ powerSaveBlocker, log: (line) => logs.push(line) });
+  const voice = createSleepBlocker({
+    powerSaveBlocker,
+    label: "Voice call",
+    log: (line) => logs.push(line),
+  });
+
+  remote.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: true });
+  voice.applyActive(true);
+  voice.applyActive(true);
+  assert.equal(remote.active(), true);
+  assert.equal(voice.active(), true);
+  assert.notEqual(remote.id(), voice.id());
+  assert.deepEqual(
+    calls.filter(([kind]) => kind === "start"),
+    [
+      ["start", "prevent-app-suspension", 7],
+      ["start", "prevent-app-suspension", 8],
+    ],
+  );
+  assert.deepEqual(logs, [
+    "Remote Access prevents app suspension (prevent-app-suspension)",
+    "Voice call prevents app suspension (prevent-app-suspension)",
+  ]);
+
+  // Ending the call releases only the voice blocker; Remote Access keeps its
+  // own blocker, and repeated releases are no-ops.
+  voice.applyActive(false);
+  voice.applyActive(false);
+  voice.release();
+  assert.equal(voice.active(), false);
+  assert.equal(remote.active(), true);
+  assert.deepEqual(calls.at(-1), ["stop", 8]);
+  assert.equal(calls.filter(([kind]) => kind === "stop").length, 1);
+
+  remote.release();
+  assert.equal(remote.active(), false);
+  assert.deepEqual(calls.at(-1), ["stop", 7]);
+  assert.equal(calls.filter(([kind]) => kind === "stop").length, 2);
+});

@@ -1302,7 +1302,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
     let context = space.context();
     let _ = crate::commands::board::task_set_state(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &owner_account,
             command_id: Id::new(),
             fingerprint: String::new(),
@@ -1779,7 +1779,7 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     let context = space.context();
     crate::commands::board::task_set_state(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &owner_account,
             command_id: Id::new(),
             fingerprint: String::new(),
@@ -1791,7 +1791,7 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     .await
     .unwrap();
     let page = crate::commands::conversation_read(
-        &context,
+        &context.chats_env(),
         &owner_account,
         specialist_chat,
         None,
@@ -1817,7 +1817,7 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
 
     // `chat_read` also enriches embedded `task_ref` Cards in place.
     let chat_page = crate::commands::chat_read(
-        &context,
+        &context.chats_env(),
         &owner_account,
         specialist_chat,
         None,
@@ -1847,7 +1847,7 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     let user_task_fp = "unassigned-draft-with-card".to_owned();
     let unassigned = crate::commands::board::task_create(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &owner_account,
             command_id: user_task_cmd,
             fingerprint: user_task_fp.clone(),
@@ -1878,7 +1878,7 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     );
     let replayed = crate::commands::board::task_create(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &owner_account,
             command_id: user_task_cmd,
             fingerprint: user_task_fp,
@@ -1906,7 +1906,7 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     assert!(
         crate::commands::board::task_set_state(
             crate::commands::CommandEnvelope {
-                context: &context,
+                context: &context.board_env(),
                 account: &owner_account,
                 command_id: Id::new(),
                 fingerprint: String::new(),

@@ -182,51 +182,6 @@ async fn sqlite_projection_markers(pool: &sqlx::SqlitePool) -> BTreeMap<String, 
     rows.into_iter().collect()
 }
 
-#[cfg(feature = "postgres")]
-async fn set_postgres_min_reader(pool: &sqlx::PgPool, space: Id, value: Option<&str>) {
-    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(pool, space)
-        .await
-        .unwrap();
-    match value {
-        Some(value) => {
-            sqlx::query(
-                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
-                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
-            )
-            .bind(*space.as_uuid())
-            .bind(value)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        }
-        None => {
-            sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'min_reader_version'")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-        }
-    }
-    tx.commit().await.unwrap();
-}
-
-#[cfg(feature = "postgres")]
-async fn postgres_projection_markers(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, String> {
-    let mut tx = neha_sql::db::ScopedPgTx::begin_read(pool, space)
-        .await
-        .unwrap();
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
-    )
-    .bind(*space.as_uuid())
-    .fetch_all(tx.conn_mut())
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    rows.into_iter().collect()
-}
-
 fn assert_legacy_projection_markers(markers: &BTreeMap<String, String>, seq: i64) {
     assert_eq!(markers.len(), 3, "all legacy markers must be present");
     assert_eq!(
@@ -340,23 +295,6 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         expired: false,
         handoff: false,
         seq: Seq::ZERO,
-    }
-}
-
-#[cfg(feature = "postgres")]
-fn projection_file_row(id: Id, chat: Id, index: usize) -> FileRow {
-    FileRow {
-        file_id: id.to_string(),
-        chat_id: chat.to_string(),
-        name: format!("Grüße-{index}.csv"),
-        name_folded: fold_search_text(&format!("Grüße-{index}.csv")),
-        media_type: "text/csv".to_owned(),
-        sha256: "a".repeat(64),
-        size: index as i64,
-        author: format!("{{\"kind\":\"user\",\"id\":\"{chat}\"}}"),
-        acting_id: None,
-        at: 1,
-        seq: index as i64 + 1,
     }
 }
 
@@ -4204,450 +4142,6 @@ fn run_row_with_origin(
     }
 }
 
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_append_and_rebuild_follow_the_space_projection_marker_retirement_gate() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let retired = MARKER_RETIREMENT_SCHEMA_VERSION.to_string();
-
-    // The database-wide gate is already 78; only this Space's gate controls its
-    // legacy marker writes, proving the PostgreSQL path is Space-scoped.
-    set_postgres_min_reader(&pool, space, Some("77")).await;
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-marker-gate:77-append".to_owned(),
-            vec![joined(Id::new(), "Rolling")],
-        ))
-        .await
-        .unwrap();
-    assert_legacy_projection_markers(&postgres_projection_markers(&pool, space).await, 1);
-    assert_eq!(
-        record.projection_metadata().await.unwrap().trust(),
-        ProjectionTrust::Trusted,
-        "the schema-77 open gate must see the appended marker"
-    );
-    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
-        .await
-        .unwrap();
-    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert_legacy_projection_markers(&postgres_projection_markers(&pool, space).await, 1);
-    assert_eq!(
-        record.projection_metadata().await.unwrap().trust(),
-        ProjectionTrust::Trusted,
-        "the schema-77 open gate must see the rebuilt marker"
-    );
-
-    set_postgres_min_reader(&pool, space, Some(&retired)).await;
-    let stale = postgres_projection_markers(&pool, space).await;
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-marker-gate:78-append".to_owned(),
-            vec![joined(Id::new(), "Retired")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(postgres_projection_markers(&pool, space).await, stale);
-
-    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
-        .await
-        .unwrap();
-    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert!(postgres_projection_markers(&pool, space).await.is_empty());
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the projection released its record")
-        .close()
-        .await
-        .unwrap();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
-    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
-
-    for (index, gate) in [None, Some("broken")].into_iter().enumerate() {
-        set_postgres_min_reader(&pool, space, gate).await;
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                format!("projection:pg-marker-gate:fallback-{index}"),
-                vec![joined(Id::new(), "Fallback")],
-            ))
-            .await
-            .unwrap();
-        assert_legacy_projection_markers(
-            &postgres_projection_markers(&pool, space).await,
-            i64::try_from(index).unwrap() + 3,
-        );
-    }
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let group = Id::new();
-    let thread = Id::new();
-    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
-        .await
-        .unwrap();
-    neha_record_sql::projection::writer::write_projections(
-        &mut tx.exec(),
-        &[
-            ProjectionMutation::ThreadUpsert(Box::new(thread_row(thread, group))),
-            ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
-                Id::new(),
-                group,
-                thread,
-                "failed",
-                1,
-                "user",
-            ))),
-            ProjectionMutation::RefreshThreadRunStatus {
-                chat_id: group,
-                thread_id: thread,
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
-    )
-    .bind(*space.as_uuid())
-    .bind(thread.to_string())
-    .fetch_one(tx.conn_mut())
-    .await
-    .unwrap();
-    assert_eq!(status, "failed");
-
-    neha_record_sql::projection::writer::write_projections(
-        &mut tx.exec(),
-        &[
-            ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
-                Id::new(),
-                group,
-                thread,
-                "running",
-                2,
-                "subagent",
-            ))),
-            ProjectionMutation::RefreshThreadRunStatus {
-                chat_id: group,
-                thread_id: thread,
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
-    )
-    .bind(*space.as_uuid())
-    .bind(thread.to_string())
-    .fetch_one(tx.conn_mut())
-    .await
-    .unwrap();
-    assert_eq!(
-        status, "working",
-        "legacy origin without a Subagent identity stays visible"
-    );
-
-    neha_record_sql::projection::writer::write_projections(
-        &mut tx.exec(),
-        &[
-            ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
-                Id::new(),
-                group,
-                thread,
-                "running",
-                3,
-                "subagent_delivery",
-            ))),
-            ProjectionMutation::RefreshThreadRunStatus {
-                chat_id: group,
-                thread_id: thread,
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
-    )
-    .bind(*space.as_uuid())
-    .bind(thread.to_string())
-    .fetch_one(tx.conn_mut())
-    .await
-    .unwrap();
-    assert_eq!(status, "working");
-    tx.commit().await.unwrap();
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_store_and_reader_keep_the_space_semaphore_alive() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let store = neha_record_sql::store::postgres::PostgresStore::open((*pool).clone(), space)
-        .await
-        .unwrap();
-
-    let weak = {
-        let semaphore = neha_record_sql::postgres::space_semaphore(space);
-        Arc::downgrade(&semaphore)
-    };
-    let held = weak
-        .upgrade()
-        .expect("the store must keep the Space semaphore alive between transactions");
-    assert!(
-        Arc::ptr_eq(&held, &neha_record_sql::postgres::space_semaphore(space)),
-        "transactions must reuse the store's Space semaphore"
-    );
-    drop(held);
-
-    use neha_record_sql::store::RecordBackend as _;
-    let reader = store.reader();
-    store.close().await.unwrap();
-    drop(store);
-    let held = weak
-        .upgrade()
-        .expect("a reader must keep the Space semaphore alive after its store drops");
-    assert!(Arc::ptr_eq(
-        &held,
-        &neha_record_sql::postgres::space_semaphore(space)
-    ));
-    drop(held);
-    drop(reader);
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_recreated_run_id_reconciles_old_actions() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (setup, recreate, ids) = recreated_run_corpus(true);
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-run-recreate-setup".to_owned(),
-            setup,
-        ))
-        .await
-        .unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-run-recreate".to_owned(),
-            recreate,
-        ))
-        .await
-        .unwrap();
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let actions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
-            .bind(ids.run.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        assert_eq!(actions, 1);
-        let action: String =
-            sqlx::query_scalar("SELECT action_id FROM run_actions WHERE run_id = $1")
-                .bind(ids.run.to_string())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
-        assert_eq!(action, ids.new_action.to_string());
-        tx.commit().await.unwrap();
-    }
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-run-recreate-finish".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::RunFinished,
-                    Author::Bot(ids.bot),
-                    json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
-                )
-                .acting(ids.user),
-            ],
-        ))
-        .await
-        .unwrap();
-    let actions: i64 = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
-            .bind(ids.run.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(actions, 1);
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (private_setup, private) = private_corpus();
-    let (mut group_setup, group) = group_setup();
-    for draft in &mut group_setup {
-        if draft.kind == EventKind::UserJoined {
-            draft.data["is_admin"] = json!(false);
-        }
-    }
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-late-private".to_owned(),
-            private_setup,
-        ))
-        .await
-        .unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-late-group".to_owned(),
-            group_setup,
-        ))
-        .await
-        .unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-late-warmup".to_owned(),
-            late_warmup_drafts(&private, &group),
-        ))
-        .await
-        .unwrap();
-    projected
-        .usage()
-        .record_usage(warmup_cost_usage_row(group.owner, group.bot))
-        .await
-        .unwrap();
-    let mut tables = PROJECTION_TABLES.to_vec();
-    tables.extend(["space_users", "events", "commands"]);
-    let mut before = Vec::new();
-    let wakeup_before: Option<i64> = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for table in &tables {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            if PROJECTION_TABLES.contains(table) {
-                assert!(count > 0, "{table} must be populated");
-            }
-            before.push((*table, count));
-        }
-        let wakeup = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(tx.conn_mut())
-        .await
-        .unwrap()
-        .flatten();
-        tx.commit().await.unwrap();
-        wakeup
-    };
-    let before_state = projected.shared_state().read().unwrap().clone();
-    let before_wakeup = projected.wakeup();
-    let before_seq = record.last_seq().await.unwrap();
-    let failing = AppendRequest::new(
-        Id::new(),
-        "projection:pg-late-rollback".to_owned(),
-        late_projection_batch(&private, &group),
-    );
-    record.refuse_next_append_before_commit_for_test("projection:pg-late-rollback");
-    assert!(projected.append(failing.clone()).await.is_err());
-    assert_eq!(record.last_seq().await.unwrap(), before_seq);
-    assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
-    let wakeup_after: Option<i64> = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for (table, expected) in before {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(count, expected, "{table} changed");
-        }
-        let wakeup = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(tx.conn_mut())
-        .await
-        .unwrap()
-        .flatten();
-        tx.commit().await.unwrap();
-        wakeup
-    };
-    assert_eq!(wakeup_after, wakeup_before);
-    projected.append(failing).await.unwrap();
-    pool.close().await;
-}
-
 fn thread_row(thread: Id, group: Id) -> ThreadRow {
     ThreadRow {
         thread_id: thread.to_string(),
@@ -4885,366 +4379,6 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     transaction.commit().await.unwrap();
     drop(connection);
     pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
-    let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let wrong_space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (drafts, ids) = private_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-private".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for (table, expected) in [
-            ("messages", 2),
-            ("files", 1),
-            ("file_scopes", 1),
-            ("runs", 1),
-            ("run_actions", 1),
-            ("approvals", 1),
-            ("questions", 1),
-            ("pages", 1),
-            ("page_versions", 1),
-            ("compactions", 1),
-        ] {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(count, expected, "{table}");
-        }
-        tx.commit().await.unwrap();
-    }
-    let hidden: i64 = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, wrong_space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(hidden, 0, "RLS must hide another Space's messages");
-    let fts_table: Option<String> = sqlx::query_scalar("SELECT to_regclass('messages_fts')::TEXT")
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    assert_eq!(fts_table, None, "PostgreSQL must not have an FTS table");
-    // Materialize after the schema/table filter so `pg_get_indexdef` never
-    // opens an index from another test schema that is concurrently dropping.
-    let gin_indexes: i64 = sqlx::query_scalar(
-        "WITH indexes AS MATERIALIZED ( \
-             SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND tablename = 'messages' \
-         ) SELECT COUNT(*) FROM indexes WHERE indexdef ILIKE '%USING gin%'",
-    )
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert_eq!(
-        gin_indexes, 1,
-        "PostgreSQL creates the composite pg_trgm GIN index on messages"
-    );
-
-    sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(
-        "ALTER TABLE messages ALTER COLUMN message_id TYPE TEXT COLLATE neha_projection_en_us",
-    )
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "ALTER TABLE messages ALTER COLUMN text_folded TYPE TEXT COLLATE neha_projection_en_us",
-    )
-    .execute(&admin)
-    .await
-    .unwrap();
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        neha_record_sql::projection::writer::write_projections(
-            &mut tx.exec(),
-            &[ProjectionMutation::MessageUpsert(Box::new(message_row(
-                ids.root,
-                ids.chat,
-                "conflict update",
-            )))],
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let updated: String = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let text = sqlx::query_scalar("SELECT text FROM messages WHERE message_id = $1")
-            .bind(ids.root.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        text
-    };
-    assert_eq!(updated, "conflict update");
-    let before_state = projected.shared_state().read().unwrap().clone();
-    let before_wakeup = projected.wakeup();
-    let rollback_tables = ["events", "commands", "space_users", "messages"];
-    let mut before_counts = Vec::new();
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for table in rollback_tables {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            before_counts.push((table, count));
-        }
-        tx.commit().await.unwrap();
-    }
-    sqlx::query("CREATE FUNCTION reject_projection_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected projection failure'; END; $$")
-        .execute(&admin).await.unwrap();
-    sqlx::query("CREATE TRIGGER reject_projection_message BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION reject_projection_message()")
-        .execute(&admin).await.unwrap();
-    let failing = AppendRequest::new(
-        Id::new(),
-        "projection:pg-rollback".to_owned(),
-        vec![EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(ids.owner),
-            json!({"message":Id::new(),"chat":ids.chat,"text":"rollback"}),
-        )],
-    );
-    assert!(projected.append(failing.clone()).await.is_err());
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
-    assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for (table, expected) in before_counts {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(count, expected, "{table} changed across rollback");
-        }
-        tx.commit().await.unwrap();
-    }
-    sqlx::query("DROP TRIGGER reject_projection_message ON messages")
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query("DROP FUNCTION reject_projection_message()")
-        .execute(&admin)
-        .await
-        .unwrap();
-    projected.append(failing).await.unwrap();
-
-    let files = (0..120).map(|index| EventDraft::new(EventKind::FileAdded, Author::User(ids.owner), json!({
-        "file":Id::new(),"chat":ids.chat,"name":format!("Grüße-{index}.csv"),"media_type":"text/csv",
-        "size":index,"sha256":"a".repeat(64),
-    }))).collect();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-chunked".to_owned(),
-            files,
-        ))
-        .await
-        .unwrap();
-    let files: i64 = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(files, 121);
-    let hidden_files: i64 = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, wrong_space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(hidden_files, 0);
-
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        let chunk_rows = (0..6_000)
-            .map(|index| {
-                ProjectionMutation::FileUpsert(Box::new(projection_file_row(
-                    Id::new(),
-                    ids.chat,
-                    index,
-                )))
-            })
-            .collect::<Vec<_>>();
-        // 6000 rows × 11 binds + space_id = 66001, above PostgreSQL's 65535 limit.
-        neha_record_sql::projection::writer::write_projections(&mut tx.exec(), &chunk_rows)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let chunked: i64 = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(chunked, 6_121);
-
-    // These direct writer rows are not part of State and therefore are not
-    // cascade inputs. Remove them before exercising the real BotDeleted delta.
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM files")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-page-v2".to_owned(),
-            vec![EventDraft::new(
-                EventKind::PageSaved,
-                Author::Bot(ids.bot),
-                json!({"page":ids.page,"version":2,"media_type":"text/html","size":5,"sha256":"d".repeat(64)}),
-            )
-            .acting(ids.owner)],
-        ))
-        .await
-        .unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-page-recreate".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::PageDeleted,
-                    Author::User(ids.owner),
-                    json!({"page":ids.page,"access":{"kind":"owner_only"}}),
-                ),
-                EventDraft::new(
-                    EventKind::PageCreated,
-                    Author::Bot(ids.bot),
-                    json!({"page":ids.page,"owner":ids.owner,"bot":ids.bot,"source_chat":ids.chat,"title":"Recreated"}),
-                )
-                .acting(ids.owner),
-                EventDraft::new(
-                    EventKind::PageSaved,
-                    Author::Bot(ids.bot),
-                    json!({"page":ids.page,"version":1,"media_type":"text/html","size":5,"sha256":"e".repeat(64)}),
-                )
-                .acting(ids.owner),
-            ],
-        ))
-        .await
-        .unwrap();
-    let versions: i64 = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM page_versions")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(versions, 1);
-
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:pg-cascade".to_owned(),
-            vec![EventDraft::new(
-                EventKind::BotDeleted,
-                Author::User(ids.owner),
-                json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[]}),
-            )],
-        ))
-        .await
-        .unwrap();
-    {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for table in [
-            "messages",
-            "files",
-            "runs",
-            "run_actions",
-            "pages",
-            "page_versions",
-            "compactions",
-        ] {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(count, 0, "{table}");
-        }
-        tx.commit().await.unwrap();
-    }
-    admin.close().await;
-    pool.close().await;
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
@@ -5694,188 +4828,6 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
 }
 
 /// The append-only cursor writer and its bounded reader agree across backends.
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_and_sqlite_write_the_same_message_cursors() {
-    let Some(url) = neha_record_sql::postgres::test_database_url() else {
-        return;
-    };
-    let (pg_pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let pg_record = Arc::new(
-        Store::open_postgres((*pg_pool).clone(), space)
-            .await
-            .unwrap(),
-    );
-    let pg_projected = pg_record.open_projected().await.unwrap();
-    let (directory, sqlite_record, sqlite_projected) = sqlite_store().await;
-    let owner = Id::new();
-    let bot = Id::new();
-    let computer = Id::new();
-    let chat = Id::new();
-    let message = Id::new();
-    let setup = vec![
-        EventDraft::new(
-            EventKind::UserJoined,
-            Author::User(owner),
-            json!({"display_name":"Owner","is_admin":true}),
-        ),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat":chat,"owner":owner,"bot":bot}),
-        ),
-    ];
-    let duplicate = || {
-        vec![
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::User(owner),
-                json!({"message":message,"chat":chat,"text":"first"}),
-            ),
-            EventDraft::new(
-                EventKind::MessageAdded,
-                Author::User(owner),
-                json!({"message":message,"chat":chat,"text":"second"}),
-            ),
-        ]
-    };
-    for (projected, prefix) in [
-        (&sqlite_projected, "projection:cursor-parity-setup"),
-        (&pg_projected, "projection:cursor-parity-setup"),
-    ] {
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                prefix.to_owned(),
-                setup.clone(),
-            ))
-            .await
-            .unwrap();
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "projection:cursor-parity".to_owned(),
-                duplicate(),
-            ))
-            .await
-            .unwrap();
-    }
-
-    let pg_rows: Vec<(String, i64, Option<String>)> = {
-        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pg_pool, space)
-            .await
-            .unwrap();
-        let rows = sqlx::query(
-            "SELECT text, seq, bot_id FROM messages \
-             WHERE space_id = $1 ORDER BY seq",
-        )
-        .bind(*space.as_uuid())
-        .fetch_all(tx.conn_mut())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|row| {
-            (
-                row.get::<String, _>("text"),
-                row.get::<i64, _>("seq"),
-                row.get::<Option<String>, _>("bot_id"),
-            )
-        })
-        .collect();
-        tx.commit().await.unwrap();
-        rows
-    };
-    let sqlite_pool = pool(&directory).await;
-    let sqlite_rows: Vec<(String, i64, Option<String>)> =
-        sqlx::query_as("SELECT text, seq, bot_id FROM messages WHERE chat_id = ? ORDER BY seq")
-            .bind(chat.to_string())
-            .fetch_all(&sqlite_pool)
-            .await
-            .unwrap();
-    assert_eq!(pg_rows, sqlite_rows);
-    assert_eq!(pg_rows.len(), 1);
-
-    // The Bot-reply gate reads the same cursor rows on both backends.
-    let window = || BotReplyQuery {
-        chat,
-        thread: None,
-        after: Seq::from_i64(4).unwrap(),
-        upto: Seq::from_i64(6).unwrap(),
-    };
-    assert_eq!(
-        pg_record
-            .reader()
-            .bot_replied_since(window())
-            .await
-            .unwrap(),
-        sqlite_record
-            .reader()
-            .bot_replied_since(window())
-            .await
-            .unwrap()
-    );
-    for (projected, prefix) in [
-        (&sqlite_projected, "projection:cursor-parity-bot"),
-        (&pg_projected, "projection:cursor-parity-bot"),
-    ] {
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                prefix.to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::MessageAdded,
-                        Author::Bot(bot),
-                        json!({"message":message,"chat":chat,"text":"bot"}),
-                    )
-                    .acting(owner),
-                ],
-            ))
-            .await
-            .unwrap();
-    }
-    let bot_window = || BotReplyQuery {
-        chat,
-        thread: None,
-        after: Seq::from_i64(4).unwrap(),
-        upto: Seq::from_i64(7).unwrap(),
-    };
-    assert!(
-        pg_record
-            .reader()
-            .bot_replied_since(bot_window())
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        pg_record
-            .reader()
-            .bot_replied_since(bot_window())
-            .await
-            .unwrap(),
-        sqlite_record
-            .reader()
-            .bot_replied_since(bot_window())
-            .await
-            .unwrap()
-    );
-    sqlite_pool.close().await;
-    pg_pool.close().await;
-}
-
 #[tokio::test]
 async fn bot_deleted_removes_group_compactions_from_compactions() {
     let dir = tempfile::tempdir().unwrap();
@@ -6637,4 +5589,1057 @@ async fn sqlite_backfill_run_steers_replays_retained_events_and_skips_deleted_ru
     transaction.commit().await.unwrap();
     assert_eq!(count(&pool, "run_steers").await, 1);
     pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+mod postgres_tests {
+    use super::*;
+    async fn set_postgres_min_reader(pool: &sqlx::PgPool, space: Id, value: Option<&str>) {
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(pool, space)
+            .await
+            .unwrap();
+        match value {
+            Some(value) => {
+                sqlx::query(
+                    "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+                )
+                .bind(*space.as_uuid())
+                .bind(value)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            }
+            None => {
+                sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'min_reader_version'")
+                    .bind(*space.as_uuid())
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+            }
+        }
+        tx.commit().await.unwrap();
+    }
+
+    async fn postgres_projection_markers(
+        pool: &sqlx::PgPool,
+        space: Id,
+    ) -> BTreeMap<String, String> {
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(pool, space)
+            .await
+            .unwrap();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        rows.into_iter().collect()
+    }
+
+    fn projection_file_row(id: Id, chat: Id, index: usize) -> FileRow {
+        FileRow {
+            file_id: id.to_string(),
+            chat_id: chat.to_string(),
+            name: format!("Grüße-{index}.csv"),
+            name_folded: fold_search_text(&format!("Grüße-{index}.csv")),
+            media_type: "text/csv".to_owned(),
+            sha256: "a".repeat(64),
+            size: index as i64,
+            author: format!("{{\"kind\":\"user\",\"id\":\"{chat}\"}}"),
+            acting_id: None,
+            at: 1,
+            seq: index as i64 + 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_append_and_rebuild_follow_the_space_projection_marker_retirement_gate() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let retired = MARKER_RETIREMENT_SCHEMA_VERSION.to_string();
+
+        // The database-wide gate is already 78; only this Space's gate controls its
+        // legacy marker writes, proving the PostgreSQL path is Space-scoped.
+        set_postgres_min_reader(&pool, space, Some("77")).await;
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-marker-gate:77-append".to_owned(),
+                vec![joined(Id::new(), "Rolling")],
+            ))
+            .await
+            .unwrap();
+        assert_legacy_projection_markers(&postgres_projection_markers(&pool, space).await, 1);
+        assert_eq!(
+            record.projection_metadata().await.unwrap().trust(),
+            ProjectionTrust::Trusted,
+            "the schema-77 open gate must see the appended marker"
+        );
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_legacy_projection_markers(&postgres_projection_markers(&pool, space).await, 1);
+        assert_eq!(
+            record.projection_metadata().await.unwrap().trust(),
+            ProjectionTrust::Trusted,
+            "the schema-77 open gate must see the rebuilt marker"
+        );
+
+        set_postgres_min_reader(&pool, space, Some(&retired)).await;
+        let stale = postgres_projection_markers(&pool, space).await;
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-marker-gate:78-append".to_owned(),
+                vec![joined(Id::new(), "Retired")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(postgres_projection_markers(&pool, space).await, stale);
+
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(postgres_projection_markers(&pool, space).await.is_empty());
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the projection released its record")
+            .close()
+            .await
+            .unwrap();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
+        assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
+
+        for (index, gate) in [None, Some("broken")].into_iter().enumerate() {
+            set_postgres_min_reader(&pool, space, gate).await;
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    format!("projection:pg-marker-gate:fallback-{index}"),
+                    vec![joined(Id::new(), "Fallback")],
+                ))
+                .await
+                .unwrap();
+            assert_legacy_projection_markers(
+                &postgres_projection_markers(&pool, space).await,
+                i64::try_from(index).unwrap() + 3,
+            );
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let group = Id::new();
+        let thread = Id::new();
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        neha_record_sql::projection::writer::write_projections(
+            &mut tx.exec(),
+            &[
+                ProjectionMutation::ThreadUpsert(Box::new(thread_row(thread, group))),
+                ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
+                    Id::new(),
+                    group,
+                    thread,
+                    "failed",
+                    1,
+                    "user",
+                ))),
+                ProjectionMutation::RefreshThreadRunStatus {
+                    chat_id: group,
+                    thread_id: thread,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        let status: String = sqlx::query_scalar(
+            "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(thread.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(status, "failed");
+
+        neha_record_sql::projection::writer::write_projections(
+            &mut tx.exec(),
+            &[
+                ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
+                    Id::new(),
+                    group,
+                    thread,
+                    "running",
+                    2,
+                    "subagent",
+                ))),
+                ProjectionMutation::RefreshThreadRunStatus {
+                    chat_id: group,
+                    thread_id: thread,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        let status: String = sqlx::query_scalar(
+            "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(thread.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            status, "working",
+            "legacy origin without a Subagent identity stays visible"
+        );
+
+        neha_record_sql::projection::writer::write_projections(
+            &mut tx.exec(),
+            &[
+                ProjectionMutation::RunUpsert(Box::new(run_row_with_origin(
+                    Id::new(),
+                    group,
+                    thread,
+                    "running",
+                    3,
+                    "subagent_delivery",
+                ))),
+                ProjectionMutation::RefreshThreadRunStatus {
+                    chat_id: group,
+                    thread_id: thread,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        let status: String = sqlx::query_scalar(
+            "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(thread.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(status, "working");
+        tx.commit().await.unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_store_and_reader_keep_the_space_semaphore_alive() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let store = neha_record_sql::store::postgres::PostgresStore::open((*pool).clone(), space)
+            .await
+            .unwrap();
+
+        let weak = {
+            let semaphore = neha_record_sql::postgres::space_semaphore(space);
+            Arc::downgrade(&semaphore)
+        };
+        let held = weak
+            .upgrade()
+            .expect("the store must keep the Space semaphore alive between transactions");
+        assert!(
+            Arc::ptr_eq(&held, &neha_record_sql::postgres::space_semaphore(space)),
+            "transactions must reuse the store's Space semaphore"
+        );
+        drop(held);
+
+        use neha_record_sql::store::RecordBackend as _;
+        let reader = store.reader();
+        store.close().await.unwrap();
+        drop(store);
+        let held = weak
+            .upgrade()
+            .expect("a reader must keep the Space semaphore alive after its store drops");
+        assert!(Arc::ptr_eq(
+            &held,
+            &neha_record_sql::postgres::space_semaphore(space)
+        ));
+        drop(held);
+        drop(reader);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_recreated_run_id_reconciles_old_actions() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (setup, recreate, ids) = recreated_run_corpus(true);
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-run-recreate-setup".to_owned(),
+                setup,
+            ))
+            .await
+            .unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-run-recreate".to_owned(),
+                recreate,
+            ))
+            .await
+            .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let actions: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
+                    .bind(ids.run.to_string())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(actions, 1);
+            let action: String =
+                sqlx::query_scalar("SELECT action_id FROM run_actions WHERE run_id = $1")
+                    .bind(ids.run.to_string())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(action, ids.new_action.to_string());
+            tx.commit().await.unwrap();
+        }
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-run-recreate-finish".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(ids.bot),
+                        json!({"run":ids.run,"status":"succeeded","usage":null,"reply":null}),
+                    )
+                    .acting(ids.user),
+                ],
+            ))
+            .await
+            .unwrap();
+        let actions: i64 = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let count = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
+                .bind(ids.run.to_string())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(actions, 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (private_setup, private) = private_corpus();
+        let (mut group_setup, group) = group_setup();
+        for draft in &mut group_setup {
+            if draft.kind == EventKind::UserJoined {
+                draft.data["is_admin"] = json!(false);
+            }
+        }
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-late-private".to_owned(),
+                private_setup,
+            ))
+            .await
+            .unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-late-group".to_owned(),
+                group_setup,
+            ))
+            .await
+            .unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-late-warmup".to_owned(),
+                late_warmup_drafts(&private, &group),
+            ))
+            .await
+            .unwrap();
+        projected
+            .usage()
+            .record_usage(warmup_cost_usage_row(group.owner, group.bot))
+            .await
+            .unwrap();
+        let mut tables = PROJECTION_TABLES.to_vec();
+        tables.extend(["space_users", "events", "commands"]);
+        let mut before = Vec::new();
+        let wakeup_before: Option<i64> = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for table in &tables {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                if PROJECTION_TABLES.contains(table) {
+                    assert!(count > 0, "{table} must be populated");
+                }
+                before.push((*table, count));
+            }
+            let wakeup = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
+            )
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+            .flatten();
+            tx.commit().await.unwrap();
+            wakeup
+        };
+        let before_state = projected.shared_state().read().unwrap().clone();
+        let before_wakeup = projected.wakeup();
+        let before_seq = record.last_seq().await.unwrap();
+        let failing = AppendRequest::new(
+            Id::new(),
+            "projection:pg-late-rollback".to_owned(),
+            late_projection_batch(&private, &group),
+        );
+        record.refuse_next_append_before_commit_for_test("projection:pg-late-rollback");
+        assert!(projected.append(failing.clone()).await.is_err());
+        assert_eq!(record.last_seq().await.unwrap(), before_seq);
+        assert_eq!(projected.wakeup(), before_wakeup);
+        assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
+        let wakeup_after: Option<i64> = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for (table, expected) in before {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(count, expected, "{table} changed");
+            }
+            let wakeup = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
+            )
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+            .flatten();
+            tx.commit().await.unwrap();
+            wakeup
+        };
+        assert_eq!(wakeup_after, wakeup_before);
+        projected.append(failing).await.unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
+        let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let wrong_space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (drafts, ids) = private_corpus();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-private".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for (table, expected) in [
+                ("messages", 2),
+                ("files", 1),
+                ("file_scopes", 1),
+                ("runs", 1),
+                ("run_actions", 1),
+                ("approvals", 1),
+                ("questions", 1),
+                ("pages", 1),
+                ("page_versions", 1),
+                ("compactions", 1),
+            ] {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(count, expected, "{table}");
+            }
+            tx.commit().await.unwrap();
+        }
+        let hidden: i64 = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, wrong_space)
+                .await
+                .unwrap();
+            let count = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(hidden, 0, "RLS must hide another Space's messages");
+        let fts_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('messages_fts')::TEXT")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(fts_table, None, "PostgreSQL must not have an FTS table");
+        // Materialize after the schema/table filter so `pg_get_indexdef` never
+        // opens an index from another test schema that is concurrently dropping.
+        let gin_indexes: i64 = sqlx::query_scalar(
+            "WITH indexes AS MATERIALIZED ( \
+             SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND tablename = 'messages' \
+         ) SELECT COUNT(*) FROM indexes WHERE indexdef ILIKE '%USING gin%'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            gin_indexes, 1,
+            "PostgreSQL creates the composite pg_trgm GIN index on messages"
+        );
+
+        sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "ALTER TABLE messages ALTER COLUMN message_id TYPE TEXT COLLATE neha_projection_en_us",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "ALTER TABLE messages ALTER COLUMN text_folded TYPE TEXT COLLATE neha_projection_en_us",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            neha_record_sql::projection::writer::write_projections(
+                &mut tx.exec(),
+                &[ProjectionMutation::MessageUpsert(Box::new(message_row(
+                    ids.root,
+                    ids.chat,
+                    "conflict update",
+                )))],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let updated: String = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let text = sqlx::query_scalar("SELECT text FROM messages WHERE message_id = $1")
+                .bind(ids.root.to_string())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            text
+        };
+        assert_eq!(updated, "conflict update");
+        let before_state = projected.shared_state().read().unwrap().clone();
+        let before_wakeup = projected.wakeup();
+        let rollback_tables = ["events", "commands", "space_users", "messages"];
+        let mut before_counts = Vec::new();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for table in rollback_tables {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                before_counts.push((table, count));
+            }
+            tx.commit().await.unwrap();
+        }
+        sqlx::query("CREATE FUNCTION reject_projection_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected projection failure'; END; $$")
+        .execute(&admin).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_projection_message BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION reject_projection_message()")
+        .execute(&admin).await.unwrap();
+        let failing = AppendRequest::new(
+            Id::new(),
+            "projection:pg-rollback".to_owned(),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(ids.owner),
+                json!({"message":Id::new(),"chat":ids.chat,"text":"rollback"}),
+            )],
+        );
+        assert!(projected.append(failing.clone()).await.is_err());
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(21).unwrap());
+        assert_eq!(projected.wakeup(), before_wakeup);
+        assert_eq!(&*projected.shared_state().read().unwrap(), &before_state);
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for (table, expected) in before_counts {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(count, expected, "{table} changed across rollback");
+            }
+            tx.commit().await.unwrap();
+        }
+        sqlx::query("DROP TRIGGER reject_projection_message ON messages")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION reject_projection_message()")
+            .execute(&admin)
+            .await
+            .unwrap();
+        projected.append(failing).await.unwrap();
+
+        let files = (0..120).map(|index| EventDraft::new(EventKind::FileAdded, Author::User(ids.owner), json!({
+        "file":Id::new(),"chat":ids.chat,"name":format!("Grüße-{index}.csv"),"media_type":"text/csv",
+        "size":index,"sha256":"a".repeat(64),
+    }))).collect();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-chunked".to_owned(),
+                files,
+            ))
+            .await
+            .unwrap();
+        let files: i64 = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(files, 121);
+        let hidden_files: i64 = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, wrong_space)
+                .await
+                .unwrap();
+            let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(hidden_files, 0);
+
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            let chunk_rows = (0..6_000)
+                .map(|index| {
+                    ProjectionMutation::FileUpsert(Box::new(projection_file_row(
+                        Id::new(),
+                        ids.chat,
+                        index,
+                    )))
+                })
+                .collect::<Vec<_>>();
+            // 6000 rows × 11 binds + space_id = 66001, above PostgreSQL's 65535 limit.
+            neha_record_sql::projection::writer::write_projections(&mut tx.exec(), &chunk_rows)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let chunked: i64 = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(chunked, 6_121);
+
+        // These direct writer rows are not part of State and therefore are not
+        // cascade inputs. Remove them before exercising the real BotDeleted delta.
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM files")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-page-v2".to_owned(),
+            vec![EventDraft::new(
+                EventKind::PageSaved,
+                Author::Bot(ids.bot),
+                json!({"page":ids.page,"version":2,"media_type":"text/html","size":5,"sha256":"d".repeat(64)}),
+            )
+            .acting(ids.owner)],
+        ))
+        .await
+        .unwrap();
+        projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-page-recreate".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::PageDeleted,
+                    Author::User(ids.owner),
+                    json!({"page":ids.page,"access":{"kind":"owner_only"}}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(ids.bot),
+                    json!({"page":ids.page,"owner":ids.owner,"bot":ids.bot,"source_chat":ids.chat,"title":"Recreated"}),
+                )
+                .acting(ids.owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(ids.bot),
+                    json!({"page":ids.page,"version":1,"media_type":"text/html","size":5,"sha256":"e".repeat(64)}),
+                )
+                .acting(ids.owner),
+            ],
+        ))
+        .await
+        .unwrap();
+        let versions: i64 = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let count = sqlx::query_scalar("SELECT COUNT(*) FROM page_versions")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(versions, 1);
+
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "projection:pg-cascade".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(ids.owner),
+                    json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[]}),
+                )],
+            ))
+            .await
+            .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            for table in [
+                "messages",
+                "files",
+                "runs",
+                "run_actions",
+                "pages",
+                "page_versions",
+                "compactions",
+            ] {
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+                assert_eq!(count, 0, "{table}");
+            }
+            tx.commit().await.unwrap();
+        }
+        admin.close().await;
+        pool.close().await;
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_and_sqlite_write_the_same_message_cursors() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pg_pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let pg_record = Arc::new(
+            Store::open_postgres((*pg_pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        let pg_projected = pg_record.open_projected().await.unwrap();
+        let (directory, sqlite_record, sqlite_projected) = sqlite_store().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        let setup = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name":"Owner","is_admin":true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat,"owner":owner,"bot":bot}),
+            ),
+        ];
+        let duplicate = || {
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":message,"chat":chat,"text":"first"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":message,"chat":chat,"text":"second"}),
+                ),
+            ]
+        };
+        for (projected, prefix) in [
+            (&sqlite_projected, "projection:cursor-parity-setup"),
+            (&pg_projected, "projection:cursor-parity-setup"),
+        ] {
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    prefix.to_owned(),
+                    setup.clone(),
+                ))
+                .await
+                .unwrap();
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    "projection:cursor-parity".to_owned(),
+                    duplicate(),
+                ))
+                .await
+                .unwrap();
+        }
+
+        let pg_rows: Vec<(String, i64, Option<String>)> = {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&pg_pool, space)
+                .await
+                .unwrap();
+            let rows = sqlx::query(
+                "SELECT text, seq, bot_id FROM messages \
+             WHERE space_id = $1 ORDER BY seq",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("text"),
+                    row.get::<i64, _>("seq"),
+                    row.get::<Option<String>, _>("bot_id"),
+                )
+            })
+            .collect();
+            tx.commit().await.unwrap();
+            rows
+        };
+        let sqlite_pool = pool(&directory).await;
+        let sqlite_rows: Vec<(String, i64, Option<String>)> =
+            sqlx::query_as("SELECT text, seq, bot_id FROM messages WHERE chat_id = ? ORDER BY seq")
+                .bind(chat.to_string())
+                .fetch_all(&sqlite_pool)
+                .await
+                .unwrap();
+        assert_eq!(pg_rows, sqlite_rows);
+        assert_eq!(pg_rows.len(), 1);
+
+        // The Bot-reply gate reads the same cursor rows on both backends.
+        let window = || BotReplyQuery {
+            chat,
+            thread: None,
+            after: Seq::from_i64(4).unwrap(),
+            upto: Seq::from_i64(6).unwrap(),
+        };
+        assert_eq!(
+            pg_record
+                .reader()
+                .bot_replied_since(window())
+                .await
+                .unwrap(),
+            sqlite_record
+                .reader()
+                .bot_replied_since(window())
+                .await
+                .unwrap()
+        );
+        for (projected, prefix) in [
+            (&sqlite_projected, "projection:cursor-parity-bot"),
+            (&pg_projected, "projection:cursor-parity-bot"),
+        ] {
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    prefix.to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::Bot(bot),
+                            json!({"message":message,"chat":chat,"text":"bot"}),
+                        )
+                        .acting(owner),
+                    ],
+                ))
+                .await
+                .unwrap();
+        }
+        let bot_window = || BotReplyQuery {
+            chat,
+            thread: None,
+            after: Seq::from_i64(4).unwrap(),
+            upto: Seq::from_i64(7).unwrap(),
+        };
+        assert!(
+            pg_record
+                .reader()
+                .bot_replied_since(bot_window())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            pg_record
+                .reader()
+                .bot_replied_since(bot_window())
+                .await
+                .unwrap(),
+            sqlite_record
+                .reader()
+                .bot_replied_since(bot_window())
+                .await
+                .unwrap()
+        );
+        sqlite_pool.close().await;
+        pg_pool.close().await;
+    }
 }

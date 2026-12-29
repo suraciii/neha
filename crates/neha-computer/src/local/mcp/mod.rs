@@ -215,6 +215,9 @@ struct HostInner {
     controls: Mutex<HashMap<u64, Arc<ProcessControl>>>,
     shutdown: AtomicBool,
     next_slot_id: AtomicU64,
+    /// The test-only rendezvous points installed on this host.
+    #[cfg(test)]
+    test_hooks: HostTestHooks,
     #[cfg(test)]
     tasks_spawned: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -234,144 +237,160 @@ struct Requests {
 
 /// Deterministic test rendezvous points for the cancellation windows.
 ///
-/// Each hook is installed once, reached once, and taken by the first call,
-/// so only the test that installs it can block there.
+/// Each host owns its own hooks; a hook is installed once, reached once, and
+/// taken by the first call, so only the test that installs it on that host can
+/// block there.
 #[cfg(test)]
 type BeginPause = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
 #[cfg(test)]
 type BarrierPause = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 #[cfg(test)]
 type AfterBeginPause = (u64, Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
-#[cfg(test)]
-static BEGIN_REQUEST_PAUSE: Mutex<Option<(u64, BeginPause)>> = Mutex::new(None);
-#[cfg(test)]
-static AFTER_BEGIN_PAUSE: Mutex<Option<AfterBeginPause>> = Mutex::new(None);
-#[cfg(test)]
-static WRITE_PAUSE: Mutex<Option<(u64, BarrierPause)>> = Mutex::new(None);
-#[cfg(test)]
-static CALL_WAIT_NOTIFY: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> = Mutex::new(None);
 
+/// The test-only rendezvous points installed on one [`McpHost`].
 #[cfg(test)]
-#[cfg_attr(windows, allow(dead_code))]
-fn pause_begin_request_for_test(request_id: u64) -> BeginPause {
-    let pair = (
-        Arc::new(std::sync::Barrier::new(2)),
-        Arc::new(std::sync::Barrier::new(2)),
-    );
-    *BEGIN_REQUEST_PAUSE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some((request_id, pair.clone()));
-    pair
+#[derive(Default)]
+struct HostTestHooks {
+    begin_request_pause: Mutex<Option<(u64, BeginPause)>>,
+    after_begin_pause: Mutex<Option<AfterBeginPause>>,
+    write_pause: Mutex<Option<(u64, BarrierPause)>>,
+    call_wait_notify: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>>,
 }
 
 #[cfg(test)]
-#[cfg_attr(windows, allow(dead_code))]
-fn pause_call_after_begin_for_test(request_id: u64) -> BarrierPause {
-    let pair = (
-        Arc::new(tokio::sync::Barrier::new(2)),
-        Arc::new(tokio::sync::Barrier::new(2)),
-    );
-    *AFTER_BEGIN_PAUSE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) =
-        Some((request_id, pair.0.clone(), pair.1.clone()));
-    pair
-}
-
-#[cfg(test)]
-#[cfg_attr(windows, allow(dead_code))]
-fn pause_write_for_test(request_id: u64) -> BarrierPause {
-    let pair = (
-        Arc::new(tokio::sync::Barrier::new(2)),
-        Arc::new(tokio::sync::Barrier::new(2)),
-    );
-    *WRITE_PAUSE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some((request_id, pair.clone()));
-    pair
-}
-
-#[cfg(test)]
-#[cfg_attr(windows, allow(dead_code))]
-fn notify_call_wait_for_test(request_id: u64) -> tokio::sync::oneshot::Receiver<()> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    *CALL_WAIT_NOTIFY
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some((request_id, sender));
-    receiver
-}
-
-#[cfg(test)]
-fn wait_begin_request_pause(request_id: u64) {
-    let hook = {
-        let mut slot = BEGIN_REQUEST_PAUSE
+impl HostTestHooks {
+    /// Arms the registration pause for one request id.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn arm_begin_request(&self, request_id: u64) -> BeginPause {
+        let pair = (
+            Arc::new(std::sync::Barrier::new(2)),
+            Arc::new(std::sync::Barrier::new(2)),
+        );
+        *self
+            .begin_request_pause
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
-            slot.take().map(|(_, pair)| pair)
-        } else {
-            None
-        }
-    };
-    if let Some((entered, release)) = hook {
-        entered.wait();
-        release.wait();
+            .unwrap_or_else(|error| error.into_inner()) = Some((request_id, pair.clone()));
+        pair
     }
-}
 
-#[cfg(test)]
-async fn wait_after_begin_pause(request_id: u64) {
-    let hook = {
-        let mut slot = AFTER_BEGIN_PAUSE
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if slot.as_ref().is_some_and(|(id, _, _)| *id == request_id) {
-            slot.take().map(|(_, entered, release)| (entered, release))
-        } else {
-            None
+    /// Holds registration for the armed request while a test interleaves a
+    /// cancellation.
+    fn wait_begin_request(&self, request_id: u64) {
+        let hook = {
+            let mut slot = self
+                .begin_request_pause
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
+                slot.take().map(|(_, pair)| pair)
+            } else {
+                None
+            }
+        };
+        if let Some((entered, release)) = hook {
+            entered.wait();
+            release.wait();
         }
-    };
-    if let Some((entered, release)) = hook {
-        entered.wait().await;
-        release.wait().await;
     }
-}
 
-#[cfg(test)]
-async fn wait_write_pause(request_id: Option<u64>) {
-    let Some(request_id) = request_id else {
-        return;
-    };
-    let hook = {
-        let mut slot = WRITE_PAUSE
+    /// Arms the pause after registration for one request id.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn arm_after_begin(&self, request_id: u64) -> BarrierPause {
+        let pair = (
+            Arc::new(tokio::sync::Barrier::new(2)),
+            Arc::new(tokio::sync::Barrier::new(2)),
+        );
+        *self
+            .after_begin_pause
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
-            slot.take().map(|(_, pair)| pair)
-        } else {
-            None
-        }
-    };
-    if let Some((entered, release)) = hook {
-        entered.wait().await;
-        release.wait().await;
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some((request_id, pair.0.clone(), pair.1.clone()));
+        pair
     }
-}
 
-#[cfg(test)]
-fn notify_call_waiting(request_id: u64) {
-    let sender = {
-        let mut slot = CALL_WAIT_NOTIFY
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
-            slot.take().map(|(_, sender)| sender)
-        } else {
-            None
+    /// Holds a registered request after registration while a test observes its
+    /// cancellation.
+    async fn wait_after_begin(&self, request_id: u64) {
+        let hook = {
+            let mut slot = self
+                .after_begin_pause
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if slot.as_ref().is_some_and(|(id, _, _)| *id == request_id) {
+                slot.take().map(|(_, entered, release)| (entered, release))
+            } else {
+                None
+            }
+        };
+        if let Some((entered, release)) = hook {
+            entered.wait().await;
+            release.wait().await;
         }
-    };
-    if let Some(sender) = sender {
-        let _ = sender.send(());
+    }
+
+    /// Arms the pause before the next request write for one request id.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn arm_write(&self, request_id: u64) -> BarrierPause {
+        let pair = (
+            Arc::new(tokio::sync::Barrier::new(2)),
+            Arc::new(tokio::sync::Barrier::new(2)),
+        );
+        *self
+            .write_pause
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((request_id, pair.clone()));
+        pair
+    }
+
+    /// Holds one request's write while a test interleaves a cancellation.
+    async fn wait_write(&self, request_id: Option<u64>) {
+        let Some(request_id) = request_id else {
+            return;
+        };
+        let hook = {
+            let mut slot = self
+                .write_pause
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
+                slot.take().map(|(_, pair)| pair)
+            } else {
+                None
+            }
+        };
+        if let Some((entered, release)) = hook {
+            entered.wait().await;
+            release.wait().await;
+        }
+    }
+
+    /// Arms a one-shot notice for when one request reaches the runtime lock.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn arm_call_wait(&self, request_id: u64) -> tokio::sync::oneshot::Receiver<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        *self
+            .call_wait_notify
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((request_id, sender));
+        receiver
+    }
+
+    /// Tells a test that one request is about to wait for the runtime lock.
+    fn notify_call_waiting(&self, request_id: u64) {
+        let sender = {
+            let mut slot = self
+                .call_wait_notify
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
+                slot.take().map(|(_, sender)| sender)
+            } else {
+                None
+            }
+        };
+        if let Some(sender) = sender {
+            let _ = sender.send(());
+        }
     }
 }
 
@@ -474,6 +493,8 @@ impl McpHost {
                 shutdown: AtomicBool::new(false),
                 next_slot_id: AtomicU64::new(next_slot_id),
                 #[cfg(test)]
+                test_hooks: HostTestHooks::default(),
+                #[cfg(test)]
                 tasks_spawned: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 tasks_reaped: std::sync::atomic::AtomicUsize::new(0),
@@ -495,6 +516,8 @@ impl McpHost {
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
                 next_slot_id: AtomicU64::new(0),
+                #[cfg(test)]
+                test_hooks: HostTestHooks::default(),
                 #[cfg(test)]
                 tasks_spawned: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
@@ -520,6 +543,34 @@ impl McpHost {
             self.inner.tasks_spawned.load(Ordering::SeqCst),
             self.inner.tasks_reaped.load(Ordering::SeqCst),
         )
+    }
+
+    /// Arms the registration pause for one request on this host. Tests only.
+    #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
+    fn pause_begin_request_for_test(&self, request_id: u64) -> BeginPause {
+        self.inner.test_hooks.arm_begin_request(request_id)
+    }
+
+    /// Arms the pause after registration for one request on this host.
+    #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
+    fn pause_call_after_begin_for_test(&self, request_id: u64) -> BarrierPause {
+        self.inner.test_hooks.arm_after_begin(request_id)
+    }
+
+    /// Arms the write pause for one request on this host. Tests only.
+    #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
+    fn pause_write_for_test(&self, request_id: u64) -> BarrierPause {
+        self.inner.test_hooks.arm_write(request_id)
+    }
+
+    /// Arms a notice for when one request reaches the runtime lock.
+    #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
+    fn notify_call_wait_for_test(&self, request_id: u64) -> tokio::sync::oneshot::Receiver<()> {
+        self.inner.test_hooks.arm_call_wait(request_id)
     }
 
     /// The directory whose `mcp.json` this host reads.
@@ -805,7 +856,14 @@ impl McpHost {
             }
             let listed = match &mut *state {
                 RuntimeState::Running(running) => {
-                    list_pages(running, token.as_deref(), &self.inner.shutdown_token).await
+                    list_pages(
+                        running,
+                        token.as_deref(),
+                        &self.inner.shutdown_token,
+                        #[cfg(test)]
+                        &self.inner.test_hooks,
+                    )
+                    .await
                 }
                 RuntimeState::Idle => Err(RpcFailure::Transport(
                     "the MCP server did not start".to_owned(),
@@ -888,12 +946,12 @@ impl McpHost {
             armed: false,
         };
         #[cfg(test)]
-        wait_after_begin_pause(request_id).await;
+        self.inner.test_hooks.wait_after_begin(request_id).await;
         if token.is_cancelled() {
             return Err("the MCP call was cancelled".to_owned());
         }
         #[cfg(test)]
-        notify_call_waiting(request_id);
+        self.inner.test_hooks.notify_call_waiting(request_id);
         let result = {
             let mut state = {
                 let lock = slot.runtime.lock();
@@ -922,8 +980,15 @@ impl McpHost {
             let outcome = match &mut *state {
                 RuntimeState::Running(running) => {
                     let params = json!({"name": tool, "arguments": arguments});
-                    let outcome =
-                        rpc_call(running, params, Some(&token), &self.inner.shutdown_token).await;
+                    let outcome = rpc_call(
+                        running,
+                        params,
+                        Some(&token),
+                        &self.inner.shutdown_token,
+                        #[cfg(test)]
+                        &self.inner.test_hooks,
+                    )
+                    .await;
                     if outcome.is_ok() {
                         running.last_used = Instant::now();
                     }
@@ -1085,7 +1150,7 @@ impl McpHost {
             .map(|index| requests.early.remove(index))
             .is_some();
         #[cfg(test)]
-        wait_begin_request_pause(request_id);
+        self.inner.test_hooks.wait_begin_request(request_id);
         let token = Arc::new(CancelToken::for_request(request_id));
         if early {
             token.cancel();
@@ -1183,7 +1248,15 @@ impl McpHost {
                 "the MCP call was cancelled".to_owned()
             });
         }
-        if let Err(error) = handshake(&mut running, cancel, &self.inner.shutdown_token).await {
+        if let Err(error) = handshake(
+            &mut running,
+            cancel,
+            &self.inner.shutdown_token,
+            #[cfg(test)]
+            &self.inner.test_hooks,
+        )
+        .await
+        {
             // Let the stderr drain task catch up with what the server wrote
             // before reporting the failure.
             tokio::time::sleep(Duration::from_millis(15)).await;

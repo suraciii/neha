@@ -151,7 +151,7 @@ pub(crate) async fn approval_decide(
     let _admit = context.core.runs.admit(view.bot).await;
     // A per-Bot admit lock serializes the chains for one Bot; after it, take
     // the Bot's gate before Computer assignments (see
-    // `ApprovalsEnv::computer_assignments`). The gate orders a stop before
+    // `Locks::computer_assignments`). The gate orders a stop before
     // this answer; assignments then keep the Bot's final Computer stable below
     // a resumed run.
     let _gate = context.core.runs.gate(view.bot).await;

@@ -2242,6 +2242,21 @@ mod approval {
                 .expect("phase 2 wake Run");
             assert_eq!(wake_run.external_taint, Some(false));
             assert!(wake_run.origin_attended);
+            assert!(
+                neha_record::state::parse_process_wake_attended(
+                    wake_run.origin,
+                    wake_run.input.as_deref(),
+                ),
+                "phase 2 wake records [neha-wake] trust=watched after the session marker"
+            );
+            assert_eq!(
+                wake_run
+                    .input
+                    .as_deref()
+                    .and_then(|input| input.lines().next()),
+                Some("[background process bg-phase-2]"),
+                "the session marker remains on line 1"
+            );
             assert_eq!(
                 state.local_trust_tier(&wake_run),
                 neha_record::state::LocalTrustTier::OwnerWatched

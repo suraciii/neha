@@ -37,6 +37,8 @@ use super::{LocalRuntime, Mode};
 use super::{ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest};
 
 mod env;
+#[cfg(feature = "daemon")]
+pub(crate) use env::worker_tool_capabilities;
 #[cfg(all(test, unix))]
 mod env_tests;
 mod sandbox;

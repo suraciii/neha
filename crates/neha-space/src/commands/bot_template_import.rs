@@ -31,7 +31,7 @@ use super::bot_template::{
 };
 use super::bots::{BotCreatePlan, BotCreatePlanInput, check_bot_create_fields, plan_bot_create};
 use super::plugins::{OfficialInstall, install_official, read_official_install};
-use super::{CommandContext, Outcome, append_with_secrets, json_error, replay_owned};
+use super::{BotsEnv, Outcome, append_with_secrets, json_error, replay_owned};
 
 /// One requested recommended plugin and the official package prepared for it.
 struct SelectedPlugin {
@@ -109,7 +109,7 @@ struct ImportDrafts {
 /// Bot creation, owner guidelines, Bot skills, and component enablements —
 /// lands in one append.
 pub(super) async fn bot_template_import(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -156,16 +156,17 @@ pub(super) async fn bot_template_import(
     // takes the last two, so holding all four in this order serializes an
     // import with both. A retry of this same command may have finished while
     // this one waited, so ask again under the locks.
-    let _roles = context.locks().roles().await;
-    let _library = context.locks().library().await;
-    let _decisions = context.locks().approvals().await;
-    let _assignment = context.locks().computer_assignments().await;
+    let _roles = context.core.locks.roles().await;
+    let _library = context.core.locks.library().await;
+    let _decisions = context.core.locks.approvals().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) = replay_import(context, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let actions = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match prepared {
@@ -197,7 +198,7 @@ pub(super) async fn bot_template_import(
         }
     };
     let appended = match append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint.clone(),
@@ -220,7 +221,7 @@ pub(super) async fn bot_template_import(
             .ok_or_else(|| ApiError::internal("the recorded Bot template import vanished"));
     }
     if built.installed_any {
-        context.mcp_tools().invalidate();
+        context.plugins.mcp_tools.invalidate();
     }
     effects.note_assigned(context).await;
     Ok(Outcome {
@@ -289,7 +290,7 @@ fn selected_plugins(
 /// ended — is left without a prepared install: the locked section then enables
 /// the package if the Space already offers it and reports it skipped otherwise.
 async fn prepare_plugins(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     selected: Vec<String>,
 ) -> Result<Vec<SelectedPlugin>, ApiError> {
@@ -377,7 +378,7 @@ fn default_plugin_actions(state: &State, template: &BotTemplate) -> Vec<PluginAc
 /// into its single append; an install that lost its Admin role while the
 /// import waited is reported skipped instead of failing the whole creation.
 async fn apply_plugin_actions(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     actions: Vec<PluginAction>,
 ) -> Result<PlannedPlugins, ApiError> {
@@ -421,7 +422,7 @@ async fn apply_plugin_actions(
 /// Assembles every draft and the two answers one import appends.
 #[allow(clippy::too_many_arguments)]
 async fn build_import(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     template: &BotTemplate,
@@ -511,7 +512,7 @@ fn guideline_draft(
 
 /// Stores one template skill's files and builds its Bot-library addition.
 async fn template_skill_draft(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: Id,
     bot: Id,
     skill_id: Id,
@@ -519,7 +520,11 @@ async fn template_skill_draft(
 ) -> Result<EventDraft, ApiError> {
     let mut scripts = Vec::with_capacity(skill.scripts.len());
     for script in &skill.scripts {
-        let sha256 = context.blobs().put_slice(script.content.as_bytes()).await?;
+        let sha256 = context
+            .files
+            .blobs
+            .put_slice(script.content.as_bytes())
+            .await?;
         scripts.push(SkillScript {
             name: script.name.clone(),
             sha256,
@@ -532,7 +537,8 @@ async fn template_skill_draft(
     let mut references = Vec::with_capacity(skill.references.len());
     for reference in &skill.references {
         let sha256 = context
-            .blobs()
+            .files
+            .blobs
             .put_slice(reference.content.as_bytes())
             .await?;
         references.push(SkillFile {
@@ -603,12 +609,13 @@ fn extend_plugin_enables(
 /// owner marker a receipt recorded before schema 78 carried. No new result
 /// carries the marker: the receipt's `actor_id` authorizes the replay.
 async fn replay_import(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    let Some(mut outcome) = replay_owned(context.store(), command_id, fingerprint, account).await?
+    let Some(mut outcome) =
+        replay_owned(context.core.store, command_id, fingerprint, account).await?
     else {
         return Ok(None);
     };

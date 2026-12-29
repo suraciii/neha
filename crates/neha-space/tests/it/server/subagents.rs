@@ -372,7 +372,7 @@ struct PausedList {
     token: String,
     run: Id,
     provider_task: tokio::task::JoinHandle<()>,
-    release: std::sync::Arc<tokio::sync::Notify>,
+    pause: neha_record::pause::PauseGuard<Id>,
     directory: tempfile::TempDir,
 }
 
@@ -430,7 +430,7 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
 
     // The Model reply is recorded before the list runs; the pause is the
     // crash window the answer and its taint must survive.
-    let (reached, release) = neha_space::test_support::pause_subagent_call_for_test(bot);
+    let pause = neha_space::test_support::pause_subagent_call_for_test(bot);
     let run = run_of(
         &submit(
             &mut socket,
@@ -440,7 +440,7 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
         )
         .await,
     );
-    reached.notified().await;
+    pause.reached().await;
 
     PausedList {
         running,
@@ -448,7 +448,7 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
         token,
         run,
         provider_task,
-        release,
+        pause,
         directory,
     }
 }
@@ -463,12 +463,12 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
         token,
         run,
         provider_task,
-        release,
+        pause,
     } = paused;
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    release.notify_one();
+    pause.release();
 
     // The detail read has no recorded answer, so recovery runs it, records the
     // answer, and taints the Run: the Automation write asks under Standard.
@@ -530,12 +530,12 @@ async fn a_restart_before_a_plain_subagent_list_answer_keeps_the_parent_clean() 
         token,
         run,
         provider_task,
-        release,
+        pause,
     } = paused;
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    release.notify_one();
+    pause.release();
 
     // A plain list has no detail answer, so recovery records it without
     // tainting the Run: the Automation write runs without a card.
@@ -1131,9 +1131,9 @@ async fn an_ordinary_parent_still_stops_its_own_subagent_with_the_tool() {
     let sent = submit(&mut socket, chat, "Research X in the background.", None).await;
     let parent = run_of(&sent);
     wait_status(&mut socket, parent, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), child_pause.reached())
         .await
         .expect("the pump reaches the child's start pause");
     for _ in 0..500 {
@@ -1142,7 +1142,7 @@ async fn an_ordinary_parent_still_stops_its_own_subagent_with_the_tool() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    child_release.notify_one();
+    child_pause.release();
     wait_status(&mut socket, parent, "succeeded").await;
     let child = wait_for_child(&running, chat).await;
     wait_status(&mut socket, child, "running").await;

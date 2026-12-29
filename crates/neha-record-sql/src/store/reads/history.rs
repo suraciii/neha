@@ -355,7 +355,6 @@ pub(super) async fn search_messages(
                 }
             }
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             let chat_ids = id_strings(&chats);
             let pattern = search_like_pattern(&search.query);
@@ -421,7 +420,6 @@ fn push_search_files_select(q: &mut Sql<'_>, dialect: Dialect) {
             "(SELECT 1 FROM json_each(messages.files_json) AS attachment \
              WHERE attachment.value = files.file_id)",
         ),
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => q.push(
             "(SELECT 1 FROM jsonb_array_elements_text(messages.files_json::jsonb) \
              AS attachment(file_id) WHERE attachment.file_id = files.file_id)",
@@ -494,7 +492,6 @@ pub(super) async fn search_files(
                 }
             }
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             let chat_ids = id_strings(&chats);
             let mut q = exec.sql();
@@ -637,9 +634,7 @@ pub(super) async fn search_conversation_history(
         .bind(request.chat);
 
     // The SQLite branch above already answered every non-empty word search,
-    // so only a PostgreSQL build reaches this filter; a SQLite build has no
-    // terms left here.
-    #[cfg(feature = "postgres")]
+    // so only PostgreSQL reaches this filter with terms left.
     if !request.terms.is_empty() {
         q.push(" AND ((");
         for (index, term) in request.terms.iter().enumerate() {
@@ -676,7 +671,6 @@ pub(super) async fn search_conversation_history(
                     .push(author.tag())
                     .push("') > 0");
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 q.push(" AND position('")
                     .push(author.tag())
@@ -728,7 +722,6 @@ fn push_history_search_tail(
                     .push(author.tag())
                     .push("') > 0");
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 q.push(" AND position('")
                     .push(author.tag())

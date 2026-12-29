@@ -1523,10 +1523,10 @@ async fn a_queued_run_follows_its_bot_to_another_computer() {
 
     // Hold the Bot's pump before it takes the admit lock: the request waits
     // in the queue and no Computer is chosen for it yet.
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     assert_eq!(queued["status"], "queued");
@@ -1541,7 +1541,7 @@ async fn a_queued_run_follows_its_bot_to_another_computer() {
     )
     .await;
     assert_eq!(moved["bot"]["computer"], json!(new));
-    release.notify_one();
+    pause.release();
     allow_first_use(&mut socket, chat).await;
     let (id, named, action) = match next_host_frame(&mut device).await {
         HostFrame::Action {
@@ -1872,10 +1872,10 @@ async fn a_move_does_not_outrun_a_run_that_saw_the_old_computer() {
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
     // Pause the pump after it snapshot the run on the old Computer.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     let queued = submit(&mut admin, chat, "run echo", None).await;
     let run = run_of(&queued);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches the pause");
 
@@ -1904,7 +1904,7 @@ async fn a_move_does_not_outrun_a_run_that_saw_the_old_computer() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    release.notify_one();
+    pause.release();
     let moved = mover_task.await.unwrap().expect("the move succeeds");
     assert_eq!(moved.1["bot"]["computer"], json!(new));
     allow_first_use(&mut admin, chat).await;
@@ -2448,12 +2448,12 @@ async fn a_grant_revoked_while_a_process_start_binds_its_computer_stops_the_fram
         "process_start",
         json!({"computer": granted.to_string(), "command": "npm run dev", "wait_ms": 0}),
     );
-    let (reached, release) = neha_space::test_support::server::pause_after_bind_for_test(granted);
+    let pause = neha_space::test_support::server::pause_after_bind_for_test(granted);
     let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
     let approval = approval_for_run(&mut socket, run).await;
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     // The bind reached the granted Computer; revoke before the frame leaves.
-    reached.notified().await;
+    pause.reached().await;
     command(
         &mut socket,
         Id::new(),
@@ -2463,7 +2463,7 @@ async fn a_grant_revoked_while_a_process_start_binds_its_computer_stops_the_fram
         },
     )
     .await;
-    release.notify_one();
+    pause.release();
     let shown = wait_run(&mut socket, run).await;
 
     let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
@@ -2543,9 +2543,9 @@ async fn a_grant_revoked_after_the_last_preparation_stops_the_frame() {
     let approval = approval_for_run(&mut socket, run).await;
     // The call is approved; the pause lands after the loop's last awaited
     // preparation and before the frame.
-    let (reached, release) = neha_space::test_support::server::pause_process_dispatch_for_test(run);
+    let pause = neha_space::test_support::server::pause_process_dispatch_for_test(run);
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
-    reached.notified().await;
+    pause.reached().await;
     command(
         &mut socket,
         Id::new(),
@@ -2555,7 +2555,7 @@ async fn a_grant_revoked_after_the_last_preparation_stops_the_frame() {
         },
     )
     .await;
-    release.notify_one();
+    pause.release();
     let shown = wait_run(&mut socket, run).await;
 
     let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
@@ -2890,7 +2890,7 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     // The writer pauses on the first frame it takes and holds it there. The
     // queue behind it is then filled to its capacity, so the start's frame
     // has to wait for room.
-    let (reached, release) = neha_space::test_support::server::pause_writer_for_test(granted);
+    let pause = neha_space::test_support::server::pause_writer_for_test(granted);
     let link = running
         .test_fields()
         .links
@@ -2917,7 +2917,7 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     };
     let filler_count = neha_space::computer_link::FRAME_QUEUE as u64 + 1;
     assert!(link.notify(filler(0)), "the queue takes the first frame");
-    reached.notified().await;
+    pause.reached().await;
     for index in 1..filler_count {
         assert!(
             link.notify(filler(index)),
@@ -2948,7 +2948,7 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
         },
     )
     .await;
-    release.notify_one();
+    pause.release();
 
     let shown = wait_run(&mut socket, run).await;
     let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();

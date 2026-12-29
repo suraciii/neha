@@ -8,6 +8,8 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ### Changed
 
+- Docker and Kubernetes can run Hosted Computers in an Operator's tools image using a separate read-only Worker binary. Before upgrading, set `NEHA_WORKER_IMAGE_ALLOWLIST` on the Supervisor if Spaces request images other than `NEHA_WORKER_IMAGE`; other overrides are now refused by default.
+- Hosted Computers can archive larger working directories with S3 multipart uploads on Kubernetes and Docker. Grant the Space `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` before upgrading. Interrupted restores can resume on stores that support byte ranges.
 - Wayland Local screen viewing uses a portal screen-sharing stream when one is available and falls back to portal screenshots, closing the stream when it is idle; viewing and control remain separate portal grants.
 
 ## 2026.12.3 - 2026-12-29

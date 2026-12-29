@@ -5,20 +5,21 @@ use super::*;
 
 /// Reads one Bot's retained token usage together with caller-scoped ledger costs.
 pub(super) async fn bot_usage_for_caller(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     acting_user: Id,
     bot: Id,
 ) -> Result<BotUsage, ApiError> {
-    let now = context.expiry().clock().now();
+    let now = context.core.expiry.clock().now();
     let usage = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_usage(bot, now)
         .await
         .map_err(store_error)?;
     let mut map = std::collections::HashMap::from([(bot, usage)]);
     neha_record::billing::fill_bot_usage_costs(
-        context.store().backend(),
+        context.core.store.backend(),
         acting_user,
         Some(bot),
         now,
@@ -98,12 +99,13 @@ pub(super) fn workspace_folder_visible(state: &State, computer: Id) -> bool {
 /// reads every reservation the Computer holds. The reservation table stores
 /// full-Unicode-lowercased names, which is what this returns.
 pub(super) async fn bot_workspace_existing_dirs(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     computer: Id,
     folders: Vec<String>,
 ) -> Result<Vec<String>, ApiError> {
     let reservations = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_workspace_dir_reservations(computer, folders)
         .await
@@ -142,18 +144,19 @@ fn hide_unreadable_workspace_dir(state: &State, computer: Id, value: &mut Value)
 
 /// Lists the Bots the account may use, in projection order.
 pub(crate) async fn bot_list(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let now = context.expiry().clock().now();
+    let now = context.core.expiry.clock().now();
     let mut usages = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_usages(now)
         .await
         .map_err(store_error)?;
     neha_record::billing::fill_bot_usage_costs(
-        context.store().backend(),
+        context.core.store.backend(),
         account.id,
         None,
         now,
@@ -161,12 +164,13 @@ pub(crate) async fn bot_list(
     )
     .await;
     let owner_memory_counts = context
-        .store()
+        .core
+        .store
         .reader()
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read(context.state(), |state| {
+    read(context.core.state, |state| {
         let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
             .bots
@@ -189,18 +193,19 @@ pub(crate) async fn bot_list(
 
 /// Reads one Bot with its Computer and the caller's Chat.
 pub(crate) async fn bot_show(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     let usage = bot_usage_for_caller(context, account.id, bot).await?;
     let owner_memory_counts = context
-        .store()
+        .core
+        .store
         .reader()
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read(context.state(), |state| {
+    read(context.core.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
@@ -221,11 +226,11 @@ pub(crate) async fn bot_show(
         let primary = state.primary_bot(account.id);
         let mut computer = viewed_computer_for(
             computer,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
+            context.computers.runtime,
+            context.computers.links,
+            context.computers.ssh,
+            context.computers.worker.map(AsRef::as_ref),
+            context.computers.compute_meter,
             bot.owner,
             account.id,
         );

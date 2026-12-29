@@ -8,20 +8,23 @@
 //! metadata (`sha256` and compressed byte count) returns through the Worker's
 //! Kubernetes termination log instead.
 //!
-//! Archive Jobs run the Supervisor's current Worker image (`NEHA_WORKER_IMAGE`)
-//! so an upgraded Supervisor can archive a silent Worker that stopped on an
-//! older image predating the transfer subcommand. Restore Jobs run the image
-//! the Space requests, which is also recorded on the fresh PVC for the later
-//! Worker start.
+//! Without binary injection, archive Jobs run the Supervisor's current Worker
+//! image (`NEHA_WORKER_IMAGE`) so an upgraded Supervisor can archive a silent
+//! Worker that stopped on an older image predating the transfer subcommand,
+//! and restore Jobs run the image the Space requests, which is also recorded
+//! on the fresh PVC for the later Worker start. With injection enabled, both
+//! Jobs run the trusted Worker binary image directly and never use a
+//! requested business image as the binary carrier.
 //!
 //! The names, labels, Secret keys, Worker arguments, and JSON wire shapes in
 //! this module are the contract between `neha-space`, `neha-computer`, the
 //! Supervisor, and the deployment NetworkPolicies.
 
-use std::collections::BTreeMap;
-
 use k8s_openapi::api::core::v1::Pod;
-use serde::{Deserialize, Serialize};
+pub use neha::cluster::transfer::{
+    ArchiveMetadata, ArchiveRequest, ArchiveStatusResponse, RestoreRequest, RestoreStatusResponse,
+    TransferAcceptedResponse, TransferState, encode_transfer_headers, parse_archive_metadata,
+};
 
 /// Label that distinguishes ordinary Worker resources from transfer Jobs.
 pub const ROLE_LABEL: &str = "neha.role";
@@ -64,8 +67,6 @@ pub const XFER_SHA256_ENV: &str = "NEHA_XFER_SHA256";
 pub const XFER_URL_KEY: &str = "url";
 /// Secret data key holding the signed headers as a JSON object string.
 pub const XFER_HEADERS_KEY: &str = "headers";
-/// The Worker executable invoked for both transfers.
-pub const WORKER_BINARY: &str = "/usr/local/bin/neha-worker";
 /// The archive-pack subcommand.
 pub const ARCHIVE_PACK_ARG: &str = "--internal-archive-pack";
 /// The archive-unpack subcommand.
@@ -79,21 +80,6 @@ pub const ARCHIVE_ACTIVE_DEADLINE_SECONDS: i64 = 1800;
 /// restore fails instead of outliving it. Space treats a timed-out restore as
 /// failed and retries its cleanup after the Job reaches its terminal state.
 pub const RESTORE_ACTIVE_DEADLINE_SECONDS: i64 = 300;
-/// Smallest compressed archive byte count accepted from a termination message.
-///
-/// A gzip member cannot be shorter than its 10-byte header, 8-byte trailer,
-/// and non-empty deflate framing (20 bytes overall). Refusing smaller values
-/// keeps a zero or truncated `bytes` field from ever passing as verified
-/// archive metadata and authorizing PVC deletion before a restore proves
-/// possible.
-pub const MIN_ARCHIVE_BYTES: u64 = 20;
-/// A presigned URL longer than this is refused before it reaches a Secret.
-pub const MAX_TRANSFER_URL_BYTES: usize = 16 * 1024;
-/// A serialized headers object larger than this is refused.
-pub const MAX_TRANSFER_HEADERS_BYTES: usize = 256 * 1024;
-/// Length of a lowercase hex SHA-256 digest.
-pub const SHA256_HEX_LENGTH: usize = 64;
-
 /// Which transfer one archive or restore Job performs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferKind {
@@ -165,128 +151,6 @@ impl TransferKind {
     }
 }
 
-/// The observed state of one transfer Job.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransferState {
-    /// No transfer has been recorded for this Worker.
-    None,
-    /// The transfer Job is active or pending.
-    Running,
-    /// The transfer Job completed successfully.
-    Complete,
-    /// The transfer Job failed, was interrupted, or produced unusable metadata.
-    Failed,
-}
-
-impl TransferState {
-    /// Returns the stable spelling this state carries on the wire.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Running => "running",
-            Self::Complete => "complete",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-/// The body returned by an accepted `POST /v1/workers/{computer}/archive` or
-/// `/restore`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct TransferAcceptedResponse {
-    /// The generation this transfer runs in.
-    pub generation: u64,
-}
-
-/// The body returned by `GET /v1/workers/{computer}/archive`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ArchiveStatusResponse {
-    /// The transfer state.
-    pub state: TransferState,
-    /// The recorded archive generation; zero means no archive was recorded.
-    pub generation: u64,
-    /// The archive's SHA-256 hex digest once the Job completed successfully.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// The archive's compressed byte count once the Job completed successfully.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes: Option<u64>,
-}
-
-/// The body returned by `GET /v1/workers/{computer}/restore`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct RestoreStatusResponse {
-    /// The transfer state.
-    pub state: TransferState,
-    /// The recorded restore generation; zero means no restore was recorded.
-    pub generation: u64,
-}
-
-/// The body of `POST /v1/workers/{computer}/archive`.
-///
-/// Unknown fields remain accepted so a newer Space can add optional fields
-/// without breaking an older Supervisor.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct ArchiveRequest {
-    /// The hosted Space identifier, when this Worker belongs to one.
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    /// The Computer's Workspace path in the Space's data model.
-    #[serde(default)]
-    pub workspace: String,
-    /// The public Host the Worker reports to the Space.
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_host: Option<String>,
-    /// The generation this archive runs in; recorded on the PVC.
-    #[serde(default)]
-    pub generation: u64,
-    /// The short-lived presigned `PUT` URL.
-    #[serde(default)]
-    pub url: String,
-    /// The signed request headers for the presigned URL.
-    #[serde(default)]
-    pub headers: BTreeMap<String, String>,
-}
-
-/// The body of `POST /v1/workers/{computer}/restore`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct RestoreRequest {
-    /// The hosted Space identifier, when this Worker belongs to one.
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    /// The Computer's Workspace path in the Space's data model.
-    #[serde(default)]
-    pub workspace: String,
-    /// The public Host the Worker reports to the Space.
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_host: Option<String>,
-    /// The Computer token the Worker uses to connect out.
-    #[serde(default)]
-    pub token: String,
-    /// The target Worker image tag.
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
-    /// The generation this restore runs in; recorded on the fresh PVC.
-    #[serde(default)]
-    pub generation: u64,
-    /// The short-lived presigned `GET` URL.
-    #[serde(default)]
-    pub download_url: String,
-    /// The signed request headers for the presigned URL.
-    #[serde(default)]
-    pub download_headers: BTreeMap<String, String>,
-    /// The expected SHA-256 hex digest of the downloaded archive.
-    #[serde(default)]
-    pub sha256: String,
-}
-
 /// The canonical transfer Job name for one Computer and generation.
 #[must_use]
 pub fn transfer_job_name(kind: TransferKind, computer: &str, generation: u64) -> String {
@@ -328,124 +192,6 @@ pub fn transfer_job_parts(name: &str, computer: &str) -> Option<(TransferKind, u
 pub fn transfer_secret_generation(name: &str, computer: &str) -> Option<u64> {
     let prefix = format!("{TRANSFER_SECRET_PREFIX}{computer}-g");
     canonical_generation(name, &prefix)
-}
-
-/// Validates one presigned URL before it may be stored in a Secret.
-pub fn validate_transfer_url(value: &str, field: &str) -> Result<(), String> {
-    if value.is_empty() {
-        return Err(format!("{field} is required"));
-    }
-    if value.len() > MAX_TRANSFER_URL_BYTES {
-        return Err(format!("{field} is too long"));
-    }
-    if value
-        .chars()
-        .any(|character| character.is_control() || character.is_whitespace())
-    {
-        return Err(format!("{field} must be a single-line URL"));
-    }
-    let parsed = url::Url::parse(value).map_err(|_| format!("{field} is not a valid URL"))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(format!("{field} is not an HTTP(S) URL"));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(format!("{field} must not carry credentials"));
-    }
-    Ok(())
-}
-
-/// Serializes signed headers into the compact JSON object stored in the Secret.
-///
-/// Header names must be HTTP tokens. Values are validated with the same byte
-/// rule as the Worker's `http::HeaderValue::from_str`: horizontal tab and
-/// visible ASCII (`0x20..=0x7e`) are accepted; every other control byte, DEL
-/// (`0x7f`), and `0x80..=0xff` (non-ASCII/obs-text) are refused before they
-/// can reach a Secret.
-pub fn encode_transfer_headers(headers: &BTreeMap<String, String>) -> Result<String, String> {
-    for (name, value) in headers {
-        if !valid_header_name(name) {
-            return Err("headers contains an invalid header name".to_owned());
-        }
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err("headers must not set transfer-encoding".to_owned());
-        }
-        if !valid_header_value(value) {
-            return Err("headers contains an invalid header value".to_owned());
-        }
-    }
-    let encoded =
-        serde_json::to_string(headers).map_err(|_| "headers could not be encoded".to_owned())?;
-    if encoded.len() > MAX_TRANSFER_HEADERS_BYTES {
-        return Err("headers is too large".to_owned());
-    }
-    Ok(encoded)
-}
-
-fn valid_header_value(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
-}
-
-fn valid_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
-}
-
-/// Normalizes a SHA-256 hex digest to lowercase, refusing malformed values.
-pub fn normalize_sha256(value: &str) -> Result<String, String> {
-    if value.len() != SHA256_HEX_LENGTH || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("sha256 must be 64 hexadecimal characters".to_owned());
-    }
-    Ok(value.to_ascii_lowercase())
-}
-
-/// The metadata an archive Job reports through its termination log.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArchiveMetadata {
-    /// Lowercase hex SHA-256 of the archive object.
-    pub sha256: String,
-    /// Compressed byte count of the archive object.
-    pub bytes: u64,
-}
-
-/// Parses the `{"sha256":"...","bytes":...}` termination message.
-///
-/// A missing, malformed, or out-of-range message yields `None` so the caller
-/// reports `failed` rather than inventing incomplete archive metadata.
-#[must_use]
-pub fn parse_archive_metadata(message: Option<&str>) -> Option<ArchiveMetadata> {
-    let message = message?.trim();
-    if message.is_empty() {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(message).ok()?;
-    let object = value.as_object()?;
-    let sha256 = normalize_sha256(object.get("sha256")?.as_str()?).ok()?;
-    let bytes = object.get("bytes")?.as_u64()?;
-    if bytes < MIN_ARCHIVE_BYTES {
-        return None;
-    }
-    Some(ArchiveMetadata { sha256, bytes })
 }
 
 /// Returns the termination message of the first container of a Pod.
@@ -553,111 +299,5 @@ mod tests {
             transfer_secret_generation(&format!("neha-tok-{computer}"), computer),
             None
         );
-    }
-
-    #[test]
-    fn archive_metadata_requires_a_valid_digest_and_byte_count() {
-        let valid = r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":42}"#;
-        assert_eq!(
-            parse_archive_metadata(Some(valid)),
-            Some(ArchiveMetadata {
-                sha256: "0".repeat(64),
-                bytes: 42,
-            })
-        );
-        let upper = format!(r#"{{"sha256":"{}","bytes":32}}"#, "A".repeat(64));
-        assert_eq!(
-            parse_archive_metadata(Some(upper.as_str())),
-            Some(ArchiveMetadata {
-                sha256: "a".repeat(64),
-                bytes: 32,
-            })
-        );
-        let minimum = format!(
-            r#"{{"sha256":"{}","bytes":{MIN_ARCHIVE_BYTES}}}"#,
-            "0".repeat(64)
-        );
-        assert_eq!(
-            parse_archive_metadata(Some(minimum.as_str())),
-            Some(ArchiveMetadata {
-                sha256: "0".repeat(64),
-                bytes: MIN_ARCHIVE_BYTES,
-            })
-        );
-        for bad in [
-            None,
-            Some(""),
-            Some("not json"),
-            Some(r#"{"bytes":1}"#),
-            Some(r#"{"sha256":"abc","bytes":1}"#),
-            Some(
-                r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
-            ),
-            Some(
-                r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":-1}"#,
-            ),
-            Some(
-                r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":0}"#,
-            ),
-            Some(
-                r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":19}"#,
-            ),
-        ] {
-            assert_eq!(parse_archive_metadata(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn urls_and_headers_are_validated_before_reaching_a_secret() {
-        assert!(validate_transfer_url("https://s3.example/bucket/key?sig=1", "url").is_ok());
-        assert!(validate_transfer_url("", "url").is_err());
-        assert!(validate_transfer_url("ftp://s3.example/key", "url").is_err());
-        assert!(validate_transfer_url("https://s3.example/key\nInjected: 1", "url").is_err());
-        assert!(validate_transfer_url("https://user:pass@s3.example/key", "url").is_err());
-        let mut headers = BTreeMap::new();
-        headers.insert(
-            "x-amz-server-side-encryption".to_owned(),
-            "aws:kms".to_owned(),
-        );
-        assert_eq!(
-            encode_transfer_headers(&headers).unwrap(),
-            r#"{"x-amz-server-side-encryption":"aws:kms"}"#
-        );
-        assert_eq!(encode_transfer_headers(&BTreeMap::new()).unwrap(), "{}");
-        let mut bad_name = BTreeMap::new();
-        bad_name.insert("bad header".to_owned(), "1".to_owned());
-        assert!(encode_transfer_headers(&bad_name).is_err());
-        let mut bad_value = BTreeMap::new();
-        bad_value.insert("x-sig".to_owned(), "a\r\nb".to_owned());
-        assert!(encode_transfer_headers(&bad_value).is_err());
-        let mut chunked = BTreeMap::new();
-        chunked.insert("Transfer-Encoding".to_owned(), "chunked".to_owned());
-        assert!(encode_transfer_headers(&chunked).is_err());
-        for value in ["a\tb", "visible ~", "x-amz-meta-a_b"] {
-            let mut good = BTreeMap::new();
-            good.insert("x-sig".to_owned(), value.to_owned());
-            assert!(encode_transfer_headers(&good).is_ok(), "{value:?}");
-        }
-        for value in [
-            "a\u{0}b",
-            "a\u{1f}b",
-            "a\u{7f}b",
-            "a\u{0b}b",
-            "a\u{0c}b",
-            "\u{80}",
-            "\u{ff}",
-            "caf\u{e9}",
-        ] {
-            let mut bad = BTreeMap::new();
-            bad.insert("x-sig".to_owned(), value.to_owned());
-            assert!(encode_transfer_headers(&bad).is_err(), "{value:?}");
-        }
-    }
-
-    #[test]
-    fn sha256_must_be_sixty_four_hex_characters() {
-        assert_eq!(normalize_sha256(&"A".repeat(64)).unwrap(), "a".repeat(64));
-        assert!(normalize_sha256(&"a".repeat(63)).is_err());
-        assert!(normalize_sha256(&"g".repeat(64)).is_err());
     }
 }

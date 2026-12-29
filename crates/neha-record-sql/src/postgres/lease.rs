@@ -9,7 +9,7 @@ use sqlx::postgres::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::cluster::ClusterNode;
-use crate::db::{ScopedPgTx, set_space_config};
+use crate::db::{DbTx, ScopedPgTx, set_space_config};
 use crate::store::sql_error::SqlError as StoreError;
 
 struct LeaseInner {
@@ -344,6 +344,52 @@ pub async fn fencing_token_for_test(
             StoreError::Database(error) => error,
             other => sqlx::Error::Protocol(other.to_string()),
         })
+}
+
+/// Opens a fenced Space-scoped PostgreSQL write transaction.
+///
+/// Asserts local lease liveness, acquires the per-Space fairness permit,
+/// verifies the lease row in `space_leases` `FOR SHARE`, and configures
+/// `neha.space_id` once for the entire transaction when the lease belongs to
+/// another Space.
+pub async fn begin_fenced(
+    pool: &PgPool,
+    space_id: Id,
+    lease: &SpaceLease,
+) -> Result<ScopedPgTx, StoreError> {
+    lease.assert_live()?;
+    let permit = super::space_semaphore(space_id)
+        .acquire_owned()
+        .await
+        .map_err(|_| StoreError::Database(sqlx::Error::PoolClosed))?;
+    let mut tx = pool.begin().await?;
+    lease.assert_owner(&mut tx).await?;
+    let uuid = *space_id.as_uuid();
+    if lease.space_id() != space_id {
+        set_space_config(&mut tx, uuid).await?;
+    }
+    Ok(ScopedPgTx::from_parts(tx, uuid, Some(permit)))
+}
+
+/// Starts a fenced, Space-scoped PostgreSQL transaction.
+pub async fn begin_space_fenced(
+    pool: &PgPool,
+    space_id: Id,
+    lease: &SpaceLease,
+) -> Result<DbTx, StoreError> {
+    Ok(DbTx::ScopedPostgres(
+        begin_fenced(pool, space_id, lease).await?,
+    ))
+}
+
+impl neha_record::ownership::OwnershipGuard for SpaceLease {
+    fn assert_live(&self) -> Result<(), neha_record::store_error::StoreError> {
+        SpaceLease::assert_live(self).map_err(Into::into)
+    }
+
+    fn fencing_token(&self) -> u64 {
+        SpaceLease::fencing_token(self)
+    }
 }
 
 #[cfg(test)]

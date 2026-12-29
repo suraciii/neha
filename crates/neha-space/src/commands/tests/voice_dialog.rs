@@ -316,7 +316,7 @@ impl Fixture {
 async fn smalltalk_records_one_user_and_one_bot_message_without_a_run() {
     let fixture = Fixture::open().await;
     let outcome = record_small_talk(
-        &fixture.space.context(),
+        &fixture.space.context().member_env(),
         &fixture.owner,
         Id::new(),
         fixture.chat,
@@ -369,7 +369,7 @@ async fn smalltalk_without_a_completed_reply_records_only_the_user_and_a_refused
     let fixture = Fixture::open().await;
     let before = fixture.events_count().await;
     let outcome = record_small_talk(
-        &fixture.space.context(),
+        &fixture.space.context().member_env(),
         &fixture.owner,
         Id::new(),
         fixture.chat,
@@ -387,7 +387,7 @@ async fn smalltalk_without_a_completed_reply_records_only_the_user_and_a_refused
     let after_user = fixture.events_count().await;
     let error = refused(
         record_small_talk(
-            &fixture.space.context(),
+            &fixture.space.context().member_env(),
             &fixture.owner,
             Id::new(),
             fixture.chat,
@@ -411,7 +411,7 @@ async fn smalltalk_replays_a_repeated_command_and_conflicts_on_changed_texts() {
     let fixture = Fixture::open().await;
     let command = Id::new();
     let first = record_small_talk(
-        &fixture.space.context(),
+        &fixture.space.context().member_env(),
         &fixture.owner,
         command,
         fixture.chat,
@@ -423,7 +423,7 @@ async fn smalltalk_replays_a_repeated_command_and_conflicts_on_changed_texts() {
     let recorded = fixture.events_count().await;
 
     let replay = record_small_talk(
-        &fixture.space.context(),
+        &fixture.space.context().member_env(),
         &fixture.owner,
         command,
         fixture.chat,
@@ -439,7 +439,7 @@ async fn smalltalk_replays_a_repeated_command_and_conflicts_on_changed_texts() {
     assert_eq!(fixture.events_count().await, recorded);
 
     let same_again = record_small_talk(
-        &fixture.space.context(),
+        &fixture.space.context().member_env(),
         &fixture.owner,
         command,
         fixture.chat,
@@ -457,7 +457,7 @@ async fn smalltalk_replays_a_repeated_command_and_conflicts_on_changed_texts() {
     ] {
         let error = refused(
             record_small_talk(
-                &fixture.space.context(),
+                &fixture.space.context().member_env(),
                 &fixture.owner,
                 command,
                 fixture.chat,
@@ -481,9 +481,10 @@ async fn concurrent_smalltalk_duplicates_record_one_pair() {
     let fixture = Fixture::open().await;
     let context = fixture.space.context();
     let command = Id::new();
+    let member = context.member_env();
     let (first, second) = tokio::join!(
         record_small_talk(
-            &context,
+            &member,
             &fixture.owner,
             command,
             fixture.chat,
@@ -491,7 +492,7 @@ async fn concurrent_smalltalk_duplicates_record_one_pair() {
             Some("hi there".to_owned()),
         ),
         record_small_talk(
-            &context,
+            &member,
             &fixture.owner,
             command,
             fixture.chat,
@@ -536,7 +537,7 @@ async fn smalltalk_refuses_every_wait_kind_without_writing() {
         let command = Id::new();
         let error = refused(
             record_small_talk(
-                &fixture.space.context(),
+                &fixture.space.context().member_env(),
                 &fixture.owner,
                 command,
                 fixture.chat,
@@ -591,7 +592,7 @@ async fn voice_delegation_is_refused_while_an_approval_credential_or_control_wai
         let command = Id::new();
         let error = refused(
             message_send_voice(
-                &fixture.space.context(),
+                &fixture.space.context().send_env(),
                 &fixture.owner,
                 Id::new(),
                 command,
@@ -624,7 +625,7 @@ async fn voice_delegation_records_one_message_and_run_and_replays_without_rewaki
     let fixture = Fixture::open().await;
     let command = Id::new();
     let first = message_send_voice(
-        &fixture.space.context(),
+        &fixture.space.context().send_env(),
         &fixture.owner,
         Id::new(),
         command,
@@ -653,7 +654,7 @@ async fn voice_delegation_records_one_message_and_run_and_replays_without_rewaki
     let recorded = fixture.events_count().await;
 
     let replay = message_send_voice(
-        &fixture.space.context(),
+        &fixture.space.context().send_env(),
         &fixture.owner,
         Id::new(),
         command,
@@ -672,7 +673,7 @@ async fn voice_delegation_records_one_message_and_run_and_replays_without_rewaki
 
     let conflict = refused(
         message_send_voice(
-            &fixture.space.context(),
+            &fixture.space.context().send_env(),
             &fixture.owner,
             Id::new(),
             command,
@@ -693,7 +694,7 @@ async fn voice_delegation_allows_a_sole_question_wait() {
     let question = fixture.park_question(run).await;
     let recorded = fixture.events_count().await;
     let outcome = message_send_voice(
-        &fixture.space.context(),
+        &fixture.space.context().send_env(),
         &fixture.owner,
         Id::new(),
         Id::new(),
@@ -727,7 +728,13 @@ async fn voice_delegation_guard_reads_waits_under_the_bot_gate() {
     let recorded = fixture.events_count().await;
     let held = tokio::time::timeout(
         Duration::from_millis(100),
-        message_send_voice(&context, &fixture.owner, Id::new(), command, args.clone()),
+        message_send_voice(
+            &context.send_env(),
+            &fixture.owner,
+            Id::new(),
+            command,
+            args.clone(),
+        ),
     )
     .await;
     assert!(
@@ -744,8 +751,16 @@ async fn voice_delegation_guard_reads_waits_under_the_bot_gate() {
     fixture.park_approval(run).await;
     drop(gate);
 
-    let error =
-        refused(message_send_voice(&context, &fixture.owner, Id::new(), command, args).await);
+    let error = refused(
+        message_send_voice(
+            &context.send_env(),
+            &fixture.owner,
+            Id::new(),
+            command,
+            args,
+        )
+        .await,
+    );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert!(is_voice_delegation_blocked(&error));
     assert!(
@@ -764,7 +779,7 @@ async fn voice_helpers_write_only_in_a_one_to_one_chat() {
 
     let error = refused(
         record_small_talk(
-            &fixture.space.context(),
+            &fixture.space.context().member_env(),
             &fixture.owner,
             Id::new(),
             group,
@@ -777,7 +792,7 @@ async fn voice_helpers_write_only_in_a_one_to_one_chat() {
 
     let error = refused(
         message_send_voice(
-            &fixture.space.context(),
+            &fixture.space.context().send_env(),
             &fixture.owner,
             Id::new(),
             Id::new(),

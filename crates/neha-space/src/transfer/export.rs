@@ -20,13 +20,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "postgres")]
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(feature = "postgres")]
-use futures_util::StreamExt as _;
 use neha::id::Id;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -40,12 +36,11 @@ use super::format::{
     PASSWORD_HASH_PLACEHOLDER, STRIPPED_TABLES, SpaceExportMeta, TransferError, blob_archive_path,
     content_blob_path, hex_lower, is_sha256_hex, plugin_blob_path, sha256_hex, table_archive_path,
 };
-#[cfg(feature = "postgres")]
-use neha_blob::blobs::{BlobStream, Blobs, BlobsError};
 use neha_record_sql::schema::SCHEMA_VERSION;
-#[cfg(feature = "postgres")]
-use neha_record_sql::transfer::export::PostgresSnapshot;
 use neha_record_sql::transfer::export::{SnapshotError, SnapshotSink, SqliteSnapshot};
+
+#[cfg(feature = "postgres")]
+pub(crate) mod postgres;
 
 const CHUNK_BYTES: usize = 64 * 1024;
 
@@ -906,7 +901,7 @@ pub(crate) enum OwnedBlobSource {
         root: PathBuf,
     },
     #[cfg(feature = "postgres")]
-    Store(Arc<Blobs>),
+    Store(std::sync::Arc<neha_blob::blobs::Blobs>),
 }
 
 impl OwnedBlobSource {
@@ -925,16 +920,7 @@ enum BlobSource<'a> {
         root: &'a Path,
     },
     #[cfg(feature = "postgres")]
-    Store(&'a Blobs),
-}
-
-#[cfg(feature = "postgres")]
-fn map_blob_error(path: &str, error: BlobsError) -> TransferError {
-    if error.is_missing() {
-        TransferError::MissingBlob(path.to_owned())
-    } else {
-        TransferError::corrupt_blob(path, error.to_string())
-    }
+    Store(&'a neha_blob::blobs::Blobs),
 }
 
 async fn read_plugin_archive(
@@ -977,7 +963,7 @@ async fn read_plugin_archive(
         BlobSource::Store(blobs) => blobs
             .get_plugin_archive(digest)
             .await
-            .map_err(|error| map_blob_error(rel, error))?,
+            .map_err(|error| postgres::map_blob_error(rel, error))?,
     };
     if bytes.is_empty() || bytes.len() as u64 > MAX_PLUGIN_BLOB_BYTES {
         return Err(TransferError::corrupt_blob(
@@ -1092,10 +1078,13 @@ async fn write_content_blob<W: tokio::io::AsyncWrite + Unpin>(
         }
         #[cfg(feature = "postgres")]
         BlobSource::Store(blobs) => {
+            use futures_util::StreamExt as _;
+            use neha_blob::blobs::BlobStream;
+
             let stream = blobs
                 .get_stream(expected_sha)
                 .await
-                .map_err(|error| map_blob_error(&rel, error))?;
+                .map_err(|error| postgres::map_blob_error(&rel, error))?;
             match stream {
                 BlobStream::Empty => {
                     writer.begin_entry(&archive_path, 0).await?;
@@ -1545,161 +1534,6 @@ pub async fn export_sqlite_snapshot(
     let guard = prepare_destination(to)?;
     let prepared = prepare_sqlite_export_in(db_path, meta, guard).await?;
     let blobs = BlobSource::Local { root: blobs_dir };
-    write_archive(prepared, blobs, to).await
-}
-
-#[cfg(feature = "postgres")]
-async fn spool_postgres(
-    pool: &neha_record_sql::db::PgPool,
-    space_id: Id,
-    meta: &SpaceExportMeta,
-    guard: &ExportGuard,
-) -> Result<SpooledExport, TransferError> {
-    let mut snapshot = PostgresSnapshot::open(pool, space_id)
-        .await
-        .map_err(TransferError::from)?;
-    let export_meta = resolve_export_meta(meta, snapshot.meta())?;
-    let owner_id = owner_id_from_meta(snapshot.meta())?;
-    let normalized_runs = RunNormalization {
-        run_ids: snapshot.meta().active_run_ids.iter().cloned().collect(),
-    };
-    let mut tables = Vec::with_capacity(EXPORT_TABLES.len());
-    let mut spool_paths = Vec::with_capacity(EXPORT_TABLES.len());
-    let mut content_blobs = BTreeMap::new();
-    let mut plugin_digests = BTreeSet::new();
-    for table in EXPORT_TABLES {
-        let spool_path = guard.spool_path(table);
-        spool_paths.push(spool_path.clone());
-        let mut sink = TableSink::open(&spool_path).await?;
-        {
-            let mut export_sink = ExportSink {
-                sink: &mut sink,
-                owner_id: &owner_id,
-                normalized_runs: &normalized_runs,
-                content_blobs: &mut content_blobs,
-                plugin_digests: &mut plugin_digests,
-            };
-            snapshot
-                .write_table(table, &mut export_sink)
-                .await
-                .map_err(snapshot_error)?;
-        }
-        let descriptor = sink.finish(table).await?;
-        tables.push(descriptor);
-    }
-    snapshot.finish().await.map_err(TransferError::from)?;
-    Ok(SpooledExport {
-        export_meta,
-        tables,
-        spool_paths,
-        content_blobs,
-        plugin_digests,
-        active_runs: normalized_runs.run_ids.len(),
-    })
-}
-
-#[cfg(feature = "postgres")]
-async fn prepare_postgres_export_in(
-    pool: &neha_record_sql::db::PgPool,
-    space_id: Id,
-    meta: &SpaceExportMeta,
-    guard: ExportGuard,
-) -> Result<PreparedExport, TransferError> {
-    // Phase-1 failures must remove the staging directory before returning so
-    // the caller never observes a half-written export beside its destination.
-    match spool_postgres_export(pool, space_id, meta, &guard).await {
-        Ok(spooled) => Ok(PreparedExport {
-            meta: meta.clone(),
-            spooled,
-            guard,
-        }),
-        Err(error) => {
-            guard.cleanup().await;
-            Err(error)
-        }
-    }
-}
-
-#[cfg(feature = "postgres")]
-async fn spool_postgres_export(
-    pool: &neha_record_sql::db::PgPool,
-    space_id: Id,
-    meta: &SpaceExportMeta,
-    guard: &ExportGuard,
-) -> Result<SpooledExport, TransferError> {
-    if meta.schema_version != SCHEMA_VERSION {
-        return Err(TransferError::source(format!(
-            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
-            meta.schema_version
-        )));
-    }
-    if meta.space_id != space_id {
-        return Err(TransferError::source(format!(
-            "requested space_id {} does not match source Space {space_id}",
-            meta.space_id
-        )));
-    }
-    let spooled = spool_postgres(pool, space_id, meta, guard).await?;
-    validate_spooled_caps(&spooled)?;
-    Ok(spooled)
-}
-
-/// Phase-1 PostgreSQL snapshot preparation: spools all 45 whitelisted tables
-/// inside one repeatable-read read-only transaction and validates all export
-/// caps before any HTTP response headers are committed.
-#[cfg(feature = "postgres")]
-pub(crate) async fn prepare_postgres_export(
-    pool: &neha_record_sql::db::PgPool,
-    space_id: Id,
-    meta: &SpaceExportMeta,
-    staging_parent: &Path,
-) -> Result<PreparedExport, TransferError> {
-    if meta.schema_version != SCHEMA_VERSION {
-        return Err(TransferError::source(format!(
-            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
-            meta.schema_version
-        )));
-    }
-    if meta.space_id != space_id {
-        return Err(TransferError::source(format!(
-            "requested space_id {} does not match source Space {space_id}",
-            meta.space_id
-        )));
-    }
-    let guard = prepare_staging_dir(staging_parent)?;
-    prepare_postgres_export_in(pool, space_id, meta, guard).await
-}
-
-/// Exports one PostgreSQL Space from a repeatable-read read-only snapshot.
-///
-/// The transaction sets `neha.space_id` session-locally and reads only
-/// `pg_catalog` for source schema introspection. Blob bytes are read through
-/// `blobs` (S3 or Fs), verified, and streamed into the archive.
-///
-/// Destination and cleanup semantics match [`export_sqlite_snapshot`].
-#[cfg(feature = "postgres")]
-pub async fn export_postgres_snapshot(
-    pool: &neha_record_sql::db::PgPool,
-    space_id: Id,
-    blobs: &Blobs,
-    meta: &SpaceExportMeta,
-    to: &Path,
-) -> Result<ExportSummary, TransferError> {
-    if meta.schema_version != SCHEMA_VERSION {
-        return Err(TransferError::source(format!(
-            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
-            meta.schema_version
-        )));
-    }
-    if meta.space_id != space_id {
-        return Err(TransferError::source(format!(
-            "requested space_id {} does not match source Space {space_id}",
-            meta.space_id
-        )));
-    }
-    let guard = prepare_destination(to)?;
-    let prepared = prepare_postgres_export_in(pool, space_id, meta, guard).await?;
-    let blobs = BlobSource::Store(blobs);
     write_archive(prepared, blobs, to).await
 }
 
@@ -3738,6 +3572,8 @@ mod tests {
     #[cfg(feature = "postgres")]
     mod postgres_export {
         use super::*;
+        use crate::transfer::export::postgres::export_postgres_snapshot;
+        use neha_blob::blobs::Blobs;
         use sqlx::PgPool;
 
         async fn insert_fixture(

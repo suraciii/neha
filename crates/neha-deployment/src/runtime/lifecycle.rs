@@ -114,7 +114,7 @@ impl OpeningCell {
         self.inner.state.borrow().clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "postgres"))]
     pub(in crate::runtime) fn set(&self, result: OpenResult) -> bool {
         self.inner.started.store(true, Ordering::SeqCst);
         self.resolve(result)
@@ -258,69 +258,6 @@ async fn remove_file_if_present(path: &std::path::Path) -> Result<(), HostingErr
     }
 }
 
-/// How long a fenced Pod may take to unload its Spaces before the cluster task
-/// treats the unload as wedged and reports a fatal internal failure.
-#[cfg(feature = "postgres")]
-pub(super) const FENCED_UNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long one background cold-wake activation may run before it is
-/// cancelled; its due wakeup stays pending for the next scanner round.
-#[cfg(feature = "postgres")]
-const WAKE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// How many cold-wake activations may be in flight at once so a PostgreSQL
-/// recovery does not stampede the database, S3, and Worker APIs.
-#[cfg(feature = "postgres")]
-pub(super) const MAX_CONCURRENT_WAKES: usize = 4;
-
-/// The backoff ladder for re-registering a fenced Pod under a new `pod_id`.
-#[cfg(feature = "postgres")]
-const REJOIN_BACKOFF: [Duration; 5] = [
-    Duration::from_secs(2),
-    Duration::from_secs(4),
-    Duration::from_secs(8),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-];
-
-/// How many consecutive failed rejoins pass between warning logs.
-#[cfg(feature = "postgres")]
-const REJOIN_WARN_EVERY: u32 = 10;
-
-/// The rejoin schedule the cluster task keeps for one fenced Pod generation.
-#[cfg(feature = "postgres")]
-#[derive(Default)]
-pub(crate) struct ClusterRejoin {
-    failures: u32,
-    next_attempt: Option<tokio::time::Instant>,
-    fence_logged: bool,
-}
-
-#[cfg(feature = "postgres")]
-impl ClusterRejoin {
-    fn ready(&self, now: tokio::time::Instant) -> bool {
-        self.next_attempt.is_none_or(|next| now >= next)
-    }
-
-    fn should_log_failure(&self) -> bool {
-        self.failures <= 1 || self.failures.is_multiple_of(REJOIN_WARN_EVERY)
-    }
-
-    fn record_failure(&mut self, old_pod_id: uuid::Uuid) {
-        let index = usize::try_from(self.failures).unwrap_or(usize::MAX);
-        let base = REJOIN_BACKOFF[index.min(REJOIN_BACKOFF.len() - 1)];
-        let seed = u64::from(old_pod_id.as_bytes()[0]);
-        let jitter_ms = (seed * 2 + u64::from(self.failures)) % 500;
-        self.failures = self.failures.saturating_add(1);
-        self.next_attempt =
-            Some(tokio::time::Instant::now() + base + Duration::from_millis(jitter_ms));
-    }
-
-    fn record_success(&mut self) {
-        *self = Self::default();
-    }
-}
-
 impl DeploymentRuntime {
     /// Returns the per-Space shutdown mutex that serializes every teardown of `id`.
     pub(super) async fn shutdown_lock(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
@@ -387,164 +324,6 @@ impl DeploymentRuntime {
             .await
             .map_err(|error| error.to_string())?;
         self.stop_space_workers_at(id, keep_data, epoch).await
-    }
-
-    /// Invalidates the old owner before any lifecycle Supervisor request.
-    pub(crate) async fn fence_space(&self, id: Id) -> Result<u64, HostingError> {
-        #[cfg(feature = "postgres")]
-        if let Some(control_pool) = self.cp.control_pool() {
-            return neha_record_sql::postgres::cluster::bump_fencing_token(&control_pool, id)
-                .await
-                .map_err(|error| {
-                    HostingError::Host(neha_host::store::HostError::Invalid(error.to_string()))
-                });
-        }
-        #[cfg(not(feature = "postgres"))]
-        let _ = id;
-        Ok(0)
-    }
-
-    /// Fences a Space and durably records the Worker cleanup it now requires.
-    pub(crate) async fn fence_space_with_worker_cleanup(
-        &self,
-        id: Id,
-        keep_data: bool,
-    ) -> Result<u64, HostingError> {
-        #[cfg(feature = "postgres")]
-        if let Some(control_pool) = self.cp.control_pool() {
-            return neha_record_sql::postgres::cluster::bump_fencing_token_with_worker_cleanup(
-                &control_pool,
-                id,
-                keep_data,
-            )
-            .await
-            .map_err(|error| {
-                HostingError::Host(neha_host::store::HostError::Invalid(error.to_string()))
-            });
-        }
-        #[cfg(not(feature = "postgres"))]
-        let _ = (id, keep_data);
-        Ok(0)
-    }
-
-    /// Retries durable Worker cleanup intents left by any Host generation.
-    pub(crate) async fn retry_pending_worker_cleanups(&self) -> Result<(), HostingError> {
-        if !self.placement.hosts_spaces() {
-            return Ok(());
-        }
-        #[cfg(not(feature = "postgres"))]
-        return Ok(());
-        #[cfg(feature = "postgres")]
-        {
-            let Some(pool) = self.cp.control_pool() else {
-                return Ok(());
-            };
-            let rows = tokio::time::timeout(
-                neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                sqlx::query_as::<_, (String, i64, bool, i64)>(
-                    "SELECT d.space_id::text, d.epoch, d.keep_data, d.current_epoch \
-                     FROM neha_pending_worker_cleanups() AS d \
-                     JOIN host_spaces hs ON hs.id = d.space_id::text \
-                     WHERE hs.compute_pool = $1 \
-                       AND ((hs.deleted_at IS NULL AND hs.status <> 'deleted') \
-                            OR (hs.status = 'deleted' AND hs.deleted_at IS NOT NULL)) \
-                     ORDER BY hs.created_at, hs.id",
-                )
-                .bind(self.compute_pool.as_str())
-                .fetch_all(&pool),
-            )
-            .await
-            .map_err(|_| {
-                HostingError::Message("the pending Worker cleanup scan timed out".to_owned())
-            })?;
-            match rows {
-                Ok(rows) => {
-                    for (space_id, epoch, keep_data, current_epoch) in rows {
-                        let space_id: Id = space_id.parse().map_err(|error| {
-                            HostingError::Message(format!(
-                                "the pending Worker cleanup scan returned an invalid Space id: {error}"
-                            ))
-                        })?;
-                        if epoch != current_epoch {
-                            neha_record_sql::postgres::cluster::clear_worker_cleanup(
-                                &pool,
-                                space_id,
-                                u64::try_from(epoch).unwrap_or(0),
-                            )
-                            .await
-                            .map_err(|error| HostingError::Message(error.to_string()))?;
-                            continue;
-                        }
-                        if let Err(error) = self
-                            .stop_space_workers_at(
-                                space_id,
-                                keep_data,
-                                u64::try_from(epoch).unwrap_or(0),
-                            )
-                            .await
-                        {
-                            tracing::warn!(
-                                target: "neha::hosting",
-                                event = "hosting.space.worker_cleanup_retry_failed",
-                                space = %space_id,
-                                epoch,
-                                error = %error,
-                                "a durable Worker cleanup remains pending"
-                            );
-                        }
-                    }
-                    return Ok(());
-                }
-                Err(error)
-                    if neha_record_sql::postgres::schema::is_cross_space_fallback_error(&error) => {
-                }
-                Err(error) => {
-                    return Err(HostingError::Message(format!(
-                        "the pending Worker cleanup scan failed: {error}"
-                    )));
-                }
-            }
-            // N-1 databases without the additive scan function keep the
-            // per-Space lookup in this pool.
-            let mut spaces = self.cp.spaces().all_spaces().await?;
-            spaces.extend(self.cp.spaces().deleted_spaces().await?);
-            // A pod only retries Worker cleanup for Spaces in its own compute
-            // pool: another pool's Supervisor is not reachable from here.
-            spaces.retain(|space| space.compute_pool == self.compute_pool);
-            for space in spaces {
-                let Some((epoch, keep_data)) =
-                    neha_record_sql::postgres::cluster::pending_worker_cleanup(&pool, space.id)
-                        .await
-                        .map_err(|error| HostingError::Message(error.to_string()))?
-                else {
-                    continue;
-                };
-                if let Err(error) = self.stop_space_workers_at(space.id, keep_data, epoch).await {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.space.worker_cleanup_retry_failed",
-                        space = %space.id,
-                        epoch,
-                        error = %error,
-                        "a durable Worker cleanup remains pending"
-                    );
-                }
-            }
-            Ok(())
-        }
-    }
-
-    /// Clears a durable cleanup only after its exact epoch succeeded.
-    async fn confirm_worker_cleanup(&self, id: Id, epoch: u64) -> Result<(), String> {
-        #[cfg(not(feature = "postgres"))]
-        let _ = (id, epoch);
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = self.cp.control_pool() {
-            neha_record_sql::postgres::cluster::clear_worker_cleanup(&pool, id, epoch)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
     }
 
     /// Stops every Worker with the epoch produced by the durable fence.
@@ -620,40 +399,6 @@ impl DeploymentRuntime {
         self.stop_space_workers_at(id, keep_data, epoch)
             .await
             .map_err(HostingError::Unavailable)
-    }
-
-    /// Selects a live Space Pod in one compute pool, preferring one that is
-    /// not draining.
-    #[cfg(feature = "postgres")]
-    async fn healthy_space_node(&self, compute_pool: &str) -> Result<String, HostingError> {
-        let Some(pool) = &self.cp.cluster_pool else {
-            return Err(HostingError::Unavailable(
-                "the Cluster has no Space membership".to_owned(),
-            ));
-        };
-        let address: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT pod_addr FROM cluster_nodes \
-             WHERE compute_pool = $1 AND pod_addr <> '' \
-               AND last_heartbeat >= now() - interval '{} seconds' \
-             ORDER BY draining ASC, pod_addr ASC LIMIT 1",
-            neha::cluster::CLUSTER_LEASE_TTL_SECS,
-        )))
-        .bind(compute_pool)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
-            HostingError::Message(format!("the Space membership lookup failed: {error}"))
-        })?;
-        address.ok_or_else(|| {
-            HostingError::Unavailable("no healthy Space Pod can stop Workers".to_owned())
-        })
-    }
-
-    #[cfg(not(feature = "postgres"))]
-    async fn healthy_space_node(&self, _compute_pool: &str) -> Result<String, HostingError> {
-        Err(HostingError::Unavailable(
-            "the Cluster has no Space membership".to_owned(),
-        ))
     }
 
     /// Sends the signed, non-activating Worker cleanup request to a Space Pod.
@@ -757,14 +502,10 @@ impl DeploymentRuntime {
         let workers = self
             .workers
             .for_space(space.id.to_string(), public_host.clone());
-        #[cfg(feature = "postgres")]
         let cluster_node = self.placement.cluster_node();
-        #[cfg(not(feature = "postgres"))]
-        let cluster_node = None;
         // Bind the checks below to the node generation this open captured: a
         // fence that triggers a rejoin swaps in a fresh healthy node, and the
         // slowed open must still stop instead of building on the fenced one.
-        #[cfg(feature = "postgres")]
         let captured_node = cluster_node.clone();
         let delegated_models = self
             .cp
@@ -814,13 +555,13 @@ impl DeploymentRuntime {
             hosted_compute,
         });
         #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-        if let Some((pool, control)) = &self.cluster_test_pool {
-            let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(pool)
+        if let Some((pool, control)) = self.placement.cluster_test_pool() {
+            let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(&pool)
                 .await
                 .expect("the test heartbeat pool opens");
             let pools = Arc::new(neha_record_sql::postgres::PgPools {
-                business: Arc::new(pool.clone()),
-                control: Arc::new(control.clone()),
+                business: Arc::new(pool),
+                control: Arc::new(control),
                 heartbeat: Arc::new(heartbeat),
             });
             let delegated = options
@@ -858,8 +599,10 @@ impl DeploymentRuntime {
         // before any billing, recovery, or Run work below starts on a runtime
         // the unload would never hand off.
         let stopped_opening = || {
-            #[cfg(feature = "postgres")]
-            if captured_node.as_ref().is_some_and(|node| node.is_fenced()) {
+            if captured_node
+                .as_ref()
+                .is_some_and(crate::runtime::cluster::node_is_fenced)
+            {
                 return Some(HostingError::Unavailable("the Pod is fenced".to_owned()));
             }
             self.stopped_opening()
@@ -923,7 +666,7 @@ impl DeploymentRuntime {
             // caller may already hold the map while waiting for this cell to
             // initialize (a deletion drains the open that way).
             #[cfg(test)]
-            pause_before_recovery(space.id).await;
+            self.pause_before_recovery(space.id).await;
             if let Some(error) = stopped_opening() {
                 return Err(error);
             }
@@ -943,11 +686,12 @@ impl DeploymentRuntime {
             // deployment state instead of a value sampled before the awaits,
             // and fails closed if the deployment runtime has already dropped.
             let control = Arc::downgrade(self);
-            #[cfg(feature = "postgres")]
             let halt_node = captured_node.clone();
             let halt: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-                #[cfg(feature = "postgres")]
-                if halt_node.as_ref().is_some_and(|node| node.is_fenced()) {
+                if halt_node
+                    .as_ref()
+                    .is_some_and(crate::runtime::cluster::node_is_fenced)
+                {
                     return true;
                 }
                 control
@@ -962,7 +706,7 @@ impl DeploymentRuntime {
             // there must refuse this runtime before the queue wake can start a
             // Run or Model attempt on a Space this Pod is no longer opening.
             #[cfg(test)]
-            pause_before_publish(space.id).await;
+            self.pause_before_publish(space.id).await;
             if let Some(error) = stopped_opening() {
                 return Err(error);
             }
@@ -1351,7 +1095,7 @@ impl DeploymentRuntime {
             }
         }
         #[cfg(test)]
-        pause_opening_admission(space.id).await;
+        self.pause_opening_admission(space.id).await;
         // Publication and orphan reclamation share this per-Space gate. Opens
         // hold the shared side from before the opening cell is used through
         // the serving-map insertion, so concurrent requests for one cold Space
@@ -1395,7 +1139,7 @@ impl DeploymentRuntime {
             .start_or_wait(|open_cell| async move {
                 let opened = async {
                     #[cfg(any(test, feature = "test-support"))]
-                    pause_open(space_for_open.id).await;
+                    hosting_for_open.pause_open(space_for_open.id).await;
                     let current = match tokio::time::timeout(
                         BACKGROUND_STEP_TIMEOUT,
                         hosting_for_open.cp.spaces().space(space_for_open.id),
@@ -1479,7 +1223,7 @@ impl DeploymentRuntime {
         match result {
             Ok(runtime) => {
                 #[cfg(test)]
-                super::pause_after_open_init(space.id).await;
+                self.pause_after_open_init(space.id).await;
                 self.publish_opened_runtime(space.id, &cell, &runtime)
                     .await
                     .map_err(OpenFailure::Status)
@@ -1736,7 +1480,7 @@ impl DeploymentRuntime {
         };
         for (id, cell) in candidates {
             #[cfg(test)]
-            super::pause_reclaim_orphan_before_lock(id).await;
+            self.pause_reclaim_orphan_before_lock(id).await;
             let gate = self.publish_gate(id).await;
             let Ok(_gate) = gate.try_write() else {
                 // A live open still holds the shared gate while it uses or
@@ -1801,246 +1545,6 @@ impl DeploymentRuntime {
         wake
     }
 
-    /// Runs fencing, idle passivation, and the elected wakeup scan.
-    ///
-    /// A fenced Pod unloads every Space under one hard budget, then
-    /// re-registers under a fresh `pod_id` with bounded backoff. The old
-    /// identity stays fenced forever and its membership row expires by TTL.
-    #[cfg(feature = "postgres")]
-    pub(crate) async fn cluster_round(
-        self: &Arc<Self>,
-        scan_wakeups: bool,
-        rejoin: &mut ClusterRejoin,
-    ) -> Result<(), HostingError> {
-        let Some(node) = self.placement.cluster_node() else {
-            if self.placement.is_cluster() {
-                self.retry_control_round().await?;
-            }
-            if self.placement.hosts_spaces() {
-                self.reclaim_orphaned_opening().await;
-            }
-            if scan_wakeups {
-                tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.auth_state.sweep())
-                    .await
-                    .map_err(|_| {
-                        HostingError::Message("the auth-state sweep timed out".to_owned())
-                    })?
-                    .map_err(|error| HostingError::Message(error.to_string()))?;
-            }
-            return Ok(());
-        };
-        if node.is_fenced() {
-            if !rejoin.fence_logged {
-                rejoin.fence_logged = true;
-                tracing::warn!(
-                    target: "neha::cluster",
-                    event = "cluster.fenced_unloading_spaces",
-                    pod_id = %node.pod_id(),
-                    "the Pod self-fenced and is unloading its Spaces"
-                );
-            }
-            let unload = async {
-                self.abort_all_background_wakes().await;
-                let cleared = {
-                    let mut opening = self.opening.lock().await;
-                    opening.drain().map(|(_, cell)| cell).collect::<Vec<_>>()
-                };
-                let mut aborted_opens = Vec::new();
-                for cell in cleared {
-                    if let Some(handle) = cell.fence_and_take_task() {
-                        handle.abort();
-                        aborted_opens.push(handle);
-                    }
-                }
-                if !aborted_opens.is_empty() {
-                    let joined = async {
-                        for handle in aborted_opens {
-                            let _ = handle.await;
-                        }
-                    };
-                    let _ = tokio::time::timeout(Duration::from_secs(2), joined).await;
-                }
-                let spaces = self.spaces.read().await.keys().copied().collect::<Vec<_>>();
-                for id in &spaces {
-                    if let Some(runtime) = self.spaces.read().await.get(id) {
-                        runtime.close();
-                    }
-                }
-                // Unload every Space concurrently within the same budget: each
-                // Space bounds its own fenced socket wait, so a multi-Space Pod
-                // must not serialize them into the fatal timeout.
-                let mut unloads = tokio::task::JoinSet::new();
-                for id in spaces {
-                    while unloads.len() >= DRAIN_CONCURRENCY {
-                        let _ = unloads.join_next().await;
-                    }
-                    let hosting = Arc::clone(self);
-                    unloads.spawn(async move {
-                        let _ = hosting.unload_runtime(id, false, false, None).await;
-                    });
-                }
-                while unloads.join_next().await.is_some() {}
-            };
-            if tokio::time::timeout(FENCED_UNLOAD_TIMEOUT, unload)
-                .await
-                .is_err()
-            {
-                self.mark_internal_fatal("hosting.fenced_unload_timeout");
-                return Err(HostingError::Message(
-                    "the fenced Space unload did not finish within its budget".to_owned(),
-                ));
-            }
-            if self.cp.is_shutting_down() || node.is_draining() {
-                return Ok(());
-            }
-            if !self.spaces.read().await.is_empty() {
-                return Ok(());
-            }
-            if !rejoin.ready(tokio::time::Instant::now()) {
-                return Ok(());
-            }
-            let Some(heartbeat_pool) = self.placement.heartbeat_pool() else {
-                return Ok(());
-            };
-            let Some(pod_addr) = self.placement.pod_addr().map(str::to_owned) else {
-                return Ok(());
-            };
-            return match neha_record_sql::postgres::cluster::ClusterNode::start(
-                heartbeat_pool,
-                pod_addr,
-                &self.compute_pool,
-            )
-            .await
-            {
-                Ok(next) => {
-                    let old_pod_id = node.pod_id();
-                    let new_pod_id = next.pod_id();
-                    // A shutdown or drain that began while the registration
-                    // awaited must not publish a new identity after the Pod's
-                    // last drain snapshot; persist its draining marker and
-                    // stop its heartbeat/watchdog tasks instead.
-                    if self.pod_is_draining() {
-                        match tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, next.drain()).await {
-                            Ok(Ok(())) => {}
-                            Ok(Err(error)) => {
-                                tracing::warn!(
-                                    target: "neha::cluster",
-                                    event = "cluster.rejoin_drain_failed",
-                                    pod_id = %new_pod_id,
-                                    error = %error,
-                                    "the rejected rejoining Pod could not be marked draining"
-                                );
-                            }
-                            Err(_) => {
-                                tracing::warn!(
-                                    target: "neha::cluster",
-                                    event = "cluster.rejoin_drain_failed",
-                                    pod_id = %new_pod_id,
-                                    "marking the rejected rejoining Pod draining timed out"
-                                );
-                            }
-                        }
-                        drop(next);
-                        tracing::info!(
-                            target: "neha::cluster",
-                            event = "cluster.rejoin_refused",
-                            old_pod_id = %old_pod_id,
-                            new_pod_id = %new_pod_id,
-                            "shutdown or drain began while the fenced Pod was rejoining"
-                        );
-                        return Ok(());
-                    }
-                    self.placement.replace_cluster_node(next);
-                    rejoin.record_success();
-                    // Re-check after the swap to close the race with a shutdown
-                    // that began between the check above and the replacement.
-                    if self.pod_is_draining()
-                        && let Some(current) = self.placement.cluster_node()
-                    {
-                        let _ =
-                            tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, current.drain()).await;
-                    }
-                    tracing::info!(
-                        target: "neha::cluster",
-                        event = "cluster.rejoin_succeeded",
-                        old_pod_id = %old_pod_id,
-                        new_pod_id = %new_pod_id,
-                        "the fenced Pod rejoined under a new identity"
-                    );
-                    Ok(())
-                }
-                Err(error) => {
-                    rejoin.record_failure(node.pod_id());
-                    if rejoin.should_log_failure() {
-                        tracing::warn!(
-                            target: "neha::cluster",
-                            event = "cluster.rejoin_failed",
-                            old_pod_id = %node.pod_id(),
-                            attempts = rejoin.failures,
-                            error = %error,
-                            "the fenced Pod could not rejoin yet"
-                        );
-                    }
-                    Ok(())
-                }
-            };
-        }
-        self.retry_control_round().await?;
-        self.reclaim_orphaned_opening().await;
-        if scan_wakeups {
-            self.retry_pending_directory_syncs().await;
-            tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.auth_state.sweep())
-                .await
-                .map_err(|_| HostingError::Message("the auth-state sweep timed out".to_owned()))?
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-        }
-        let closed = self
-            .spaces
-            .read()
-            .await
-            .iter()
-            .filter(|(_, runtime)| runtime.is_closed_or_lost_ownership())
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
-        for id in closed {
-            if let Err(error) = self.unload_runtime(id, true, false, None).await {
-                tracing::warn!(
-                    target: "neha::cluster",
-                    event = "cluster.unload_space_failed",
-                    space = %id,
-                    error = %error,
-                    "a closed Space could not finish its unload checkpoint"
-                );
-            }
-        }
-        if self.placement.is_cluster() && !node.is_draining() && !self.cp.is_shutting_down() {
-            let idle_window = self.passivation_idle;
-            let idle = self
-                .spaces
-                .read()
-                .await
-                .iter()
-                .filter(|(_, runtime)| runtime.passivation_due(idle_window))
-                .map(|(id, _)| *id)
-                .collect::<Vec<_>>();
-            for id in idle {
-                if let Err(error) = self.unload_runtime(id, true, true, None).await {
-                    tracing::warn!(
-                        target: "neha::cluster",
-                        event = "cluster.passivate_space_failed",
-                        space = %id,
-                        error = %error,
-                        "an idle Space could not finish its passivation checkpoint"
-                    );
-                }
-            }
-        }
-        if scan_wakeups {
-            self.wake_round().await?;
-        }
-        Ok(())
-    }
-
     /// Closes and removes one runtime, optionally persisting passivation state.
     ///
     /// `drain` is `Some(request)` when a stopping Pod unloads the Space: it
@@ -2049,7 +1553,6 @@ impl DeploymentRuntime {
     /// does it stop serving and answer `1012`. A Cluster handoff has a
     /// successor Owner and skips worker parking; a Standalone stop has none
     /// and stops its Hosted Workers before the final flush.
-    #[cfg(any(test, feature = "postgres"))]
     pub(crate) async fn unload_runtime(
         self: &Arc<Self>,
         id: Id,
@@ -2188,264 +1691,6 @@ impl DeploymentRuntime {
         }
     }
 
-    /// Scans due wakeups once and activates cold Spaces without a Gateway.
-    #[cfg(feature = "postgres")]
-    async fn wake_round(self: &Arc<Self>) -> Result<(), HostingError> {
-        if !self.placement.is_cluster() || self.pod_is_draining() {
-            return Ok(());
-        }
-        let Some(pool) = self.cp.control_pool() else {
-            return Ok(());
-        };
-        // Probe once per compute pool before opening the scanner transaction:
-        // a missing function (N-1 schema) or denied EXECUTE inside that
-        // transaction would abort it and make the fallback fail with 25P02.
-        let fast_path = self.wake_scan_fast_path_available(&pool).await?;
-        let candidates = if fast_path {
-            Vec::new()
-        } else {
-            tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.spaces().all_spaces())
-                .await
-                .map_err(|_| HostingError::Message("the Space scan timed out".to_owned()))??
-                .into_iter()
-                .filter(|space| {
-                    space.compute_pool == self.compute_pool
-                        && space.deleted_at.is_none()
-                        && space.status == SpaceStatus::Active
-                })
-                .map(|space| space.id)
-                .collect::<Vec<_>>()
-        };
-        let Some(mut scanner) = tokio::time::timeout(
-            BACKGROUND_STEP_TIMEOUT,
-            neha_record_sql::postgres::cluster::try_wake_scanner_lock(&pool, &self.compute_pool),
-        )
-        .await
-        .map_err(|_| HostingError::Message("the wakeup scanner lock timed out".to_owned()))?
-        .map_err(|error| {
-            HostingError::Message(format!("the wakeup scanner lock failed: {error}"))
-        })?
-        else {
-            return Ok(());
-        };
-        let mut due = if fast_path {
-            let rows = tokio::time::timeout(
-                BACKGROUND_STEP_TIMEOUT,
-                sqlx::query_scalar::<_, String>(
-                    "SELECT d.space_id::text \
-                     FROM neha_due_wakeups($1) AS d \
-                     JOIN host_spaces hs ON hs.id = d.space_id::text \
-                     WHERE hs.compute_pool = $2 \
-                       AND hs.status = 'active' \
-                       AND hs.deleted_at IS NULL \
-                     ORDER BY hs.created_at, hs.id",
-                )
-                .bind(i32::try_from(neha::cluster::CLUSTER_LEASE_TTL_SECS).unwrap_or(i32::MAX))
-                .bind(self.compute_pool.as_str())
-                .fetch_all(&mut *scanner),
-            )
-            .await
-            .map_err(|_| HostingError::Message("the wakeup scan timed out".to_owned()))?;
-            match rows {
-                Ok(rows) => rows
-                    .into_iter()
-                    .map(|text| {
-                        text.parse::<Id>().map_err(|error| {
-                            HostingError::Message(format!(
-                                "the wakeup scan returned an invalid Space id: {error}"
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                Err(error)
-                    if neha_record_sql::postgres::schema::is_cross_space_fallback_error(&error) =>
-                {
-                    // The schema changed after the probe; roll back instead of
-                    // continuing in an aborted transaction so the next round
-                    // takes the per-Space fallback cleanly.
-                    let _ = scanner.rollback().await;
-                    *self
-                        .wake_scan_fast_path
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(false);
-                    return Err(HostingError::Message(format!(
-                        "the wakeup scan fell back to the per-Space path: {error}"
-                    )));
-                }
-                Err(error) => {
-                    return Err(HostingError::Message(format!(
-                        "the wakeup scan failed: {error}"
-                    )));
-                }
-            }
-        } else {
-            tokio::time::timeout(
-                BACKGROUND_STEP_TIMEOUT,
-                neha_record_sql::postgres::cluster::due_wakeups_in(&mut scanner, &candidates),
-            )
-            .await
-            .map_err(|_| HostingError::Message("the wakeup scan timed out".to_owned()))?
-            .map_err(|error| HostingError::Message(error.to_string()))?
-        };
-        tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, scanner.commit())
-            .await
-            .map_err(|_| HostingError::Message("the wakeup scan commit timed out".to_owned()))?
-            .map_err(|error| HostingError::Message(format!("the wakeup scan failed: {error}")))?;
-        {
-            let cursor = *self
-                .wake_cursor
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(after) = cursor {
-                let len = due.len();
-                if let Some(position) = due.iter().position(|id| *id == after) {
-                    due.rotate_left((position + 1) % len);
-                }
-            }
-        }
-        let current_pod_id = self
-            .placement
-            .cluster_node()
-            .map(|node| node.pod_id().to_string())
-            .unwrap_or_default();
-        let mut wakes = self.background_wakes.lock().await;
-        let mut aborted = Vec::new();
-        for key in wakes.keys().copied().collect::<Vec<_>>() {
-            let Some((pod_id, task)) = wakes.remove(&key) else {
-                continue;
-            };
-            if task.is_finished() {
-                continue;
-            }
-            if pod_id != current_pod_id {
-                task.abort();
-                aborted.push(task);
-            } else {
-                wakes.insert(key, (pod_id, task));
-            }
-        }
-        let mut last_spawned = None;
-        for id in due {
-            if wakes.len() >= MAX_CONCURRENT_WAKES {
-                break;
-            }
-            if wakes.contains_key(&id) {
-                continue;
-            }
-            let hosting = Arc::clone(self);
-            let task = tokio::spawn(async move {
-                match tokio::time::timeout(WAKE_ACTIVATION_TIMEOUT, hosting.wake_space(id)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(
-                        target: "neha::cluster",
-                        event = "cluster.wake_failed",
-                        space = %id,
-                        error = %error,
-                        "the due Space could not be woken; its deadline remains pending"
-                    ),
-                    Err(_) => tracing::warn!(
-                        target: "neha::cluster",
-                        event = "cluster.wake_timeout",
-                        space = %id,
-                        "the due Space wake exceeded its activation budget; \
-                         its deadline remains pending"
-                    ),
-                }
-            });
-            wakes.insert(id, (current_pod_id.clone(), task));
-            last_spawned = Some(id);
-        }
-        drop(wakes);
-        if let Some(last) = last_spawned {
-            *self
-                .wake_cursor
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(last);
-        }
-        for handle in aborted {
-            let _ = handle.await;
-        }
-        if !self.cluster_fenced_or_draining() && self.cluster_drift_reconcile_due() {
-            match tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.maintenance().try_lock())
-                .await
-            {
-                Ok(Ok(Some(_lease))) => {
-                    self.mark_cluster_drift_reconcile_ran();
-                    self.reconcile_drifted_space_directories().await;
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => {
-                    tracing::warn!(
-                        target: "neha::cluster",
-                        event = "cluster.directory_drift_lock_failed",
-                        error = %error,
-                        "could not acquire maintenance lock for directory drift recovery"
-                    );
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        target: "neha::cluster",
-                        event = "cluster.directory_drift_lock_failed",
-                        "the directory drift maintenance lock timed out"
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Probes whether this runtime role can call `neha_due_wakeups` in the
-    /// active schema, caching the answer per deployment compute pool.
-    #[cfg(feature = "postgres")]
-    async fn wake_scan_fast_path_available(
-        &self,
-        pool: &sqlx::PgPool,
-    ) -> Result<bool, HostingError> {
-        if let Some(available) = *self
-            .wake_scan_fast_path
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-        {
-            return Ok(available);
-        }
-        let available = tokio::time::timeout(
-            BACKGROUND_STEP_TIMEOUT,
-            neha_record_sql::postgres::schema::cross_space_function_available(
-                pool,
-                neha_record_sql::postgres::schema::DUE_WAKEUPS_FUNCTION,
-            ),
-        )
-        .await
-        .map_err(|_| HostingError::Message("the wakeup scan probe timed out".to_owned()))?
-        .map_err(|error| HostingError::Message(format!("the wakeup scan probe failed: {error}")))?;
-        *self
-            .wake_scan_fast_path
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(available);
-        Ok(available)
-    }
-
-    /// Wakes one active Space through the Gateway, or locally when none exists.
-    #[cfg(feature = "postgres")]
-    pub(crate) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        let pool = self.required_space_compute_pool(id).await?;
-        if self.compute_pool_is_local(&pool) {
-            if let Some(gateway) = self.gateway_url() {
-                return self
-                    .wake_space_through_gateway(id, gateway, LOCAL_GATEWAY_CONTROL_TIMEOUT)
-                    .await;
-            }
-            return self.wake_space_local(id).await;
-        }
-        let gateway = self.gateway_url().ok_or_else(|| {
-            HostingError::Unavailable(
-                "the Space compute pool is remote but no Gateway URL is configured".to_owned(),
-            )
-        })?;
-        self.wake_space_through_gateway(id, gateway, self.gateway_control_timeout)
-            .await
-    }
-
     pub(super) fn gateway_url(&self) -> Option<&str> {
         self.gateway_url.get().map(String::as_str)
     }
@@ -2493,7 +1738,7 @@ impl DeploymentRuntime {
             return Err(HostingError::OwnerMoved);
         }
         #[cfg(any(test, feature = "test-support"))]
-        let _done = UnfreezeDoneGuard(take_unfreeze_done(id));
+        let _done = UnfreezeDoneGuard(self.take_unfreeze_done(id));
         let runtime = self.open_runtime_for(&space).await.map_err(|status| {
             if status == StatusCode::MISDIRECTED_REQUEST {
                 HostingError::OwnerMoved
@@ -2503,7 +1748,7 @@ impl DeploymentRuntime {
         })?;
         runtime.wake();
         #[cfg(any(test, feature = "test-support"))]
-        pause_unfreeze_cleanup(id).await;
+        self.pause_unfreeze_cleanup(id).await;
         if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
             self.stop_space_runtime(id).await;
             if let Some(current) = self.cp.spaces().space(id).await?
@@ -2522,37 +1767,6 @@ impl DeploymentRuntime {
             return Err(HostingError::Unavailable(
                 "the Space was disabled while unfreezing".to_owned(),
             ));
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "postgres")]
-    async fn wake_space_through_gateway(
-        self: &Arc<Self>,
-        id: Id,
-        gateway: &str,
-        timeout: Duration,
-    ) -> Result<(), HostingError> {
-        let path = format!("/internal/spaces/{id}/wake");
-        // A malformed Gateway origin or missing signing secret is a
-        // configuration error that retrying the same request cannot fix.
-        let target = Self::internal_target(gateway, &path, None)
-            .map_err(|error| HostingError::WakeRejected(error.to_string()))?;
-        let request = self
-            .signed_internal_post(&target, timeout)
-            .map_err(|error| HostingError::WakeRejected(error.to_string()))?;
-        let response = request
-            .send()
-            .await
-            .map_err(|error| HostingError::Message(format!("the Gateway wake failed: {error}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            let message = format!("the Gateway wake returned {status}");
-            return Err(if wake_status_is_transient(status) {
-                HostingError::Message(message)
-            } else {
-                HostingError::WakeRejected(message)
-            });
         }
         Ok(())
     }
@@ -2593,7 +1807,7 @@ impl DeploymentRuntime {
     ) -> Result<(), HostingError> {
         let _ = id;
         #[cfg(any(test, feature = "test-support"))]
-        let held_timeout = super::take_unfreeze_timeout(id);
+        let held_timeout = self.take_unfreeze_timeout(id);
         #[cfg(any(test, feature = "test-support"))]
         let request_timeout = if held_timeout.is_some() {
             Duration::from_secs(60)
@@ -2685,21 +1899,4 @@ impl DeploymentRuntime {
         );
         HostingError::NotificationPending
     }
-}
-
-/// Whether a Gateway wake refusal may clear while the cold Owner opens.
-///
-/// Server errors, request timeouts, misdirected-owner handovers, and throttling
-/// are retried within the provision deadline; a deterministic refusal such as a
-/// bad signature or an unknown route is surfaced instead of being masked as a
-/// pending Owner.
-#[cfg(feature = "postgres")]
-pub(super) fn wake_status_is_transient(status: StatusCode) -> bool {
-    status.is_server_error()
-        || matches!(
-            status,
-            StatusCode::REQUEST_TIMEOUT
-                | StatusCode::MISDIRECTED_REQUEST
-                | StatusCode::TOO_MANY_REQUESTS
-        )
 }

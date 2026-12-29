@@ -147,7 +147,6 @@ pub async fn read_projection_snapshot_with_batch(
                              )",
                         );
                     }
-                    #[cfg(feature = "postgres")]
                     Dialect::Postgres => {
                         q.push(
                             "SELECT c.chat_id, m.seq, m.text, m.file_id, m.card_json, m.at \
@@ -913,7 +912,6 @@ pub async fn read_projection_snapshot_with_batch(
                             .bind(pattern.as_str())
                             .push(" ESCAPE '\\'");
                     }
-                    #[cfg(feature = "postgres")]
                     Dialect::Postgres => {
                         q.push("title ILIKE ")
                             .bind(pattern.as_str())
@@ -1955,7 +1953,6 @@ async fn read_latest_non_self_messages(
                 }
                 q.push(" ORDER BY seq DESC LIMIT 1)");
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 q.push(
                     "SELECT c.chat_id, m.seq, m.author, m.text, m.file_id, m.files_json, \
@@ -2080,7 +2077,6 @@ async fn read_recent_active_threads(
                     .bind(limit)
                     .push(" ORDER BY group_id ASC, last_activity_seq DESC, thread_id DESC");
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 q.push("SELECT t.* FROM unnest(")
                     .bind(DbVal::TextArray(group_ids))
@@ -2131,7 +2127,6 @@ fn push_unread_root_targets(q: &mut Sql<'_>, targets: &[(Id, Seq)]) -> Result<()
             .bind(json)
             .push(")) ");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             let chat_ids: Vec<String> =
                 targets.iter().map(|(group, _)| group.to_string()).collect();
@@ -2170,7 +2165,6 @@ fn push_unread_thread_targets(
             .bind(json)
             .push(")) ");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             let chat_ids: Vec<String> = targets
                 .iter()
@@ -2213,7 +2207,6 @@ fn push_unread_signal_candidate(q: &mut Sql<'_>, user: Id) {
             .bind(user)
             .push(") ELSE 1 END)");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             q.push(
                 "(CASE WHEN pg_input_is_valid(m.mentions_json, 'jsonb') \
@@ -2423,7 +2416,6 @@ async fn read_unread_thread_signals(
                 .bind(self_author)
                 .push(" ORDER BY seq DESC LIMIT 1)");
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 q.push(
                     "SELECT t.chat_id, t.thread_id, m.seq, m.author, m.text, m.file_id, \
@@ -2661,7 +2653,6 @@ async fn read_user_removed_memories(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    #[cfg(feature = "postgres")]
     if exec.dialect().is_postgres() {
         let mut gate = exec.sql();
         gate.push("SELECT min_reader_version FROM neha_schema");
@@ -2698,7 +2689,6 @@ async fn read_user_removed_memories(
 /// Appends a dialect-safe SQL expression extracting one string field from a
 /// JSON `events` column (`author` or `data`), returning `NULL` on malformed
 /// JSON, non-string values, or PostgreSQL-incompatible `\u0000` escapes.
-#[cfg(feature = "postgres")]
 fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'static str) {
     match q.dialect() {
         Dialect::Sqlite => {
@@ -2714,7 +2704,6 @@ fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'stati
                 .push(key)
                 .push("') ELSE NULL END) ELSE NULL END)");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             q.push("(CASE WHEN pg_input_is_valid(")
                 .push(column)
@@ -2736,7 +2725,6 @@ fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'stati
 /// entry that was explicitly re-added after its deletion.
 ///
 /// Only used while the database still admits pre-76 PostgreSQL writers.
-#[cfg(feature = "postgres")]
 async fn read_legacy_user_removed_memories(
     exec: &mut DbExec<'_>,
     bot: Id,

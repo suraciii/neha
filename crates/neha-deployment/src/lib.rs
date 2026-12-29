@@ -32,11 +32,8 @@ pub use postgres::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use super::runtime::UnfreezeTimeoutHold;
     pub use super::runtime::test_support as hosting;
-    pub use super::runtime::{
-        UnfreezeTimeoutHold, hold_unfreeze_timeout_for_test, pause_unfreeze_cleanup_for_test,
-        unfreeze_done_for_test,
-    };
 
     /// PostgreSQL fixtures covering both Space and Host schemas.
     #[cfg(feature = "postgres")]

@@ -8,11 +8,16 @@ use neha_space_api::responses::{
 
 /// Shows what a catalog vendor would write, without writing.
 pub(in crate::commands) async fn catalog_show(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     vendor: String,
     protocol: Option<ProviderProtocol>,
 ) -> Result<Outcome, ApiError> {
-    let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
+    let catalog = context
+        .plugins
+        .catalog
+        .catalog()
+        .await
+        .map_err(catalog_error)?;
     let provider = catalog.provider(&vendor).ok_or_else(|| {
         ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
     })?;
@@ -45,7 +50,7 @@ pub(in crate::commands) async fn catalog_show(
 
 /// Searches deduplicated catalog Model specs for filling in custom Models.
 pub(in crate::commands) async fn catalog_search(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     query: String,
     protocol: ProviderProtocol,
     limit: Option<u32>,
@@ -62,7 +67,12 @@ pub(in crate::commands) async fn catalog_search(
         .map(|value| usize::try_from(value).unwrap_or(MAX_LIMIT))
         .unwrap_or(DEFAULT_LIMIT)
         .clamp(1, MAX_LIMIT);
-    let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
+    let catalog = context
+        .plugins
+        .catalog
+        .catalog()
+        .await
+        .map_err(catalog_error)?;
     let hits: Vec<neha_space_api::responses::CatalogModelMatch> = catalog
         .search_models(&query, protocol, limit)
         .into_iter()
@@ -82,7 +92,7 @@ pub(in crate::commands) async fn catalog_search(
 
 /// Resolves a catalog vendor or custom connection without writing it.
 pub(in crate::commands) async fn provider_preview(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     preview: ProviderPreview,
 ) -> Result<Outcome, ApiError> {
     if preview.discover && !preview.models.is_empty() {
@@ -156,14 +166,15 @@ pub(in crate::commands) async fn provider_preview(
 /// no-redirect rule, and 10-second budget per request. An OpenAI 404 on a base without
 /// `/v1` tries the `/v1` sibling once and reports the address to adopt.
 pub(in crate::commands) async fn provider_test(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     arguments: ProviderTest,
 ) -> Result<Outcome, ApiError> {
     let (base_url, protocol, api_key, model) = if let Some(provider) = arguments.provider {
         let (saved_base_url, saved_protocol) = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let view = state
@@ -181,7 +192,8 @@ pub(in crate::commands) async fn provider_test(
             (view.base_url, protocol)
         };
         let sealed_key = context
-            .secrets()
+            .secrets
+            .provider_keys
             .provider_key(provider)
             .await
             .map_err(|_| ApiError::internal("the Provider key is missing"))?;
@@ -202,7 +214,8 @@ pub(in crate::commands) async fn provider_test(
         (base_url, protocol, api_key, arguments.model)
     } else {
         let allow_personal = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .allow_personal_providers();
@@ -210,7 +223,12 @@ pub(in crate::commands) async fn provider_test(
             return Err(ApiError::forbidden("only the Admin tests a Provider draft"));
         }
         let (vendor_base, vendor_protocol) = if let Some(vendor) = &arguments.vendor {
-            let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
+            let catalog = context
+                .plugins
+                .catalog
+                .catalog()
+                .await
+                .map_err(catalog_error)?;
             let entry = catalog.provider(vendor).ok_or_else(|| {
                 ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
             })?;
@@ -237,7 +255,7 @@ pub(in crate::commands) async fn provider_test(
         &base_url,
         &api_key,
         protocol,
-        context.config().policy.security.clone(),
+        context.core.config.policy.security.clone(),
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -261,7 +279,7 @@ pub(in crate::commands) async fn provider_test(
                     &suggested,
                     &api_key,
                     protocol,
-                    context.config().policy.security.clone(),
+                    context.core.config.policy.security.clone(),
                     std::time::Duration::from_secs(10),
                 )
                 .await;

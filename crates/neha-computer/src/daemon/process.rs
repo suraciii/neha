@@ -66,6 +66,9 @@ pub(super) struct ProcessTasks {
     /// Bounds `ProcessStop` on its own, so a channel full of long reads can
     /// still stop a session.
     stop_permits: Arc<Semaphore>,
+    /// The test-only rendezvous an answer reaches before its enqueue.
+    #[cfg(all(test, feature = "test-support"))]
+    answer_pause: Mutex<Option<answer_pause::Pause>>,
 }
 
 /// How many process frames other than `ProcessStop` may run at once in one
@@ -86,7 +89,20 @@ impl ProcessTasks {
             handles: Mutex::new(Vec::new()),
             general_permits: Arc::new(Semaphore::new(general)),
             stop_permits: Arc::new(Semaphore::new(stop)),
+            #[cfg(all(test, feature = "test-support"))]
+            answer_pause: Mutex::new(None),
         }
+    }
+
+    /// Arms the next answer with this frame id and returns its reached and
+    /// release signals. Tests only.
+    #[cfg(all(test, feature = "test-support"))]
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(super) fn pause_next_answer_for_test(
+        &self,
+        id: u64,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        answer_pause::arm(&self.answer_pause, id)
     }
 
     /// Claims one permit for a frame, or returns `None` when its class is
@@ -313,7 +329,7 @@ fn spawn_inner(context: ProcessContext, frame: HostFrame, work: Option<WorkGuard
             return;
         };
         #[cfg(all(test, feature = "test-support"))]
-        answer_pause::wait(request_id).await;
+        answer_pause::wait(&context.tasks.answer_pause, request_id).await;
         let Some(start) = served.start.as_mut() else {
             // No session depends on this answer: one that cannot enter the
             // queue is simply not answered.
@@ -697,27 +713,22 @@ fn session_owner<'a>(bot: &'a str, run: &'a str, owner_key: Option<&'a str>) -> 
 /// cannot overtake the first.
 #[cfg(all(test, feature = "test-support"))]
 mod answer_pause {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
 
     use tokio::sync::Notify;
 
-    struct Pause {
+    pub(super) struct Pause {
         id: u64,
         reached: Arc<Notify>,
         release: Arc<Notify>,
     }
 
-    static PAUSE: OnceLock<Mutex<Option<Pause>>> = OnceLock::new();
-
     /// Arms one answer id and returns the reached and release signals.
     #[cfg_attr(windows, allow(dead_code))]
-    pub(super) fn arm(id: u64) -> (Arc<Notify>, Arc<Notify>) {
+    pub(super) fn arm(slot: &Mutex<Option<Pause>>, id: u64) -> (Arc<Notify>, Arc<Notify>) {
         let reached = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        *PAUSE
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(Pause {
+        *slot.lock().unwrap_or_else(|error| error.into_inner()) = Some(Pause {
             id,
             reached: Arc::clone(&reached),
             release: Arc::clone(&release),
@@ -726,12 +737,9 @@ mod answer_pause {
     }
 
     /// Waits before one armed answer enters the queue.
-    pub(super) async fn wait(id: Option<u64>) {
+    pub(super) async fn wait(slot: &Mutex<Option<Pause>>, id: Option<u64>) {
         let pause = {
-            let mut slot = PAUSE
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
             match slot.as_ref() {
                 Some(pause) if Some(pause.id) == id => slot.take(),
                 _ => None,
@@ -956,7 +964,7 @@ mod tests {
             watch_idle_secs: None,
             watch_max_secs: None,
         };
-        let (reached, release) = super::answer_pause::arm(101);
+        let (reached, release) = tasks.pause_next_answer_for_test(101);
         spawn(second_context, read(101));
         reached.notified().await;
         // The first answer has been built and paused before its enqueue. A

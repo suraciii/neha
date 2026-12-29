@@ -1281,6 +1281,7 @@ async fn a_departing_members_ssh_computer_and_credential_are_removed() {
     let view: ComputerView = serde_json::from_value(outcome.result).unwrap();
 
     let context = fixture.space.context();
+    let context = context.computers_env();
     computer_delete_for_member_leave(
         &context,
         &member,
@@ -1456,7 +1457,7 @@ async fn a_probe_sends_only_the_credential_its_snapshot_held() {
 
     // The probe pauses after it cloned the saved settings and before it reads
     // the saved credential: the interleaving an update used to slip into.
-    let (probe_reached, probe_release) = pause_ssh_probe_before_credential_for_test(computer);
+    let probe_pause = pause_ssh_probe_before_credential_for_test(computer);
     let context = fixture.space.context();
     let probe_session = session();
     let mut probe = Box::pin(execute(
@@ -1467,7 +1468,7 @@ async fn a_probe_sends_only_the_credential_its_snapshot_held() {
         fixture.probe_call(Some(computer), None, None),
     ));
     tokio::select! {
-        _ = probe_reached.notified() => {}
+        _ = probe_pause.reached() => {}
         _ = probe.as_mut() => panic!("the probe finished before the test paused it"),
     }
 
@@ -1483,7 +1484,7 @@ async fn a_probe_sends_only_the_credential_its_snapshot_held() {
         endpoint_update(computer, &other),
     ));
     assert_still_waiting(update.as_mut(), "an SSH Computer update").await;
-    probe_release.notify_one();
+    probe_pause.release();
 
     // The probe resumes with the old credential, reaches the held sign-in, and
     // the update then lands: the new host, pin, and password are recorded and
@@ -1542,7 +1543,7 @@ async fn a_runtime_snapshot_waits_for_a_change_to_land() {
     let computer = view.id;
     let other = MockSshServer::start().await;
     let update_command = Id::new();
-    let (update_reached, update_release) = pause_ssh_update_before_append_for_test(update_command);
+    let update_pause = pause_ssh_update_before_append_for_test(update_command);
     let context = fixture.space.context();
     let update_session = session();
     let mut update = Box::pin(execute(
@@ -1556,7 +1557,7 @@ async fn a_runtime_snapshot_waits_for_a_change_to_land() {
     // and the new settings not yet appended: the window a snapshot used to
     // read old settings with a new generation.
     tokio::select! {
-        _ = update_reached.notified() => {}
+        _ = update_pause.reached() => {}
         _ = update.as_mut() => panic!("the update finished before its append pause"),
     }
 
@@ -1571,7 +1572,7 @@ async fn a_runtime_snapshot_waits_for_a_change_to_land() {
     ));
     assert_still_waiting(snapshot.as_mut(), "a runtime snapshot").await;
 
-    update_release.notify_one();
+    update_pause.release();
     let (update_outcome, snapshot) = tokio::join!(update, snapshot);
     update_outcome.expect("the update commits");
     let (runtime, generation) = snapshot.expect("the snapshot succeeds");

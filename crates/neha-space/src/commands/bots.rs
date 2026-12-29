@@ -32,7 +32,7 @@ use crate::commands::bot_capabilities::{
     BotCapabilities, PreparedCapabilities, apply_bot_capabilities,
 };
 use crate::commands::{
-    CommandContext, Outcome, append, append_with_secrets, checked_grant, computer_users,
+    BotsEnv, Outcome, append, append_with_secrets, checked_grant, computer_users,
     discard_hosted_workspace, effective_space_default_model_id, existing_outcome, fresh_hosted,
     hosted_workspace, json_error, load_deployment_catalog, local_computer, normalized_grants_for,
     offer_computer, read, recorded_outcome, replay_owned, stop_end_events, store_error,
@@ -60,7 +60,6 @@ pub(crate) use self::move_bot::bot_move;
 pub(super) use self::update::bot_update_with_capabilities;
 pub(crate) use self::update::{bot_grant_landing, bot_sharing, bot_update};
 pub(crate) use self::view::{bot_list, bot_show};
-use super::cleanup::background_cleanup;
 
 // The parts the submodules share with each other.
 #[cfg(test)]
@@ -78,7 +77,7 @@ use self::view::{
 /// when a Bot is assigned to it: the owner clearly intends to use it, and the
 /// next Run would need its Workspace anyway.
 async fn note_bot_assigned(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     computer: Id,
     hosted: bool,
     non_default_hosted: bool,
@@ -87,13 +86,15 @@ async fn note_bot_assigned(
     if hosted
         && non_default_hosted
         && context
-            .store()
+            .core
+            .store
             .archives()
             .workspace_archive_policy()
             .is_active()
     {
         if let Err(error) = context
-            .store()
+            .core
+            .store
             .archives()
             .clear_computer_unassigned(computer, now)
             .await
@@ -105,7 +106,7 @@ async fn note_bot_assigned(
                 error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
                 "a Bot assignment could not clear the Computer's unassigned time"
             );
-        } else if let Some(worker) = context.worker() {
+        } else if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
             let mut memory = worker.archive_memory();
             if let Some(row) = memory.rows.get_mut(&computer) {
                 row.unassigned_since = None;
@@ -114,21 +115,22 @@ async fn note_bot_assigned(
         }
     }
     if hosted
-        && let Some(worker) = context.worker()
+        && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
         && worker.workspace_archive_state(computer)
             == neha_record_sql::store::archive::WorkspaceArchiveState::Archived
     {
         worker.clear_workspace_restore_backoff(computer);
         if worker.wake(computer).await.is_ok() {
-            context.links().notify_change(computer);
+            context.computers.links.notify_change(computer);
         }
     }
 }
 
 /// Notes that the last Bot was removed from a non-default Hosted Computer.
-async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
+async fn note_bot_unassigned(context: &BotsEnv<'_>, computer: Id) {
     if !context
-        .store()
+        .core
+        .store
         .archives()
         .workspace_archive_policy()
         .is_active()
@@ -137,7 +139,8 @@ async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
     }
     let now = neha::time::Timestamp::now().as_microseconds();
     if let Err(error) = context
-        .store()
+        .core
+        .store
         .archives()
         .record_computer_unassigned(computer, now)
         .await
@@ -151,7 +154,7 @@ async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
         );
         return;
     }
-    if let Some(worker) = context.worker() {
+    if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
         let mut memory = worker.archive_memory();
         match memory.rows.get_mut(&computer) {
             Some(row) => {
@@ -167,6 +170,7 @@ async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
                         last_awake_at: now,
                         unassigned_since: Some(now),
                         archive_generation: 0,
+                        multipart_upload_id: None,
                         object_key: None,
                         sha256: None,
                         bytes: None,

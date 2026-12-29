@@ -18,9 +18,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::super::ws::Resampler16To24;
 use super::{
-    DialogControl, INPUT_QUEUE_CAPACITY, OpenAiRealtimeDialogSession, RealtimeDialogEvent,
-    RealtimeDialogRequest, RealtimeDialogSession, RealtimeUsage, openai_realtime_endpoint,
-    realtime_usage, session_update,
+    DialogControl, INPUT_QUEUE_CAPACITY, MAX_TOOL_OUTPUT_IMAGE_BYTES, OpenAiRealtimeDialogSession,
+    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition,
+    RealtimeToolOutputPart, RealtimeUsage, UNTRUSTED_TOOL_IMAGE_NOTICE, openai_realtime_endpoint,
+    prepare_tool_output, realtime_usage, session_update,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -162,6 +163,7 @@ fn request<'a>(base_url: &'a str) -> RealtimeDialogRequest<'a> {
         protocol: ProviderProtocol::ChatCompletions,
         instructions: "You are Neha's live voice.",
         voice: None,
+        tools: None,
     }
 }
 
@@ -228,12 +230,13 @@ fn resampled_ramp(repeats: usize) -> Vec<u8> {
 
 fn usage_json() -> Value {
     json!({
-        "total_tokens": 120,
-        "input_tokens": 100,
+        "total_tokens": 160,
+        "input_tokens": 140,
         "output_tokens": 20,
         "input_token_details": {
             "text_tokens": 30,
             "audio_tokens": 70,
+            "image_tokens": 40,
             "cached_tokens": 10,
             "cached_tokens_details": {"text_tokens": 8, "audio_tokens": 2},
         },
@@ -519,10 +522,11 @@ async fn openai_realtime_dialog_speaks_the_ga_protocol_and_maps_events() {
         RealtimeDialogEvent::Usage(usage) => assert_eq!(
             usage,
             RealtimeUsage {
-                input_tokens: 100,
+                input_tokens: 140,
                 output_tokens: 20,
                 input_text_tokens: 30,
                 input_audio_tokens: 70,
+                image_input_tokens: 40,
                 output_text_tokens: 5,
                 output_audio_tokens: 15,
                 cached_input_tokens: 10,
@@ -1013,10 +1017,11 @@ fn usage_maps_text_audio_and_cached_tokens() {
     assert_eq!(
         usage,
         RealtimeUsage {
-            input_tokens: 100,
+            input_tokens: 140,
             output_tokens: 20,
             input_text_tokens: 30,
             input_audio_tokens: 70,
+            image_input_tokens: 40,
             output_text_tokens: 5,
             output_audio_tokens: 15,
             cached_input_tokens: 10,
@@ -1026,7 +1031,7 @@ fn usage_maps_text_audio_and_cached_tokens() {
     assert_eq!(
         folded,
         Usage {
-            uncached_input: 90,
+            uncached_input: 130,
             cache_read: 10,
             cache_write: 0,
             output: 20,
@@ -1041,6 +1046,7 @@ fn usage_maps_text_audio_and_cached_tokens() {
         "input_token_details": {
             "text_tokens": 12,
             "audio_tokens": 8,
+            "image_tokens": 5,
             "cached_tokens_details": {"text_tokens": 3, "audio_tokens": 1},
         },
         "output_token_details": {"text_tokens": 2, "audio_tokens": 6},
@@ -1048,13 +1054,45 @@ fn usage_maps_text_audio_and_cached_tokens() {
     assert_eq!(
         usage,
         RealtimeUsage {
-            input_tokens: 20,
+            input_tokens: 25,
             output_tokens: 8,
             input_text_tokens: 12,
             input_audio_tokens: 8,
+            image_input_tokens: 5,
             output_text_tokens: 2,
             output_audio_tokens: 6,
             cached_input_tokens: 4,
+        }
+    );
+
+    // Image tokens count toward the input total, and cached image tokens fold
+    // into the cached details fallback.
+    let usage = realtime_usage(&json!({
+        "input_tokens": 200,
+        "output_tokens": 30,
+        "input_token_details": {
+            "text_tokens": 40,
+            "audio_tokens": 80,
+            "image_tokens": 80,
+            "cached_tokens_details": {
+                "text_tokens": 10,
+                "audio_tokens": 5,
+                "image_tokens": 5,
+            },
+        },
+        "output_token_details": {"text_tokens": 10, "audio_tokens": 20},
+    }));
+    assert_eq!(
+        usage,
+        RealtimeUsage {
+            input_tokens: 200,
+            output_tokens: 30,
+            input_text_tokens: 40,
+            input_audio_tokens: 80,
+            image_input_tokens: 80,
+            output_text_tokens: 10,
+            output_audio_tokens: 20,
+            cached_input_tokens: 20,
         }
     );
 }
@@ -1698,6 +1736,401 @@ async fn the_session_pings_the_provider_every_twenty_seconds() {
     assert!(seen.lock().unwrap().pings >= 1);
 }
 
+#[tokio::test]
+async fn custom_tool_definitions_enter_the_session_update_in_order() {
+    let tools = vec![
+        RealtimeToolDefinition {
+            name: "delegate_to_bot".to_owned(),
+            description: "Delegate to the Bot.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"instruction": {"type": "string"}},
+                "required": ["instruction"],
+                "additionalProperties": false,
+            }),
+        },
+        RealtimeToolDefinition {
+            name: "inspect_screen".to_owned(),
+            description: "Look at the Bot's Screen.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "minLength": 1, "maxLength": 1000},
+                },
+                "required": ["question"],
+                "additionalProperties": false,
+            }),
+        },
+        RealtimeToolDefinition {
+            name: "pause_or_stop_work".to_owned(),
+            description: "Pause the Screen or stop the current Run.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["pause_screen", "resume_screen", "stop_run"],
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            }),
+        },
+    ];
+    let expected: Vec<Value> = tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "name": tool.name.clone(),
+                "description": tool.description.clone(),
+                "parameters": tool.parameters.clone(),
+            })
+        })
+        .collect();
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        let update = complete_handshake(&mut socket, &seen).await;
+        assert_eq!(
+            update["session"]["tools"],
+            Value::Array(expected),
+            "the Talker's tools replace the default list verbatim"
+        );
+        assert_eq!(update["session"]["tool_choice"], "auto");
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut request = request(&base);
+    request.tools = Some(&tools);
+    let mut session = client()
+        .connect_openai_realtime_dialog(request)
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn tool_output_parts_send_text_images_and_one_response() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let parts = vec![
+        RealtimeToolOutputPart::Text("status: ok".to_owned()),
+        RealtimeToolOutputPart::Text("code: ok".to_owned()),
+        RealtimeToolOutputPart::Image {
+            media_type: "image/jpeg".to_owned(),
+            bytes: vec![1, 2, 3],
+        },
+        RealtimeToolOutputPart::Image {
+            media_type: "image/png".to_owned(),
+            bytes: vec![4, 5],
+        },
+    ];
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session
+        .send_tool_output_parts("call_img", &parts, true)
+        .unwrap();
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames.len(),
+        4,
+        "update, function output, image message, response"
+    );
+    assert_eq!(
+        seen.frames[1],
+        json!({
+            "type": "conversation.item.create",
+            "item": {
+                "type": "function_call_output",
+                "call_id": "call_img",
+                "output": "status: ok\ncode: ok",
+            },
+        })
+    );
+    assert_eq!(
+        seen.frames[2],
+        json!({
+            "type": "conversation.item.create",
+            "item": {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": UNTRUSTED_TOOL_IMAGE_NOTICE},
+                    {
+                        "type": "input_image",
+                        "image_url": format!(
+                            "data:image/jpeg;base64,{}",
+                            STANDARD.encode([1_u8, 2, 3])
+                        ),
+                    },
+                    {
+                        "type": "input_image",
+                        "image_url": format!(
+                            "data:image/png;base64,{}",
+                            STANDARD.encode([4_u8, 5])
+                        ),
+                    },
+                ],
+            },
+        })
+    );
+    assert_eq!(seen.frames[3], json!({"type": "response.create"}));
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn a_late_tool_output_after_barge_sends_no_response() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "input_audio_buffer.speech_started",
+                "item_id": "item_u1",
+                "audio_start_ms": 0,
+            }),
+        )
+        .await;
+        let output = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            output,
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": "call_late",
+                    "output": "late result",
+                },
+            })
+        );
+        let image = next_json(&mut socket, &seen).await;
+        assert_eq!(image["item"]["role"], "user");
+        assert_eq!(image["item"]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            image["item"]["content"][0],
+            json!({"type": "input_text", "text": UNTRUSTED_TOOL_IMAGE_NOTICE})
+        );
+        assert_eq!(
+            image["item"]["content"][1],
+            json!({
+                "type": "input_image",
+                "image_url": format!(
+                    "data:image/webp;base64,{}",
+                    STANDARD.encode([7_u8, 8])
+                ),
+            })
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), socket.next())
+                .await
+                .is_err(),
+            "a late result queues no response while the cancelled response ends"
+        );
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_1", "status": "cancelled"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_1");
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::InputStarted
+    ));
+    session
+        .send_tool_output_parts(
+            "call_late",
+            &[
+                RealtimeToolOutputPart::Text("late result".to_owned()),
+                RealtimeToolOutputPart::Image {
+                    media_type: "image/webp".to_owned(),
+                    bytes: vec![7, 8],
+                },
+            ],
+            false,
+        )
+        .unwrap();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "cancelled");
+        }
+        other => panic!("expected the cancelled response to finish, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 3, "update, output, image message");
+    assert!(
+        seen.frames
+            .iter()
+            .all(|frame| frame["type"] != "response.create"),
+        "a late tool output never asks for a response"
+    );
+    assert!(seen.closed);
+}
+
+#[test]
+fn tool_output_parts_validate_images_and_join_text() {
+    let (output, images) = prepare_tool_output(&[
+        RealtimeToolOutputPart::Text("first".to_owned()),
+        RealtimeToolOutputPart::Text("second".to_owned()),
+        RealtimeToolOutputPart::Image {
+            media_type: "image/jpg".to_owned(),
+            bytes: vec![1, 2],
+        },
+        RealtimeToolOutputPart::Image {
+            media_type: " IMAGE/PNG ".to_owned(),
+            bytes: vec![3],
+        },
+    ])
+    .unwrap();
+    assert_eq!(output, "first\nsecond");
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].media_type, "image/jpeg");
+    assert_eq!(images[0].bytes, vec![1, 2]);
+    assert_eq!(images[1].media_type, "image/png");
+    assert_eq!(images[1].bytes, vec![3]);
+
+    let image = |media_type: &str, bytes: usize| RealtimeToolOutputPart::Image {
+        media_type: media_type.to_owned(),
+        bytes: vec![0; bytes],
+    };
+    let too_many = prepare_tool_output(&[
+        image("image/png", 1),
+        image("image/png", 1),
+        image("image/png", 1),
+    ])
+    .unwrap_err();
+    assert!(
+        matches!(
+            too_many,
+            ModelError::Request {
+                status: 400,
+                ref detail,
+                ..
+            } if detail.contains("at most 2 images")
+        ),
+        "{too_many:?}"
+    );
+    let too_big = prepare_tool_output(&[
+        image("image/jpeg", MAX_TOOL_OUTPUT_IMAGE_BYTES / 2 + 1),
+        image("image/jpeg", MAX_TOOL_OUTPUT_IMAGE_BYTES / 2 + 1),
+    ])
+    .unwrap_err();
+    assert!(
+        matches!(
+            too_big,
+            ModelError::Request {
+                status: 400,
+                ref detail,
+                ..
+            } if detail.contains("exceed")
+        ),
+        "{too_big:?}"
+    );
+    let unsupported = prepare_tool_output(&[image("image/gif", 1)]).unwrap_err();
+    assert!(
+        matches!(
+            unsupported,
+            ModelError::Request {
+                status: 400,
+                ref detail,
+                ..
+            } if detail.contains("image/jpeg")
+        ),
+        "{unsupported:?}"
+    );
+    let empty = prepare_tool_output(&[image("image/png", 0)]).unwrap_err();
+    assert!(
+        matches!(
+            empty,
+            ModelError::Request {
+                status: 400,
+                ref detail,
+                ..
+            } if detail.contains("empty")
+        ),
+        "{empty:?}"
+    );
+
+    let (audio, _audio_rx) = mpsc::channel(1);
+    let (control, mut control_rx) = mpsc::unbounded_channel();
+    let (_events_tx, events) = mpsc::unbounded_channel();
+    let session = OpenAiRealtimeDialogSession {
+        audio,
+        control,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let error = session
+        .send_tool_output_parts("call_1", &[image("image/gif", 1)], true)
+        .unwrap_err();
+    assert!(matches!(error, ModelError::Request { status: 400, .. }));
+    assert!(
+        control_rx.try_recv().is_err(),
+        "an invalid tool output queues no frame"
+    );
+}
+
 #[test]
 fn endpoint_and_session_update_follow_the_ga_realtime_protocol() {
     let endpoint = openai_realtime_endpoint(&request("https://api.openai.com/v1")).unwrap();
@@ -1747,4 +2180,106 @@ fn endpoint_and_session_update_follow_the_ga_realtime_protocol() {
         update["session"]["audio"]["input"]["turn_detection"]["interrupt_response"],
         true
     );
+}
+
+#[tokio::test]
+async fn benign_race_error_codes_keep_the_session_open_while_other_errors_remain_fatal() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "response_cancel_not_active",
+                    "message": "Cancellation failed: no active response found",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "conversation_already_has_active_response",
+                    "message": "Conversation already has an active response",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_after_race"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_after_race", "status": "completed"},
+            }),
+        )
+        .await;
+        // Any other error code (or missing code) still fails the session.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_value",
+                    "message": "fatal failure for sk-test",
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    // Both benign race errors are ignored; the next event is the real response.
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_after_race");
+        }
+        other => panic!("expected response after benign race errors, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_after_race");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected response finish, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(ModelError::ProviderStream { message, .. }) => {
+            assert_eq!(message, "fatal failure for [redacted]");
+        }
+        other => panic!("expected fatal provider error for unknown code, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
 }

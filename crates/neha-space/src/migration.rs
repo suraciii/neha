@@ -672,19 +672,40 @@ mod tests {
     use neha_record_sql::schema::{SCHEMA_VERSION, V52_TABLES};
     use sqlx::{Connection as _, SqliteConnection};
 
-    /// Rewinds a fresh current SQLite database to an authentic schema 76
-    /// source by removing the additive schema 77 and 78 objects (the supported
-    /// source floor is the previous-but-one schema; older ones are refused).
-    const REWIND_TO_SCHEMA_76: [&str; 8] = [
+    const REWIND_TO_SCHEMA_77: [&str; 4] = [
+        "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
         "ALTER TABLE commands DROP COLUMN actor_id",
-        "DROP TABLE run_steers",
-        "ALTER TABLE tasks DROP COLUMN external_taint",
-        "ALTER TABLE tasks DROP COLUMN origin_message_id",
-        "DROP INDEX runs_queued_at",
-        "ALTER TABLE runs DROP COLUMN origin_automation_id",
-        "ALTER TABLE runs DROP COLUMN queued_at",
-        "ALTER TABLE runs DROP COLUMN locale",
+        "PRAGMA user_version = 77",
+        "UPDATE meta SET value = '77' WHERE key = 'min_reader_version'",
     ];
+
+    fn assert_v77_source(source: &SpaceSource) {
+        assert_eq!(source.schema_version(), 77);
+        assert!(source.can_copy_v63());
+        assert!(source.can_copy_v64());
+        assert!(source.can_copy_v65());
+        assert!(source.can_copy_v69());
+        assert!(source.can_copy_v70());
+        assert!(source.can_copy_v74());
+        assert!(source.can_copy_v76());
+        assert!(source.can_copy_v77());
+        assert!(!source.can_copy_v78());
+        let columns = source.columns();
+        for table in ["p2p_peers", "bot_template_links", "run_steers"] {
+            assert!(columns.contains_key(table), "missing {table}");
+        }
+        for (table, column) in [
+            ("runs", "finished_at"),
+            ("runs", "usage_web_search_requests"),
+            ("bots", "starter_prompts_json"),
+            ("computers", "update_policy"),
+            ("background_processes", "origin_run_id"),
+        ] {
+            assert!(columns[table].contains(column), "missing {table}.{column}");
+        }
+        assert!(!columns["commands"].contains("actor_id"));
+        assert!(!columns["computer_workspace_archives"].contains("multipart_upload_id"));
+    }
 
     /// Restores the markers the previous release's writer would have persisted
     /// before a fixture rewinds its reader gate below schema 78.
@@ -745,8 +766,7 @@ mod tests {
         for sql in [
             "DELETE FROM events WHERE seq <= 1".to_owned(),
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')".to_owned(),
-            // A schema 77 writer never named a receipt's actor.
-            "ALTER TABLE commands DROP COLUMN actor_id".to_owned(),
+            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
         ] {
@@ -755,7 +775,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let error = load_space_source(dir.path(), None)
@@ -771,8 +790,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_eight_and_sixty_nine_sources_are_refused_and_schema_seventy_rebuilds_when_public_links_missing()
-     {
+    async fn offline_source_floor_accepts_certified_data_but_refuses_missing_public_links() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -796,18 +814,8 @@ mod tests {
         store.close().await.unwrap();
 
         let db_path = dir.path().join("db").join(DATABASE_FILE);
-        // 1. Schema 68 through 75 sources are older than the supported source
-        //    floor (schema 76) and must be refused.
-        for (version, expected) in [
-            (68_i64, "schema version 68"),
-            (69_i64, "schema version 69"),
-            (70_i64, "schema version 70"),
-            (71_i64, "schema version 71"),
-            (72_i64, "schema version 72"),
-            (73_i64, "schema version 73"),
-            (74_i64, "schema version 74"),
-            (75_i64, "schema version 75"),
-        ] {
+        for version in 68..SCHEMA_VERSION - 2 {
+            let expected = format!("schema version {version}");
             let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
                 .await
                 .unwrap();
@@ -825,19 +833,14 @@ mod tests {
                 Ok(_) => panic!("a schema {version} source must be refused"),
                 Err(error) => error.to_string(),
             };
-            assert!(refused.contains(expected), "unexpected refusal: {refused}");
+            assert!(refused.contains(&expected), "unexpected refusal: {refused}");
         }
 
-        // 2. An authentic N-2 schema 76 source (without the schema 77
-        //    event-fact columns, run_steers, runs_queued_at, or the schema 78
-        //    command actor column) loads cleanly without rebuilding.
+        // A certified N-2 source still loads without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_76.into_iter().chain([
-            "PRAGMA user_version = 76",
-            "UPDATE meta SET value = '76' WHERE key = 'min_reader_version'",
-        ]) {
+        for sql in REWIND_TO_SCHEMA_77 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         restore_legacy_markers(&mut conn).await;
@@ -845,88 +848,10 @@ mod tests {
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 76 source loads");
-        assert_eq!(source.schema_version(), 76);
-        assert!(
-            source.can_copy_v74(),
-            "a schema 76 source carries read_watermarks"
-        );
-        assert!(
-            source.can_copy_v76(),
-            "a schema 76 source carries memory_tombstones"
-        );
-        assert!(
-            !source.can_copy_v77(),
-            "a schema 76 source predates run_steers"
-        );
-        assert!(
-            !source.can_copy_v78(),
-            "a schema 76 source predates the command actor column"
-        );
-        assert!(
-            source
-                .columns()
-                .get("background_processes")
-                .is_some_and(|cols| cols.contains("origin_run_id")),
-            "a schema 76 source carries the background process origin column"
-        );
-        assert!(
-            !source.columns().contains_key("run_steers"),
-            "a schema 76 source predates the run_steers table"
-        );
-        assert!(
-            source
-                .columns()
-                .get("runs")
-                .is_some_and(|cols| cols.contains("finished_at")),
-            "an older source keeps runs.finished_at"
-        );
-        assert!(
-            source.can_copy_v63(),
-            "a schema 76 source carries digest_watermarks"
-        );
-        assert!(
-            source.can_copy_v64(),
-            "a schema 76 source carries p2p_peers"
-        );
-        assert!(
-            source.can_copy_v65(),
-            "a schema 76 source carries bot_template_links"
-        );
-        assert!(
-            source.can_copy_v69(),
-            "a schema 76 source carries the schema 69 usage totals"
-        );
-        assert!(source.columns().contains_key("p2p_peers"));
-        assert!(source.columns().contains_key("bot_template_links"));
-        assert!(
-            source
-                .columns()
-                .get("bots")
-                .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "a schema 76 source carries bots.starter_prompts_json"
-        );
-        assert!(
-            source
-                .columns()
-                .get("runs")
-                .is_some_and(|cols| cols.contains("usage_web_search_requests")),
-            "a schema 76 source carries the schema 66 web-search columns"
-        );
-        assert!(
-            source
-                .columns()
-                .get("computers")
-                .is_some_and(|cols| cols.contains("update_policy")),
-            "a schema 76 source carries the schema 68 update policy"
-        );
-        assert!(
-            source.can_copy_v70(),
-            "a schema 76 source carries the schema 70 reservation table"
-        );
+            .expect("a certified N-2 source loads");
+        assert_v77_source(&source);
 
-        // 3. A schema 76 source missing `page_public_links` is not trusted and
-        //    must be opened and repaired with this build before migrating.
+        // Removing a required projection must still fail closed.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
@@ -939,7 +864,7 @@ mod tests {
         let error = load_space_source(dir.path(), None)
             .await
             .err()
-            .expect("a schema 76 source missing page_public_links must be refused");
+            .expect("a schema 77 source missing page_public_links must be refused");
         let message = error.to_string();
         assert!(
             message.contains("page_public_links") && message.contains("previous release"),
@@ -948,7 +873,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schema_seventy_source_without_newer_optional_columns_copies_directly() {
+    async fn previous_source_carries_command_actors_but_not_multipart_uploads() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -971,93 +896,27 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 76 Space carries memory_tombstones and predates the
-        // schema 77 event-fact columns and run_steers table, and the
-        // runs_queued_at index: the target starts them empty/default and the
-        // certified markers still copy directly.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_76.into_iter().chain([
-            "PRAGMA user_version = 76",
-            "UPDATE meta SET value = '76' WHERE key = 'min_reader_version'",
-        ]) {
+        for sql in [
+            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
+            "PRAGMA user_version = 78",
+            "UPDATE meta SET value = '78' WHERE key = 'min_reader_version'",
+        ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
-        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
-
-        let source = load_space_source(dir.path(), None)
-            .await
-            .expect("a schema 76 source without newer optional objects loads");
-        assert_eq!(source.schema_version(), 76);
-        assert!(
-            source.can_copy_v74(),
-            "a schema 76 source carries read_watermarks"
-        );
-        assert!(
-            source.can_copy_v76(),
-            "a schema 76 source carries memory_tombstones"
-        );
-        assert!(
-            !source.can_copy_v77(),
-            "a schema 76 source predates run_steers"
-        );
-        assert!(
-            !source.can_copy_v78(),
-            "a schema 76 source predates the command actor column"
-        );
-        assert!(
-            source.columns().contains_key("p2p_peers"),
-            "schema 76 carries p2p_peers"
-        );
-        assert!(
-            source.columns().contains_key("bot_template_links"),
-            "schema 76 carries bot_template_links"
-        );
-        assert!(
-            source.can_copy_v63(),
-            "a schema 76 source still carries digest_watermarks"
-        );
-        assert!(
-            source.can_copy_v64(),
-            "a schema 76 source carries p2p_peers"
-        );
-        assert!(
-            source.can_copy_v65(),
-            "a schema 76 source carries template links"
-        );
-        assert!(
-            source.can_copy_v69(),
-            "a schema 76 source carries the schema 69 usage totals"
-        );
-        assert!(
-            source
-                .columns()
-                .get("bots")
-                .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "a schema 76 source carries starter prompts"
-        );
-        assert!(
-            source
-                .columns()
-                .get("runs")
-                .is_some_and(|cols| cols.contains("usage_web_search_requests")),
-            "a schema 76 source carries the web-search usage column"
-        );
-        assert!(
-            source
-                .columns()
-                .get("computers")
-                .is_some_and(|cols| cols.contains("update_policy")),
-            "a schema 76 source carries the update policy column"
-        );
-        assert!(source.can_copy_v70());
+        let source = load_space_source(dir.path(), None).await.unwrap();
+        assert_eq!(source.schema_version(), 78);
+        assert!(source.can_copy_v78());
+        assert!(source.columns()["commands"].contains("actor_id"));
+        assert!(!source.columns()["computer_workspace_archives"].contains("multipart_upload_id"));
     }
 
     #[tokio::test]
-    async fn a_pruned_schema_seventy_source_without_newer_optional_columns_still_copies_directly() {
+    async fn pruned_v77_source_copies_without_rebuilding() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -1086,19 +945,14 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A pruned schema 76 Space carries memory_tombstones and still treats
-        // the absent schema 77 event-fact columns, run_steers table, and
-        // runs_queued_at index as empty/default: floor_seq > 0 forbids a
-        // rebuild, so trusted markers carry the direct copy.
+        // A positive floor forbids rebuilding, so trust the certified markers.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_76.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_77.into_iter().chain([
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "PRAGMA user_version = 76",
-            "UPDATE meta SET value = '76' WHERE key = 'min_reader_version'",
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -1107,62 +961,12 @@ mod tests {
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a pruned schema 76 source without schema 76/77 objects loads");
-        assert_eq!(source.schema_version(), 76);
-        assert!(
-            source.can_copy_v74(),
-            "a schema 76 source carries read_watermarks"
-        );
-        assert!(
-            source.can_copy_v76(),
-            "a schema 76 source carries memory_tombstones"
-        );
-        assert!(
-            !source.can_copy_v77(),
-            "a schema 76 source predates run_steers"
-        );
-        assert!(
-            !source.can_copy_v78(),
-            "a schema 76 source predates the command actor column"
-        );
-        assert!(
-            source.columns().contains_key("p2p_peers"),
-            "schema 76 carries p2p_peers"
-        );
-        assert!(
-            source.columns().contains_key("bot_template_links"),
-            "schema 76 carries bot_template_links"
-        );
-        assert!(
-            source
-                .columns()
-                .get("bots")
-                .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "schema 76 carries starter prompts"
-        );
-        assert!(
-            source
-                .columns()
-                .get("runs")
-                .is_some_and(|cols| cols.contains("usage_web_search_requests")),
-            "the schema 66 usage column remains present"
-        );
-        assert!(
-            source
-                .columns()
-                .get("computers")
-                .is_some_and(|cols| cols.contains("update_policy")),
-            "the schema 68 update policy remains present"
-        );
-        assert!(source.can_copy_v63());
-        assert!(source.can_copy_v64());
-        assert!(source.can_copy_v65());
-        assert!(source.can_copy_v69());
-        assert!(source.can_copy_v70());
+            .expect("the pruned source must load without rebuilding");
+        assert_v77_source(&source);
     }
 
     #[tokio::test]
-    async fn a_schema_seventy_source_without_runs_active_bot_chat_index_copies_directly() {
+    async fn v77_source_without_additive_indexes_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -1185,18 +989,14 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 76 Space missing the additive schema 62 index and
-        // the schema 77 runs_queued_at index still copies directly: the target
-        // recreates both indexes, so their absence never forces a projection
-        // rebuild.
+        // The target recreates both indexes; neither is a source trust marker.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_76.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_77.into_iter().chain([
             "DROP INDEX IF EXISTS runs_active_bot_chat",
-            "PRAGMA user_version = 76",
-            "UPDATE meta SET value = '76' WHERE key = 'min_reader_version'",
+            "DROP INDEX runs_queued_at",
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -1205,28 +1005,7 @@ mod tests {
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a schema 76 source without runs_active_bot_chat loads");
-        assert_eq!(source.schema_version(), 76);
-        assert!(
-            source.can_copy_v74(),
-            "a schema 76 source carries read_watermarks"
-        );
-        assert!(
-            source.can_copy_v76(),
-            "a schema 76 source carries memory_tombstones"
-        );
-        assert!(
-            !source.can_copy_v77(),
-            "a schema 76 source predates run_steers"
-        );
-        assert!(
-            !source.can_copy_v78(),
-            "a schema 76 source predates the command actor column"
-        );
-        assert!(source.can_copy_v63());
-        assert!(source.can_copy_v64());
-        assert!(source.can_copy_v65());
-        assert!(source.can_copy_v69());
-        assert!(source.can_copy_v70());
+            .expect("missing indexes do not require a rebuild");
+        assert_v77_source(&source);
     }
 }

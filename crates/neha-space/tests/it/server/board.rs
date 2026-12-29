@@ -2719,13 +2719,13 @@ async fn block_on_the_childs_card(
 ) -> (Id, Id, Id, Value) {
     let (task, _root, run) = create_assigned_task(socket, group, bot, "research X").await;
     wait_status(socket, run, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     // The parent's next request is in flight and held, so the child's first
     // request can never take its place in the script.
     wait_for_requests(recorded, 2).await;
-    child_release.notify_one();
+    child_pause.release();
     gates[2].open();
     let child = wait_for_subagents(running, group, 1).await[0];
     let card = child_approval(socket, child).await;
@@ -3329,7 +3329,7 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
     // The ordinary User Run is held before it starts, so the child reaches its
     // terminal state first: the queued User Run is the challenger that could
     // steal the answer if the Task's claim did not own it.
-    let (reached, user_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let user_pause = neha_space::test_support::server::pause_start_for_test(bot);
     let sent = command(
         &mut socket,
         Id::new(),
@@ -3350,7 +3350,7 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
     )
     .await;
     let user_run = run_of(&sent);
-    reach_start_pause(&reached).await;
+    reach_start_pause(&user_pause).await;
     gates[0].open();
     wait_status(&mut socket, child, "succeeded").await;
     assert!(
@@ -3364,7 +3364,7 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
             .is_some_and(|child| child.delivered),
         "a queued ordinary Run reads nothing before it starts"
     );
-    user_release.notify_one();
+    user_pause.release();
 
     let completed = wait_task_state(&mut socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
@@ -3472,8 +3472,8 @@ async fn deleting_the_bot_releases_the_task_it_claimed_and_stops_its_subagent() 
 }
 
 /// Waits until the Bot's pump reaches one installed start pause.
-async fn reach_start_pause(reached: &tokio::sync::Notify) {
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+async fn reach_start_pause(pause: &neha_record::pause::PauseGuard<neha::id::Id>) {
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches the child's start pause");
 }
@@ -3514,13 +3514,13 @@ async fn task_fail_and_release_cancel_the_subagent_in_the_same_transaction() {
         }
         // The child stops before its first Model call, so only the parent's
         // next request is in flight when the settle is written.
-        let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+        let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
         gates[0].open();
-        reach_start_pause(&reached).await;
+        reach_start_pause(&child_pause).await;
         let expected = if release_task { "ready" } else { "failed" };
         let settled = wait_task_state(&mut socket, task, expected).await;
         assert_eq!(settled["active_run"], json!(null));
-        child_release.notify_one();
+        child_pause.release();
 
         // The settle and the child's end share one transaction: same command.
         let events = live_record(&running).await;
@@ -3574,9 +3574,9 @@ async fn a_released_run_cannot_spawn_another_subagent() {
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
     wait_status(&mut socket, run, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     // The parent asks for a follow-up of the Subagent that already exists, and
     // another Subagent, after the release. Both must be refused.
     let child = wait_for_subagents(&running, group, 1).await[0];
@@ -3601,7 +3601,7 @@ async fn a_released_run_cannot_spawn_another_subagent() {
     }
     gates[1].open();
     wait_task_state(&mut socket, task, "ready").await;
-    child_release.notify_one();
+    child_pause.release();
     // The parent asks for another Subagent after the release.
     wait_status(&mut socket, run, "succeeded").await;
 
@@ -3700,12 +3700,12 @@ async fn answering_the_parent_card_first_keeps_the_blocked_task_blocked() {
 
     // The child stops before its first Model call while the parent takes the
     // next scripted reply, so the two cards land deterministically.
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     gates[1].open();
     let parent_card = child_approval(&mut socket, run).await;
-    child_release.notify_one();
+    child_pause.release();
     gates[2].open();
     let child = wait_for_subagents(&running, group, 1).await[0];
     let child_card = child_approval(&mut socket, child).await;
@@ -3758,16 +3758,16 @@ async fn a_natural_provider_failure_cancels_the_subagent_in_the_same_transaction
 
     // Only the parent's failing request is in flight: the child is held before
     // its first Model call.
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     assert_eq!(
         wait_status(&mut socket, run, "failed").await["status"],
         "failed"
     );
     let failed = wait_task_state(&mut socket, task, "failed").await;
     assert_eq!(failed["active_run"], json!(null));
-    child_release.notify_one();
+    child_pause.release();
 
     // The failure and the child's cancelled end commit together, and no lane
     // is left working after it.
@@ -4165,14 +4165,14 @@ async fn a_canceled_task_does_not_redeliver_after_a_restart() {
 
     // Pause the delivery Run's start: its queue entry exists but it never
     // began, which is the one window a cancel has to close.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
     wait_status(&mut socket, child, "succeeded").await;
-    reach_start_pause(&reached).await;
+    reach_start_pause(&pause).await;
 
     let canceled = command(&mut socket, Id::new(), CommandCall::TaskCancel { task }).await;
     assert_eq!(canceled["state"], "canceled");
-    release.notify_one();
+    pause.release();
 
     let (running, mut socket) = restart_board_space(running, socket).await;
     let deliveries = |events: Vec<Event>| {
@@ -4877,11 +4877,11 @@ async fn a_departing_member_cancels_the_task_they_own_on_another_users_bot() {
 
     // The member's Task ends its parent and keeps only a working child: its
     // claim now waits on that child alone.
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     wait_for_requests(&recorded, 2).await;
-    child_release.notify_one();
+    child_pause.release();
     wait_status(&mut member_socket, member_run, "succeeded").await;
     let child = wait_for_subagents(&running, group, 1).await[0];
     wait_status(&mut member_socket, child, "running").await;
@@ -4982,14 +4982,14 @@ async fn a_departing_member_cancels_a_task_claimed_after_the_first_stop() {
 
     // Pause the departure after its first stop, while the Member is still
     // recorded and therefore still holds Post in the Group.
-    let (started, release) = neha_space::test_support::server::pause_member_leave(member_id);
+    let pause = neha_space::test_support::server::pause_member_leave(member_id);
     let running = std::sync::Arc::new(running);
     let leaving = account_of(&running, &member_token).await;
     let departing = std::sync::Arc::clone(&running);
     let departure = tokio::spawn(async move {
         neha_space::test_support::server::remove_account(&departing, &leaving, 1).await
     });
-    tokio::time::timeout(Duration::from_secs(5), started.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the departure stopped the Member's Runs");
 
@@ -5015,7 +5015,7 @@ async fn a_departing_member_cancels_a_task_claimed_after_the_first_stop() {
     let late_task = id_of(&created["task"]);
     let late_run = wait_task_claimed(&mut member_socket, late_task).await;
     wait_status(&mut member_socket, late_run, "running").await;
-    release.notify_one();
+    pause.release();
     tokio::time::timeout(Duration::from_secs(10), departure)
         .await
         .expect("the departure finished")
@@ -5147,11 +5147,11 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
     let task = id_of(&created["task"]);
     let parent = wait_task_claimed(&mut member_socket, task).await;
     wait_status(&mut member_socket, parent, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     wait_for_requests(&recorded, 2).await;
-    child_release.notify_one();
+    child_pause.release();
     wait_status(&mut member_socket, parent, "succeeded").await;
     let child = wait_for_subagents(&running, group, 1).await[0];
     gates[1].open();
@@ -5162,21 +5162,20 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
 
     // The departure reads the blocked claim, then waits: the claim settles in
     // that window, so the release has to re-verify what it read.
-    let (pause_reached, pause_release) =
-        neha_space::test_support::server::pause_claim_release(member_id);
+    let pause = neha_space::test_support::server::pause_claim_release(member_id);
     let running = std::sync::Arc::new(running);
     let leaving = account_of(&running, &member_token).await;
     let departing = std::sync::Arc::clone(&running);
     let departure = tokio::spawn(async move {
         neha_space::test_support::server::remove_account(&departing, &leaving, 1).await
     });
-    tokio::time::timeout(Duration::from_secs(5), pause_reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the departure read the claim and paused");
     decide_approval(&mut member_socket, id_of(&card["approval"]), true, false).await;
     let completed = wait_task_state(&mut member_socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
-    pause_release.notify_one();
+    pause.release();
     tokio::time::timeout(Duration::from_secs(10), departure)
         .await
         .expect("the departure finished")
@@ -5307,11 +5306,11 @@ async fn board_stop_authority_ends_with_the_binding() {
     };
     let run = wait_task_claimed(&mut member_socket, task).await;
     wait_status(&mut member_socket, run, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     wait_for_requests(&recorded, 3).await;
-    child_release.notify_one();
+    child_pause.release();
     let released = wait_task_state(&mut member_socket, task, "ready").await;
     assert_eq!(released["active_run"], json!(null));
     assert_eq!(
@@ -5459,11 +5458,11 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
     let ordinary = run_of(&sent);
     let root = id_of(&sent["message"]);
     wait_status(&mut socket, ordinary, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     wait_for_requests(&recorded, 2).await;
-    child_release.notify_one();
+    child_pause.release();
     wait_status(&mut socket, ordinary, "succeeded").await;
     let children = wait_for_subagents(&running, group, 1).await;
     let ordinary_child = children[0];
@@ -5510,11 +5509,11 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
     );
 
     // Its own child then works past the parent's end.
-    let (reached, claimed_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let claimed_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[3].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&claimed_pause).await;
     wait_for_requests(&recorded, 6).await;
-    claimed_release.notify_one();
+    claimed_pause.release();
     wait_status(&mut socket, claim_run, "succeeded").await;
     let children = wait_for_subagents(&running, group, 2).await;
     let claimed_child = children[1];
@@ -5617,11 +5616,11 @@ async fn a_child_of_an_ended_parent_asks_without_an_expiry() {
 
     // The parent ends and leaves Hot state before its child asks anything.
     wait_status(&mut socket, run, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
     gates[0].open();
-    reach_start_pause(&reached).await;
+    reach_start_pause(&child_pause).await;
     wait_for_requests(&recorded, 2).await;
-    child_release.notify_one();
+    child_pause.release();
     wait_status(&mut socket, run, "succeeded").await;
     let children = wait_for_subagents(&running, group, 1).await;
     let child = children[0];
@@ -5785,7 +5784,7 @@ async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() 
     let board = standalone_board(&mut socket, vec![bot_a], vec![bot_a], vec![]).await;
 
     // Pause bot_a before its Board Task Run starts so it stays Queued.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot_a);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot_a);
     let created = command(
         &mut socket,
         Id::new(),
@@ -5805,7 +5804,7 @@ async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() 
     .await;
     let task = id_of(&created["task"]);
     let run_a = id_of(&wait_task_state(&mut socket, task, "claimed").await["active_run"]);
-    reach_start_pause(&reached).await;
+    reach_start_pause(&pause).await;
     assert_eq!(show_run(&mut socket, run_a).await["status"], "queued");
 
     // Replace claimants with bot_b so bot_a can no longer reclaim this Task.
@@ -5837,7 +5836,7 @@ async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() 
     // the Board so idle claimant bot_b picks it up immediately.
     let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: run_a }).await;
     assert_eq!(stopped["status"], "cancelled");
-    release.notify_one();
+    pause.release();
 
     wait_task_state(&mut socket, task, "completed").await;
     assert_eq!(claimers(&running, task).await, [json!(bot_a), json!(bot_b)]);

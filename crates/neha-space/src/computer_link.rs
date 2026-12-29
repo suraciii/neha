@@ -109,8 +109,6 @@ use neha_computer::{
     Action, ActionResult, ActionStatus, ComputerFeature, ComputerUpdateCapability,
     ComputerUpdateProgress, ComputerUpdateStatus, UpdateStage, UpdateUnavailableReason,
 };
-#[cfg(feature = "test-support")]
-use tokio::sync::Notify;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Why a request failed because its Computer left.
@@ -147,36 +145,33 @@ pub const COMPUTER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default interval between background process-session sweeps.
 pub const PROCESS_SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
-/// One writer paused around an Action, for a revoke race test.
 #[cfg(feature = "test-support")]
-type WriterPause = (Arc<Notify>, Arc<Notify>);
-
+static WRITER_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 #[cfg(feature = "test-support")]
-static WRITER_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
-#[cfg(feature = "test-support")]
-static WRITER_AFTER_FEED_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
+static WRITER_AFTER_FEED_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 #[cfg(feature = "test-support")]
 static WRITER_AFTER_FEED_STALLS: Mutex<Option<HashMap<Id, Duration>>> = Mutex::new(None);
 #[cfg(feature = "test-support")]
-static BIND_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
+static BIND_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
-/// Installs a pause before the next Action is written; returns (reached, release).
+/// Installs a pause before the next Action is written.
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_writer_for_test(computer: Id) -> WriterPause {
-    pause_for_test(&WRITER_PAUSES, computer)
+pub(crate) fn pause_writer_for_test(computer: Id) -> neha_record::pause::PauseGuard<Id> {
+    WRITER_PAUSES.arm(computer)
 }
 
 /// Installs a pause after the sink buffers an Action but before its flush.
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_writer_after_feed_for_test(computer: Id) -> WriterPause {
-    pause_for_test(&WRITER_AFTER_FEED_PAUSES, computer)
+pub(crate) fn pause_writer_after_feed_for_test(computer: Id) -> neha_record::pause::PauseGuard<Id> {
+    WRITER_AFTER_FEED_PAUSES.arm(computer)
 }
 
 /// Installs a pause after a lazy runtime bound this Computer's channel and
-/// before its caller re-checks the Run; returns (reached, release).
+/// before its caller re-checks the Run.
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_after_bind_for_test(computer: Id) -> WriterPause {
-    pause_for_test(&BIND_PAUSES, computer)
+pub(crate) fn pause_after_bind_for_test(computer: Id) -> neha_record::pause::PauseGuard<Id> {
+    BIND_PAUSES.arm(computer)
 }
 
 /// Makes the writer block its thread after buffering an Action, for a
@@ -190,35 +185,22 @@ pub(crate) fn stall_writer_after_feed_for_test(computer: Id, duration: Duration)
         .insert(computer, duration);
 }
 
-#[cfg(feature = "test-support")]
-fn pause_for_test(
-    pauses: &'static Mutex<Option<HashMap<Id, WriterPause>>>,
-    computer: Id,
-) -> WriterPause {
-    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let mut pauses = pauses.lock().expect("writer pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(computer, pause.clone());
-    pause
-}
-
 /// Waits before one Action leaves the writer, when a test installed a pause.
 #[cfg(feature = "test-support")]
 pub(crate) async fn pause_writer(computer: Id) {
-    wait_for_test(&WRITER_PAUSES, computer).await;
+    WRITER_PAUSES.hit(&computer).await;
 }
 
 /// Waits after the sink accepts an Action but before it flushes.
 #[cfg(feature = "test-support")]
 pub(crate) async fn pause_writer_after_feed(computer: Id) {
-    wait_for_test(&WRITER_AFTER_FEED_PAUSES, computer).await;
+    WRITER_AFTER_FEED_PAUSES.hit(&computer).await;
 }
 
 /// Waits after a lazy bind, when a test installed a pause.
 #[cfg(feature = "test-support")]
 pub(crate) async fn pause_after_bind(computer: Id) {
-    wait_for_test(&BIND_PAUSES, computer).await;
+    BIND_PAUSES.hit(&computer).await;
 }
 
 /// Blocks this worker thread once the sink has buffered an Action.
@@ -231,19 +213,6 @@ pub(crate) async fn stall_writer_after_feed(computer: Id) {
         .and_then(|stalls| stalls.remove(&computer));
     if let Some(duration) = duration {
         std::thread::sleep(duration);
-    }
-}
-
-#[cfg(feature = "test-support")]
-async fn wait_for_test(pauses: &'static Mutex<Option<HashMap<Id, WriterPause>>>, computer: Id) {
-    let pause = pauses
-        .lock()
-        .expect("writer pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
     }
 }
 

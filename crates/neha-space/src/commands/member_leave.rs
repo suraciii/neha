@@ -30,146 +30,65 @@ use crate::commands::automation::remove as automation_remove;
 use crate::commands::bots::bot_delete_inner;
 
 #[cfg(feature = "test-support")]
-type TestPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
+static LEAVE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 #[cfg(feature = "test-support")]
-static LEAVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
-    std::sync::Mutex::new(None);
+static LEAVE_COMPUTER_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
 #[cfg(feature = "test-support")]
-static LEAVE_COMPUTER_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(feature = "test-support")]
-static PAGE_TRANSFER_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
-    std::sync::Mutex::new(None);
+static PAGE_TRANSFER_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 #[cfg(feature = "test-support")]
 #[allow(dead_code)]
-pub(crate) fn pause_member_leave_for_test(
-    account: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    LEAVE_PAUSES
-        .lock()
-        .expect("leave pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(account, pause.clone());
-    pause
+pub(crate) fn pause_member_leave_for_test(account: Id) -> neha_record::pause::PauseGuard<Id> {
+    LEAVE_PAUSES.arm(account)
 }
 
 #[cfg(feature = "test-support")]
-static CLAIM_RELEASE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
-    std::sync::Mutex::new(None);
+static CLAIM_RELEASE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Pauses a departure or a freeze after it read the Task claims it may
-/// release and before it takes the Bots' locks; returns (reached, release).
+/// release and before it takes the Bots' locks.
 ///
 /// A test lets a claim settle in that window, then checks that the release
 /// re-verified the binding instead of resetting the settled Task.
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_claim_release_for_test(account: Id) -> TestPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    CLAIM_RELEASE_PAUSES
-        .lock()
-        .expect("claim release pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(account, pause.clone());
-    pause
+pub(crate) fn pause_claim_release_for_test(account: Id) -> neha_record::pause::PauseGuard<Id> {
+    CLAIM_RELEASE_PAUSES.arm(account)
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_claim_release(account: Id) {
-    let pause = CLAIM_RELEASE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    CLAIM_RELEASE_PAUSES.hit(&account).await;
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_member_leave(account: Id) {
-    let pause = LEAVE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    LEAVE_PAUSES.hit(&account).await;
 }
 
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_member_leave_computers_for_test(account: Id) -> TestPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    LEAVE_COMPUTER_PAUSES
-        .lock()
-        .expect("leave computer pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(account, pause.clone());
-    pause
+pub(crate) fn pause_member_leave_computers_for_test(
+    account: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    LEAVE_COMPUTER_PAUSES.arm(account)
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_member_leave_computers(account: Id) {
-    let pause = LEAVE_COMPUTER_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    LEAVE_COMPUTER_PAUSES.hit(&account).await;
 }
 
 #[cfg(feature = "test-support")]
 #[allow(dead_code)]
-pub(crate) fn pause_page_transfer_for_test(
-    account: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    PAGE_TRANSFER_PAUSES
-        .lock()
-        .expect("Page transfer pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(account, pause.clone());
-    pause
+pub(crate) fn pause_page_transfer_for_test(account: Id) -> neha_record::pause::PauseGuard<Id> {
+    PAGE_TRANSFER_PAUSES.arm(account)
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_page_transfer(account: Id) {
-    let pause = PAGE_TRANSFER_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    PAGE_TRANSFER_PAUSES.hit(&account).await;
 }
 
 /// Disposes of one delegated Member's resources without pretending the hosting
@@ -290,7 +209,7 @@ async fn remove_account_inner(
         .collect();
     for board in &solo_boards {
         let outcome = super::board::board_delete(
-            &context,
+            &context.board_env(),
             account,
             command("board", account.id, *board, generation),
             fingerprint("board", account.id, *board, generation),
@@ -405,7 +324,7 @@ async fn remove_account_inner(
     let bots = owned_bots(&context, account.id)?;
     for bot in bots {
         let outcome = bot_delete_inner(
-            &context,
+            &context.bots_env(),
             account,
             command("bot", account.id, bot, generation),
             fingerprint("bot", account.id, bot, generation),
@@ -431,10 +350,10 @@ async fn remove_account_inner(
             .map(|view| view.kind.clone())
             .ok_or_else(|| ApiError::internal("a Computer vanished during leave"))?;
         if kind == "local" {
-            computer_revoke(&context, account, computer).await?;
+            computer_revoke(&context.computers_env(), account, computer).await?;
         } else {
             computer_delete_for_member_leave(
-                &context,
+                &context.computers_env(),
                 account,
                 command("computer", account.id, computer, generation),
                 fingerprint("computer", account.id, computer, generation),
@@ -470,7 +389,7 @@ async fn remove_account_inner(
     // Provider deletes its API key atomically; historical usage_records stay.
     for provider_id in personal_providers(&context, account.id)? {
         provider_remove(
-            &context,
+            &context.providers_env(),
             account,
             command("personal-provider", account.id, provider_id, generation),
             fingerprint("personal-provider", account.id, provider_id, generation),
@@ -950,8 +869,12 @@ pub(crate) async fn notify_affected_creators(
     // append below cannot interleave with it.
     let _groups = context.locks().groups().lock_many(&conversations).await;
     let notices = affected_work_by_others(context, account)?;
-    let draft_groups =
-        affected_work_drafts(context, &notices, "its Bot's owner left this Space", false)?;
+    let draft_groups = affected_work_drafts(
+        context.core(),
+        &notices,
+        "its Bot's owner left this Space",
+        false,
+    )?;
     for (notice, drafts) in notices.into_iter().zip(draft_groups) {
         append(
             context.store(),
@@ -975,12 +898,12 @@ pub(crate) struct AffectedWork {
 }
 
 pub(crate) fn affected_work_by_others_for_bot(
-    context: &CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     account: Id,
     bot: Id,
 ) -> Result<Vec<AffectedWork>, ApiError> {
     let state = context
-        .state()
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut work = state
@@ -1016,7 +939,7 @@ pub(crate) fn affected_work_by_others(
     };
     let mut work = owned
         .into_iter()
-        .map(|bot| affected_work_by_others_for_bot(context, account, bot))
+        .map(|bot| affected_work_by_others_for_bot(context.core(), account, bot))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
@@ -1030,14 +953,14 @@ pub(crate) fn affected_work_by_others(
 /// The drafts can travel in the Bot's deletion append, so a committed delete
 /// cannot lose its notices to a later failed write.
 pub(crate) fn affected_work_drafts(
-    context: &CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     notices: &[AffectedWork],
     reason: &str,
     include_surviving_groups: bool,
 ) -> Result<Vec<Vec<EventDraft>>, ApiError> {
     let groups = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         notices
@@ -1126,7 +1049,9 @@ async fn schedule_stopped_work(context: &CommandContext<'_>, mut work: StoppedWo
             queued.extend(extra);
         }
     }
-    queued.extend(crate::commands::board::schedule_freed_bots(context, &work.freed_bots).await);
+    queued.extend(
+        crate::commands::board::schedule_freed_bots(context.core(), &work.freed_bots).await,
+    );
     queued
 }
 
@@ -1344,7 +1269,7 @@ async fn stop_runs(
         }
     }
     for run in &runs {
-        drafts.extend(stop_end_events(context, run).await?);
+        drafts.extend(stop_end_events(context.core(), run).await?);
     }
     let mut identity = Vec::new();
     for run in &runs {
@@ -1380,7 +1305,11 @@ async fn stop_runs(
     )
     .await?;
     if !appended.existing {
-        super::cleanup::release_ended_executions(context, &appended.events);
+        super::cleanup::release_ended_executions(
+            context.runs(),
+            context.screens(),
+            &appended.events,
+        );
         return Ok(StoppedWork {
             released_containers: released
                 .iter()

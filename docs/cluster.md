@@ -386,6 +386,31 @@ larger default refuses startup. The optional file limit can also be set as
 Worker image-prepull and overprovision add-ons when cold-start latency matters;
 see [Cold-start add-ons](#cold-start-add-ons-optional).
 
+## Separate Worker binaries from tools (optional)
+
+The Kubernetes Supervisor defaults to `NEHA_K8S_WORKER_INJECT_MODE=off` and
+uses the existing all-in-one `NEHA_WORKER_IMAGE`. To supply your own tools
+image, configure it as `NEHA_WORKER_IMAGE` on both the Space and Supervisor.
+On the Supervisor, pin `NEHA_WORKER_BIN_IMAGE` to a trusted digest of
+`ghcr.io/suraciii/neha-worker-bin` from the same release and select a mode:
+
+- `init-container` copies the binaries from that image into a 64 MiB
+  memory-backed `emptyDir` at Pod startup.
+- `image-volume` requires a runtime and cluster supporting image volumes with
+  `subPath`. The installer reads the image's `bin` directory through the image
+  volume and copies it into the same `emptyDir`. This also works when the
+  runtime mounts the image volume `noexec`.
+
+The Worker mounts the result read-only at `/opt/neha/bin` and starts
+`/opt/neha/bin/neha-worker` instead of the tools image's entrypoint. Transfer
+and reset Jobs use the binary image directly and need no shell. To roll back,
+restore the all-in-one image and set the mode to `off` before replacing Pods.
+
+**Before upgrading**, authorize any overrides other than the Supervisor's
+default image via `NEHA_WORKER_IMAGE_ALLOWLIST`. An empty list now allows
+only the default, even with injection off. See [image requirements and prefix
+matching](container.md#use-your-own-tools-image).
+
 ## SaaS egress hardening (optional)
 
 The default Cluster overlay gives Workers public IPv4 and IPv6 egress plus DNS
@@ -522,8 +547,8 @@ spec:
               value: "7"
 ```
 
-The Space owns the S3 credentials and signs one single-object request for each
-archive upload or restore download, valid for 45 minutes. That lifetime covers
+The Space owns the S3 credentials and signs requests for one archive object,
+valid for 45 minutes. That lifetime covers
 the archive Job's 30-minute deadline plus scheduling, compression, and upload
 margin. The Supervisor holds no S3 or PostgreSQL credentials. It creates a
 one-shot Secret and a transfer Job that mounts the PVC and the Secret, and it
@@ -538,13 +563,14 @@ Archive and restore Jobs carry `neha.worker=1`, `neha.role=transfer`,
 `neha-archive-{computer}-g{gen}` and `neha-restore-{computer}-g{gen}`, with the
 generation also recorded in `neha.archive-generation` or
 `neha.restore-generation`. The one-shot Secret is
-`neha-xfer-tok-{computer}-g{gen}`, with `url` and `headers` files mounted at
-`/run/neha-xfer`. Regular Worker Pods and reset cleanup Jobs carry
+`neha-xfer-tok-{computer}-g{gen}`, with `url`, `headers`, and, for multipart
+uploads, `parts.json` mounted at `/run/neha-xfer`. Regular Worker Pods and reset cleanup Jobs carry
 `neha.role=worker`; a pre-upgrade Pod without the label is treated as a regular
 Worker.
 
-Each Job runs one container named `transfer` from the same Worker image. Its
-command is `/usr/local/bin/neha-worker --internal-archive-pack` for archive or
+Each Job runs one container named `transfer`. It invokes `/bin/neha-worker` in
+the binary image when injection is enabled, or `/usr/local/bin/neha-worker`
+in the all-in-one image otherwise, with `--internal-archive-pack` for archive or
 `--internal-archive-unpack` for restore. The PVC mounts at `/workspace`
 (read-only for archive) and the Secret at `/run/neha-xfer` (read-only). The
 container has `automountServiceAccountToken: false`, runs as UID/GID 10001 with
@@ -554,7 +580,7 @@ ephemeral-storage `128Mi`, and limits cpu `1`, memory `1Gi`, and
 ephemeral-storage `1Gi`. Jobs use `backoffLimit: 0`. Archive Jobs use
 `activeDeadlineSeconds: 1800`; restore Jobs use `activeDeadlineSeconds: 300`,
 matching the Space's five-minute `RESTORE_TIMEOUT`, so the Job is terminal when
-the Space gives up and cleans it up. Archive Jobs run the Supervisor's current
+the Space gives up and cleans it up. Without injection, archive Jobs run the Supervisor's current
 `NEHA_WORKER_IMAGE` (never the stale image recorded on an old PVC, so a
 pre-upgrade silent Worker can still be archived); restore Jobs use the image
 the Space sends in the `/restore` request. PVCs that take part in a transfer carry `neha.transfer=1`, so the Supervisor's
@@ -594,15 +620,14 @@ regression. `deploy/k8s/validate.sh` and the Kind smoke test check the same
 structural selectors and exclusions.
 
 The S3 credentials in `neha-storage` need read, write, list, and delete access
-under the Space prefix (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and
-`s3:DeleteObject`, or the service's equivalent), plus the KMS permissions when
+under the Space prefix (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`,
+`s3:DeleteObject`, `s3:ListMultipartUploadParts`, and `s3:AbortMultipartUpload`,
+or the service's equivalent), plus the KMS permissions when
 `sse_kms_key_id` is set: the signing identity needs `kms:GenerateDataKey`
 (plus whatever the key policy requires to encrypt, commonly `kms:Encrypt`) for
-uploads and `kms:Decrypt` for downloads and HEAD checks. The presigned upload
-request carries the signed
-`x-amz-server-side-encryption*` headers as a File write does, so a bucket that
-requires SSE-KMS works without a separate transfer credential; the presigned
-download request needs no SSE-KMS header.
+uploads and `kms:Decrypt` for multipart uploads, downloads, and HEAD checks.
+The Space sets SSE-KMS when initiating the upload, or signs the encryption
+headers on a single PUT. Individual parts and downloads need no KMS headers.
 
 ### Archive, restore, and failures
 
@@ -619,11 +644,12 @@ the activity and unassignment writers record no archive row; once archiving is
 enabled, the first wake or Bot activity creates one.
 
 The Space records `archiving`, increments the archive generation, persists the
-new generation's pending object key (a nonce key) in the ledger, signs the
-45-minute upload request, and asks the Supervisor for an archive Job. Recording
+new generation's pending object key (a nonce key) and multipart upload ID,
+signs the upload requests, and asks the Supervisor for an archive Job. Recording
 the pending key before the Job starts leaves the exact key a crashed attempt
 was writing to, so the orphan sweep treats it as referenced. When the Job
-completes, the Space checks the returned SHA-256 and size, confirms the object
+completes, the Space checks the reported part count and sizes against S3,
+completes the upload, checks the returned SHA-256 and size, confirms the object
 with an S3 `HEAD`, records `archived` with that same key, digest, and size, and
 only then asks the Supervisor to delete the Worker and release the PVC.
 Completion requires the recorded generation and pending key to match, so a late
@@ -631,8 +657,8 @@ completion for an older attempt or a different key is a no-op.
 
 Any failure before that `archived` record keeps the PVC. A failed upload, a
 failed S3 `HEAD`, a Job deadline over 30 minutes, a Space archive attempt over
-40 minutes, or an archive larger than the 4,800,000,000-byte single-PUT safety
-bound cleans up the Job and Secret, deletes the failed generation's object
+40 minutes, or an archive larger than the authorized upload capacity
+cleans up the Job and Secret, aborts the upload, deletes the failed generation's object
 best effort, and returns the Computer to `active`. A failure also resets the
 persisted archive clock to the failure time and clears the unassigned
 shortcut, so the next attempt runs after the full idle window
@@ -655,11 +681,14 @@ the nonce makes each attempt unique even after a reset deletes the ledger row
 and the generation restarts at one. Sparse files are refused with
 `archive_sparse_unsupported` rather than silently densified, hard-link identity
 is not preserved (hard-linked files are stored as regular files and hard-link
-entries are refused on unpack), and an archive over 4,800,000,000 compressed
-bytes fails with `archive_too_large`; every one of these failures keeps the
+entries are refused on unpack), and an archive larger than the signed parts
+allow fails with `archive_too_large`; every one of these failures keeps the
 PVC. Sparse-file Workspaces cannot be archived until the sparse file is removed.
-`DELETE /v1/workers/{id}` answers `409` while a transfer Job for that Computer
-is active, so a concurrent delete cannot remove the source volume mid-transfer.
+On Kubernetes, `DELETE /v1/workers/{id}` answers `409` while a transfer Job
+for that Computer is active. The Docker Supervisor stops the transfer and
+removes its temporary credentials before deleting the working directory.
+To cancel an archive and **keep** the source, use the generation-specific
+archive cancellation endpoint instead of deleting the Worker.
 
 While a Computer is `archiving` or `restoring`, the Space schedules a 60-second
 resume wakeup so a passivated or restarted Space observes the transfer Job's
@@ -677,7 +706,8 @@ availability zone, and starts a restore Job that downloads and unpacks the
 archive. The Space waits up to `RESTORE_TIMEOUT` (five minutes) for the restore,
 after the normal Billing admission check. The restore Job's 300-second deadline
 matches that timeout, so the Job is terminal when the Space gives up and cleans
-it up. Unpacking verifies the archive SHA-256 and refuses
+it up. On a dropped download the Job can resume from the last received byte
+if the store returns a matching byte range. Unpacking verifies the archive SHA-256 and refuses
 path traversal, escaping links, and special files, so an untrusted or damaged
 object fails closed instead of producing a half-restored working directory. The Space
 records `active` and starts the Worker only after the restore completes, then

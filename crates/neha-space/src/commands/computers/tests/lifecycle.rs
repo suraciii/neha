@@ -81,7 +81,7 @@ async fn stopping_worker() -> (
 /// Creates one shared Hosted Computer this Space owns.
 async fn shared_computer(space: &TestSpace, owner: &Account, name: &str) -> Id {
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         owner,
         Id::new(),
         format!("create-{name}"),
@@ -177,7 +177,7 @@ async fn a_forced_stop_ends_the_runs_and_screens_that_would_wake_the_computer() 
     let (stops, worker, supervisor_task) = stopping_worker().await;
 
     let outcome = crate::commands::command_root(computer_admin_stop(
-        &space.context_with_worker(&worker),
+        &space.context_with_worker(&worker).computers_env(),
         &owner,
         computer,
     ))
@@ -286,7 +286,7 @@ async fn a_forced_stop_ends_a_run_that_only_holds_the_demand() {
     let elsewhere = worker.acquire_run_demand(other, run_other, owner.id);
 
     crate::commands::command_root(computer_admin_stop(
-        &space.context_with_worker(&worker),
+        &space.context_with_worker(&worker).computers_env(),
         &owner,
         target,
     ))
@@ -375,6 +375,7 @@ fn archived_row(
         last_awake_at: now - 10 * 86_400_000_000,
         unassigned_since: None,
         archive_generation: 1,
+        multipart_upload_id: None,
         object_key: key.clone(),
         sha256: key
             .as_ref()
@@ -492,7 +493,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
     // An archived reset clears the residual Supervisor volume, then the
     // ledger, then the object; no PVC is created and no restore/start runs.
     let outcome = computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         Id::new(),
         "reset-archived".to_owned(),
@@ -548,7 +549,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         .await
         .unwrap();
     let error = match computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         Id::new(),
         "reset-restoring".to_owned(),
@@ -561,7 +562,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
     };
     assert_eq!(error.code(), ErrorCode::Conflict);
     let error = match computer_delete(
-        &context,
+        &context.computers_env(),
         &account,
         Id::new(),
         "delete-restoring".to_owned(),
@@ -605,7 +606,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         .blobs(&blobs)
         .build();
     computer_delete(
-        &delete_context,
+        &delete_context.computers_env(),
         &account,
         Id::new(),
         "delete-archived".to_owned(),
@@ -701,7 +702,7 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
         .build();
     let command = Id::new();
     let error = match computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         command,
         "reset-archived-fail".to_owned(),
@@ -741,7 +742,7 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
 
     *status.lock().unwrap() = StatusCode::NO_CONTENT;
     let outcome = computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         command,
         "reset-archived-fail".to_owned(),
@@ -829,7 +830,7 @@ async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_del
         .blobs(&blobs)
         .build();
     let outcome = computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         Id::new(),
         "reset-archived-s3-fail".to_owned(),
@@ -915,7 +916,7 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
     let command = Id::new();
     fail_archived_reset_settle_for_test(computer);
     let error = match computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         command,
         "reset-archived-atomic".to_owned(),
@@ -956,7 +957,7 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
     assert!(objects.len(&object).is_some());
 
     let outcome = computer_reset(
-        &context,
+        &context.computers_env(),
         &account,
         command,
         "reset-archived-atomic".to_owned(),
@@ -1044,6 +1045,7 @@ async fn a_restoring_computer_view_reports_the_optional_restoring_flag() {
         last_awake_at: now,
         unassigned_since: None,
         archive_generation: 1,
+        multipart_upload_id: None,
         object_key: Some(neha_blob::blobs::workspace_archive_key(
             Id::new(),
             1,
@@ -1186,7 +1188,7 @@ async fn invalid_or_unauthorized_updates_do_not_create_or_contend_a_geometry_gat
         let refused = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             computer_update(
-                &context,
+                &context.computers_env(),
                 &owner,
                 Id::new(),
                 format!("precheck:{}", Id::new()),
@@ -1248,7 +1250,7 @@ async fn an_equal_tier_or_sharing_only_update_does_not_take_the_geometry_gate() 
         screen_geometry: Some(ScreenGeometry::Standard),
     };
     let refused = match computer_update(
-        &context,
+        &context.computers_env(),
         &owner,
         Id::new(),
         "equal-tier".to_owned(),
@@ -1277,7 +1279,7 @@ async fn an_equal_tier_or_sharing_only_update_does_not_take_the_geometry_gate() 
     let refused = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         computer_update(
-            &context,
+            &context.computers_env(),
             &owner,
             Id::new(),
             "equal-tier-held".to_owned(),
@@ -1293,7 +1295,7 @@ async fn an_equal_tier_or_sharing_only_update_does_not_take_the_geometry_gate() 
     let shared = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         computer_update(
-            &context,
+            &context.computers_env(),
             &owner,
             Id::new(),
             "sharing-only".to_owned(),
@@ -1322,6 +1324,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
     let space = TestSpace::open().await;
     let links = crate::computer_link::ComputerLinks::with_hosted_workers();
     let (context, owner) = hosted_update_context(&space, &links);
+    let computers_env = context.computers_env();
     let computer = Id::new();
     space
         .record(
@@ -1350,9 +1353,9 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
         )
         .await;
     let command = Id::new();
-    let (reached, release) = pause_geometry_precheck_for_test(command);
+    let pause = pause_geometry_precheck_for_test(command);
     let update = computer_update(
-        &context,
+        &computers_env,
         &owner,
         command,
         "race-update".to_owned(),
@@ -1364,7 +1367,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
         },
     );
     let driver = async {
-        reached.notified().await;
+        pause.reached().await;
         // The tier changes while the update is paused after its precheck,
         // when it skipped the gate because Standard matched the unset tier.
         space
@@ -1386,7 +1389,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
                 json!({}),
             )
             .await;
-        release.notify_one();
+        pause.release();
     };
     let (result, ()) = tokio::join!(update, driver);
     let Err(error) = result else {

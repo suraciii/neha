@@ -32,7 +32,13 @@ import "./VoiceDock.css";
 // tests pass a stand-in with the same methods.
 export type VoiceDockSession = Pick<
   VoiceSession,
-  "pressStart" | "pressEnd" | "setMode" | "setMuted" | "setInputDevice" | "hangUp"
+  | "pressStart"
+  | "pressEnd"
+  | "setMode"
+  | "setMuted"
+  | "setInputDevice"
+  | "hangUp"
+  | "releaseScreenControl"
 >;
 
 export interface VoiceDockProps {
@@ -43,6 +49,12 @@ export interface VoiceDockProps {
   mode: VoiceSessionMode;
   // The engine the Space negotiated; omitted or cascade hides the native tag.
   engine?: VoiceSessionEngine;
+  // Whether the User holds the Bot's Screen through this live call.
+  screenControlled?: boolean;
+  // Whether the Bot's Screen is already open beside the Chat.
+  screenOpen?: boolean;
+  // Opens the Bot's Screen when the controlled prompt offers "Open screen".
+  onOpenScreen?: () => void;
   muted: boolean;
   level: VoiceSessionLevel;
   waiting: VoiceSessionWait | null;
@@ -104,6 +116,8 @@ function failureMessageKey(kind: VoiceSessionFailureKind): MessageKey {
       return "chatActions.voiceDock.realtimeUnavailable";
     case "voice-delegation-blocked":
       return "chatActions.voiceDock.voiceDelegationBlocked";
+    case "screen-controlled":
+      return "chatActions.voiceDock.screenControlledError";
     default:
       return "chatActions.voiceDock.sessionFailed";
   }
@@ -261,6 +275,9 @@ export default function VoiceDock(props: VoiceDockProps) {
   const ended = () => props.phase === "failed" || props.phase === "closed";
   const connecting = () => props.phase === "connecting";
   const liveVoice = () => props.engine === "native" && !ended();
+  const screenControl = () => props.screenControlled === true && !ended();
+  const showOpenScreen = () =>
+    screenControl() && props.screenOpen !== true && props.onOpenScreen !== undefined;
   const pausedWait = () => props.waiting !== null && props.waiting.kind !== "question";
   const questionWait = () => props.waiting?.kind === "question";
   const controlsDisabled = () => ended();
@@ -741,6 +758,33 @@ export default function VoiceDock(props: VoiceDockProps) {
           </VoiceDockButton>
         </div>
       </div>
+      <Show when={screenControl()}>
+        <div class="voice-dock__note voice-dock__screen">
+          <p class="voice-dock__note-text" aria-live="polite">
+            {t("chatActions.voiceDock.screenControlled")}
+          </p>
+          <Button
+            variant="quiet"
+            size="sm"
+            class="voice-dock__screen-done"
+            ariaLabel={t("screen.done")}
+            onClick={() => props.session.releaseScreenControl?.()}
+          >
+            {t("screen.done")}
+          </Button>
+          <Show when={showOpenScreen()}>
+            <Button
+              variant="link"
+              size="sm"
+              class="voice-dock__link"
+              ariaLabel={t("chatActions.voiceDock.openScreen")}
+              onClick={() => props.onOpenScreen?.()}
+            >
+              {t("chatActions.voiceDock.openScreen")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.error}>
         {(failure) => (
           <div

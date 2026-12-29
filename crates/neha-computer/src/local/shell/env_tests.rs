@@ -805,12 +805,12 @@ mod machine_office_env_tests {
 
 /// A Worker container's shell inherits the image's runtime variables, and
 /// nothing else, from the Worker process. The only `NEHA_*` variable it may
-/// carry is the fixed `/usr/bin/python3` office interpreter the image
-/// provides.
+/// carry is the office interpreter the image names or its fixed
+/// `/usr/bin/python3`.
 #[cfg(all(test, unix))]
 mod container_shell_tests {
     use std::ffi::{OsStr, OsString};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use tokio::process::Command;
 
@@ -905,8 +905,9 @@ mod container_shell_tests {
     }
 
     #[test]
-    fn container_shell_inherits_the_worker_environment_and_only_the_fixed_office_python() {
+    fn container_shell_inherits_the_worker_environment_and_the_image_office_python() {
         let mut env = crate::test_env::EnvGuard::new();
+        env.remove("NEHA_OFFICE_PYTHON");
         for (key, value) in INHERITED {
             env.set(key, value);
         }
@@ -943,7 +944,7 @@ mod container_shell_tests {
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
             expected_office_python(),
-            "a Worker container shell exports only the image's fixed office interpreter"
+            "a Worker container shell exports the fixed office interpreter when the image names none"
         );
         for (key, _) in &shell {
             if key.as_os_str() == OsStr::new("NEHA_OFFICE_PYTHON") {
@@ -970,7 +971,38 @@ mod container_shell_tests {
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
             expected_office_python(),
-            "only the fixed container interpreter is allowed"
+            "a caller or Vault entry cannot replace the image office interpreter"
+        );
+
+        // An image that names its own executable interpreter keeps it; a
+        // caller entry still cannot replace it.
+        let image_python = fixture.path().join("image-python");
+        std::fs::write(&image_python, "").expect("an image interpreter file");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&image_python, std::fs::Permissions::from_mode(0o755))
+                .expect("an executable image interpreter");
+        }
+        env.set("NEHA_OFFICE_PYTHON", image_python.to_str().unwrap());
+        let shell = environment(&runtime, &[]);
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            Some(image_python.as_os_str()),
+            "the image's own NEHA_OFFICE_PYTHON wins when it names an executable file"
+        );
+        let shell = environment(&runtime, &forged);
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            Some(image_python.as_os_str()),
+            "a caller entry cannot replace the image-named interpreter"
+        );
+        // A missing image path falls back to the fixed interpreter.
+        env.set("NEHA_OFFICE_PYTHON", "/missing/office/python");
+        let shell = environment(&runtime, &[]);
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            expected_office_python(),
+            "a missing image interpreter falls back to the fixed one"
         );
 
         // The image always sets LANG, but a Worker started without it still
@@ -1048,5 +1080,137 @@ mod container_shell_tests {
             None,
             "a Hosted bwrap shell must remove a caller-provided office interpreter"
         );
+    }
+
+    #[test]
+    fn a_worker_shell_fills_missing_tool_directories_with_workspace_defaults() {
+        const DEFAULTS: [(&str, &str); 5] = [
+            ("UV_CACHE_DIR", "/workspace/.cache/uv"),
+            ("UV_TOOL_DIR", "/workspace/.local/share/uv/tools"),
+            ("NPM_CONFIG_PREFIX", "/workspace/.local"),
+            ("PNPM_HOME", "/workspace/.local"),
+            ("MPLCONFIGDIR", "/workspace/.cache/matplotlib"),
+        ];
+        let mut env = crate::test_env::EnvGuard::new();
+        for (key, _) in DEFAULTS {
+            env.remove(key);
+        }
+        let fixture = tempfile::tempdir().expect("a temporary workspace");
+        let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
+        let shell = environment(&runtime, &[]);
+        for (key, expected) in DEFAULTS {
+            assert_eq!(
+                value_of(&shell, key),
+                Some(OsStr::new(expected)),
+                "a Hosted Worker image without {key} must still write under the Workspace"
+            );
+        }
+
+        // The image's explicit values win, and an empty value is not one.
+        env.set("UV_CACHE_DIR", "/image/uv-cache");
+        env.set("NPM_CONFIG_PREFIX", "/image/npm");
+        env.set("PNPM_HOME", "");
+        let shell = environment(&runtime, &[]);
+        assert_eq!(
+            value_of(&shell, "UV_CACHE_DIR"),
+            Some(OsStr::new("/image/uv-cache"))
+        );
+        assert_eq!(
+            value_of(&shell, "NPM_CONFIG_PREFIX"),
+            Some(OsStr::new("/image/npm"))
+        );
+        assert_eq!(
+            value_of(&shell, "PNPM_HOME"),
+            Some(OsStr::new("/workspace/.local")),
+            "an empty image value falls back to the Workspace default"
+        );
+
+        // A Local managed shell is not a container and receives no defaults.
+        let local = LocalRuntime::new(fixture.path().join("managed")).expect("a managed runtime");
+        let shell = environment(&local, &[]);
+        for (key, _) in DEFAULTS {
+            assert_eq!(
+                value_of(&shell, key),
+                None,
+                "a Local shell must not acquire the Worker image's {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_worker_shell_searches_its_executable_directory_first() {
+        let fixture = tempfile::tempdir().expect("a temporary workspace");
+        let mut runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
+        let exe_dir = std::env::current_exe()
+            .expect("the running test executable")
+            .parent()
+            .expect("the test executable directory")
+            .to_path_buf();
+        assert_eq!(
+            runtime.cli_dir.as_deref(),
+            Some(exe_dir.as_path()),
+            "a Worker's cli_dir is the running executable's directory"
+        );
+        runtime.cli_dir = Some(PathBuf::from("/opt/neha/bin"));
+        let path = runtime.unix_shell_path_for(OsStr::new("/usr/bin:/bin"), None);
+        let directories: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(
+            directories.first().map(PathBuf::as_path),
+            Some(Path::new("/opt/neha/bin")),
+            "an injected Worker's executable directory must win on PATH: {directories:?}"
+        );
+    }
+}
+
+/// The probe reports only the tools a Hosted Worker image really provides.
+#[cfg(all(test, unix, feature = "daemon"))]
+mod worker_tool_probe_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::super::env::{worker_tool_capabilities_in, worker_tool_search_path_for};
+
+    #[test]
+    fn the_worker_tool_probe_reports_only_the_image_tools_it_finds() {
+        let search =
+            worker_tool_search_path_for(OsStr::new("/workspace/.local/bin:.relative:/usr/bin"));
+        assert!(
+            search
+                .iter()
+                .all(|directory| directory.is_absolute() && !directory.starts_with("/workspace")),
+            "only absolute system/business directories may report tools: {search:?}"
+        );
+
+        let fixture = tempfile::tempdir().expect("a temporary image");
+        let empty = fixture.path().join("empty");
+        std::fs::create_dir(&empty).expect("an empty image directory");
+        assert!(
+            worker_tool_capabilities_in(std::slice::from_ref(&empty), false).is_empty(),
+            "an image with no tools reports none"
+        );
+
+        let image = fixture.path().join("image");
+        std::fs::create_dir(&image).expect("an image directory");
+        for program in ["Xvnc", "chromium", "soffice"] {
+            let tool = image.join(program);
+            std::fs::write(&tool, "").expect("a tool file");
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+                .expect("an executable tool file");
+        }
+        assert_eq!(
+            worker_tool_capabilities_in(std::slice::from_ref(&image), true),
+            vec![
+                neha::computer::WORKER_HAS_SCREEN_CAPABILITY,
+                neha::computer::WORKER_HAS_BROWSER_CAPABILITY,
+                neha::computer::WORKER_HAS_LIBREOFFICE_CAPABILITY,
+                neha::computer::WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
+            ]
+        );
+
+        // A file without an execute bit is not an installed tool.
+        let not_tools = fixture.path().join("not-tools");
+        std::fs::create_dir(&not_tools).expect("a tool directory");
+        std::fs::write(not_tools.join("chromium"), "").expect("a non-executable file");
+        assert!(worker_tool_capabilities_in(std::slice::from_ref(&not_tools), false).is_empty());
     }
 }

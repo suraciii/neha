@@ -18,6 +18,14 @@
 //! the `neha-worker` invocation name recognizes those flags, so a Bot's `neha`
 //! link can never invoke them.
 //!
+//! The injected Worker image adds two more internal commands:
+//! `--internal-install /opt/neha/bin [/opt/neha/source]` copies the
+//! trusted Worker bundle into its read-only directory, and
+//! `--internal-cleanup` empties `/workspace` for the Cleanup Job. That same
+//! `neha-worker` gate protects them, and both commands work without a shell.
+//! When the injected Worker is PID 1 it runs the egress guard and then hands
+//! the process to the bundle's `tini`, which supervises the worker command.
+//!
 //! It links only `neha`, `reqwest`, and this crate's daemon and archive
 //! modules; the argument surface is deliberately the Bot command contracts,
 //! not a second copy of the full CLI.
@@ -30,11 +38,19 @@ use neha::guides;
 use neha::id::Id;
 use neha::seq::Seq;
 
+#[cfg(target_os = "linux")]
+use neha::worker_bin;
 use neha_computer::archive;
 use neha_computer::daemon;
 use neha_computer::daemon::bot::BotSession;
 use neha_computer::daemon::diag::{self, Mode};
 use neha_computer::daemon::egress;
+
+// The internal install and cleanup commands and the PID 1 hand-off only exist
+// on the Linux Worker image; other hosts keep the daemon and Bot CLI surface.
+#[cfg(target_os = "linux")]
+#[path = "neha-worker/entry.rs"]
+mod entry;
 
 /// The stack the entry point runs on, matching the CLI's own headroom.
 const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -47,12 +63,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The egress guard runs on this thread, before the daemon's large-stack
-    // thread starts: Linux capabilities are per-thread, so a guard that ran
-    // on another thread would leave this one holding them. The daemon thread
-    // inherits this thread's already-dropped sets.
     if matches!(command, Command::Worker)
-        && let Err(error) = egress::enforce_from_env()
+        && let Err(error) = enter_worker()
     {
         eprintln!("neha-worker: {error:#}");
         return ExitCode::FAILURE;
@@ -75,6 +87,18 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Runs the egress guard and, for an injected PID 1 Worker, the `tini` hand-off.
+///
+/// The guard runs on this thread before the daemon's large-stack thread starts:
+/// Linux capabilities are per-thread, so a guard that ran on another thread
+/// would leave this one holding them.
+fn enter_worker() -> Result<()> {
+    egress::enforce_from_env()?;
+    #[cfg(target_os = "linux")]
+    entry::start_init()?;
+    Ok(())
 }
 
 /// What this invocation runs.
@@ -132,6 +156,12 @@ enum Command {
     ArchivePack,
     /// The Supervisor's internal `--internal-archive-unpack` restore Job.
     ArchiveUnpack,
+    /// The Supervisor's internal `--internal-install` bundle installer.
+    #[cfg(target_os = "linux")]
+    Install { source: &'static str },
+    /// The Supervisor's internal `--internal-cleanup` Workspace Cleanup Job.
+    #[cfg(target_os = "linux")]
+    Cleanup,
 }
 
 fn run(command: Command) -> Result<ExitCode> {
@@ -235,6 +265,10 @@ fn run(command: Command) -> Result<ExitCode> {
         }
         Command::ArchivePack => return archive_pack(),
         Command::ArchiveUnpack => return archive_unpack(),
+        #[cfg(target_os = "linux")]
+        Command::Install { source } => entry::install(source)?,
+        #[cfg(target_os = "linux")]
+        Command::Cleanup => entry::cleanup_workspace()?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -335,6 +369,21 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
     // before daemon or archive entry points are recognized.
     if program == "neha-worker" {
         match first {
+            #[cfg(target_os = "linux")]
+            worker_bin::INSTALL => {
+                let source = match &args[1..] {
+                    [target] if target == worker_bin::MOUNT => "/bin",
+                    [target, source]
+                        if target == worker_bin::MOUNT && source == worker_bin::SOURCE =>
+                    {
+                        worker_bin::SOURCE
+                    }
+                    _ => bail!("expected --internal-install /opt/neha/bin [/opt/neha/source]"),
+                };
+                return Ok(Command::Install { source });
+            }
+            #[cfg(target_os = "linux")]
+            worker_bin::CLEANUP if args.len() == 1 => return Ok(Command::Cleanup),
             "--internal-archive-pack" => {
                 if args.len() != 1 {
                     bail!("`--internal-archive-pack` takes no arguments");
@@ -1227,6 +1276,26 @@ mod tests {
             Command::Worker
         ));
         assert!(matches!(parse("neha", &[]).unwrap(), Command::Help));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_worker_can_install_or_clean_up_at_fixed_paths() {
+        for line in [
+            "--internal-install /opt/neha/bin",
+            "--internal-install /opt/neha/bin /opt/neha/source",
+            "--internal-cleanup",
+        ] {
+            assert!(parse("neha-worker", &args(line)).is_ok(), "{line}");
+            assert!(parse("neha", &args(line)).is_err(), "{line}");
+        }
+        for line in [
+            "--internal-install /other",
+            "--internal-install /opt/neha/bin /workspace",
+            "--internal-cleanup /other",
+        ] {
+            assert!(parse("neha-worker", &args(line)).is_err(), "{line}");
+        }
     }
 
     #[test]

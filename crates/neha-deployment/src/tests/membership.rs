@@ -853,7 +853,7 @@ async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes(
             .expect("the Member identity")
             .expect("the local Member")
     };
-    let (reached, release) = neha_space::server::test_support::pause_member_leave(member_local.id);
+    let pause = neha_space::server::test_support::pause_member_leave(member_local.id);
     let (owner_host, owner_space_cookie) =
         fixture.enter_space(&root_cookie, &space_id, address).await;
     let path = format!("/api/space/members/{}/remove", member_local.id);
@@ -874,7 +874,7 @@ async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes(
                 .expect("the first removal")
         })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the removal pauses inside Space cleanup");
     let spaces = fixture
@@ -920,7 +920,7 @@ async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes(
                 .expect("the second removal")
         })
     };
-    release.notify_one();
+    pause.release();
     let first = first.await.expect("the first removal task");
     let second = second.await.expect("the second removal task");
     let mut statuses = [first.status(), second.status()];
@@ -1824,11 +1824,11 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .expect("the shared Page");
         (member_local, page)
     };
-    let (reached, release) = neha_space::server::test_support::pause_page_transfer(member_local.id);
+    let pause = neha_space::server::test_support::pause_page_transfer(member_local.id);
     let leaving_server = Arc::clone(&server);
     let leaving =
         tokio::spawn(async move { leaving_server.remove_delegated_member(&subject, 1).await });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the leave pauses before Page transfer");
     execute_test_command(
@@ -1841,7 +1841,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
     )
     .await
     .expect("the Page becomes private");
-    release.notify_one();
+    pause.release();
     leaving
         .await
         .expect("the leave task")
@@ -2776,7 +2776,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         .expect("the started Run");
         (run, bot, owner_local)
     };
-    let (reached, release) = neha_space::server::test_support::pause_member_leave(owner_local.id);
+    let pause = neha_space::server::test_support::pause_member_leave(owner_local.id);
     let client = fixture.client.clone();
     let base = fixture.base.clone();
     let leave = tokio::spawn(async move {
@@ -2789,7 +2789,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             .await
             .expect("the leave response")
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the leave pauses after Run cancellation");
     {
@@ -2839,7 +2839,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             event.kind == EventKind::ActionStarted && event.data["run"] == json!(run)
         }));
     }
-    release.notify_one();
+    pause.release();
     let response = tokio::time::timeout(Duration::from_secs(5), leave)
         .await
         .expect("the leave task finishes")

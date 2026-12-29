@@ -348,15 +348,11 @@ async fn resolve_setup_token_any(
     explicit_token: Option<&str>,
     rotate: bool,
 ) -> Result<neha_host::SetupTokenState> {
-    let database_url = postgres_url()?;
-    #[cfg(feature = "postgres")]
-    if let Some(url) = database_url.as_deref() {
+    if let Some(url) = postgres_url()?.as_deref() {
         return neha_host::resolve_setup_token_postgres(url, root, kind, explicit_token, rotate)
             .await
             .context("cannot resolve the active setup token from PostgreSQL");
     }
-    #[cfg(not(feature = "postgres"))]
-    let _ = database_url;
     neha_host::resolve_setup_token(root, kind, explicit_token, rotate)
         .await
         .context("cannot resolve the active setup token")

@@ -15,6 +15,8 @@ pub mod conversation;
 pub mod entities;
 pub mod locks;
 pub mod ownership;
+#[cfg(any(test, feature = "test-support"))]
+pub mod pause;
 pub mod projection;
 pub mod state;
 pub mod store;

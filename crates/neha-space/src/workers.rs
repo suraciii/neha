@@ -27,7 +27,7 @@ pub use neha_supervisor_client::{
 pub use reset::WorkerResetLease;
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -445,6 +445,8 @@ pub(crate) struct TransferRun {
 pub(crate) struct OrphanDelete {
     /// Archive object key.
     pub(crate) key: String,
+    /// Abort this multipart upload before deleting the unreferenced key.
+    pub(crate) upload_id: Option<String>,
     /// Consecutive failed delete attempts.
     pub(crate) failures: u32,
     /// Wall-clock microsecond instant before which no retry may run.
@@ -1479,19 +1481,27 @@ impl WorkerRuntime {
     /// Queues an archive object key whose best-effort delete failed so the
     /// archive tick retries it without blocking the caller.
     pub(crate) fn queue_orphan_object(&self, key: &str) {
-        let now = Timestamp::now().as_microseconds();
+        self.queue_archive_cleanup(key, None);
+    }
+
+    pub(crate) fn queue_archive_cleanup(&self, key: &str, upload_id: Option<&str>) {
         let mut memory = self.archive_memory();
-        if !memory
+        if let Some(entry) = memory
             .orphan_objects
-            .iter()
-            .any(|existing| existing.key == key)
+            .iter_mut()
+            .find(|existing| existing.key == key)
         {
-            memory.orphan_objects.push(OrphanDelete {
-                key: key.to_owned(),
-                failures: 0,
-                next_retry_at: now,
-            });
+            if entry.upload_id.is_none() {
+                entry.upload_id = upload_id.map(str::to_owned);
+            }
+            return;
         }
+        memory.orphan_objects.push(OrphanDelete {
+            key: key.to_owned(),
+            upload_id: upload_id.map(str::to_owned),
+            failures: 0,
+            next_retry_at: Timestamp::now().as_microseconds(),
+        });
     }
 
     /// Returns whether any unreferenced archive object waits for delete retry.
@@ -1669,11 +1679,18 @@ impl WorkerRuntime {
         computer: Id,
         generation: i64,
         workspace: &str,
-        url: &str,
-        headers: &BTreeMap<String, String>,
+        single: neha::blob::ArchivePart,
+        multipart: Option<neha::blob::ArchiveParts>,
     ) -> TransferPostOutcome {
         self.client
-            .archive_start(computer, self.epoch(), generation, workspace, url, headers)
+            .archive_start(
+                computer,
+                self.epoch(),
+                generation,
+                workspace,
+                single,
+                multipart,
+            )
             .await
     }
 

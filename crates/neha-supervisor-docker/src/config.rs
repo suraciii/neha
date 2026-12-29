@@ -7,6 +7,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 
+use neha::cluster::WorkerImageAllowlist;
 use neha::cluster::admission::AdmissionConfig;
 
 /// The Docker API version used for per-Computer and shared named-volume modes.
@@ -649,6 +650,17 @@ pub struct Config {
     pub bridge_port: u16,
     /// The Worker image when a Space names none.
     pub image: String,
+    /// The minimal Worker binary image used to install the Worker entry point
+    /// into a named volume (`NEHA_WORKER_BIN_IMAGE`).
+    ///
+    /// `None` keeps the single-image mode where the Worker image supplies the
+    /// entry point itself.
+    pub worker_bin_image: Option<String>,
+    /// Operator-approved prefixes for Worker image overrides.
+    ///
+    /// The configured default image is always trusted; an empty policy
+    /// authorizes no override.
+    pub image_allowlist: WorkerImageAllowlist,
     /// Whether `ensure_worker` pulls a missing Worker image automatically.
     pub pull_missing: bool,
     /// How Workspaces are stored, cleared, and mounted into Workers.
@@ -682,6 +694,8 @@ impl Default for Config {
             bridge_bind: None,
             bridge_port: DEFAULT_BRIDGE_PORT,
             image: default_image(),
+            worker_bin_image: None,
+            image_allowlist: WorkerImageAllowlist::default(),
             pull_missing: true,
             storage: StorageBackend::PerComputerVolume {
                 volume_prefix: DEFAULT_VOLUME_PREFIX.to_owned(),
@@ -753,6 +767,20 @@ impl Config {
         {
             return Err(ConfigError::Invalid(
                 "the Worker image is not an image reference".to_owned(),
+            ));
+        }
+        self.worker_bin_image = self
+            .worker_bin_image
+            .take()
+            .map(|image| image.trim().to_owned())
+            .filter(|image| !image.is_empty());
+        if let Some(image) = &self.worker_bin_image
+            && image
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ConfigError::Invalid(
+                "NEHA_WORKER_BIN_IMAGE is not an image reference".to_owned(),
             ));
         }
         if self.resources.orphan_disconnect_seconds == Some(0) {
@@ -1053,6 +1081,39 @@ mod tests {
             };
             assert!(message.contains(expected), "{message}");
         }
+    }
+
+    #[test]
+    fn a_blank_worker_binary_image_disables_injection_and_a_malformed_one_is_refused() {
+        let base = Config {
+            token: "secret".to_owned(),
+            ..Config::default()
+        };
+
+        let blank = Config {
+            worker_bin_image: Some("   ".to_owned()),
+            ..base.clone()
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(blank.worker_bin_image, None);
+
+        let trimmed = Config {
+            worker_bin_image: Some(" worker-bin:1 ".to_owned()),
+            ..base.clone()
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(trimmed.worker_bin_image.as_deref(), Some("worker-bin:1"));
+
+        let error = Config {
+            worker_bin_image: Some("worker bin:1".to_owned()),
+            ..base
+        }
+        .validate()
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("NEHA_WORKER_BIN_IMAGE"), "{error}");
     }
 
     #[test]

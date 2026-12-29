@@ -1652,8 +1652,6 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     // Hold the Owner Pod's first runtime open until after the Gateway's
     // injected 50 ms wake timeout, so the invitation entry must retry the
     // idempotent provision instead of surfacing a transient pending state.
-    let (open_reached, open_release) =
-        neha_deployment::test_support::hosting::pause_open_for_test(space_id);
     let owner = Node::start_single(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -1661,6 +1659,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
         Role::Space,
     )
     .await;
+    let open_pause = owner.running.pause_open_for_test(space_id);
     let gateway_directory = Arc::new(neha_gateway::MemoryDirectory::default());
     gateway_directory.set(neha_gateway::ClusterSnapshot {
         active: std::collections::HashMap::from([(
@@ -1738,14 +1737,14 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             .await
             .unwrap()
     });
-    tokio::time::timeout(Duration::from_secs(60), open_reached.notified())
+    tokio::time::timeout(Duration::from_secs(60), open_pause.reached())
         .await
         .expect("the Owner Pod starts the paused open");
     // Longer than the Gateway's 50 ms cold-wake timeout: the first wake has
     // failed while the Owner is still opening, and the Host retry budget
     // (5 s injected) still has room to observe the finished open below.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    open_release.notify_one();
+    open_pause.release();
     let registered = registered.await.unwrap();
     if registered.status() != HttpStatus::OK {
         let status = registered.status();
@@ -1939,8 +1938,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         .await
         .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
-    let (reached, release) =
-        neha_deployment::test_support::hosting::pause_member_provision_for_test(space_id);
+    let pause = owner.running.pause_member_provision_for_test(space_id);
     let previous_wait = host
         .running
         .set_member_provision_wait_for_test(Duration::from_millis(200));
@@ -1961,7 +1959,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(2), reached.notified())
+    tokio::time::timeout(Duration::from_secs(2), pause.reached())
         .await
         .expect("the Owner receives MemberProvision before rechecking its lease");
     sqlx::query(
@@ -1971,7 +1969,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     .execute(&admin)
     .await
     .unwrap();
-    release.notify_one();
+    pause.release();
     let pending = registering.await.unwrap();
     assert_eq!(
         pending.status(),
@@ -3741,14 +3739,13 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     .await
     .unwrap();
 
-    let (reached, release) =
-        neha_deployment::test_support::pause_unfreeze_cleanup_for_test(space_id);
-    let done = neha_deployment::test_support::unfreeze_done_for_test(space_id);
+    let pause = space.running.pause_unfreeze_cleanup_for_test(space_id);
+    let done = space.running.unfreeze_done_for_test(space_id);
     // The Host's unfreeze timeout starts before the Owner can open the Space
     // and would otherwise race the delayed cleanup and the assertion against a
     // second Pod. Hold that boundary and fire it below, where the test needs
     // the Host to compensate for a timed-out unfreeze.
-    let unfreeze_timeout = neha_deployment::test_support::hold_unfreeze_timeout_for_test(space_id);
+    let unfreeze_timeout = host.running.hold_unfreeze_timeout_for_test(space_id);
     let client = host.client.clone();
     let base = host.base.clone();
     let cookie = root_cookie.clone();
@@ -3767,7 +3764,7 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     // This wait includes a cold Owner open. The Host's held timeout is longer
     // than the production budget, so a slow but legitimate open must not fail
     // the test before the scheduled timeout fires below.
-    tokio::time::timeout(Duration::from_secs(60), reached.notified())
+    tokio::time::timeout(Duration::from_secs(60), pause.reached())
         .await
         .expect("the Space reaches synchronous unfreeze cleanup");
     let other_space = Node::start(
@@ -3804,7 +3801,7 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
         .expect("the Host times out and compensates")
         .unwrap();
     assert_eq!(response.status(), HttpStatus::SERVICE_UNAVAILABLE);
-    release.notify_one();
+    pause.release();
     tokio::time::timeout(Duration::from_secs(15), done.notified())
         .await
         .expect("the delayed unfreeze handler leaves after compensation");

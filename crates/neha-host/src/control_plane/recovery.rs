@@ -141,7 +141,6 @@ pub async fn resolve_setup_token(
 }
 
 /// Resolves or rotates the active setup token for a PostgreSQL deployment.
-#[cfg(feature = "postgres")]
 pub async fn resolve_setup_token_postgres(
     url: &str,
     data: &Path,
@@ -208,7 +207,6 @@ pub async fn recover_authenticator(
 }
 
 /// Replaces one Account's password in a stopped PostgreSQL deployment.
-#[cfg(feature = "postgres")]
 pub async fn recover_password_postgres(
     url: &str,
     identifier: &str,
@@ -219,7 +217,6 @@ pub async fn recover_password_postgres(
 }
 
 /// Removes one Account's Authenticator in a stopped PostgreSQL deployment.
-#[cfg(feature = "postgres")]
 pub async fn recover_authenticator_postgres(
     url: &str,
     identifier: &str,
@@ -278,6 +275,42 @@ async fn matching_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "postgres"))]
+    #[tokio::test]
+    async fn postgres_entry_points_refuse_a_build_without_postgres() {
+        let url = "postgres://127.0.0.1:9/neha";
+        let password = recover_password_postgres(url, "ada", "correct horse battery")
+            .await
+            .expect_err("no PostgreSQL backend is compiled in");
+        assert!(
+            matches!(password, RecoveryError::Host(HostError::UnsupportedBackend)),
+            "{password}"
+        );
+        let authenticator = recover_authenticator_postgres(url, "ada")
+            .await
+            .expect_err("no PostgreSQL backend is compiled in");
+        assert!(
+            matches!(
+                authenticator,
+                RecoveryError::Host(HostError::UnsupportedBackend)
+            ),
+            "{authenticator}"
+        );
+        let setup = resolve_setup_token_postgres(
+            url,
+            std::path::Path::new("/nonexistent"),
+            SetupTokenKind::MultiSpace,
+            None,
+            false,
+        )
+        .await
+        .expect_err("no PostgreSQL backend is compiled in");
+        assert!(
+            matches!(setup, HostingError::Host(HostError::UnsupportedBackend)),
+            "{setup}"
+        );
+    }
 
     #[tokio::test]
     async fn ensure_setup_token_reuses_explicit_and_refuses_silent_overwrite_elsewhere() {

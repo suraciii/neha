@@ -1432,7 +1432,11 @@ async fn an_approval_while_the_start_is_answering_never_expires_the_pair() {
     let nonce = pair["nonce"].as_str().expect("a nonce").to_owned();
     // The phone's start pauses after binding the nonce but before it answers,
     // which is the window a desktop approval can land in.
-    let (reached, release) = neha_host::control_plane::connect::pause_connect_bind_for_test(&nonce);
+    let pause = fixture
+        ._running
+        .hosting
+        .cp
+        .pause_connect_bind_for_test(&nonce);
     let start = async {
         let response = fixture
             .external(
@@ -1448,7 +1452,7 @@ async fn an_approval_while_the_start_is_answering_never_expires_the_pair() {
         (binding, started)
     };
     let desktop = async {
-        reached.notified().await;
+        pause.reached().await;
         let state = fixture
             .local(
                 reqwest::Method::GET,
@@ -1470,7 +1474,7 @@ async fn an_approval_while_the_start_is_answering_never_expires_the_pair() {
             )
             .await;
         assert_eq!(approved.status(), StatusCode::OK);
-        release.notify_one();
+        pause.release();
     };
     let ((binding, started), ()) = tokio::join!(start, desktop);
     let device = started["device"].as_str().expect("a device").to_owned();
@@ -1790,8 +1794,7 @@ async fn a_pair_status_read_racing_the_exchange_reports_the_decision() {
     approve_device_directly(cp, &device, owner).await;
     // Hold the desktop's read after it loaded the nonce but before it loaded
     // the phone's request, then let the whole exchange finish underneath it.
-    let (reached, release) =
-        neha_host::control_plane::connect::pause_connect_status_for_test(&nonce);
+    let pause = cp.pause_connect_status_for_test(&nonce);
     let status = async {
         let response = fixture
             .local(
@@ -1805,7 +1808,7 @@ async fn a_pair_status_read_racing_the_exchange_reports_the_decision() {
         response.json::<Value>().await.expect("the pairing state")
     };
     let exchange = async {
-        reached.notified().await;
+        pause.reached().await;
         let response = fixture
             .external(
                 reqwest::Method::POST,
@@ -1816,7 +1819,7 @@ async fn a_pair_status_read_racing_the_exchange_reports_the_decision() {
             .await;
         let response = expect_ok(response).await;
         let polled: Value = response.json().await.expect("the poll answer");
-        release.notify_one();
+        pause.release();
         polled
     };
     let (state, polled) = tokio::join!(status, exchange);

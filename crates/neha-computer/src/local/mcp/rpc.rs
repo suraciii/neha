@@ -14,10 +14,10 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use crate::channel::{McpContentBlock, McpToolInfo, McpToolResult, WirePicture};
 
+#[cfg(test)]
+use super::HostTestHooks;
 use super::config::ServerConfig;
 use super::redact::{MCP_OMITTED_TEXT, inherited_proxy_environment, redact_text_against};
-#[cfg(test)]
-use super::wait_write_pause;
 use super::{CancelToken, RunningServer};
 
 /// The most tools one server may expose to the Model.
@@ -101,6 +101,7 @@ pub(super) async fn handshake(
     running: &mut RunningServer,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<(), RpcFailure> {
     let params = json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -114,6 +115,8 @@ pub(super) async fn handshake(
         startup_remaining(running)?,
         cancel,
         shutdown,
+        #[cfg(test)]
+        hooks,
     )
     .await?;
     let negotiated = result
@@ -128,7 +131,15 @@ pub(super) async fn handshake(
         )));
     }
     let initialized = neha::mcp::notification("notifications/initialized", None);
-    write_message(&mut running.stdin, &initialized, cancel, shutdown).await?;
+    write_message(
+        &mut running.stdin,
+        &initialized,
+        cancel,
+        shutdown,
+        #[cfg(test)]
+        Some(hooks),
+    )
+    .await?;
     running.last_used = Instant::now();
     Ok(())
 }
@@ -138,6 +149,7 @@ pub(super) async fn list_pages(
     running: &mut RunningServer,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<Vec<McpToolInfo>, RpcFailure> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
@@ -156,6 +168,8 @@ pub(super) async fn list_pages(
             startup_remaining(running)?,
             cancel,
             shutdown,
+            #[cfg(test)]
+            hooks,
         )
         .await?;
         running.last_used = Instant::now();
@@ -200,6 +214,7 @@ async fn rpc(
     timeout: Duration,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<Value, RpcFailure> {
     if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled { keep: false });
@@ -207,7 +222,15 @@ async fn rpc(
     let id = server.next_id;
     server.next_id = server.next_id.saturating_add(1);
     let message = neha::mcp::request(id, method, params);
-    let exchange = exchange(server, &message, id, cancel, shutdown);
+    let exchange = exchange(
+        server,
+        &message,
+        id,
+        cancel,
+        shutdown,
+        #[cfg(test)]
+        hooks,
+    );
     match tokio::time::timeout(timeout, exchange).await {
         Ok(result) => result,
         Err(_) => Err(RpcFailure::Timeout { keep: false }),
@@ -220,12 +243,29 @@ async fn exchange(
     id: u64,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<Value, RpcFailure> {
     if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled { keep: false });
     }
-    write_message(&mut server.stdin, message, cancel, shutdown).await?;
-    wait_for_reply(server, id, cancel, shutdown).await
+    write_message(
+        &mut server.stdin,
+        message,
+        cancel,
+        shutdown,
+        #[cfg(test)]
+        Some(hooks),
+    )
+    .await?;
+    wait_for_reply(
+        server,
+        id,
+        cancel,
+        shutdown,
+        #[cfg(test)]
+        hooks,
+    )
+    .await
 }
 
 /// Sends one `tools/call` request and keeps a stateful server alive when the
@@ -240,6 +280,7 @@ pub(super) async fn rpc_call(
     params: Value,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<Value, RpcFailure> {
     if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled { keep: false });
@@ -252,7 +293,14 @@ pub(super) async fn rpc_call(
     // server's input; that connection must be killed, not settled.
     match tokio::time::timeout(
         server.call_timeout,
-        write_message(&mut server.stdin, &message, cancel, shutdown),
+        write_message(
+            &mut server.stdin,
+            &message,
+            cancel,
+            shutdown,
+            #[cfg(test)]
+            Some(hooks),
+        ),
     )
     .await
     {
@@ -261,8 +309,18 @@ pub(super) async fn rpc_call(
         Err(_) => return Err(RpcFailure::Timeout { keep: false }),
     }
     let remaining = server.call_timeout.saturating_sub(start.elapsed());
-    let outcome =
-        tokio::time::timeout(remaining, wait_for_reply(server, id, cancel, shutdown)).await;
+    let outcome = tokio::time::timeout(
+        remaining,
+        wait_for_reply(
+            server,
+            id,
+            cancel,
+            shutdown,
+            #[cfg(test)]
+            hooks,
+        ),
+    )
+    .await;
     let (failure, timed_out) = match outcome {
         Ok(Ok(result)) => return Ok(result),
         Ok(Err(failure)) => {
@@ -283,7 +341,16 @@ pub(super) async fn rpc_call(
     } else {
         "the user cancelled the MCP call"
     };
-    if settle_cancelled(server, id, reason, shutdown).await {
+    if settle_cancelled(
+        server,
+        id,
+        reason,
+        shutdown,
+        #[cfg(test)]
+        hooks,
+    )
+    .await
+    {
         if timed_out {
             Err(RpcFailure::Timeout { keep: true })
         } else {
@@ -305,6 +372,7 @@ async fn settle_cancelled(
     id: u64,
     reason: &str,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> bool {
     // Record the id before the notification leaves: a server may race a late
     // response out before the ping answer arrives.
@@ -357,7 +425,14 @@ async fn settle_cancelled(
     matches!(
         tokio::time::timeout(
             CANCEL_GRACE,
-            wait_for_reply(server, ping_id, None, shutdown)
+            wait_for_reply(
+                server,
+                ping_id,
+                None,
+                shutdown,
+                #[cfg(test)]
+                hooks,
+            )
         )
         .await,
         Ok(Ok(_)) | Ok(Err(RpcFailure::Server(_)))
@@ -369,6 +444,7 @@ async fn wait_for_reply(
     id: u64,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<Value, RpcFailure> {
     loop {
         if stopped(cancel, shutdown) {
@@ -384,7 +460,15 @@ async fn wait_for_reply(
                 if stopped(cancel, shutdown) {
                     return Err(RpcFailure::Cancelled { keep: false });
                 }
-                write_message(&mut server.stdin, &reply, cancel, shutdown).await?;
+                write_message(
+                    &mut server.stdin,
+                    &reply,
+                    cancel,
+                    shutdown,
+                    #[cfg(test)]
+                    Some(hooks),
+                )
+                .await?;
                 continue;
             }
             Ok(IncomingMessage::Result(result)) => return Ok(result),
@@ -460,6 +544,7 @@ pub(super) async fn write_message<W>(
     message: &Value,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    #[cfg(test)] hooks: Option<&HostTestHooks>,
 ) -> Result<(), RpcFailure>
 where
     W: tokio::io::AsyncWrite + Unpin,
@@ -470,7 +555,11 @@ where
     let bytes = neha::mcp::encode_line(message)
         .map_err(|_| RpcFailure::Protocol("the MCP request could not be encoded".to_owned()))?;
     #[cfg(test)]
-    wait_write_pause(cancel.and_then(|token| token.request_id)).await;
+    if let Some(hooks) = hooks {
+        hooks
+            .wait_write(cancel.and_then(|token| token.request_id))
+            .await;
+    }
     if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled { keep: false });
     }

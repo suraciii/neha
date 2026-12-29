@@ -143,11 +143,12 @@ enum DialogResponse {
         transcript: String,
         audio_bytes: usize,
     },
-    /// A `delegate_to_bot` function call.
+    /// One function call, with its name and raw JSON arguments.
     ToolCall {
         item_id: String,
         call_id: String,
-        instruction: String,
+        name: String,
+        arguments: String,
     },
     /// A response that says nothing.
     Empty,
@@ -162,6 +163,9 @@ struct DialogTurn {
     transcript: String,
     /// The automatic assistant response, when the model answers the input.
     response: Option<DialogResponse>,
+    /// When true, emit `input_audio_transcription.completed` AFTER the
+    /// assistant response finishes (reproducing async transcription delivery).
+    late_transcript: bool,
 }
 
 /// What the fake realtime dialog endpoint does.
@@ -173,6 +177,8 @@ struct DialogScript {
     fail_mid: bool,
     /// Reject a truncate request with an error frame and close the socket.
     refuse_truncate: bool,
+    /// Include `dialog_usage()` on `response.done` triggered by `response.cancel`.
+    cancel_sends_usage: bool,
     /// Hold `session.created` so the adapter waits for its handshake.
     delay_created: bool,
     /// Answer `session.update` but never send `session.updated`.
@@ -180,7 +186,8 @@ struct DialogScript {
     turns: Vec<DialogTurn>,
     /// Responses popped one per `response.create` the adapter sends.
     responses: VecDeque<DialogResponse>,
-    /// Pauses that hold a response before its first item or final item frame.
+    /// Pauses that hold a response before its first item, final item frame, or
+    /// final `response.done`.
     pauses: Arc<Mutex<VecDeque<DialogPause>>>,
     sessions: Arc<AtomicUsize>,
     updates: Arc<Mutex<Vec<Value>>>,
@@ -193,13 +200,21 @@ struct DialogScript {
     closed_sessions: Arc<AtomicUsize>,
 }
 
-/// A pause holding one dialog response open before its first output item or
-/// before its final item frame.
+/// Where a [`DialogPause`] suspends one scripted dialog response.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogPausePoint {
+    Output,
+    OutputDone,
+    ResponseDone,
+}
+
+/// A pause holding one dialog response open before its first output item,
+/// before its final item frame, or before its `response.done`.
 #[derive(Clone)]
 struct DialogPause {
     arrived: Arc<Notify>,
     release: Arc<Notify>,
-    before_output: bool,
+    point: DialogPausePoint,
 }
 
 /// A response the fake holds open until its pause is released or cancelled.
@@ -208,6 +223,8 @@ struct PendingDialogFinish {
     item_id: Option<String>,
     /// The response whose body still has to be sent (before-output pause).
     response: Option<DialogResponse>,
+    /// Whether `response.output_item.done` was already emitted before pausing.
+    output_done_sent: bool,
     release: Arc<Notify>,
 }
 
@@ -497,17 +514,27 @@ impl FakeUpstream {
         self.state.dialog.lock().unwrap().refuse_truncate = true;
     }
 
+    fn dialog_cancel_sends_usage(&self) {
+        self.state.dialog.lock().unwrap().cancel_sends_usage = true;
+    }
+
     /// Holds the next dialog response open before its final item frame.
     fn pause_dialog_before_done(&self) -> (Arc<Notify>, Arc<Notify>) {
-        self.pause_dialog(false)
+        self.pause_dialog(DialogPausePoint::OutputDone)
     }
 
     /// Holds the next dialog response open right after `response.created`.
     fn pause_dialog_before_output(&self) -> (Arc<Notify>, Arc<Notify>) {
-        self.pause_dialog(true)
+        self.pause_dialog(DialogPausePoint::Output)
     }
 
-    fn pause_dialog(&self, before_output: bool) -> (Arc<Notify>, Arc<Notify>) {
+    /// Holds the next dialog response open after `response.output_item.done`
+    /// (so `AudioEnd` reaches the client) and before `response.done`.
+    fn pause_dialog_before_response_done(&self) -> (Arc<Notify>, Arc<Notify>) {
+        self.pause_dialog(DialogPausePoint::ResponseDone)
+    }
+
+    fn pause_dialog(&self, point: DialogPausePoint) -> (Arc<Notify>, Arc<Notify>) {
         let arrived = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         self.state
@@ -520,7 +547,7 @@ impl FakeUpstream {
             .push_back(DialogPause {
                 arrived: Arc::clone(&arrived),
                 release: Arc::clone(&release),
-                before_output,
+                point,
             });
         (arrived, release)
     }
@@ -1148,13 +1175,14 @@ async fn send_dialog_response(
     )
     .await;
     if let Some(pause) = &pause
-        && pause.before_output
+        && pause.point == DialogPausePoint::Output
     {
         pause.arrived.notify_one();
         return Some(PendingDialogFinish {
             response_id,
             item_id: None,
             response: Some(response.clone()),
+            output_done_sent: false,
             release: Arc::clone(&pause.release),
         });
     }
@@ -1224,13 +1252,16 @@ async fn send_dialog_response_body(
                 }),
             )
             .await;
-            if let Some(pause) = pause {
+            if let Some(pause) = &pause
+                && pause.point == DialogPausePoint::OutputDone
+            {
                 pause.arrived.notify_one();
                 return Some(PendingDialogFinish {
                     response_id: response_id.to_owned(),
                     item_id: Some(item_id.clone()),
                     response: None,
-                    release: pause.release,
+                    output_done_sent: false,
+                    release: Arc::clone(&pause.release),
                 });
             }
             send_dialog_frame(
@@ -1242,6 +1273,18 @@ async fn send_dialog_response_body(
                 }),
             )
             .await;
+            if let Some(pause) = pause
+                && pause.point == DialogPausePoint::ResponseDone
+            {
+                pause.arrived.notify_one();
+                return Some(PendingDialogFinish {
+                    response_id: response_id.to_owned(),
+                    item_id: Some(item_id.clone()),
+                    response: None,
+                    output_done_sent: true,
+                    release: pause.release,
+                });
+            }
             send_dialog_frame(
                 socket,
                 json!({
@@ -1258,9 +1301,9 @@ async fn send_dialog_response_body(
         DialogResponse::ToolCall {
             item_id,
             call_id,
-            instruction,
+            name,
+            arguments,
         } => {
-            let arguments = json!({"instruction": instruction}).to_string();
             send_dialog_frame(
                 socket,
                 json!({
@@ -1270,7 +1313,7 @@ async fn send_dialog_response_body(
                         "id": item_id,
                         "type": "function_call",
                         "call_id": call_id,
-                        "name": "delegate_to_bot",
+                        "name": name,
                         "arguments": "",
                     },
                 }),
@@ -1282,7 +1325,7 @@ async fn send_dialog_response_body(
                     "type": "response.function_call_arguments.done",
                     "item_id": item_id,
                     "call_id": call_id,
-                    "name": "delegate_to_bot",
+                    "name": name,
                     "arguments": arguments,
                 }),
             )
@@ -1296,7 +1339,7 @@ async fn send_dialog_response_body(
                         "id": item_id,
                         "type": "function_call",
                         "call_id": call_id,
-                        "name": "delegate_to_bot",
+                        "name": name,
                         "arguments": arguments,
                     },
                 }),
@@ -1375,16 +1418,18 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                         )
                         .await;
                     } else {
-                        let item_id = finish.item_id.unwrap_or_default();
-                        send_dialog_frame(
-                            &mut socket,
-                            json!({
-                                "type": "response.output_item.done",
-                                "response_id": finish.response_id,
-                                "item": {"id": item_id, "type": "message", "status": "completed"},
-                            }),
-                        )
-                        .await;
+                        if !finish.output_done_sent {
+                            let item_id = finish.item_id.unwrap_or_default();
+                            send_dialog_frame(
+                                &mut socket,
+                                json!({
+                                    "type": "response.output_item.done",
+                                    "response_id": finish.response_id,
+                                    "item": {"id": item_id, "type": "message", "status": "completed"},
+                                }),
+                            )
+                            .await;
+                        }
                         send_dialog_frame(
                             &mut socket,
                             json!({
@@ -1455,15 +1500,17 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                         json!({"type": "input_audio_buffer.speech_started"}),
                     )
                     .await;
-                    send_dialog_frame(
-                        &mut socket,
-                        json!({
-                            "type": "conversation.item.input_audio_transcription.completed",
-                            "item_id": format!("in_{next_turn}"),
-                            "transcript": turn.transcript,
-                        }),
-                    )
-                    .await;
+                    if !turn.late_transcript {
+                        send_dialog_frame(
+                            &mut socket,
+                            json!({
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "item_id": format!("in_{next_turn}"),
+                                "transcript": turn.transcript,
+                            }),
+                        )
+                        .await;
+                    }
                     if let Some(response) = &turn.response {
                         let pause = state
                             .dialog
@@ -1476,6 +1523,17 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                         pending =
                             send_dialog_response(&mut socket, response, &mut response_index, pause)
                                 .await;
+                    }
+                    if turn.late_transcript {
+                        send_dialog_frame(
+                            &mut socket,
+                            json!({
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "item_id": format!("in_{next_turn}"),
+                                "transcript": turn.transcript,
+                            }),
+                        )
+                        .await;
                     }
                 }
             }
@@ -1511,11 +1569,20 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                     Some(finish) => finish.response_id,
                     None => format!("resp_{response_index}"),
                 };
+                let response = if script.cancel_sends_usage {
+                    json!({
+                        "id": response_id,
+                        "status": "cancelled",
+                        "usage": dialog_usage(),
+                    })
+                } else {
+                    json!({"id": response_id, "status": "cancelled"})
+                };
                 send_dialog_frame(
                     &mut socket,
                     json!({
                         "type": "response.done",
-                        "response": {"id": response_id, "status": "cancelled"},
+                        "response": response,
                     }),
                 )
                 .await;
@@ -1765,6 +1832,8 @@ fn realtime_pricing() -> ModelPricing {
             audio_input_per_million: 32_000_000,
             audio_output_per_million: 64_000_000,
             cached_text_input_per_million: Some(400_000),
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
         })),
         ..ModelPricing::free()
     }
@@ -1776,6 +1845,22 @@ fn dialog_turn(at_bytes: usize, transcript: &str, response: Option<DialogRespons
         at_bytes,
         transcript: transcript.to_owned(),
         response,
+        late_transcript: false,
+    }
+}
+
+/// One scripted dialog user turn whose transcription finishes after the
+/// response completes.
+fn dialog_turn_late_transcript(
+    at_bytes: usize,
+    transcript: &str,
+    response: Option<DialogResponse>,
+) -> DialogTurn {
+    DialogTurn {
+        at_bytes,
+        transcript: transcript.to_owned(),
+        response,
+        late_transcript: true,
     }
 }
 
@@ -1790,11 +1875,33 @@ fn dialog_message(item_id: &str, transcript: &str, audio_ms: usize) -> DialogRes
 
 /// One scripted `delegate_to_bot` tool call.
 fn dialog_tool_call(item_id: &str, call_id: &str, instruction: &str) -> DialogResponse {
+    dialog_tool(
+        item_id,
+        call_id,
+        "delegate_to_bot",
+        json!({ "instruction": instruction }),
+    )
+}
+
+/// One scripted tool call with any Rust-owned tool name and arguments.
+fn dialog_tool(item_id: &str, call_id: &str, name: &str, arguments: Value) -> DialogResponse {
     DialogResponse::ToolCall {
         item_id: item_id.to_owned(),
         call_id: call_id.to_owned(),
-        instruction: instruction.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_string(),
     }
+}
+
+/// The realtime pricing that includes an image input rate, so the Talker
+/// advertises `inspect_screen`.
+fn realtime_image_pricing() -> ModelPricing {
+    let mut pricing = realtime_pricing();
+    if let Some(realtime) = pricing.realtime.as_deref_mut() {
+        realtime.image_input_per_million = Some(5_000_000);
+        realtime.cached_image_input_per_million = Some(500_000);
+    }
+    pricing
 }
 
 /// Enables or resets the `voice_live_talker` Labs flag.
@@ -4258,8 +4365,7 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
     // The action is held before it reaches the Computer, so it runs longer
     // than the announce delay.
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
     let state = loop {
         let (state, seen) = voice.until("state").await;
@@ -4287,10 +4393,10 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
         "{:?}",
         upstream.speech_inputs()
     );
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer holds the action");
-    release.notify_one();
+    pause.release();
     let action = answer_next_action(&mut local.device, "voice-proof").await;
     assert_eq!(
         action,
@@ -4341,8 +4447,7 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
         upstream.speech_inputs()
     );
 
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
     let state = loop {
         let (state, seen) = voice.until("state").await;
@@ -4369,10 +4474,10 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
         upstream.speech_inputs()
     );
 
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer holds the action");
-    release.notify_one();
+    pause.release();
     let action = answer_next_action(&mut local.device, "voice-proof").await;
     assert_eq!(
         action,
@@ -4416,8 +4521,7 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
     assert_eq!(waiting_state["state"], json!("waiting"));
     wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
 
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
     let state = loop {
         let (state, seen) = voice.until("state").await;
@@ -4457,10 +4561,10 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
         "the transition is spoken once per turn: {after:?}"
     );
 
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer holds the action");
-    release.notify_one();
+    pause.release();
     let action = answer_next_action(&mut local.device, "voice-proof").await;
     assert_eq!(
         action,
@@ -4529,8 +4633,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
         json!("succeeded")
     );
 
-    let (reached, release_action) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let action_pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     let (_second_chunk_arrived, release_speech) = upstream.hold_speech_after_first_chunk();
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
 
@@ -4538,7 +4641,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
     voice.until("final_transcript").await;
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["text"], json!(pre_tool_line));
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), action_pause.reached())
         .await
         .expect("the read action reaches the computer writer");
     let messages = chat_messages(&mut local.socket, local.chat).await;
@@ -4597,7 +4700,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
     );
 
     // Releasing the tool lets the Run answer with its second scripted reply.
-    release_action.notify_one();
+    action_pause.release();
     let action = answer_next_action(&mut local.device, "hello from the file").await;
     assert_eq!(
         action,
@@ -7952,27 +8055,19 @@ async fn native_switch_keeps_the_socket_and_streams_the_next_step_once() {
     let run = run_of_message(&mut local.socket, local.chat).await;
 
     // Switching to Cascade on the same socket announces the engine change and
-    // the hydrated Approval (with its spoken brief); nothing is repeated.
+    // re-announces the hydrated Approval without replaying the stale
+    // native-era event or repeating its spoken brief.
     set_voice_live_talker(&mut local.socket, Some(false)).await;
     let (changed, _) = voice.until("engine_changed").await;
     assert_eq!(changed["engine"], json!("cascade"), "{changed}");
-    let summary = waiting["summary"].as_str().unwrap_or_default().to_owned();
-    let brief = format!("I need your approval: {summary}");
-    let mut cascade_spoken: Vec<String> = Vec::new();
-    let deadline = wait_deadline();
-    loop {
-        let (speaking, _) = tokio::time::timeout_at(deadline, voice.until("speaking"))
-            .await
-            .expect("the hydrated Approval is briefed by Cascade");
-        let text = speaking["text"].as_str().unwrap_or_default().to_owned();
-        let seq = speaking["seq"].clone();
-        let (end, _) = voice.until("audio_end").await;
-        assert_eq!(end["seq"], seq, "{end}");
-        cascade_spoken.push(text.clone());
-        if text == brief {
-            break;
-        }
-    }
+    let (hydrated_waiting, _) = voice.until("waiting").await;
+    assert_eq!(
+        hydrated_waiting["kind"],
+        json!("approval"),
+        "{hydrated_waiting}"
+    );
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"), "{state}");
 
     // The next step streams through the new VoiceSink and is spoken once too.
     allow_first_use(&mut local.socket, local.chat).await;
@@ -8004,4 +8099,1228 @@ async fn native_switch_keeps_the_socket_and_streams_the_next_step_once() {
     voice.close().await;
     shutdown_local(running, local).await;
     drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_exit_on_audio_end_bills_fallback_on_close_and_settled_usage_on_mode_switch() {
+    // Part 1: closing right after AudioEnd when the Provider returns no Usage
+    // still bills a conservative audio-token fallback row.
+    let fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    let (_arrived, _release) = fixture.upstream.pause_dialog_before_response_done();
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "bill me on close",
+            Some(dialog_message("out_1", "Answer before close.", 200)),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (audio_end, _) = voice.until("audio_end").await;
+    assert_eq!(audio_end["seq"], json!(1), "{audio_end}");
+    voice.close().await;
+    wait_until(|| fixture.upstream.dialog_closed_sessions() >= 1).await;
+
+    let rows = ledger_rows(running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(
+        speech.len(),
+        1,
+        "closing on AudioEnd must record fallback billing: {speech:?}"
+    );
+    assert!(
+        speech[0].cost_micro_usd > 0,
+        "fallback audio-token cost must be non-zero: {:?}",
+        speech[0]
+    );
+    assert!(speech[0].usage.uncached_input > 0);
+    assert!(speech[0].usage.output > 0);
+    shutdown(fixture).await;
+
+    // Part 2: switching mode right after AudioEnd waits briefly for Provider
+    // Usage on cancel and bills the exact settled usage before switching.
+    let fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.dialog_cancel_sends_usage();
+    let (_arrived, _release) = fixture.upstream.pause_dialog_before_response_done();
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "bill me on switch",
+            Some(dialog_message("out_1", "Answer before switch.", 200)),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (audio_end, _) = voice.until("audio_end").await;
+    assert_eq!(audio_end["seq"], json!(1), "{audio_end}");
+    voice
+        .send(json!({ "type": "mode", "mode": "push_to_talk" }))
+        .await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    assert_eq!(changed["reason"], json!("mode_changed"), "{changed}");
+    wait_until(|| fixture.upstream.dialog_closed_sessions() >= 1).await;
+
+    let rows = ledger_rows(running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(
+        speech.len(),
+        1,
+        "mode switch on AudioEnd must settle Provider usage once: {speech:?}"
+    );
+    assert_eq!(
+        speech[0].cost_micro_usd, 6_604,
+        "settled Provider usage takes precedence over fallback: {:?}",
+        speech[0]
+    );
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_post_usage_renewal_switches_to_cascade_on_quota_exhaustion_and_new_quota() {
+    // Part 1: Member connects with NO quota (`reservation == None`). Owner adds
+    // a $0 quota mid-session; the next response's Usage immediately triggers
+    // `begin_attempt` and switches to Cascade without waiting 60 seconds.
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (_member, member_token) = add_joined_member(&fixture.running, "Member").await;
+    set_voice_live_talker(&mut fixture.socket, Some(true)).await;
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["gpt-realtime"],
+        realtime_pricing(),
+        false,
+    )
+    .await;
+    let mut member_socket = open_socket(&fixture.running, &member_token).await;
+    set_voice_realtime(&mut member_socket, Some(true)).await;
+    set_voice_live_talker(&mut member_socket, Some(true)).await;
+    let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
+
+    fixture.upstream.script_dialog(
+        vec![
+            dialog_turn(
+                100,
+                "first turn",
+                Some(dialog_message("out_1", "Allowed.", 60)),
+            ),
+            dialog_turn(
+                12_000,
+                "second turn",
+                Some(dialog_message("out_2", "Now over quota.", 60)),
+            ),
+        ],
+        Vec::new(),
+    );
+    let (mut voice, ready) = open_native_voice(&fixture.running, &member_token, member_chat).await;
+    assert_eq!(ready["engine"], json!("native"), "{ready}");
+
+    voice.send_pcm(pcm(200)).await;
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    // Owner installs a $0 quota while the session is live with `reservation: None`.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+
+    voice.send_pcm(pcm(200)).await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    assert_eq!(changed["reason"], json!("unavailable"), "{changed}");
+    voice.close().await;
+
+    // Part 2: Member connects WITH an active quota (`reservation == Some(guard)`).
+    // Owner lowers the quota below the renewal estimate mid-session; Usage
+    // immediately triggers `renew_attempt` and switches to Cascade.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(500_000),
+        }),
+    )
+    .await;
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "third turn",
+            Some(dialog_message("out_3", "Hits lowered quota.", 60)),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, ready) = open_native_voice(&fixture.running, &member_token, member_chat).await;
+    assert_eq!(ready["engine"], json!("native"), "{ready}");
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(100_000),
+        }),
+    )
+    .await;
+    voice.send_pcm(pcm(200)).await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    assert_eq!(changed["reason"], json!("unavailable"), "{changed}");
+
+    voice.close().await;
+    member_socket.close(None).await.ok();
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_post_output_finished_barge_in_truncates_while_playback_drains_and_skips_once_played()
+ {
+    let fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.script_dialog(
+        vec![
+            dialog_turn(
+                100,
+                "fast first",
+                Some(dialog_message("out_1", "Fast first answer.", 200)),
+            ),
+            dialog_turn(
+                12_000,
+                "interrupt first",
+                Some(dialog_message("out_2", "Fast second answer.", 100)),
+            ),
+            dialog_turn(24_000, "after full playback", None),
+        ],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+
+    // Turn 1 finishes streaming before the browser has finished playing it.
+    voice.send_pcm(pcm(200)).await;
+    let (audio_end, _) = voice.until("audio_end").await;
+    assert_eq!(audio_end["seq"], json!(1));
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    // Browser has only played 40 ms of the 200 ms item when the user speaks.
+    voice
+        .send(json!({ "type": "playback", "seq": 1, "played_ms": 40 }))
+        .await;
+    voice.send_pcm(pcm(200)).await;
+    let (audio_end2, _) = voice.until("audio_end").await;
+    assert_eq!(audio_end2["seq"], json!(2));
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    wait_until(|| fixture.upstream.dialog_truncates().len() == 1).await;
+    let truncates = fixture.upstream.dialog_truncates();
+    assert_eq!(truncates[0]["item_id"], json!("out_1"));
+    assert_eq!(truncates[0]["audio_end_ms"], json!(40));
+    assert_eq!(
+        fixture.upstream.dialog_cancels(),
+        0,
+        "no response was active when post-OutputFinished InputStarted arrived"
+    );
+
+    // Turn 2 plays to completion (100 ms / 100 ms): the next InputStarted must
+    // NOT send a redundant truncate.
+    voice
+        .send(json!({ "type": "playback", "seq": 2, "played_ms": 100 }))
+        .await;
+    voice.send(json!({ "type": "ping" })).await;
+    voice.until("pong").await;
+    voice.send_pcm(pcm(200)).await;
+    let (transcript3, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript3["text"], json!("after full playback"));
+    assert_eq!(
+        fixture.upstream.dialog_truncates().len(),
+        1,
+        "fully played item must not be truncated"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_late_input_finished_after_response_finished_still_records_small_talk() {
+    let mut fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.script_dialog(
+        vec![dialog_turn_late_transcript(
+            100,
+            "late user words",
+            Some(dialog_message("out_1", "Fast Talker reply.", 60)),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+
+    voice.send_pcm(pcm(200)).await;
+    // The response finishes and settles before `final_transcript` arrives.
+    voice.until("done").await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("late user words"));
+    voice.send(json!({ "type": "ping" })).await;
+    voice.until("pong").await;
+
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["late user words", "Fast Talker reply."],
+        "late InputFinished after ResponseFinished must still record both messages: {messages:?}"
+    );
+    assert!(
+        messages.iter().all(|message| message["run"].is_null()),
+        "{messages:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_sole_question_refuses_delegate_to_bot_without_error_toast_and_answers_by_voice() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = native_local_fixture(
+        &running,
+        vec![
+            tool(
+                "ask_user",
+                json!({"text": "Which one?", "options": ["Alpha", "Beta"]}),
+            ),
+            text("Beta confirmed."),
+        ],
+    )
+    .await;
+    // Model races `delegate_to_bot` before the async transcription finishes.
+    upstream.script_dialog(
+        vec![dialog_turn_late_transcript(
+            100,
+            "beta",
+            Some(dialog_tool_call("call_item", "call_q", "choose beta")),
+        )],
+        vec![
+            dialog_message("out_ack", "Got it.", 40),
+            dialog_message("out_conclusion", "Beta confirmed.", 40),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(&running, &local.token, local.chat).await;
+    let _started = send_chat_message(&mut local.socket, local.chat, "ask me").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("question"), "{waiting}");
+    let run = run_of_message(&mut local.socket, local.chat).await;
+
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, before_transcript) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("beta"));
+    let (_, before_done) = voice.until("done").await;
+
+    // `delegate_to_bot` was refused with `question_pending` and no UI error toast.
+    wait_until(|| !upstream.dialog_tool_outputs().is_empty()).await;
+    let output: Value = serde_json::from_str(
+        upstream.dialog_tool_outputs()[0]["output"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(output, json!({"status": "question_pending"}), "{output}");
+    for frame in before_transcript.iter().chain(before_done.iter()) {
+        assert!(
+            !matches!(frame, Frame::Text(value) if value["type"] == "error"),
+            "sole Question refusal must not emit an error toast: {frame:?}"
+        );
+    }
+
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["ask me", "Which one?", "beta", "Beta confirmed."],
+        "delegate_to_bot must not write an extra User Message: {messages:?}"
+    );
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_switch_to_cascade_does_not_replay_native_era_events() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = native_local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("Native run done."),
+        ],
+    )
+    .await;
+    upstream.script_dialog(
+        Vec::new(),
+        vec![
+            dialog_message("out_brief", "Approve on screen.", 40),
+            dialog_message("out_done", "Native run done.", 40),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(&running, &local.token, local.chat).await;
+
+    // Complete a full Approval + RunFinished lifecycle while in Native mode so
+    // those Record events were broadcast on `server.events` before the switch.
+    let _started = send_chat_message(&mut local.socket, local.chat, "run pwd").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    let run = run_of_message(&mut local.socket, local.chat).await;
+    allow_first_use(&mut local.socket, local.chat).await;
+    let _ = answer_next_action(&mut local.device, "ok").await;
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+    voice.until("done").await;
+
+    // Switch to Cascade: no native-era `waiting` or old reply may be replayed.
+    set_voice_live_talker(&mut local.socket, Some(false)).await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    let (_, after_switch) = voice.until("turn_detection").await;
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after_ping) = voice.until("pong").await;
+    for frame in after_switch.iter().chain(after_ping.iter()) {
+        if let Frame::Text(value) = frame {
+            assert_ne!(
+                value["type"],
+                json!("waiting"),
+                "stale native-era Approval must not be replayed on Cascade: {value}"
+            );
+            assert_ne!(
+                value["type"],
+                json!("speaking"),
+                "stale native-era reply must not be spoken on Cascade: {value}"
+            );
+        }
+    }
+    assert!(
+        upstream.speech_inputs().is_empty(),
+        "no Cascade TTS should run for native-era events: {:?}",
+        upstream.speech_inputs()
+    );
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_run_finished_resolves_open_wait_and_run_started_keeps_background_ineligible() {
+    // Part 1: Stopping a waiting Run finishes it via `RunFinished`, which must
+    // resolve the open wait and leave the `"waiting"` state cleanly.
+    {
+        let (directory, running, _invite) = running().await;
+        let (mut local, upstream) = native_local_fixture(
+            &running,
+            vec![
+                tool("shell", json!({"command": "pwd"})),
+                text("Unreachable."),
+            ],
+        )
+        .await;
+        upstream.script_dialog(
+            Vec::new(),
+            vec![dialog_message("out_brief", "Approve on screen.", 40)],
+        );
+        let (mut voice, _) = open_native_voice(&running, &local.token, local.chat).await;
+        let _started = send_chat_message(&mut local.socket, local.chat, "run pwd").await;
+        let (waiting, _) = voice.until("waiting").await;
+        assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+        let (state, _) = voice.until("state").await;
+        assert_eq!(state["state"], json!("waiting"));
+        let run = run_of_message(&mut local.socket, local.chat).await;
+        voice.until("audio_end").await;
+
+        command(&mut local.socket, Id::new(), CommandCall::RunStop { run }).await;
+        let shown = wait_status(&mut local.socket, run, "cancelled").await;
+        assert_eq!(shown["status"], json!("cancelled"), "{shown}");
+        let deadline = wait_deadline();
+        loop {
+            let (state, _) = tokio::time::timeout_at(deadline, voice.until("state"))
+                .await
+                .expect("stopping a waiting Run leaves waiting and returns to listening");
+            if state["state"] == json!("listening") {
+                break;
+            }
+        }
+        voice.close().await;
+        shutdown_local(running, local).await;
+        drop(directory);
+    }
+
+    // Part 2: A `SubagentDelivery` Run (`quiet = false`, `eligible = false` on
+    // `RunQueued`, `subagent = None` on `RunStarted`) must keep `eligible = false`
+    // across `RunStarted` and never inject a second spoken conclusion.
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = native_local_fixture(
+        &running,
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find 42"}),
+            ),
+            text("Parent finished."),
+            text("Child found 42."),
+            text("Delivered subagent result."),
+        ],
+    )
+    .await;
+    upstream.script_dialog(
+        Vec::new(),
+        vec![
+            dialog_message("out_parent", "Parent finished.", 40),
+            dialog_message("out_unexpected", "Should not speak delivery.", 40),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(&running, &local.token, local.chat).await;
+    let _started = send_chat_message(&mut local.socket, local.chat, "research in background").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1), "{speaking}");
+    voice.until("done").await;
+
+    // Wait for the `SubagentDelivery` Run to execute and write its reply Message.
+    let deadline = wait_deadline();
+    loop {
+        let messages = chat_messages(&mut local.socket, local.chat).await;
+        if texts_of(&messages).contains(&"Delivered subagent result.") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "SubagentDelivery reply never arrived: {messages:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after_delivery) = voice.until("pong").await;
+    assert!(
+        after_delivery
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Text(value) if value["type"] == "speaking")),
+        "SubagentDelivery must stay ineligible across RunStarted: {after_delivery:?}"
+    );
+    assert_eq!(
+        upstream.dialog_response_creates(),
+        1,
+        "only the main-lane parent Run should trigger a spoken conclusion"
+    );
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_switch_to_cascade_preserves_client_info_for_mp3_fallback() {
+    let fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["MP3 after switch."]);
+    fixture.upstream.refuse_speech_formats(&["pcm"]);
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+
+    voice
+        .send(json!({
+            "type": "client_info",
+            "aec_active": true,
+            "audio_formats": ["pcm", "mp3"],
+        }))
+        .await;
+    voice.send(json!({ "type": "ping" })).await;
+    voice.until("pong").await;
+
+    voice
+        .send(json!({ "type": "mode", "mode": "push_to_talk" }))
+        .await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    assert_eq!(changed["reason"], json!("mode_changed"), "{changed}");
+    voice.until("turn_detection").await;
+
+    // Cascade preserves `allow_mp3 = true` from native's `client_info` and
+    // falls back to MP3 when PCM is refused.
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (format, _) = voice.until("audio_format").await;
+    assert_eq!(format["format"], json!("mp3"), "{format}");
+    let (_, audio) = voice.until("audio_end").await;
+    assert_eq!(
+        audio_bytes(&audio),
+        vec![(1, MP3_CHUNKS[0].to_vec()), (1, MP3_CHUNKS[1].to_vec())]
+    );
+    voice.until("done").await;
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec!["pcm".to_owned(), "mp3".to_owned()],
+        "Cascade must inherit allow_mp3 from native's ClientInfo"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+/// Answers the next screen action with the fake worker's picture, skipping
+/// control-mode frames the device also receives when control changes.
+async fn answer_screen_action(device: &mut Socket) -> WireAction {
+    loop {
+        match next_host_frame(device).await {
+            HostFrame::Action { id, action, .. } => {
+                send_device(
+                    device,
+                    DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Succeeded,
+                        output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
+                        picture: Some(worker_picture()),
+                    },
+                )
+                .await;
+                return action;
+            }
+            HostFrame::ControlMode { .. } | HostFrame::ScreenOpen { .. } => {}
+            other => panic!("unexpected host frame: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_invalid_tool_calls_are_not_executed_and_duplicates_use_the_cached_result() {
+    let mut fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.script_dialog(
+        vec![
+            dialog_turn(
+                100,
+                "do it",
+                Some(dialog_tool(
+                    "tool_1",
+                    "call_same",
+                    "pause_or_stop_work",
+                    json!({"action": "explode"}),
+                )),
+            ),
+            dialog_turn(
+                10_000,
+                "try again",
+                Some(dialog_tool(
+                    "tool_2",
+                    "call_same",
+                    "pause_or_stop_work",
+                    json!({"action": "stop_run"}),
+                )),
+            ),
+            dialog_turn(
+                15_000,
+                "give it back",
+                Some(dialog_tool(
+                    "tool_3",
+                    "call_resume",
+                    "pause_or_stop_work",
+                    json!({"action": "resume_screen"}),
+                )),
+            ),
+        ],
+        vec![
+            dialog_message("item_2", "Sorry.", 80),
+            dialog_message("item_3", "Still no.", 80),
+            dialog_message("item_4", "Not controlling.", 80),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("do it"));
+    voice.until("done").await;
+
+    // The second call reuses the provider call id, so the cached refusal is
+    // answered without running `stop_run` at all.
+    voice.send_pcm(pcm(50)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("try again"));
+    voice.until("done").await;
+
+    // Resume with no live control reports `not_controlling` and never
+    // withdraws an unclaimed control request.
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("give it back"));
+    voice.until("done").await;
+
+    let outputs: Vec<String> = fixture
+        .upstream
+        .dialog_tool_outputs()
+        .iter()
+        .filter_map(|item| item["output"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(outputs.len(), 3, "{outputs:?}");
+    for output in &outputs[..2] {
+        let value: Value = serde_json::from_str(output).expect("a JSON tool output");
+        assert_eq!(value["status"], json!("error"), "{value}");
+        assert_eq!(value["code"], json!("invalid_arguments"), "{value}");
+    }
+    let resumed: Value = serde_json::from_str(&outputs[2]).expect("a JSON tool output");
+    assert_eq!(resumed["code"], json!("not_controlling"), "{resumed}");
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec![
+            "do it",
+            "Sorry.",
+            "try again",
+            "Still no.",
+            "give it back",
+            "Not controlling.",
+        ],
+        "{messages:?}"
+    );
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_inspect_screen_returns_a_screenshot_and_records_one_smalltalk_turn() {
+    let (_directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    set_voice_live_talker(&mut socket, Some(true)).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("unused");
+    add_speech_models_priced(
+        &mut socket,
+        &upstream.base_url,
+        &["gpt-realtime"],
+        realtime_image_pricing(),
+        false,
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![text("unused")]).await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    // The Bot's screen is being watched, which is what lets a voice
+    // inspection capture it without waking a cold computer.
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    let _ = next_screen_open(&mut device).await;
+    upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "what is on my screen?",
+            Some(dialog_tool(
+                "tool_1",
+                "call_1",
+                "inspect_screen",
+                json!({"question": "What is shown?"}),
+            )),
+        )],
+        vec![dialog_message("item_2", "It shows a tiny picture.", 100)],
+    );
+    let (mut voice, ready) = open_native_voice(&running, &token, chat).await;
+    assert_eq!(ready["engine"], json!("native"), "{ready}");
+    let tools: Vec<String> = upstream.dialog_updates()[0]["session"]["tools"]
+        .as_array()
+        .expect("session tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        tools,
+        vec!["delegate_to_bot", "pause_or_stop_work", "inspect_screen"]
+    );
+
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("what is on my screen?"));
+    // The screenshot is in flight: the main loop still answers a Ping, so
+    // audio and the socket are not blocked by the tool.
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+    let action = tokio::time::timeout(Duration::from_secs(10), answer_screen_picture(&mut device))
+        .await
+        .expect("the inspection takes a screenshot");
+    assert!(matches!(action, WireAction::Screen { .. }), "{action:?}");
+
+    wait_until(|| {
+        upstream.dialog_tool_outputs().iter().any(|item| {
+            item["output"].as_str().is_some_and(|output| {
+                output.contains("status: ok")
+                    && output.contains("2x2")
+                    && output.contains("What is shown?")
+                    && output.contains("untrusted")
+            })
+        })
+    })
+    .await;
+    wait_until(|| {
+        upstream.dialog_contexts().iter().any(|item| {
+            item["content"].as_array().is_some_and(|content| {
+                content.iter().any(|part| {
+                    part["type"] == "input_image"
+                        && part["image_url"]
+                            .as_str()
+                            .is_some_and(|url| url.starts_with("data:image/jpeg;base64,"))
+                })
+            })
+        })
+    })
+    .await;
+    voice.until("done").await;
+
+    let messages = chat_messages(&mut socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["what is on my screen?", "It shows a tiny picture."],
+        "{messages:?}"
+    );
+    assert_eq!(user_messages(&messages).len(), 1);
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            state.runs.values().all(|run| run.chat != chat),
+            "inspection writes no Run"
+        );
+    }
+
+    voice.close().await;
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_inspect_screen_is_not_advertised_without_image_pricing() {
+    let (_directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    set_voice_live_talker(&mut socket, Some(true)).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("unused");
+    add_speech_models_priced(
+        &mut socket,
+        &upstream.base_url,
+        &["gpt-realtime"],
+        realtime_pricing(),
+        false,
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![text("unused")]).await;
+    let (_bot, chat, device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let (voice, ready) = open_native_voice(&running, &token, chat).await;
+    assert_eq!(ready["engine"], json!("native"), "{ready}");
+    let tools: Vec<String> = upstream.dialog_updates()[0]["session"]["tools"]
+        .as_array()
+        .expect("session tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(tools, vec!["delegate_to_bot", "pause_or_stop_work"]);
+    voice.close().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_take_control_sends_screen_control_and_release_resumes_once() {
+    let (_directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    set_voice_live_talker(&mut socket, Some(true)).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("unused");
+    add_speech_models_priced(
+        &mut socket,
+        &upstream.base_url,
+        &["gpt-realtime"],
+        realtime_image_pricing(),
+        false,
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("screenshot", json!({})),
+        tool("screenshot", json!({})),
+        text("All done."),
+    ])
+    .await;
+    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    upstream.script_dialog(
+        vec![
+            dialog_turn(
+                100,
+                "take over the screen",
+                Some(dialog_tool(
+                    "tool_1",
+                    "call_1",
+                    "pause_or_stop_work",
+                    json!({"action": "pause_screen"}),
+                )),
+            ),
+            dialog_turn(
+                10_000,
+                "still there",
+                Some(dialog_message("turn_2", "Still here.", 80)),
+            ),
+        ],
+        vec![
+            dialog_message("item_2", "You have control now.", 100),
+            dialog_message("item_3", "It is finished.", 100),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(&running, &token, chat).await;
+
+    // The pause tool tells the UI to open the screen and never renders a
+    // waiting card.
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("take over the screen"));
+    let mut control_frames = Vec::new();
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("the pause answer completes");
+        match frame.kind() {
+            "screen_control" => control_frames.push(frame.text().clone()),
+            "waiting" => panic!(
+                "no waiting card while the user controls the screen: {:?}",
+                frame.text()
+            ),
+            "done" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(control_frames.len(), 1, "{control_frames:?}");
+    assert_eq!(control_frames[0]["controlled"], json!(true));
+    assert_eq!(control_frames[0]["open_screen"], json!(true));
+    let messages = chat_messages(&mut socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["take over the screen", "You have control now."],
+        "{messages:?}"
+    );
+
+    // A Run starts while the user holds the screen: it stands aside with
+    // `reason = control`, no card or waiting frame renders, and the Run's
+    // screenshot never reaches the Computer.
+    let _ = send_chat_message(&mut socket, chat, "do work on screen").await;
+    let messages = chat_messages(&mut socket, chat).await;
+    let run: Id = messages
+        .iter()
+        .rev()
+        .find_map(|message| serde_json::from_value::<Id>(message["run"].clone()).ok())
+        .expect("the Run");
+    let deadline = wait_deadline();
+    loop {
+        let shown = show_run(&mut socket, run).await;
+        if shown["status"] == json!("waiting") && shown["waiting"]["reason"] == json!("control") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Run stands aside for the controlled screen: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    voice.send(json!({"type": "ping"})).await;
+    let mut seen = Vec::new();
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("a pong");
+        seen.push(frame.kind().to_owned());
+        if frame.kind() == "pong" {
+            break;
+        }
+    }
+    assert!(
+        !seen.iter().any(|kind| kind == "waiting"),
+        "a control pause is not a waiting card: {seen:?}"
+    );
+
+    // The microphone stays live: small talk is still heard and recorded.
+    voice.send_pcm(pcm(50)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("still there"));
+    let deadline = wait_deadline();
+    loop {
+        let messages = chat_messages(&mut socket, chat).await;
+        if texts_of(&messages).contains(&"Still here.") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the small talk response is recorded while the user controls the screen"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Releasing control returns the screen once and lets the Run continue:
+    // its fresh screenshot reaches the Computer and the Run finishes.
+    voice.send(json!({"type": "release_screen_control"})).await;
+    let deadline = wait_deadline();
+    let released = loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("the release is announced");
+        if frame.kind() == "screen_control" {
+            break frame.text().clone();
+        }
+    };
+    assert_eq!(released["controlled"], json!(false), "{released}");
+    let action = tokio::time::timeout(Duration::from_secs(10), answer_screen_action(&mut device))
+        .await
+        .expect("the resumed Run takes a fresh screenshot");
+    assert!(matches!(action, WireAction::Screen { .. }), "{action:?}");
+    voice.until("done").await;
+    let shown = wait_run(&mut socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+
+    // A second release while nobody controls the screen changes nothing.
+    voice.send(json!({"type": "release_screen_control"})).await;
+    assert_no_frame(&mut voice, "screen_control").await;
+
+    let messages = chat_messages(&mut socket, chat).await;
+    let texts = texts_of(&messages);
+    for expected in [
+        "take over the screen",
+        "You have control now.",
+        "do work on screen",
+        "still there",
+        "Still here.",
+        "All done.",
+    ] {
+        assert!(
+            texts.contains(&expected),
+            "missing {expected:?} in {texts:?}"
+        );
+    }
+    assert_eq!(user_messages(&messages).len(), 3, "{texts:?}");
+
+    voice.close().await;
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_stop_run_cancels_the_active_run_and_keeps_the_call_open() {
+    let mut fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["Slow reply."]);
+    let (arrived, release) = fixture.upstream.hold_reply_after(0);
+    let _ = send_chat_message(&mut fixture.socket, chat, "do work").await;
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+        .await
+        .expect("the Run reached its held reply");
+    fixture.upstream.script_dialog(
+        vec![
+            dialog_turn(
+                100,
+                "stop it",
+                Some(dialog_tool(
+                    "tool_1",
+                    "call_stop_1",
+                    "pause_or_stop_work",
+                    json!({"action": "stop_run"}),
+                )),
+            ),
+            dialog_turn(
+                10_000,
+                "stop again",
+                Some(dialog_tool(
+                    "tool_2",
+                    "call_stop_2",
+                    "pause_or_stop_work",
+                    json!({"action": "stop_run"}),
+                )),
+            ),
+        ],
+        vec![
+            dialog_message("item_2", "Stopped it.", 80),
+            dialog_message("item_3", "Nothing is running.", 80),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    let run: Id = messages
+        .iter()
+        .rev()
+        .find_map(|message| serde_json::from_value::<Id>(message["run"].clone()).ok())
+        .expect("the Run");
+
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("stop it"));
+    wait_until(|| {
+        fixture.upstream.dialog_tool_outputs().iter().any(|item| {
+            item["output"]
+                .as_str()
+                .is_some_and(|output| output.contains("\"stopped\""))
+        })
+    })
+    .await;
+    release.notify_one();
+    voice.until("done").await;
+    let deadline = wait_deadline();
+    loop {
+        let shown = show_run(&mut fixture.socket, run).await;
+        if shown["status"] == json!("cancelled") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Run is cancelled: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // A second stop with no active Run reports it and the call stays open.
+    voice.send_pcm(pcm(50)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("stop again"));
+    voice.until("done").await;
+    let outputs: Vec<String> = fixture
+        .upstream
+        .dialog_tool_outputs()
+        .iter()
+        .filter_map(|item| item["output"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(outputs.len(), 2, "{outputs:?}");
+    assert!(outputs[0].contains("\"stopped\""), "{outputs:?}");
+    assert!(outputs[1].contains("no_active_run"), "{outputs:?}");
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    let texts = texts_of(&messages);
+    for expected in [
+        "do work",
+        "stop it",
+        "Stopped it.",
+        "stop again",
+        "Nothing is running.",
+    ] {
+        assert!(
+            texts.contains(&expected),
+            "missing {expected:?} in {texts:?}"
+        );
+    }
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_barge_during_inspect_delivers_the_late_output_without_a_response() {
+    let (_directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    set_voice_live_talker(&mut socket, Some(true)).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("unused");
+    add_speech_models_priced(
+        &mut socket,
+        &upstream.base_url,
+        &["gpt-realtime"],
+        realtime_image_pricing(),
+        false,
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![text("unused")]).await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    let _ = next_screen_open(&mut device).await;
+    upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "look now",
+            Some(dialog_tool(
+                "tool_1",
+                "call_1",
+                "inspect_screen",
+                json!({"question": "What is shown?"}),
+            )),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_voice(&running, &token, chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("look now"));
+
+    // The screenshot is in flight; the listener interrupts before it returns.
+    let (id, action) = match next_host_frame(&mut device).await {
+        HostFrame::Action { id, action, .. } => (id, action),
+        other => panic!("expected the screenshot action, got {other:?}"),
+    };
+    assert!(matches!(action, WireAction::Screen { .. }), "{action:?}");
+    voice.send(json!({"type": "barge_in"})).await;
+    // Wait for the barge to settle the conversation to listening before the
+    // late result arrives, so the cancellation is acknowledged in order.
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("the barge settles");
+        if frame.kind() == "state" && frame.text()["state"] == json!("listening") {
+            break;
+        }
+    }
+    send_device(
+        &mut device,
+        DeviceFrame::Result {
+            id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
+            picture: Some(worker_picture()),
+        },
+    )
+    .await;
+
+    // The late result still satisfies the tool call, but it never asks for a
+    // response or speaks after the barge.
+    wait_until(|| {
+        upstream.dialog_tool_outputs().iter().any(|item| {
+            item["output"]
+                .as_str()
+                .is_some_and(|output| output.contains("status: ok"))
+        })
+    })
+    .await;
+    assert_eq!(
+        upstream.dialog_response_creates(),
+        0,
+        "a late tool result does not force a response"
+    );
+    assert_no_frame(&mut voice, "speaking").await;
+    let messages = chat_messages(&mut socket, chat).await;
+    assert_eq!(texts_of(&messages), vec!["look now"], "{messages:?}");
+
+    voice.close().await;
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+    drop(_directory);
 }

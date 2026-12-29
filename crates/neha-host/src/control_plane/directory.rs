@@ -2,8 +2,6 @@
 //! Space invitations, and the entry into a Space a redeemed invitation grants.
 
 use std::collections::{HashMap, HashSet};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::Arc;
 
 use neha::id::Id;
 use neha_host_api::routes::{
@@ -13,34 +11,13 @@ use neha_host_api::routes::{
 use super::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub type DirectoryPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
-#[cfg(any(test, feature = "test-support"))]
 static DIRECTORY_SYNC_FAILURES: std::sync::Mutex<Option<HashSet<Id>>> = std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-static OFFLINE_DIRECTORY_PAUSES: std::sync::Mutex<Option<HashMap<Id, DirectoryPause>>> =
-    std::sync::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_directory_sync_for_test(space_id: Id) {
     if let Ok(mut failures) = DIRECTORY_SYNC_FAILURES.lock() {
         failures.get_or_insert_with(HashSet::new).insert(space_id);
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn pause_offline_directory_for_test(space_id: Id) -> DirectoryPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    if let Ok(mut pauses) = OFFLINE_DIRECTORY_PAUSES.lock() {
-        pauses
-            .get_or_insert_with(HashMap::new)
-            .insert(space_id, pause.clone());
-    }
-    pause
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -61,23 +38,26 @@ pub fn has_directory_sync_failure(id: Id) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn has_offline_directory_pause(id: Id) -> bool {
-    OFFLINE_DIRECTORY_PAUSES
-        .lock()
-        .ok()
-        .and_then(|pauses| pauses.as_ref().map(|pauses| pauses.contains_key(&id)))
-        .unwrap_or(false)
-}
+impl ControlPlane {
+    /// Pauses this Control Plane's next offline directory reconciliation for
+    /// one Space.
+    pub fn pause_offline_directory_for_test(
+        &self,
+        space_id: Id,
+    ) -> neha_record::pause::PauseGuard<Id> {
+        self.barriers.offline_directory.arm(space_id)
+    }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn pause_offline_directory(id: Id) {
-    let pause = OFFLINE_DIRECTORY_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    /// Reports whether this Control Plane will pause one Space's next offline
+    /// directory reconciliation.
+    pub fn has_offline_directory_pause_for_test(&self, space_id: Id) -> bool {
+        self.barriers.offline_directory.is_armed(&space_id)
+    }
+
+    /// Pauses the ordered offline directory write for one Space, when a test
+    /// asked to.
+    async fn pause_offline_directory(&self, space_id: Id) {
+        self.barriers.offline_directory.hit(&space_id).await;
     }
 }
 
@@ -290,7 +270,7 @@ impl ControlPlane {
         let pause_pending = {
             #[cfg(any(test, feature = "test-support"))]
             {
-                has_offline_directory_pause(space.id)
+                self.has_offline_directory_pause_for_test(space.id)
             }
             #[cfg(not(any(test, feature = "test-support")))]
             {
@@ -352,7 +332,7 @@ impl ControlPlane {
             return Ok(false);
         };
         #[cfg(any(test, feature = "test-support"))]
-        pause_offline_directory(space.id).await;
+        self.pause_offline_directory(space.id).await;
         self.store
             .apply_space_directory_locked(
                 directory_lock,

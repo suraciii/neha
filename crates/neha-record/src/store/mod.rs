@@ -715,13 +715,31 @@ pub trait ArchiveStore: Send + Sync {
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
     /// Atomically starts archiving one active Workspace and returns the new
-    /// archive generation.
+    /// archive generation. Any pending multipart upload recorded for the
+    /// previous generation is cleared with the generation's object metadata.
     fn begin_workspace_archive(
         &self,
         computer: Id,
         now: i64,
         object_key: String,
     ) -> BoxFuture<'_, Result<Option<i64>, StoreError>>;
+
+    /// Persists the in-flight S3 multipart upload for one pending archive
+    /// attempt, only while that attempt is still the row's own.
+    ///
+    /// This is an install-once compare-and-set: it updates only a row that is
+    /// `archiving` at the given generation with the same pending `object_key`
+    /// and no recorded upload yet. `false` means the row moved on, the pending
+    /// key differs, or another writer already recorded an upload, so the caller
+    /// must not overwrite a later attempt's upload id. The upload id is cleared
+    /// when the attempt completes or fails, and when a new generation begins.
+    fn set_workspace_archive_upload<'a>(
+        &'a self,
+        computer: Id,
+        generation: i64,
+        object_key: &'a str,
+        upload_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, StoreError>>;
 
     /// Defers one active Workspace's archive clock to `now`.
     fn defer_workspace_archive(
@@ -730,7 +748,8 @@ pub trait ArchiveStore: Send + Sync {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
-    /// Records a verified archive object and moves `archiving -> archived`.
+    /// Records a verified archive object and moves `archiving -> archived`,
+    /// clearing any recorded multipart upload id.
     fn complete_workspace_archive(
         &self,
         computer: Id,
@@ -741,7 +760,8 @@ pub trait ArchiveStore: Send + Sync {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
-    /// Rolls a failed archive attempt back from `archiving -> active`.
+    /// Rolls a failed archive attempt back from `archiving -> active`,
+    /// clearing any recorded multipart upload id.
     fn fail_workspace_archive(
         &self,
         computer: Id,
@@ -756,7 +776,8 @@ pub trait ArchiveStore: Send + Sync {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
-    /// Completes a restore: `restoring -> active`, awake now.
+    /// Completes a restore: `restoring -> active`, awake now, clearing the
+    /// archive object metadata and any recorded multipart upload id.
     fn complete_workspace_restore(
         &self,
         computer: Id,
@@ -838,6 +859,20 @@ pub trait RecordBackend:
     /// Whether every reader understands schema 75 writes: Local consents,
     /// process origins, larger Files and Bot invitation Cards.
     fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    /// Returns whether every reader understands schema 79 Workspace archive
+    /// multipart uploads.
+    ///
+    /// A multipart archive persists its S3 upload id on the archive row, so it
+    /// may start only once `min_reader_version` reaches
+    /// [`neha::schema::WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION`]. PostgreSQL
+    /// keeps the gate behind `migrate-schema --contract`, while SQLite migrates
+    /// synchronously on open and always allows it. An N-1 writer that never
+    /// names the column would otherwise settle the archive row and leave a
+    /// pending multipart upload behind.
+    fn workspace_archive_multipart_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
 

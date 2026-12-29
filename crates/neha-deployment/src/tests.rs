@@ -28,7 +28,6 @@ use super::{Hosting, RunningHosting};
 
 mod admin;
 mod admission;
-#[cfg(feature = "postgres")]
 mod auth_state;
 mod billing;
 mod channel;

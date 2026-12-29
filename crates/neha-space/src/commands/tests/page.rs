@@ -179,7 +179,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
 
     let prepared = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         token.acting,
         chat,
         super::super::FileUpload {
@@ -283,7 +283,7 @@ async fn an_inline_page_save_uses_the_shared_file_quota() {
     let fixture = public_page_fixture(&space).await;
     space.plane.file_quota.set_limit_for_test(Some(10));
     let prepared = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         fixture.owner,
         fixture.token.chat,
         super::super::FileUpload {
@@ -1022,7 +1022,7 @@ async fn save_page(space: &TestSpace, token: &neha_record::state::BotToken, titl
 
 async fn deliver_file(space: &TestSpace, token: &neha_record::state::BotToken, chat: Id) -> Id {
     let prepared = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         token.acting,
         chat,
         super::super::FileUpload {
@@ -1712,7 +1712,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
     // appends. The second wins; a later version then advances the snapshot
     // before the paused copy reaches its idempotent append.
     let command = Id::new();
-    let (reached, release) = super::super::pause_bot_page_save_for_test(command);
+    let pause = super::super::pause_bot_page_save_for_test(command);
     let store = space.plane.store.clone();
     let state = space.plane.state.clone();
     let runtime = space.plane.bot_runtime.clone();
@@ -1736,7 +1736,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the first save reached its append pause");
     super::super::bot_page_save(
@@ -1772,7 +1772,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
     )
     .await
     .unwrap();
-    release.notify_one();
+    pause.release();
     paused.await.unwrap().unwrap();
 
     assert_eq!(
@@ -1836,10 +1836,10 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
         user: owner.id,
     })
     .unwrap();
-    let (reached, release) = super::super::page::pause_public_link_enable_for_test(command);
+    let pause = super::super::page::pause_public_link_enable_for_test(command);
     let candidate = super::super::execute(&context, &owner, &owner_session, command, call);
     let winner = async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
             .await
             .expect("the candidate public-link enable paused before append");
         let raw = [0x11_u8; 32];
@@ -1884,7 +1884,7 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
         )
         .await
         .unwrap();
-        release.notify_one();
+        pause.release();
         (winner_token, winner_hash, winner_result)
     };
     let (replayed, (winner_token, winner_hash, winner_result)) = tokio::join!(candidate, winner);
@@ -2098,7 +2098,7 @@ async fn deleting_pages_files_boards_bots_and_users_cleans_up_library_pins() {
     // Pinning f.board_file on both f.board and f.bot, then deleting it with FileDeleted,
     // removes both pins via FileDelete and FileScopeDelete.
     let prepared_file_2 = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         f.owner,
         f.board,
         super::super::FileUpload {

@@ -1477,8 +1477,7 @@ async fn a_full_queue_release_closes_the_channel_and_reconnects_free() {
 
     // The writer stops on an Action, then the queue fills to its bound: the
     // release's control notice has nowhere to go.
-    let (reached, release_writer) =
-        neha_space::test_support::server::pause_writer_for_test(computer);
+    let writer_pause = neha_space::test_support::server::pause_writer_for_test(computer);
     let link = running
         .test_fields()
         .links
@@ -1500,7 +1499,7 @@ async fn a_full_queue_release_closes_the_channel_and_reconnects_free() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), writer_pause.reached())
         .await
         .expect("the writer waits on the Action");
     while link.notify(HostFrame::Ping) {}
@@ -1510,7 +1509,7 @@ async fn a_full_queue_release_closes_the_channel_and_reconnects_free() {
     // holding a screen the Space already freed.
     release(&mut viewer).await;
     expect_control_state(&mut viewer, false).await;
-    release_writer.notify_one();
+    writer_pause.release();
     let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     assert!(
         link.is_closed(),
@@ -1581,10 +1580,9 @@ async fn a_release_that_races_a_reconnect_is_not_overwritten_by_a_stale_restate(
     // before it takes the guard a release is about to take.
     device.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
-    let (reached, release_restate) =
-        neha_space::test_support::server::pause_restate_for_test(computer);
+    let restate_pause = neha_space::test_support::server::pause_restate_for_test(computer);
     let mut reconnected = connect_worker(&running, &tokens, computer).await;
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), restate_pause.reached())
         .await
         .expect("the restatement waits");
 
@@ -1607,7 +1605,7 @@ async fn a_release_that_races_a_reconnect_is_not_overwritten_by_a_stale_restate(
 
     // The restatement reads the state under the guard the release took and
     // sends only what holds now: nothing.
-    release_restate.notify_one();
+    restate_pause.release();
     assert!(
         tokio::time::timeout(
             Duration::from_millis(500),
@@ -1654,7 +1652,7 @@ async fn a_claim_that_races_a_move_is_ordered_before_the_move_ends_control() {
 
     // The move pauses before it orders the screen it ends; a claim lands in
     // the gap.
-    let (reached, release_move) = neha_space::test_support::server::pause_move_for_test(bot);
+    let move_pause = neha_space::test_support::server::pause_move_for_test(bot);
     let mut mover = open_socket(&running, &token).await;
     let moving = tokio::spawn(async move {
         command(
@@ -1667,7 +1665,7 @@ async fn a_claim_that_races_a_move_is_ordered_before_the_move_ends_control() {
         )
         .await
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), move_pause.reached())
         .await
         .expect("the move waits before it ends the control");
 
@@ -1687,7 +1685,7 @@ async fn a_claim_that_races_a_move_is_ordered_before_the_move_ends_control() {
     }
     expect_control_state(&mut viewer, true).await;
 
-    release_move.notify_one();
+    move_pause.release();
     let moved = moving.await.unwrap();
     assert_eq!(moved["bot"]["computer"], json!(other));
     match next_control_mode(&mut device).await {
@@ -1897,10 +1895,9 @@ async fn a_wait_recorded_after_the_move_resumes_on_the_runs_own_computer() {
     expect_control_state(&mut viewer, true).await;
 
     // The run stands aside, and a test holds its wait before it is recorded.
-    let (reached, release_wait) =
-        neha_space::test_support::server::pause_wait_before_record_for_test(bot);
+    let wait_pause = neha_space::test_support::server::pause_wait_before_record_for_test(bot);
     let run = run_of(&submit(&mut socket, chat, "run true", None).await);
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), wait_pause.reached())
         .await
         .expect("the run stands aside before its wait is recorded");
 
@@ -1928,7 +1925,7 @@ async fn a_wait_recorded_after_the_move_resumes_on_the_runs_own_computer() {
 
     // Recording the wait catches up: the release of the run's own Computer is
     // rechecked under its guard, so the run resumes without a restart.
-    release_wait.notify_one();
+    wait_pause.release();
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded");
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
@@ -2166,7 +2163,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
 
     // The terminal withdraws the acceptance; it reads the request and pauses
     // before answering. The viewer's claim is ordered after the whole answer.
-    let (withdraw_reached, withdraw_wait) =
+    let withdraw_pause =
         neha_space::test_support::server::pause_withdraw_before_answer_for_test(computer);
     let mut withdrawer = open_socket(&running, &owner).await;
     let withdrawing = tokio::spawn(async move {
@@ -2177,7 +2174,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
         )
         .await
     });
-    tokio::time::timeout(Duration::from_secs(5), withdraw_reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), withdraw_pause.reached())
         .await
         .expect("the withdrawal waits before answering");
 
@@ -2188,7 +2185,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
             .is_err(),
         "the claim waits for the withdrawal's answer"
     );
-    withdraw_wait.notify_one();
+    withdraw_pause.release();
     let withdrawn = withdrawing.await.expect("the withdrawal task ends");
     assert_eq!(withdrawn["action"], "withdrawn", "{withdrawn}");
 

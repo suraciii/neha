@@ -1015,7 +1015,7 @@ async fn stopping_an_in_flight_run_aborts_its_slow_stream_and_releases_the_queue
     let mut owner = account(true);
     owner.id = fixture.owner;
     let stopped = crate::commands::runs::run_stop(
-        &fixture.space.context(),
+        &fixture.space.context().runs_env(),
         &owner,
         Id::new(),
         format!("stop:{run}"),
@@ -1097,7 +1097,7 @@ async fn a_truncated_reply_keeps_its_text_and_records_the_error_code() {
     );
     let mut owner = account(true);
     owner.id = fixture.owner;
-    let shown = crate::commands::runs::run_show(&fixture.space.context(), &owner, run)
+    let shown = crate::commands::runs::run_show(&fixture.space.context().runs_env(), &owner, run)
         .await
         .expect("the Run shows");
     assert_eq!(shown.result["error_code"], json!("truncated"));
@@ -1141,7 +1141,7 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
     owner.id = fixture.owner;
     // The pump parks after the resume took the Bot's execution place and
     // before its execution starts, where a stop can land.
-    let (reached, release) = neha_bot::run::pause_resume_for_test(fixture.bot);
+    let pause = neha_bot::run::pause_resume_for_test(fixture.bot);
     let outcome = crate::commands::approvals::approval_decide(
         &fixture.space.context().approvals_env(),
         &owner,
@@ -1158,12 +1158,12 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
     for bot in &outcome.queued {
         deps.plane.runs.enqueue_deps(&deps, *bot);
     }
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump takes the execution place for the resume");
 
     let stopped = crate::commands::runs::run_stop(
-        &fixture.space.context(),
+        &fixture.space.context().runs_env(),
         &owner,
         Id::new(),
         format!("stop:{run}"),
@@ -1172,7 +1172,7 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
     .await
     .expect("the stop is accepted");
     assert_eq!(stopped.result["status"], json!("cancelled"));
-    release.notify_one();
+    pause.release();
 
     let ended = wait_run_terminal(&fixture.space, run).await;
     assert_eq!(ended.status, RunStatus::Cancelled, "{ended:?}");
@@ -1210,14 +1210,14 @@ async fn a_failed_run_settles_its_scheduling_slot_so_the_board_claims_the_next_t
     // The first Task's Run waits behind the start pause while the second
     // Task is created: the Bot is at its 1-Run concurrency cap, so that Task
     // stays ready until settlement frees the slot.
-    let (reached, release) = neha_bot::run::pause_start_for_test(fixture.bot);
+    let pause = neha_bot::run::pause_start_for_test(fixture.bot);
     fixture
         .space
         .plane
         .runs
         .fail_execution_after_start_for_test(fixture.bot, 1);
     let first = fixture.assign_task(group, "first").await;
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump takes the first Task's Run");
     let second = fixture.assign_task(group, "second").await;
@@ -1239,7 +1239,7 @@ async fn a_failed_run_settles_its_scheduling_slot_so_the_board_claims_the_next_t
         neha::record::TaskState::Ready,
         "a busy Bot leaves the next Task ready"
     );
-    release.notify_one();
+    pause.release();
     let failed = wait_run_terminal(&fixture.space, first_run).await;
     assert_eq!(failed.status, RunStatus::Failed, "{failed:?}");
 
@@ -1411,7 +1411,7 @@ async fn subagent_stop_aborts_an_in_flight_subagent_stream() {
     let mut owner = account(true);
     owner.id = fixture.owner;
     let stopped = crate::commands::subagents::stop(
-        &fixture.space.context(),
+        &fixture.space.context().runs_env(),
         &owner,
         Id::new(),
         format!("subagent-stop:{subagent}"),

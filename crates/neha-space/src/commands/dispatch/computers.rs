@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one computers command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

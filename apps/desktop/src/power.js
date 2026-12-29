@@ -1,4 +1,4 @@
-// Keeping this computer awake for Remote Access.
+// Keeping this computer awake for Remote Access and live voice calls.
 //
 // A phone reaches the Local Space through a proxy on this machine. If the
 // computer suspends, the proxy target disappears and the phone cannot
@@ -26,15 +26,18 @@ function shouldPreventSleep({
 /**
  * One Electron `powerSaveBlocker` holder.
  *
- * `apply` may be called any number of times with the same state: it starts
- * the blocker once and stops it once. `release` is the shutdown path and is
- * always safe. A shell without `powerSaveBlocker` (unit tests) is a no-op.
+ * `apply` (Remote Access rules) and `applyActive` (one activity boolean) may
+ * be called any number of times with the same state: each starts the blocker
+ * once and stops it once. `release` is the shutdown path and is always safe.
+ * Each holder owns only the blocker it started, so two owners never stop each
+ * other's. A shell without `powerSaveBlocker` (unit tests) is a no-op.
  *
- * @param {{ powerSaveBlocker?: { start(type: string): number, stop(id: number): void, isStarted(id: number): boolean }, type?: string, log?: (message: string) => void }} options
+ * @param {{ powerSaveBlocker?: { start(type: string): number, stop(id: number): void, isStarted(id: number): boolean }, type?: string, label?: string, log?: (message: string) => void }} options
  */
 function createSleepBlocker({
   powerSaveBlocker,
   type = "prevent-app-suspension",
+  label = "Remote Access",
   log = () => {},
 } = {}) {
   /** @type {number | null} */
@@ -58,8 +61,19 @@ function createSleepBlocker({
     } catch {
       // The blocker may have been stopped by the runtime during shutdown.
     }
-    log("Remote Access released the sleep blocker");
+    log(`${label} released the sleep blocker`);
     return true;
+  }
+
+  function start() {
+    if (blockerId !== null || !supported() || !powerSaveBlocker) return blockerId !== null;
+    const id = powerSaveBlocker.start(type);
+    if (Number.isInteger(id) && id >= 0) {
+      blockerId = id;
+      log(`${label} prevents app suspension (${type})`);
+      return true;
+    }
+    return false;
   }
 
   /** @param {{ remoteEnabled?: boolean, preventSleep?: boolean, spaceRunning?: boolean }} state */
@@ -68,18 +82,23 @@ function createSleepBlocker({
       stop();
       return false;
     }
-    if (blockerId !== null || !supported() || !powerSaveBlocker) return blockerId !== null;
-    const id = powerSaveBlocker.start(type);
-    if (Number.isInteger(id) && id >= 0) {
-      blockerId = id;
-      log(`Remote Access prevents app suspension (${type})`);
-      return true;
-    }
+    return start();
+  }
+
+  /**
+   * Drives the blocker from one activity boolean. Repeated values are no-ops,
+   * so callers can apply every snapshot without tracking transitions.
+   * @param {boolean} active
+   */
+  function applyActive(active) {
+    if (active === true) return start();
+    stop();
     return false;
   }
 
   return {
     apply,
+    applyActive,
     release: stop,
     active: () => blockerId !== null,
     id: () => blockerId,

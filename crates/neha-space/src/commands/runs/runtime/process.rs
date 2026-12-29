@@ -3,43 +3,20 @@
 
 use super::*;
 
-/// A pause between a process frame's last awaited preparation and its send.
-///
-/// A test uses it to revoke a Grant, stop the Run, or start a drain while the
-/// frame is ready to leave but not yet sent.
 #[cfg(feature = "test-support")]
-pub(crate) type DispatchPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static PROCESS_DISPATCH_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
+/// Installs a pause before the next process frame leaves.
 #[cfg(feature = "test-support")]
-static PROCESS_DISPATCH_PAUSES: Mutex<Option<HashMap<Id, DispatchPause>>> = Mutex::new(None);
-
-/// Installs a pause before the next process frame leaves; returns (reached, release).
-#[cfg(feature = "test-support")]
-pub(crate) fn pause_process_dispatch_for_test(run: Id) -> DispatchPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    PROCESS_DISPATCH_PAUSES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(run, pause.clone());
-    pause
+pub(crate) fn pause_process_dispatch_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
+    PROCESS_DISPATCH_PAUSES.arm(run)
 }
 
 /// Waits before one process frame leaves, when a test installed a pause.
 #[cfg(feature = "test-support")]
 async fn pause_process_dispatch(run: Id) {
-    let pause = PROCESS_DISPATCH_PAUSES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&run));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    PROCESS_DISPATCH_PAUSES.hit(&run).await;
 }
 
 /// No pause outside a test build.
@@ -393,6 +370,33 @@ impl RedactingRuntime<'_> {
                 // is disarmed by the next read or write the Model makes
                 // without a watch.
                 return ActionResult::failed(reason);
+            }
+            // If an externally tainted Run writes input or a signal into an
+            // existing background process, durably mark that process as
+            // externally tainted before dispatching the write so a subsequent
+            // wake cannot launder taint across the process boundary.
+            let writes_session = matches!(
+                &call,
+                neha_computer::ProcessCall::Write { input, signal, .. }
+                    if input.as_deref().is_some_and(|text| !text.is_empty()) || signal.is_some()
+            );
+            if writes_session && !row.externally_tainted {
+                let writer_tainted = neha_record::state::taint::run_external_tainted_reader(
+                    &self.store.reader(),
+                    self.state,
+                    self.run,
+                )
+                .await;
+                if writer_tainted
+                    && let Err(error) = self
+                        .store
+                        .mark_background_process_externally_tainted(target, row.session_id.clone())
+                        .await
+                {
+                    return ActionResult::failed(format!(
+                        "could not record background process taint before writing: {error}"
+                    ));
+                }
             }
             // Stretch the upper wait bound progressively across repeated
             // automatic wakes without human input so multi-hour background
@@ -1202,6 +1206,12 @@ impl RedactingRuntime<'_> {
             .schema_75_events_writable()
             .await
             .unwrap_or(false);
+        let externally_tainted = neha_record::state::taint::run_external_tainted_reader(
+            &self.store.reader(),
+            self.state,
+            start.origin_run,
+        )
+        .await;
         let row = neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: reply.session.clone(),
@@ -1210,7 +1220,7 @@ impl RedactingRuntime<'_> {
             thread_id: start.thread,
             origin_message_id: start.origin_message,
             origin_run_id: origin_run_writable.then_some(start.origin_run),
-            externally_tainted: false,
+            externally_tainted,
             acting_user_id: start.acting,
             owner_key: start.owner_key.clone(),
             label: neha_bot::process_events::clean_text(

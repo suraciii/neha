@@ -30,7 +30,7 @@ class SmokeNightlyContainersTests(unittest.TestCase):
         self.assertFalse(smoke.manifest_contains_platform(index, "linux/arm64"))
         self.assertTrue(smoke.manifest_contains_platform({"schemaVersion": 2}, "linux/amd64"))
 
-    def test_verify_and_smoke_checks_all_five_images(self) -> None:
+    def test_verify_and_smoke_checks_all_images_and_static_worker_tools(self) -> None:
         calls: list[list[str]] = []
 
         def fake_run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -75,6 +75,12 @@ class SmokeNightlyContainersTests(unittest.TestCase):
         expected = [f"ghcr.io/suraciii/{image}:nightly-20261225-g1234567" for image in smoke.IMAGES]
         self.assertEqual(pulled, expected)
         self.assertEqual(removed, expected)
+        for tool in ("/bin/nft", "/bin/tini"):
+            self.assertIn(
+                ["docker", "run", "--rm", "--entrypoint", tool,
+                 "ghcr.io/suraciii/neha-worker-bin:nightly-20261225-g1234567", "--version"],
+                calls,
+            )
 
     def test_verify_and_smoke_fails_closed_on_wrong_arch(self) -> None:
         def fake_run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:

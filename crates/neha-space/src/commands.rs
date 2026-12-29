@@ -12,12 +12,8 @@
 //! the call into one of the command domains and hands it to that domain's
 //! dispatcher, which owns the arms that call the handlers.
 
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::Mutex;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -120,9 +116,11 @@ mod oauth_sign_in;
 pub mod plane;
 mod remote_mcp_url;
 pub use context::CommandContext;
+pub(crate) use context::env::SendEnv;
 use context::env::{
-    ApprovalsEnv, AttentionEnv, AutomationEnv, McpEnv, PageEnv, PluginsEnv, PreferencesEnv,
-    SkillEnv, VaultEnv,
+    AccountsEnv, ApprovalsEnv, AttentionEnv, AutomationEnv, BoardEnv, BotsEnv, ChatsEnv,
+    ComputersEnv, McpEnv, PageEnv, PluginsEnv, PreferencesEnv, ProvidersEnv, RunsEnv, SkillEnv,
+    VaultEnv, WorkspaceEnv,
 };
 pub(crate) use context::{CommandContextBuilder, Core};
 pub(crate) mod process_sessions_loop;
@@ -176,7 +174,8 @@ pub(crate) use crate::model::deployment::{
 };
 pub(crate) mod automation;
 pub(crate) mod automation_loop;
-mod control;
+pub(crate) mod control;
+pub(crate) mod screen_inspect;
 mod search;
 mod skill;
 pub(crate) mod skill_save;
@@ -275,6 +274,10 @@ use computers::{
     computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
     computer_wake, desktop_usage, list_computers,
 };
+pub(crate) use control::{
+    ScreenPauseOutcome, ScreenResumeOutcome, close_voice_control, pause_screen, resume_screen,
+    screen_control_snapshot,
+};
 pub(crate) use control::{control_decide, control_release};
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
@@ -348,6 +351,9 @@ use providers::{
     provider_list, provider_remove,
 };
 pub(crate) use public_links::public_link_token_hash;
+pub(crate) use screen_inspect::{
+    ScreenInspectOutcome, ScreenInspectRefusal, ScreenInspectRequest, inspect_screen,
+};
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
 #[cfg(test)]
@@ -444,7 +450,7 @@ pub struct FileUpload {
 /// Every handler that records an event takes these four together, so they
 /// travel as one value instead of four arguments that end in the same order
 /// everywhere.
-pub(crate) struct CommandEnvelope<'a, E = &'a CommandContext<'a>> {
+pub(crate) struct CommandEnvelope<'a, E> {
     pub(crate) context: E,
     pub(crate) account: &'a Account,
     pub(crate) command_id: Id,
@@ -1000,67 +1006,31 @@ pub struct PageSave {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type PageSavePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(any(test, feature = "test-support"))]
-static PAGE_SAVE_PAUSES: Mutex<Option<HashMap<Id, PageSavePause>>> = Mutex::new(None);
+static PAGE_SAVE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Pauses one Page save after its bearer check and before its Hot re-check.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_bot_page_save_for_test(command: Id) -> PageSavePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    PAGE_SAVE_PAUSES
-        .lock()
-        .expect("Page save pauses")
-        .get_or_insert_with(HashMap::new)
-        .insert(command, pause.clone());
-    pause
+pub(crate) fn pause_bot_page_save_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+    PAGE_SAVE_PAUSES.arm(command)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_bot_page_save_before_live_check(command: Id) {
-    let pause = PAGE_SAVE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    PAGE_SAVE_PAUSES.hit(&command).await;
 }
 
 #[cfg(test)]
-type HostedCreatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(test)]
-static HOSTED_CREATE_PAUSES: Mutex<Option<HashMap<Id, HostedCreatePause>>> = Mutex::new(None);
+static HOSTED_CREATE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Pauses one Hosted Computer create after its runtime root is installed.
 #[cfg(test)]
-pub(crate) fn pause_hosted_create_for_test(command: Id) -> HostedCreatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    HOSTED_CREATE_PAUSES
-        .lock()
-        .expect("Hosted create pauses")
-        .get_or_insert_with(HashMap::new)
-        .insert(command, pause.clone());
-    pause
+pub(crate) fn pause_hosted_create_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+    HOSTED_CREATE_PAUSES.arm(command)
 }
 
 #[cfg(test)]
 async fn pause_hosted_create_before_append(command: Id) {
-    let pause = HOSTED_CREATE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    HOSTED_CREATE_PAUSES.hit(&command).await;
 }
 
 /// Saves a Page version and, on creation, posts the Page Card.
@@ -1370,45 +1340,19 @@ pub(crate) async fn bot_message(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type ScreenCheckPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
+static SCREEN_CHECK_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause after a run's next screen-input generation check.
 #[cfg(any(test, feature = "test-support"))]
-static SCREEN_CHECK_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, ScreenCheckPause>>,
-> = std::sync::Mutex::new(None);
-
-/// Installs a pause after a run's next screen-input generation check; returns
-/// (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_after_screen_check_for_test(bot: Id) -> ScreenCheckPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    SCREEN_CHECK_PAUSES
-        .lock()
-        .expect("screen check pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub(crate) fn pause_after_screen_check_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    SCREEN_CHECK_PAUSES.arm(bot)
 }
 
 /// Waits after a run's screen-input generation check, when a test installed a
 /// pause.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn pause_after_screen_check(bot: Id) {
-    let pause = SCREEN_CHECK_PAUSES
-        .lock()
-        .expect("screen check pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    SCREEN_CHECK_PAUSES.hit(&bot).await;
 }
 pub(crate) fn message_bot(
     state: neha_record::state::StateRef<'_>,
@@ -1463,11 +1407,11 @@ pub(crate) fn read_json<T: serde::Serialize>(
 
 /// Reports Desktop quotas and the effective Hosted Compute pricing.
 async fn computer_capabilities(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let (compute_rate_micro_usd_per_hour, compute_paused, compute_supported) =
-        match context.compute_meter() {
+        match context.computers.compute_meter {
             Some(meter) => {
                 let policy = meter.policy().await;
                 (policy.rate_micro_usd_per_hour, policy.paused, true)
@@ -1475,7 +1419,8 @@ async fn computer_capabilities(
             None => (0, false, false),
         };
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     // A Space without workers runs no Desktop, so no quota applies and nothing
@@ -1485,7 +1430,7 @@ async fn computer_capabilities(
         space_limit,
         user_used: used,
         space_used,
-    } = context.worker().map_or(
+    } = context.computers.worker.map(AsRef::as_ref).map_or(
         DesktopUsage {
             user_limit: 0,
             space_limit: 0,
@@ -1495,19 +1440,30 @@ async fn computer_capabilities(
         |worker| desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id),
     );
     let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
-        .worker()
+        .computers
+        .worker
+        .map(AsRef::as_ref)
         .map_or((None, None), |worker| worker.limit_ceilings());
     Outcome::read(neha_space_api::responses::ComputerCapability {
-        hosted_computers: context.hosted().is_worker(),
+        hosted_computers: context.computers.hosted.is_worker(),
         limit,
         used,
         space_limit,
         space_used,
         max_hosted_computers_per_user,
         max_hosted_computers_per_space,
-        always_on: context.worker().is_some_and(|worker| worker.always_on()),
+        always_on: context
+            .computers
+            .worker
+            .map(AsRef::as_ref)
+            .is_some_and(|worker| worker.always_on()),
         compute_rate_micro_usd_per_hour: Some(compute_rate_micro_usd_per_hour),
-        compute_billed_in_credits: Some(context.delegated_models().is_some()),
+        compute_billed_in_credits: Some(
+            context
+                .billing
+                .delegated_models(context.core.space_id)
+                .is_some(),
+        ),
         compute_paused: Some(compute_paused),
         compute_supported: Some(compute_supported),
     })
@@ -1714,140 +1670,61 @@ mod tests;
 
 #[cfg(feature = "test-support")]
 pub(crate) mod question_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
 
-    type QuestionPause = (Arc<Notify>, Arc<Notify>);
-    static QUESTION_PAUSES: Mutex<Option<HashMap<Id, QuestionPause>>> = Mutex::new(None);
+    static QUESTION_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
     /// Installs a pause before a Message takes a candidate Question's Bot gate.
-    pub(crate) fn pause_for_test(bot: Id) -> QuestionPause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        QUESTION_PAUSES
-            .lock()
-            .expect("question pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(bot, pause.clone());
-        pause
+    pub(crate) fn pause_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+        QUESTION_PAUSES.arm(bot)
     }
 
     /// Waits before the gate is taken, so another device can decide first.
     pub(crate) async fn before_gate(bot: Id) {
-        let pause = QUESTION_PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
+        QUESTION_PAUSES.hit(&bot).await;
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type ReleasePause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
-
-#[cfg(any(test, feature = "test-support"))]
-static RELEASE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, ReleasePause>>> =
-    std::sync::Mutex::new(None);
+static RELEASE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Installs a pause after a release read the waits its screen held and before
-/// it records them; returns (reached, release).
+/// it records them.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_release_before_resume_for_test(computer: Id) -> ReleasePause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    RELEASE_PAUSES
-        .lock()
-        .expect("release pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_release_before_resume_for_test(
+    computer: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    RELEASE_PAUSES.arm(computer)
 }
 
 /// Waits before a release records the waits it read, when a test installed a
 /// pause.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn pause_release_before_resume(computer: Id) {
-    let pause = RELEASE_PAUSES
-        .lock()
-        .expect("release pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    RELEASE_PAUSES.hit(&computer).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type WithdrawPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
-
-#[cfg(any(test, feature = "test-support"))]
-static WITHDRAW_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WithdrawPause>>> =
-    std::sync::Mutex::new(None);
+static WITHDRAW_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Installs a pause after a withdrawal read the accepted takeover it answers
-/// and before it records the answer; returns (reached, release).
+/// and before it records the answer.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_withdraw_before_answer_for_test(computer: Id) -> WithdrawPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    WITHDRAW_PAUSES
-        .lock()
-        .expect("withdraw pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_withdraw_before_answer_for_test(
+    computer: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    WITHDRAW_PAUSES.arm(computer)
 }
 
 /// Waits before a withdrawal records its answer, when a test installed a
 /// pause.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn pause_withdraw_before_answer(computer: Id) {
-    let pause = WITHDRAW_PAUSES
-        .lock()
-        .expect("withdraw pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    WITHDRAW_PAUSES.hit(&computer).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type WaitPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
-
-/// Installs a pause after a run stood aside and before its wait is recorded;
-/// returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
-    neha_bot::run::pause_wait_before_record_for_test(bot)
-}
-
-/// Installs a pause after a recovered final answer is planned and before its
-/// gated end is written; returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_recovered_final_for_test(bot: Id) -> WaitPause {
-    neha_bot::run::pause_recovered_final_for_test(bot)
-}
+pub(crate) use neha_bot::run::{pause_recovered_final_for_test, pause_wait_before_record_for_test};
 
 #[cfg(test)]
 mod prompt_tests {
@@ -2351,22 +2228,12 @@ pub mod test_support {
     use neha_record::state::ActionView;
 
     /// Pauses one Page save between bearer auth and the Hot token re-check.
-    pub fn pause_bot_page_save_for_test(
-        command: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    pub fn pause_bot_page_save_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
         super::pause_bot_page_save_for_test(command)
     }
 
     /// Pauses one RunShow after its SQL snapshot and before its Hot read.
-    pub fn pause_run_show_after_snapshot_for_test(
-        run: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    pub fn pause_run_show_after_snapshot_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
         crate::commands::runs::pause_run_show_after_snapshot_for_test(run)
     }
 
@@ -2376,23 +2243,13 @@ pub mod test_support {
     }
 
     /// Pauses one RunStop after its SQL identity read and before its Hot read.
-    pub fn pause_run_stop_after_identity_for_test(
-        run: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    pub fn pause_run_stop_after_identity_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
         crate::commands::runs::pause_run_stop_after_identity_for_test(run)
     }
 
     /// Pauses a quiet check Run after its Action result and step commit and
-    /// before its terminal `RunFinished` append, returning `(reached, release)`.
-    pub fn pause_quiet_finish_for_test(
-        run: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    /// before its terminal `RunFinished` append.
+    pub fn pause_quiet_finish_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
         crate::commands::runs::pause_quiet_finish_for_test(run)
     }
 
@@ -2423,37 +2280,18 @@ pub mod test_support {
     /// A test seam: pauses the next User send with one command id after its
     /// replay checks and while it holds its lock plan, before it appends.
     pub mod send_pause {
-        use std::collections::HashMap;
-        use std::sync::{Arc, Mutex};
-
         use neha::id::Id;
-        use tokio::sync::Notify;
 
-        type Pause = (Arc<Notify>, Arc<Notify>);
-        static PAUSES: Mutex<Option<HashMap<Id, Pause>>> = Mutex::new(None);
+        static PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
-        /// Installs a pause before one command's send append; returns
-        /// `(reached, release)`.
-        pub fn pause_for_test(command: Id) -> Pause {
-            let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-            PAUSES
-                .lock()
-                .expect("send pause lock")
-                .get_or_insert_with(HashMap::new)
-                .insert(command, pause.clone());
-            pause
+        /// Installs a pause before one command's send append.
+        pub fn pause_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+            PAUSES.arm(command)
         }
 
         /// Waits for the test to release a send that holds its lock plan.
         pub(crate) async fn before_append(command: Id) {
-            let pause = PAUSES
-                .lock()
-                .ok()
-                .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-            if let Some((reached, release)) = pause {
-                reached.notify_one();
-                release.notified().await;
-            }
+            PAUSES.hit(&command).await;
         }
     }
 
@@ -2562,35 +2400,18 @@ pub mod test_support {
         }
     }
 
-    /// Installs a pause for one Bot's next memory write; returns (reached,
-    /// release). The write holds the Space's write lock while it waits.
-    pub fn pause_memory_write_for_test(
-        bot: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    /// Installs a pause for one Bot's next memory write. The write holds the Space's write lock while it waits.
+    pub fn pause_memory_write_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
         super::memory_pause::pause_for_test(bot)
     }
 
     /// Installs a pause before a Message takes a candidate Question's Bot gate.
-    pub fn pause_question_for_test(
-        bot: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    pub fn pause_question_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
         super::question_pause::pause_for_test(bot)
     }
 
-    /// Installs a pause after one Bot's next memory write commits; returns
-    /// (reached, release).
-    pub fn pause_after_memory_write_for_test(
-        bot: Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    /// Installs a pause after one Bot's next memory write commits.
+    pub fn pause_after_memory_write_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
         super::memory_pause::pause_after_for_test(bot)
     }
 

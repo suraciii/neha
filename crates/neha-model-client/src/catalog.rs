@@ -901,7 +901,8 @@ fn character_pricing(tts_per_million_chars: u64) -> ModelPricing {
 }
 
 /// Fixed realtime dialog rates in micro-USD per million tokens, from
-/// OpenAI's published gpt-realtime pricing checked 2026-12-29.
+/// OpenAI's published gpt-realtime pricing (text, audio, image and cached
+/// input) checked 2026-12-29.
 fn realtime_rates(model_id: &str) -> RealtimePricing {
     let mini = model_id.to_ascii_lowercase().contains("mini");
     if mini {
@@ -911,6 +912,8 @@ fn realtime_rates(model_id: &str) -> RealtimePricing {
             audio_input_per_million: 10_000_000,
             audio_output_per_million: 20_000_000,
             cached_text_input_per_million: Some(60_000),
+            image_input_per_million: Some(800_000),
+            cached_image_input_per_million: Some(80_000),
         }
     } else {
         RealtimePricing {
@@ -919,6 +922,8 @@ fn realtime_rates(model_id: &str) -> RealtimePricing {
             audio_input_per_million: 32_000_000,
             audio_output_per_million: 64_000_000,
             cached_text_input_per_million: Some(400_000),
+            image_input_per_million: Some(5_000_000),
+            cached_image_input_per_million: Some(500_000),
         }
     }
 }

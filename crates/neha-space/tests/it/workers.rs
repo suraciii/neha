@@ -6445,9 +6445,9 @@ async fn a_watch_sees_a_queue_refusal_recorded_before_its_wait_begins() {
 
     // Hold the viewer after notify_demand() but before its channel wait, so
     // the manager records the 503 refusal in that exact window.
-    let (reached, release) = neha_space::test_support::server::pause_attach_for_test(bot);
+    let pause = neha_space::test_support::server::pause_attach_for_test(bot);
     let mut viewer = open_viewer(&running, bot, &token).await;
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the watch reached its attach wait");
     let worker = worker_manager(&running);
@@ -6460,7 +6460,7 @@ async fn a_watch_sees_a_queue_refusal_recorded_before_its_wait_begins() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    release.notify_one();
+    pause.release();
     let told = tokio::time::timeout(Duration::from_secs(2), next_viewer_text(&mut viewer))
         .await
         .expect("the refusal recorded before the wait still ended the watch");

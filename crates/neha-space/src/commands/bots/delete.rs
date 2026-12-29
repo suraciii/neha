@@ -6,7 +6,7 @@ use super::*;
 
 /// Deletes a Bot, stops its work, and leaves tombstones in its Groups.
 pub(crate) async fn bot_delete(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -24,7 +24,7 @@ pub(crate) async fn bot_delete(
 }
 
 pub(crate) async fn bot_delete_inner(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -32,7 +32,7 @@ pub(crate) async fn bot_delete_inner(
     notice_reason: Option<&str>,
 ) -> Result<Outcome, ApiError> {
     if let Some(mut outcome) =
-        replay_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         // The deletion committed before its follow-up work; a retry repeats
         // the same recorded Board set and still clears the deleted Bot's
@@ -45,14 +45,15 @@ pub(crate) async fn bot_delete_inner(
     // Deleting a Bot that may be its owner's Primary Bot waits for a
     // management write that already passed its check; the tool's own delete
     // holds the lock already and lent it to the context.
-    let _management = context.lent_locks().management().await;
-    let _library = context.lent_locks().library().await;
-    let _decisions = context.locks().approvals().await;
+    let _management = context.lent.management().await;
+    let _library = context.lent.library().await;
+    let _decisions = context.core.locks.approvals().await;
     // A standalone Board holds its own Grants, claimant list, and Task
     // assignees, so its container lock serializes with the deletion too.
     let containers = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -80,16 +81,16 @@ pub(crate) async fn bot_delete_inner(
         containers.dedup();
         containers
     };
-    let _groups = context.locks().groups().lock_many(&containers).await;
-    let _admit = context.runs().admit(bot).await;
-    let _gate = context.runs().gate(bot).await;
+    let _groups = context.core.locks.groups().lock_many(&containers).await;
+    let _admit = context.core.runs.admit(bot).await;
+    let _gate = context.core.runs.gate(bot).await;
     // Viewer registration and its final ScreenOpen take this lock. The
     // per-Bot admit serializes the chains; after it, the gate precedes
-    // assignments as documented on `CommandContext::computer_assignments`,
+    // assignments as documented on `Locks::computer_assignments`,
     // so a watch cannot attach between deletion's inspection and its commit.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(mut outcome) =
-        replay_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         drop(_assignment);
         drop(_gate);
@@ -108,16 +109,17 @@ pub(crate) async fn bot_delete_inner(
     // release and the waits it settles commit with the delete, while a shared
     // Local screen's generation can still advance for the Bots that survive.
     let guards = context
-        .screens()
+        .computers
+        .screens
         .lock_controls_for_bot(bot)
         .await
         .map_err(|_| ApiError::internal("state lock"))?;
-    let ended = context.screens().inspect_for_bot_locked(bot);
+    let ended = context.computers.screens.inspect_for_bot_locked(bot);
     #[cfg(any(test, feature = "test-support"))]
-    context.screens().pause_move(bot).await;
+    context.computers.screens.pause_move(bot).await;
     let mut resumed = match &ended.control {
         Some(control) => {
-            crate::screens::control_resume_drafts(context.state(), control.computer, bot)
+            crate::screens::control_resume_drafts(context.core.state, control.computer, bot)
                 .map_err(store_error)?
         }
         None => Vec::new(),
@@ -132,7 +134,8 @@ pub(crate) async fn bot_delete_inner(
     // drops the Bot.
     let (unassigned_computer, release_generation, workspace_cleanup) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let computer = state.bots.get(&bot).map(|view| view.computer);
@@ -173,15 +176,16 @@ pub(crate) async fn bot_delete_inner(
     // before the event commits; the sealed token goes with it.
     for page in &plan.deleted_bot_pages {
         if let Some(link) = context
-            .store()
+            .core
+            .store
             .reader()
             .page_public_link(*page)
             .await
             .map_err(store_error)?
         {
             crate::commands::public_links::delete_public_link_assets(
-                context.blobs(),
-                context.secrets(),
+                context.files.blobs,
+                context.secrets.provider_keys,
                 *page,
                 &link.token_hash,
             )
@@ -192,7 +196,8 @@ pub(crate) async fn bot_delete_inner(
     // commits; the sealed token and snapshot go with it, and the projection
     // clears the row with the deletion.
     if let Some(link) = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_template_link(bot)
         .await
@@ -204,15 +209,15 @@ pub(crate) async fn bot_delete_inner(
     // A deleted Bot's 24-hour temporary chat link stops serving before the
     // deletion commits; its blob pointer, sealed secret, and counters go too.
     crate::commands::bot_temp_chat_link::delete_temp_chat_link_assets(
-        context.blobs(),
-        context.secrets(),
-        context.temp_chat(),
+        context.files.blobs,
+        context.secrets.provider_keys,
+        context.delivery.temp_chat,
         bot,
-        context.expiry().clock().now(),
+        context.core.expiry.clock().now(),
     )
     .await?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -225,7 +230,7 @@ pub(crate) async fn bot_delete_inner(
     // scheduling below acquires them in the documented order.
     drop(_groups);
     if appended.existing {
-        let mut outcome = recorded_outcome(context.store(), command_id).await?;
+        let mut outcome = recorded_outcome(context.core.store, command_id).await?;
         drop(guards);
         drop(_assignment);
         drop(_gate);
@@ -240,22 +245,26 @@ pub(crate) async fn bot_delete_inner(
     }
     // Nothing was torn down before the append. A failed delete left the watch
     // and its control intact for a retry; a committed delete now ends both.
-    crate::commands::cleanup::release_ended_executions(context, &appended.events);
+    crate::commands::cleanup::release_ended_executions(
+        context.core.runs,
+        context.computers.screens,
+        &appended.events,
+    );
     // A deleted Bot cannot be woken for the Chats it left behind: its
     // background queue seats go with it so the Computer releases the place.
-    if let Some(worker) = context.worker() {
+    if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
         worker.clear_deferred_wakes_for_bot(bot);
     }
-    let closed = context.screens().close_for_bot_locked(bot);
+    let closed = context.computers.screens.close_for_bot_locked(bot);
     for screen in &closed.sessions {
-        if let Some(channel) = context.links().channel(screen.computer) {
+        if let Some(channel) = context.computers.links.channel(screen.computer) {
             channel.close_screen(&screen.session);
         }
     }
     if let Some(control) = &ended.control {
         crate::screens::control::notify_control_moved(
-            context.links(),
-            context.state(),
+            context.computers.links,
+            context.core.state,
             control,
             bot,
             release_generation,
@@ -306,20 +315,22 @@ pub(super) struct BotDeletePlan {
 /// drafts; it acquires no locks and changes no state. The caller passes it to
 /// [`build_bot_delete_drafts`] to assemble the single deletion commit.
 async fn collect_bot_delete_plan(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     bot: Id,
     notice_reason: Option<&str>,
 ) -> Result<BotDeletePlan, ApiError> {
     let history_groups = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_affected_groups(bot)
         .await
         .map_err(store_error)?;
     let (member_groups, tombstone_groups) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -359,7 +370,7 @@ async fn collect_bot_delete_plan(
     };
     // Pages owned by the deleting User are removed by the BotDeleted cascade;
     // the others get a read-only PageArchived and keep their public link.
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     let mut deleted_bot_pages = Vec::new();
     let mut archived_pages = Vec::new();
     let mut after = None;
@@ -383,7 +394,8 @@ async fn collect_bot_delete_plan(
         }
     }
     let bound_tasks: Vec<(Id, Id, Id, Id)> = context
-        .store()
+        .core
+        .store
         .reader()
         .bound_tasks(None, Some(bot))
         .await
@@ -393,7 +405,8 @@ async fn collect_bot_delete_plan(
         .collect();
     let runs = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs = state
@@ -406,7 +419,8 @@ async fn collect_bot_delete_plan(
         runs
     };
     let assigned_tasks: Vec<(Id, Id)> = context
-        .store()
+        .core
+        .store
         .reader()
         .tasks_by_assignee(bot)
         .await
@@ -419,7 +433,8 @@ async fn collect_bot_delete_plan(
     // or reader observes the Bot gone while a Board still names it.
     let (board_grants, board_claimants, assigned_tasks, scheduled_boards) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut board_grants = Vec::new();
@@ -475,10 +490,12 @@ async fn collect_bot_delete_plan(
     let notice_drafts = match notice_reason {
         Some(reason) => {
             let affected_work = crate::commands::member_leave::affected_work_by_others_for_bot(
-                context, account.id, bot,
+                context.core,
+                account.id,
+                bot,
             )?;
             crate::commands::member_leave::affected_work_drafts(
-                context,
+                context.core,
                 &affected_work,
                 reason,
                 true,
@@ -488,7 +505,7 @@ async fn collect_bot_delete_plan(
     };
     let mut run_drafts = Vec::new();
     for run in runs {
-        run_drafts.extend(stop_end_events(context, &run).await?);
+        run_drafts.extend(stop_end_events(context.core, &run).await?);
     }
     Ok(BotDeletePlan {
         member_groups,
@@ -612,19 +629,19 @@ pub(super) fn build_bot_delete_drafts(
 
 /// Schedules every Board a Bot deletion left with work that may now run.
 async fn schedule_deleted_bot_boards(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     boards: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<Id>, ApiError> {
     let mut queued = Vec::new();
     for board in boards {
         queued.extend(
             crate::commands::schedule_container(
-                context.store(),
-                context.state(),
-                context.locks().groups(),
-                context.runs(),
+                context.core.store,
+                context.core.state,
+                context.core.locks.groups(),
+                context.core.runs,
                 *board,
-                context.config().limits.max_concurrent_runs_per_bot,
+                context.core.config.limits.max_concurrent_runs_per_bot,
             )
             .await?,
         );
@@ -639,7 +656,7 @@ async fn schedule_deleted_bot_boards(
 /// that scheduling succeeds: a removed Bot must never stay an explicit target,
 /// while its connection keeps following the User's Primary Bot.
 async fn finish_deleted_bot(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     boards: &std::collections::BTreeSet<Id>,
     bot: Id,
     result: &serde_json::Value,
@@ -657,8 +674,8 @@ async fn finish_deleted_bot(
     // reaches a connected Computer before its rows disappear; a disconnected
     // one gets the frame on its next reconnect only if the row survived, so
     // the rows are deleted here either way.
-    background_cleanup(context).bot(bot).await;
-    context.runs().retire_bot(bot).await;
+    context.cleanup.bot(bot).await;
+    context.core.runs.retire_bot(bot).await;
     // A deleted Bot's folder is removed only when it is empty; a non-empty
     // folder keeps every file and a replay ignores the missing directory.
     if let Some((computer, workspace_dir)) = deleted_bot_workspace(result) {
@@ -681,18 +698,19 @@ fn deleted_bot_workspace(result: &serde_json::Value) -> Option<(Id, String)> {
 /// non-recursive `remove_dir`; a Local, SSH, or worker-backed Computer gets
 /// a `RemoveEmptyBotDir` notice, and its own daemon applies the same path
 /// fence. A missing or non-empty folder is left alone.
-fn remove_deleted_bot_workspace(context: &CommandContext<'_>, computer: Id, workspace_dir: &str) {
+fn remove_deleted_bot_workspace(context: &BotsEnv<'_>, computer: Id, workspace_dir: &str) {
     if !neha::folder::is_safe_bot_folder_name(workspace_dir) {
         return;
     }
     let kind = context
-        .state()
+        .core
+        .state
         .read()
         .ok()
         .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
     match kind.as_deref() {
-        Some("hosted") if !context.hosted().is_worker() => {
-            if let Some(local) = context.local_hosted() {
+        Some("hosted") if !context.computers.hosted.is_worker() => {
+            if let Some(local) = context.computers.local_hosted {
                 neha_computer::local::remove_empty_bot_dir(
                     &local.workspace_dir(computer),
                     workspace_dir,
@@ -701,16 +719,18 @@ fn remove_deleted_bot_workspace(context: &CommandContext<'_>, computer: Id, work
         }
         Some(_) => {
             context
-                .links()
+                .computers
+                .links
                 .remove_empty_bot_dir(computer, workspace_dir);
         }
         None => {
             // The Computer row can already be gone; try the live channel first
             // and the process-local sandbox when none answers.
             if !context
-                .links()
+                .computers
+                .links
                 .remove_empty_bot_dir(computer, workspace_dir)
-                && let Some(local) = context.local_hosted()
+                && let Some(local) = context.computers.local_hosted
             {
                 neha_computer::local::remove_empty_bot_dir(
                     &local.workspace_dir(computer),
@@ -744,13 +764,13 @@ fn deleted_bot_boards(result: &serde_json::Value) -> std::collections::BTreeSet<
 /// Primary Bot again. Deleting the Primary Bot itself needs no per-row write,
 /// because following resolves the current Primary Bot slot.
 async fn clear_deleted_channel_target(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     bot: Id,
 ) -> Result<(), neha_record_sql::store::StoreError> {
-    if let Some(channels) = context.channels() {
+    if let Some(channels) = context.delivery.channels {
         return channels.clear_deleted_target(bot).await;
     }
-    let store = context.store().record();
+    let store = context.core.store.record();
     for row in store.channel_connections().await? {
         if row.target_bot_id != Some(bot) {
             continue;

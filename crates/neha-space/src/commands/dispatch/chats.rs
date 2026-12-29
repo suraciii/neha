@@ -1,4 +1,4 @@
-//! Routes the Chats, Conversations, Groups, Files, search, and Messages to their handlers.
+//! Routes the Chats, Conversations, Groups, Files, and search to their handlers.
 //!
 //! The dispatcher owns no behavior: it matches the [`CommandCall`] variants
 //! [`CommandCall::route`] sends here and hands each one to its handler with
@@ -10,10 +10,8 @@ use super::super::*;
 
 /// Dispatches one chats command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &ChatsEnv<'_>,
     account: &Account,
-    session: &crate::identity::Session,
-    source_channel: Option<neha::record::MessageSourceChannel>,
     command_id: Id,
     fingerprint: String,
     command: CommandCall,
@@ -99,7 +97,7 @@ pub(super) async fn dispatch(
             .await
         }
         CommandCall::ChatOpen { bot } => {
-            chat_open(context.core(), account, command_id, fingerprint, bot).await
+            chat_open(context.core, account, command_id, fingerprint, bot).await
         }
         CommandCall::EntityResolve(arguments) => {
             crate::commands::entity_resolve::entity_resolve(context, account, arguments).await
@@ -139,18 +137,6 @@ pub(super) async fn dispatch(
             .await
         }
         CommandCall::Search(arguments) => search::search_command(context, account, arguments).await,
-        CommandCall::MessageSend(arguments) => {
-            message_send(
-                context,
-                account,
-                session.id,
-                command_id,
-                fingerprint,
-                arguments,
-                source_channel,
-            )
-            .await
-        }
         _other => Err(ApiError::internal("command routed to the wrong domain")),
     }
 }

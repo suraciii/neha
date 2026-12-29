@@ -3121,3 +3121,14 @@ async fn a_message_source_channel_projects_and_a_null_row_reads_none() {
         "the record is the authority for the attribution"
     );
 }
+
+#[cfg(not(feature = "postgres"))]
+#[tokio::test]
+async fn verify_postgres_database_reports_unsupported_backend_without_the_feature() {
+    let Err(error) =
+        crate::store::verify_postgres_database("postgres://localhost/neha", Some(Id::new())).await
+    else {
+        panic!("a build without PostgreSQL support must not verify a PostgreSQL database");
+    };
+    assert!(matches!(error, crate::store::SqlError::UnsupportedBackend));
+}

@@ -11,7 +11,9 @@ use super::*;
 
 use futures_util::future::BoxFuture;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{Author, EventKind, RunStatus};
+use neha::record::{
+    Author, EventKind, RunResumeReason, RunStatus, RunWaitReason, ScreenControlAction,
+};
 use neha::seq::Seq;
 use neha_record::state::State;
 use neha_record::state::waits::{ActiveWait, active_waits_for_chat};
@@ -48,6 +50,17 @@ pub(super) enum TailEvent {
     },
     /// A Run opened a wait the screen owns, or the sole Question voice answers.
     WaitRequested { wait: Waiting, summary: String },
+    /// A Run stood aside because a listener holds its screen's control.
+    ControlWaiting { run: Id },
+    /// A Run resumed after a listener's screen control ended.
+    ControlResumed { run: Id },
+    /// The Bot's screen control changed.
+    ScreenControl {
+        /// Whether a listener holds the screen right now.
+        controlled: bool,
+        /// The screen session that claimed it, when the action was a claim.
+        session: Option<String>,
+    },
     /// A Run's wait ended on screen or at a deadline.
     WaitResolved { run: Id },
     /// A User Message another client or channel wrote in this Chat.
@@ -100,6 +113,7 @@ impl TailSource for ServerTail {
 pub(super) struct RecordTail {
     source: Arc<dyn TailSource>,
     chat: Id,
+    bot: Id,
     account: Id,
     cursor: Seq,
     /// Command identifiers this conversation wrote itself, so its own
@@ -117,20 +131,34 @@ impl RecordTail {
     /// The caller subscribes to [`SpaceServer::events`] and reads `cursor`
     /// from the record before the first [`Self::poll`]; starting after the
     /// read means no event between the subscribe and the first page is lost.
-    pub(super) fn new(server: Arc<SpaceServer>, chat: Id, account: Id, cursor: Seq) -> Self {
+    pub(super) fn new(
+        server: Arc<SpaceServer>,
+        chat: Id,
+        bot: Id,
+        account: Id,
+        cursor: Seq,
+    ) -> Self {
         Self::from_source(
             Arc::new(ServerTail(server.store.record())),
             chat,
+            bot,
             account,
             cursor,
         )
     }
 
     /// Builds a tail over any ordered event source.
-    fn from_source(source: Arc<dyn TailSource>, chat: Id, account: Id, cursor: Seq) -> Self {
+    fn from_source(
+        source: Arc<dyn TailSource>,
+        chat: Id,
+        bot: Id,
+        account: Id,
+        cursor: Seq,
+    ) -> Self {
         Self {
             source,
             chat,
+            bot,
             account,
             cursor,
             own_commands: BTreeSet::new(),
@@ -311,6 +339,15 @@ impl RecordTail {
             }
             EventKind::RunWaiting if tracked => {
                 let run = run?;
+                let reason = event
+                    .data
+                    .get("reason")
+                    .and_then(|value| serde_json::from_value::<RunWaitReason>(value.clone()).ok());
+                if reason == Some(RunWaitReason::Control) {
+                    // A listener holds the screen: the Run stands aside but
+                    // no card renders and the microphone stays live.
+                    return Some(TailEvent::ControlWaiting { run });
+                }
                 let summary = str_at(&event.data, "text")
                     .unwrap_or_else(|| "The Bot waits for the screen.".to_owned());
                 Some(TailEvent::WaitRequested {
@@ -318,8 +355,30 @@ impl RecordTail {
                     summary,
                 })
             }
-            EventKind::RunResumed
-            | EventKind::ApprovalDecided
+            EventKind::RunResumed => {
+                let run = run?;
+                let reason = event.data.get("reason").and_then(|value| {
+                    serde_json::from_value::<RunResumeReason>(value.clone()).ok()
+                });
+                match reason {
+                    Some(RunResumeReason::Control | RunResumeReason::ControlRequestAccepted) => {
+                        Some(TailEvent::ControlResumed { run })
+                    }
+                    _ => Some(TailEvent::WaitResolved { run }),
+                }
+            }
+            EventKind::ScreenControl => {
+                if id_at(&event.data, "bot") != Some(self.bot) {
+                    return None;
+                }
+                let action: ScreenControlAction =
+                    serde_json::from_value(event.data.get("action")?.clone()).ok()?;
+                Some(TailEvent::ScreenControl {
+                    controlled: matches!(action, ScreenControlAction::Claimed),
+                    session: str_at(&event.data, "session"),
+                })
+            }
+            EventKind::ApprovalDecided
             | EventKind::ApprovalExpired
             | EventKind::QuestionDecided
             | EventKind::QuestionExpired
@@ -390,23 +449,37 @@ pub(super) fn chat_safety_state(
 
 /// Projects one Run's authoritative active wait into the conversation's wait
 /// and the one-sentence summary the Dock shows.
-pub(super) fn waiting_from_active(state: &State, run: Id, active: ActiveWait) -> (Waiting, String) {
+///
+/// A Run that stands aside because a listener holds the screen's control is
+/// not a wait card: voice stays live, the microphone stays open, and smalltalk
+/// still records. Only an unanswered takeover request is a `control_request`
+/// wait.
+pub(super) fn waiting_from_active(
+    state: &State,
+    run: Id,
+    active: ActiveWait,
+) -> Option<(Waiting, String)> {
     match active {
-        ActiveWait::Approval(_) => (
+        ActiveWait::Approval(_) => Some((
             Waiting::Approval { run },
             "The Bot asks to allow an action.".to_owned(),
-        ),
-        ActiveWait::VaultRequest(_) => (
+        )),
+        ActiveWait::VaultRequest(_) => Some((
             Waiting::Credential { run },
             "The Bot needs a credential.".to_owned(),
-        ),
-        ActiveWait::Screen(screen) => (
-            Waiting::ControlRequest { run },
-            screen
-                .text
-                .clone()
-                .unwrap_or_else(|| "The Bot waits for the screen.".to_owned()),
-        ),
+        )),
+        ActiveWait::Screen(screen) => {
+            if screen.reason != RunWaitReason::ControlRequest {
+                return None;
+            }
+            Some((
+                Waiting::ControlRequest { run },
+                screen
+                    .text
+                    .clone()
+                    .unwrap_or_else(|| "The Bot waits for the screen.".to_owned()),
+            ))
+        }
         ActiveWait::Question(question) => {
             let (summary, options, multi) = state
                 .question(question)
@@ -418,7 +491,7 @@ pub(super) fn waiting_from_active(state: &State, run: Id, active: ActiveWait) ->
                     )
                 })
                 .unwrap_or_else(|| ("The Bot asks a question.".to_owned(), Vec::new(), false));
-            (
+            Some((
                 Waiting::Question {
                     run,
                     question,
@@ -426,7 +499,7 @@ pub(super) fn waiting_from_active(state: &State, run: Id, active: ActiveWait) ->
                     multi,
                 },
                 summary,
-            )
+            ))
         }
     }
 }
@@ -435,10 +508,57 @@ pub(super) fn waiting_from_active(state: &State, run: Id, active: ActiveWait) ->
 pub(super) fn waits_from_state(state: &State, chat: Id) -> WaitSet {
     let mut waits = WaitSet::default();
     for (run, active) in active_waits_for_chat(state, chat) {
-        let (waiting, summary) = waiting_from_active(state, run, active);
-        waits.insert(waiting, summary);
+        if let Some((waiting, summary)) = waiting_from_active(state, run, active) {
+            waits.insert(waiting, summary);
+        }
     }
     waits
+}
+
+/// The Screen-control view of the Bot's screen while the voice conversation
+/// is open.
+///
+/// A listener holding control pauses the Bot's Runs without rendering a wait
+/// card; this state lets the Talker distinguish that from every screen wait
+/// and know which internal session it opened when it paused the screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ScreenControlState {
+    /// Whether a listener currently holds the Bot's screen.
+    pub(super) controlled: bool,
+    /// The Runs standing aside with `reason = control`.
+    pub(super) paused_runs: BTreeSet<Id>,
+    /// The control-only session the Talker opened to pause the screen.
+    pub(super) voice_session: Option<String>,
+}
+
+/// Rebuilds the Screen-control state from the projection and live holds.
+pub(super) fn screen_control_state(
+    server: &SpaceServer,
+    chat: Id,
+    bot: Id,
+    account: Id,
+) -> Option<ScreenControlState> {
+    let context = server.command_context();
+    let snapshot =
+        crate::commands::screen_control_snapshot(&context.workspace_env(), account, bot)?;
+    let chat_runs: BTreeSet<Id> = {
+        let state = server.state.read().ok()?;
+        state
+            .chat_all_active_runs(chat)
+            .into_iter()
+            .map(|run| run.id)
+            .collect()
+    };
+    let paused_runs = snapshot
+        .paused_runs
+        .into_iter()
+        .filter(|run| chat_runs.contains(run))
+        .collect();
+    Some(ScreenControlState {
+        controlled: snapshot.controlled,
+        paused_runs,
+        voice_session: snapshot.voice_session,
+    })
 }
 
 /// A bounded copy of one Bot's owner Guidelines for the Talker instructions.
@@ -568,7 +688,7 @@ mod tests {
     }
 
     fn tail(source: Arc<FakeTail>, chat: Id, account: Id) -> RecordTail {
-        RecordTail::from_source(source, chat, account, Seq::ZERO)
+        RecordTail::from_source(source, chat, Id::new(), account, Seq::ZERO)
     }
 
     #[test]
@@ -666,6 +786,160 @@ mod tests {
             "the cursor jumped to the record end after the expiry"
         );
         assert_eq!(source.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn screen_control_is_not_a_wait_card() {
+        let chat = Id::new();
+        let bot = Id::new();
+        let account = Id::new();
+        let run = Id::new();
+        let other_bot = Id::new();
+        let events = vec![
+            event(
+                1,
+                EventKind::RunQueued,
+                serde_json::json!({"run": run, "chat": chat, "bot": bot}),
+            ),
+            // The listener holds the screen: paused, no card.
+            event(
+                2,
+                EventKind::RunWaiting,
+                serde_json::json!({"run": run, "reason": "control"}),
+            ),
+            // A takeover request still is a wait card.
+            event(
+                3,
+                EventKind::RunWaiting,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control_request",
+                    "text": "Please take over the screen.",
+                    "request": Id::new(),
+                }),
+            ),
+            event(
+                4,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "voice-session",
+                    "bot": bot,
+                    "controller": account,
+                    "action": "claimed",
+                }),
+            ),
+            // Another Bot's screen control is not this conversation's business.
+            event(
+                5,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "other",
+                    "bot": other_bot,
+                    "controller": account,
+                    "action": "claimed",
+                }),
+            ),
+            event(
+                6,
+                EventKind::RunResumed,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control",
+                    "instruction": "The screen is yours again.",
+                }),
+            ),
+            event(
+                7,
+                EventKind::RunWaiting,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control_request",
+                    "text": "Take over.",
+                    "request": Id::new(),
+                }),
+            ),
+            event(
+                8,
+                EventKind::RunResumed,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control_request_declined",
+                    "instruction": "Continue without the listener.",
+                }),
+            ),
+            event(
+                9,
+                EventKind::RunWaiting,
+                serde_json::json!({"run": run, "reason": "control"}),
+            ),
+            event(
+                10,
+                EventKind::RunResumed,
+                serde_json::json!({
+                    "run": run,
+                    "reason": "control_request_accepted",
+                    "instruction": "The screen is yours again.",
+                }),
+            ),
+            event(
+                11,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "voice-session",
+                    "bot": bot,
+                    "controller": account,
+                    "action": "released",
+                }),
+            ),
+        ];
+        let source = FakeTail::new(
+            vec![Ok(EventPage {
+                events,
+                next: seq(11),
+            })],
+            seq(11),
+        );
+        let mut tail = RecordTail::from_source(source, chat, bot, account, Seq::ZERO);
+        let page = tail.poll().await.unwrap();
+        let labels: Vec<&str> = page
+            .events
+            .iter()
+            .map(|event| match event {
+                TailEvent::RunQueued { .. } => "queued",
+                TailEvent::ControlWaiting { run: r } => {
+                    assert_eq!(*r, run);
+                    "paused"
+                }
+                TailEvent::WaitRequested { wait, .. } => {
+                    assert!(matches!(wait, Waiting::ControlRequest { run: r } if *r == run));
+                    "wait"
+                }
+                TailEvent::ControlResumed { run: r } => {
+                    assert_eq!(*r, run);
+                    "resumed"
+                }
+                TailEvent::WaitResolved { run: r } => {
+                    assert_eq!(*r, run);
+                    "resolved"
+                }
+                TailEvent::ScreenControl {
+                    controlled,
+                    session,
+                } => {
+                    assert_eq!(session.as_deref(), Some("voice-session"));
+                    if *controlled { "claimed" } else { "released" }
+                }
+                _ => panic!("unexpected tail event"),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "queued", "paused", "wait", "claimed", "resumed", "wait", "resolved", "paused",
+                "resumed", "released",
+            ],
+            "control pauses are not cards; only takeover requests are waits"
+        );
     }
 
     #[tokio::test]

@@ -1309,7 +1309,7 @@ jobs:
       - name: Merge each image into one immutable multi-architecture manifest
         run: |
           set -euo pipefail
-          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+          for image in neha-worker neha-worker-bin neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
             docker buildx imagetools create \
               -t "ghcr.io/suraciii/${image}:${VERSION}" \
               "ghcr.io/suraciii/${image}:${VERSION}-amd64" \
@@ -1708,7 +1708,7 @@ jobs:
           TAGS_BETA: ${{ steps.channels.outputs.beta }}
         run: |
           set -euo pipefail
-          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+          for image in neha-worker neha-worker-bin neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
             args=()
             tags=()
             if [ "$TAGS_LATEST" = "true" ]; then

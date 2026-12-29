@@ -209,6 +209,9 @@ pub struct ProcessManager {
     scope: String,
     /// The events every session publishes, whichever channel reads them.
     pub(super) hub: Arc<EventHub>,
+    /// Reads the identities of the processes this manager and its sessions own.
+    #[cfg(target_os = "linux")]
+    identity: crate::local::process::IdentityProbe,
     /// Set by [`shutdown`](Self::shutdown): no start may commit after the
     /// manager that would answer for it has ended.
     closed: Arc<AtomicBool>,
@@ -239,6 +242,8 @@ impl ProcessManager {
             ids: AtomicU64::new(0),
             scope: scope.into(),
             hub: Arc::new(EventHub::new()),
+            #[cfg(target_os = "linux")]
+            identity: Default::default(),
             closed: Arc::new(AtomicBool::new(false)),
             supervisors: Mutex::new(Vec::new()),
             unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -252,6 +257,26 @@ impl ProcessManager {
     /// lock, so the transition loses nothing and reorders nothing.
     pub fn attach_events(&self) -> tokio::sync::mpsc::UnboundedReceiver<SessionEvent> {
         self.hub.attach()
+    }
+
+    /// Makes this manager's next process identity reads answer `Unknown`.
+    /// Tests only; dropping the guard resets the counter to zero.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn fail_next_identity_queries(
+        &self,
+        count: usize,
+    ) -> crate::local::process::IdentityQueryFailureGuard<'_> {
+        self.identity.fail_next(count)
+    }
+
+    /// Arms one session's exit publish and returns its reached and release
+    /// signals. Tests only.
+    #[cfg(test)]
+    pub(super) fn pause_exit_publish_for_test(
+        &self,
+        session: &str,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        self.hub.pause_exit_publish_for_test(session)
     }
 
     /// Stops delivery: later events wait for the next channel.
@@ -476,7 +501,7 @@ impl ProcessManager {
         // is ended through that handle and the start is refused: a session
         // that could never vouch for its own process must not begin.
         #[cfg(target_os = "linux")]
-        let start_time = match crate::local::process::process_identity(spawned.pid) {
+        let start_time = match self.identity.read(spawned.pid) {
             crate::local::process::Identity::Live(start_time) => Some(start_time),
             crate::local::process::Identity::Gone | crate::local::process::Identity::Unknown => {
                 spawned.wait.refuse().await;
@@ -539,6 +564,8 @@ impl ProcessManager {
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(unix)]
             pid: spawned.pid,
+            #[cfg(target_os = "linux")]
+            identity: self.identity.clone(),
             #[cfg(target_os = "linux")]
             start_time,
             #[cfg(target_os = "macos")]

@@ -2,6 +2,7 @@
 //! reconciliation, routing, and Control Plane adapters.
 
 mod authority;
+pub(crate) mod cluster;
 pub(crate) mod control;
 mod delegated_models;
 mod deployment_flags;
@@ -12,8 +13,6 @@ mod directory_sync;
 pub use direct::DirectOptions;
 mod dispatch;
 mod lifecycle;
-#[cfg(feature = "postgres")]
-pub(crate) use lifecycle::ClusterRejoin;
 mod membership;
 mod placement;
 mod push_relay;
@@ -42,7 +41,6 @@ use neha_space::config::{AddressMode, Storage};
 pub(in crate::runtime) use neha_space::identity::SessionClient;
 use neha_space::server::ServerError;
 use neha_space::server::SpaceServer;
-use neha_space::space_backend::{SpaceBackend, SqliteSpaceBackend};
 use neha_space::transport::SharedTransport;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -50,7 +48,7 @@ use tokio::task::JoinHandle;
 use neha_host::auth::state as auth_state;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use neha_host::control_plane::directory::{
-    has_directory_sync_failure, has_offline_directory_pause, take_directory_sync_failure,
+    has_directory_sync_failure, take_directory_sync_failure,
 };
 pub(in crate::runtime) use neha_host::control_plane::{
     ControlPlane, ControlPlaneInit, address, key, mail, routes, seam, security, security::HostLogin,
@@ -61,12 +59,14 @@ pub(in crate::runtime) use placement::SpacePlacement;
 #[cfg(test)]
 pub(crate) use spaces::fail_next_database_purge_for_test;
 
+#[cfg(any(test, feature = "test-support"))]
+use neha_record::pause::{PauseGuard, PauseMap};
+
 pub(crate) type SpaceRuntime = neha_space::HostedSpace;
 
 #[derive(Default)]
 pub(super) struct DirectoryDriftState {
     pub(super) next_cursor: Option<Id>,
-    #[cfg(feature = "postgres")]
     pub(super) last_cluster_run: Option<std::time::Instant>,
 }
 
@@ -84,7 +84,6 @@ pub struct RunningHosting {
     channel_task: Option<JoinHandle<()>>,
     /// The one-time setup URL, before the first Account exists.
     setup_url: Option<String>,
-    #[cfg(feature = "postgres")]
     cluster_task: Option<JoinHandle<()>>,
     /// The Push Relay maintenance and PostgreSQL listener task.
     push_relay_task: Option<JoinHandle<()>>,
@@ -124,14 +123,6 @@ pub struct DeploymentRuntime {
     /// Per-Space wake activations the cluster task spawned instead of blocking
     /// fencing and maintenance behind a slow cold open.
     pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, (String, JoinHandle<()>)>>,
-    /// The last due Space a wake scan spawned, so a full concurrency budget
-    /// rotates through pending Spaces instead of retrying only the oldest.
-    #[cfg(feature = "postgres")]
-    pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
-    /// Cached probe for the additive cross-Space wakeup scan function for this
-    /// deployment's compute pool. `None` probes before the next scan.
-    #[cfg(feature = "postgres")]
-    pub(crate) wake_scan_fast_path: std::sync::Mutex<Option<bool>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Per-Space gates serializing runtime publication against orphan-opening
@@ -160,16 +151,12 @@ pub struct DeploymentRuntime {
     pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
     /// The overall wait for a cold Cluster Owner to provision a Member (in ms).
-    #[cfg(feature = "postgres")]
     member_provision_wait_ms: std::sync::atomic::AtomicU64,
     /// The pause between retried Cluster Member provisioning attempts.
-    #[cfg(feature = "postgres")]
     pub(crate) member_provision_retry: Duration,
     /// The interval between wakes of a still-cold Owner while entry waits.
-    #[cfg(feature = "postgres")]
     pub(crate) member_provision_rewake: Duration,
     /// The interval between Cluster maintenance rounds.
-    #[cfg(feature = "postgres")]
     pub(crate) cluster_round_interval: Duration,
     /// This process's compute pool (`NEHA_COMPUTE_POOL`).
     pub(crate) compute_pool: String,
@@ -181,9 +168,7 @@ pub struct DeploymentRuntime {
     /// How long one control request through the Gateway may take.
     pub(crate) gateway_control_timeout: Duration,
     /// How long one control-retry round may spend before leaving the rest queued.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) control_retry_round_budget: Duration,
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) passivation_idle: Duration,
     pub(crate) gateway_url: std::sync::OnceLock<String>,
     /// Cached root-domain (Host) router.
@@ -197,10 +182,9 @@ pub struct DeploymentRuntime {
     pub(crate) host_router: std::sync::RwLock<Option<Router>>,
     /// Per-deployment channel manager and endpoint configuration.
     pub(crate) channel_config: crate::channel::ChannelRuntimeConfig,
-    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-    pub(crate) cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
+    /// Test-only pauses and holds scoped to this runtime.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) default_reservation_pause: std::sync::Mutex<Option<OpenPause>>,
+    pub(crate) barriers: Arc<DeploymentTestBarriers>,
 }
 
 /// The historical name of the Deployment runtime.
@@ -213,16 +197,12 @@ struct RuntimeTimers {
     /// How long a cross-pool unfreeze waits for the Space Pod to activate.
     unfreeze_timeout: Duration,
     /// The overall wait for a cold Cluster Owner to provision a Member.
-    #[cfg(feature = "postgres")]
     member_provision_wait: Duration,
     /// The pause between retried Cluster Member provisioning attempts.
-    #[cfg(feature = "postgres")]
     member_provision_retry: Duration,
     /// The interval between wakes of a still-cold Owner while entry waits.
-    #[cfg(feature = "postgres")]
     member_provision_rewake: Duration,
     /// The interval between Cluster maintenance rounds.
-    #[cfg(feature = "postgres")]
     cluster_round_interval: Duration,
     /// Argon2id cost parameters for Control Plane password hashing.
     password_hash_params: neha_host::password::PasswordHashParams,
@@ -233,13 +213,9 @@ impl RuntimeTimers {
     /// timeout while leaving a cold Owner room to open.
     const PRODUCTION: Self = Self {
         unfreeze_timeout: Duration::from_secs(10),
-        #[cfg(feature = "postgres")]
         member_provision_wait: Duration::from_secs(10),
-        #[cfg(feature = "postgres")]
         member_provision_retry: Duration::from_millis(200),
-        #[cfg(feature = "postgres")]
         member_provision_rewake: Duration::from_secs(1),
-        #[cfg(feature = "postgres")]
         cluster_round_interval: Duration::from_secs(1),
         password_hash_params: neha_host::password::PasswordHashParams::PRODUCTION,
     };
@@ -256,13 +232,9 @@ impl RuntimeTimers {
         // 1 s still timed out in hosted CI and eight-way local runs when
         // `cluster_cold_invitation_entry_waits_out_a_slow_owner_open` opened
         // the Owner Pod under load; keep a bounded budget below production.
-        #[cfg(feature = "postgres")]
         member_provision_wait: Duration::from_secs(5),
-        #[cfg(feature = "postgres")]
         member_provision_retry: Duration::from_millis(25),
-        #[cfg(feature = "postgres")]
         member_provision_rewake: Duration::from_millis(50),
-        #[cfg(feature = "postgres")]
         cluster_round_interval: Duration::from_millis(25),
         password_hash_params: neha_host::password::PasswordHashParams::FAST_FOR_TEST,
     };
@@ -330,107 +302,63 @@ type SpaceLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mu
 /// a non-blocking write guard and skips whenever any open is still in flight.
 type PublishGates = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::RwLock<()>>>>;
 
+/// Test-only pauses and holds attached to one Deployment runtime.
+///
+/// Each entry is consumed by an operation on this same runtime, so tests in
+/// one process never capture another deployment's operation.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) type OpenPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(any(test, feature = "test-support"))]
-static OPEN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-static COLD_PROVISION_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) type UnfreezePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(any(test, feature = "test-support"))]
-static UNFREEZE_PAUSES: std::sync::Mutex<Option<HashMap<Id, UnfreezePause>>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-static UNFREEZE_DONE: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-#[allow(dead_code)]
-pub(crate) fn pause_open_for_test(id: Id) -> OpenPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = OPEN_PAUSES.lock().expect("open pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
+#[derive(Default)]
+pub(crate) struct DeploymentTestBarriers {
+    open: PauseMap<Id>,
+    cold_provision: PauseMap<Id>,
+    unfreeze_cleanup: PauseMap<Id>,
+    unfreeze_done: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Notify>>>,
+    unfreeze_timeouts: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Notify>>>,
+    member_provision: PauseMap<Id>,
+    default_reservation: PauseMap<()>,
+    #[cfg(test)]
+    open_recovery: PauseMap<Id>,
+    #[cfg(test)]
+    opening_admission: PauseMap<Id>,
+    #[cfg(test)]
+    open_publish: PauseMap<Id>,
+    #[cfg(test)]
+    reclaim_orphan: PauseMap<Id>,
+    #[cfg(test)]
+    after_open_init: PauseMap<Id>,
 }
 
-#[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
-pub(crate) fn pause_cold_provision_for_test(id: Id) -> OpenPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = COLD_PROVISION_PAUSES
-        .lock()
-        .expect("cold provision pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
+/// Holds the Host's next unfreeze timeout for one Space until the test fires it.
+///
+/// Dropping the hold removes an unfired installation, so a test that fails
+/// before its unfreeze request cannot leave the timeout installed for the same
+/// Space later.
+#[cfg(feature = "test-support")]
+pub struct UnfreezeTimeoutHold {
+    id: Id,
+    trigger: Arc<tokio::sync::Notify>,
+    barriers: Arc<DeploymentTestBarriers>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_cold_provision(id: Id) {
-    let pause = COLD_PROVISION_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+#[cfg(feature = "test-support")]
+impl UnfreezeTimeoutHold {
+    /// Fires the held timeout so the Host compensates as it does on expiry.
+    pub fn expire(&self) {
+        self.trigger.notify_one();
     }
 }
 
-/// Pauses the next synchronous unfreeze cleanup for integration assertions.
 #[cfg(feature = "test-support")]
-pub fn pause_unfreeze_cleanup_for_test(id: Id) -> UnfreezePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = UNFREEZE_PAUSES.lock().expect("unfreeze pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_unfreeze_cleanup(id: Id) {
-    let pause = UNFREEZE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+impl Drop for UnfreezeTimeoutHold {
+    fn drop(&mut self) {
+        if let Ok(mut holds) = self.barriers.unfreeze_timeouts.lock()
+            && holds
+                .get(&self.id)
+                .is_some_and(|trigger| Arc::ptr_eq(trigger, &self.trigger))
+        {
+            holds.remove(&self.id);
+        }
     }
-}
-
-/// Returns a notification fired when one unfreeze handler leaves.
-#[cfg(feature = "test-support")]
-pub fn unfreeze_done_for_test(id: Id) -> Arc<tokio::sync::Notify> {
-    let done = Arc::new(tokio::sync::Notify::new());
-    let mut completions = UNFREEZE_DONE.lock().expect("unfreeze completion lock");
-    completions
-        .get_or_insert_with(HashMap::new)
-        .insert(id, Arc::clone(&done));
-    done
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn take_unfreeze_done(id: Id) -> Option<Arc<tokio::sync::Notify>> {
-    UNFREEZE_DONE.lock().ok().and_then(|mut completions| {
-        completions
-            .as_mut()
-            .and_then(|completions| completions.remove(&id))
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -446,84 +374,190 @@ impl Drop for UnfreezeDoneGuard {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static UNFREEZE_TIMEOUTS: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
-    std::sync::Mutex::new(None);
-
-/// Holds the Host's next unfreeze timeout for one Space until the test fires it.
-///
-/// Dropping the hold removes an unfired installation, so a test that fails
-/// before its unfreeze request cannot leave the timeout installed for the same
-/// Space later.
-#[cfg(feature = "test-support")]
-pub struct UnfreezeTimeoutHold {
-    id: Id,
-    trigger: Arc<tokio::sync::Notify>,
-}
-
-#[cfg(feature = "test-support")]
-impl UnfreezeTimeoutHold {
-    /// Fires the held timeout so the Host compensates as it does on expiry.
-    pub fn expire(&self) {
-        self.trigger.notify_one();
+impl DeploymentRuntime {
+    /// Pauses this runtime's next open for one Space before it activates.
+    pub(crate) fn pause_open_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.open.arm(id)
     }
-}
 
-#[cfg(feature = "test-support")]
-impl Drop for UnfreezeTimeoutHold {
-    fn drop(&mut self) {
-        if let Ok(mut holds) = UNFREEZE_TIMEOUTS.lock()
-            && let Some(holds) = holds.as_mut()
-            && holds
-                .get(&self.id)
-                .is_some_and(|trigger| Arc::ptr_eq(trigger, &self.trigger))
-        {
-            holds.remove(&self.id);
+    /// Pauses the next open for one Space at its queue-wake boundary.
+    #[cfg(test)]
+    pub(crate) fn pause_before_publish_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.open_publish.arm(id)
+    }
+
+    /// Pauses the next open for one Space before recovery starts.
+    #[cfg(test)]
+    pub(crate) fn pause_before_recovery_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.open_recovery.arm(id)
+    }
+
+    /// Pauses the next admitted open for one Space before it registers in
+    /// `opening`.
+    #[cfg(test)]
+    pub(crate) fn pause_opening_admission_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.opening_admission.arm(id)
+    }
+
+    /// Pauses the next orphan-opening reclamation for one candidate Space.
+    #[cfg(test)]
+    pub(crate) fn pause_reclaim_orphan_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.reclaim_orphan.arm(id)
+    }
+
+    /// Pauses the next open for one Space after its opening cell initialized.
+    #[cfg(test)]
+    pub(crate) fn pause_after_open_init_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.after_open_init.arm(id)
+    }
+
+    /// Pauses cold bootstrap after its Record is provisioned and before the
+    /// Host row is activated.
+    #[cfg(all(test, feature = "postgres"))]
+    pub(crate) fn pause_cold_provision_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.cold_provision.arm(id)
+    }
+
+    /// Pauses this runtime's next default-Space reservation after its row
+    /// commits.
+    #[cfg(test)]
+    pub(crate) fn pause_default_reservation_for_test(&self) -> PauseGuard<()> {
+        self.barriers.default_reservation.arm(())
+    }
+
+    /// Pauses this runtime's next offline directory reconciliation for one
+    /// Space.
+    #[cfg(test)]
+    pub(crate) fn pause_offline_directory_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.cp.pause_offline_directory_for_test(id)
+    }
+
+    /// Pauses this runtime's next MemberProvision control after the request is
+    /// decoded and before the Owner rechecks its lease.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn pause_member_provision_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.member_provision.arm(id)
+    }
+
+    /// Pauses the next synchronous unfreeze cleanup for one Space.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn pause_unfreeze_cleanup_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.unfreeze_cleanup.arm(id)
+    }
+
+    /// Returns a notification fired when one unfreeze handler leaves.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn unfreeze_done_for_test(&self, id: Id) -> Arc<tokio::sync::Notify> {
+        let done = Arc::new(tokio::sync::Notify::new());
+        self.barriers
+            .unfreeze_done
+            .lock()
+            .expect("unfreeze completion lock")
+            .insert(id, Arc::clone(&done));
+        done
+    }
+
+    /// Holds the Host's next unfreeze request for `id` open until the test
+    /// fires the timeout.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hold_unfreeze_timeout_for_test(&self, id: Id) -> UnfreezeTimeoutHold {
+        let trigger = Arc::new(tokio::sync::Notify::new());
+        self.barriers
+            .unfreeze_timeouts
+            .lock()
+            .expect("unfreeze timeout hold lock")
+            .insert(id, Arc::clone(&trigger));
+        UnfreezeTimeoutHold {
+            id,
+            trigger,
+            barriers: Arc::clone(&self.barriers),
         }
     }
-}
 
-/// Holds the Host's next unfreeze request for `id` open until [`UnfreezeTimeoutHold::expire`].
-///
-/// While held, the request's own timer is far longer than the test needs, so
-/// the test decides when the timeout fires after arranging the Space's state.
-/// The hold is consumed by that request; later requests use the real timeout.
-#[cfg(feature = "test-support")]
-pub fn hold_unfreeze_timeout_for_test(id: Id) -> UnfreezeTimeoutHold {
-    let trigger = Arc::new(tokio::sync::Notify::new());
-    let mut holds = UNFREEZE_TIMEOUTS
-        .lock()
-        .expect("unfreeze timeout hold lock");
-    holds
-        .get_or_insert_with(HashMap::new)
-        .insert(id, Arc::clone(&trigger));
-    UnfreezeTimeoutHold { id, trigger }
-}
+    /// Pauses the next open for one Space before it activates.
+    async fn pause_open(&self, id: Id) {
+        self.barriers.open.hit(&id).await;
+    }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn take_unfreeze_timeout(id: Id) -> Option<Arc<tokio::sync::Notify>> {
-    UNFREEZE_TIMEOUTS
-        .lock()
-        .ok()
-        .and_then(|mut holds| holds.as_mut().and_then(|holds| holds.remove(&id)))
-}
+    /// Pauses cold bootstrap after its Record is provisioned.
+    async fn pause_cold_provision(&self, id: Id) {
+        self.barriers.cold_provision.hit(&id).await;
+    }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_open(id: Id) {
-    let pause = OPEN_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    /// Pauses the next synchronous unfreeze cleanup.
+    async fn pause_unfreeze_cleanup(&self, id: Id) {
+        self.barriers.unfreeze_cleanup.hit(&id).await;
+    }
+
+    /// Pauses the next MemberProvision control before the Owner rechecks its
+    /// lease.
+    async fn pause_member_provision(&self, id: Id) {
+        self.barriers.member_provision.hit(&id).await;
+    }
+
+    /// Pauses the next default-Space reservation after its row commits, bounded
+    /// so a forgotten release fails the setup instead of wedging it.
+    pub(super) async fn pause_default_reservation(&self) {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.barriers.default_reservation.hit(&()),
+        )
+        .await
+        .expect("the default-Space reservation pause was not released");
+    }
+
+    /// Pauses the next open for one Space before recovery starts.
+    #[cfg(test)]
+    async fn pause_before_recovery(&self, id: Id) {
+        self.barriers.open_recovery.hit(&id).await;
+    }
+
+    /// Pauses the next admitted open for one Space before its registration.
+    #[cfg(test)]
+    async fn pause_opening_admission(&self, id: Id) {
+        self.barriers.opening_admission.hit(&id).await;
+    }
+
+    /// Pauses the next open for one Space at its publish boundary.
+    #[cfg(test)]
+    async fn pause_before_publish(&self, id: Id) {
+        self.barriers.open_publish.hit(&id).await;
+    }
+
+    /// Pauses the next orphan-opening reclamation before it claims one gate.
+    #[cfg(test)]
+    async fn pause_reclaim_orphan_before_lock(&self, id: Id) {
+        self.barriers.reclaim_orphan.hit(&id).await;
+    }
+
+    /// Pauses the next open for one Space after its opening cell initialized.
+    #[cfg(test)]
+    async fn pause_after_open_init(&self, id: Id) {
+        self.barriers.after_open_init.hit(&id).await;
+    }
+
+    /// Takes the completion notification installed for one Space, if any.
+    pub(crate) fn take_unfreeze_done(&self, id: Id) -> Option<Arc<tokio::sync::Notify>> {
+        self.barriers
+            .unfreeze_done
+            .lock()
+            .ok()
+            .and_then(|mut completions| completions.remove(&id))
+    }
+
+    /// Takes the held unfreeze timeout installed for one Space, if any.
+    pub(crate) fn take_unfreeze_timeout(&self, id: Id) -> Option<Arc<tokio::sync::Notify>> {
+        self.barriers
+            .unfreeze_timeouts
+            .lock()
+            .ok()
+            .and_then(|mut holds| holds.remove(&id))
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
-    use std::sync::Arc;
-
     use neha::id::Id;
 
     #[cfg(feature = "test-support")]
@@ -573,40 +607,9 @@ pub mod test_support {
         }
     }
 
-    /// Pauses the next runtime open for one Space before it activates.
-    /// The first notification is reached; the second releases it.
-    pub fn pause_open_for_test(
-        space_id: Id,
-    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        super::pause_open_for_test(space_id)
-    }
-
-    /// Pauses the next MemberProvision control before the Owner rechecks its
-    /// lease. The first notification is reached; the second releases it.
-    #[cfg(feature = "test-support")]
-    pub fn pause_member_provision_for_test(
-        space_id: Id,
-    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        super::control::pause_member_provision_for_test(space_id)
-    }
-
-    /// Pauses cold bootstrap after its Record is provisioned and before the
-    /// Host row is activated.
-    #[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
-    pub fn pause_cold_provision_for_test(space_id: Id) -> super::OpenPause {
-        super::pause_cold_provision_for_test(space_id)
-    }
-
     /// Fails the next directory reconciliation for one Space.
     pub fn fail_next_directory_sync_for_test(space_id: Id) {
         neha_host::control_plane::directory::fail_next_directory_sync_for_test(space_id);
-    }
-
-    /// Pauses the next offline directory reconciliation after it takes the
-    /// in-process ordering lock. The first notification is reached; the second
-    /// releases it.
-    pub fn pause_offline_directory_for_test(space_id: Id) -> super::OpenPause {
-        neha_host::control_plane::directory::pause_offline_directory_for_test(space_id)
     }
 
     /// Seals a test Authenticator seed with the production Host-key format.
@@ -712,12 +715,6 @@ const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
 /// drop its offline SQLite handles before aborting it.
 const CHANNEL_TASK_GRACE: Duration = Duration::from_secs(4);
 
-/// How long shutdown lets the Cluster task finish a rejoin drain already in
-/// progress before aborting it, so a fresh identity is not left `draining =
-/// false` in `cluster_nodes`.
-#[cfg(feature = "postgres")]
-const CLUSTER_TASK_GRACE: Duration = Duration::from_secs(3);
-
 /// How long one control request relayed through the Gateway may take.
 ///
 /// A cross-cluster control request traverses the Edge Gateway and the target
@@ -727,7 +724,6 @@ pub(in crate::runtime) const GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_
 
 /// How long one same-cluster control request through the local Gateway may
 /// take. The shorter budget keeps the cold-Space wake retry loop responsive.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const LOCAL_GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Reports an unexpected exit of a critical background task as an internal
@@ -777,15 +773,6 @@ static DRAIN_STEPS: std::sync::Mutex<Option<HashMap<Id, Vec<&'static str>>>> =
 static OPEN_STEPS: std::sync::Mutex<Option<HashMap<Id, Vec<&'static str>>>> =
     std::sync::Mutex::new(None);
 
-/// One installed pause: the first notification is reached, the second releases.
-#[cfg(test)]
-pub(crate) type OpenGatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
-/// Pauses the next open after its lease is acquired and before recovery.
-#[cfg(test)]
-static OPEN_RECOVERY_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
 /// Records one handoff step for `id`.
 #[cfg(test)]
 pub(crate) fn record_drain_step(id: Id, step: &'static str) {
@@ -832,170 +819,6 @@ pub(crate) fn open_steps_for_test(id: Id) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
-/// Pauses the next open after its lease is acquired and before recovery.
-#[cfg(test)]
-pub(crate) fn pause_before_recovery_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    OPEN_RECOVERY_PAUSES
-        .lock()
-        .expect("the recovery pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next admitted open before it registers in `opening`.
-#[cfg(test)]
-static OPENING_ADMISSION_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next admitted open before it registers in `opening`.
-#[cfg(test)]
-pub(crate) fn pause_opening_admission_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    OPENING_ADMISSION_PAUSES
-        .lock()
-        .expect("the admission pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next open after platform startup and before the queue wake.
-#[cfg(test)]
-static OPEN_PUBLISH_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next open after platform startup and before the queue wake.
-#[cfg(test)]
-pub(crate) fn pause_before_publish_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    OPEN_PUBLISH_PAUSES
-        .lock()
-        .expect("the publish pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next open after platform startup and before the queue wake.
-#[cfg(test)]
-pub(crate) async fn pause_before_publish(id: Id) {
-    let pause = OPEN_PUBLISH_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next admitted open before its `opening` registration.
-#[cfg(test)]
-pub(crate) async fn pause_opening_admission(id: Id) {
-    let pause = OPENING_ADMISSION_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next orphan-opening reclamation after it snapshots candidates
-/// and before it claims the per-Space publication gate.
-#[cfg(test)]
-static RECLAIM_ORPHAN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next orphan-opening reclamation after it snapshots candidates
-/// and before it claims the per-Space publication gate.
-#[cfg(test)]
-pub(crate) fn pause_reclaim_orphan_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    RECLAIM_ORPHAN_PAUSES
-        .lock()
-        .expect("the reclaim pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next orphan-opening reclamation before it claims the publication
-/// gate for one candidate.
-#[cfg(test)]
-pub(crate) async fn pause_reclaim_orphan_before_lock(id: Id) {
-    let pause = RECLAIM_ORPHAN_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next open after its opening cell initialized and while it still
-/// holds the per-Space publication gate, before it validates and publishes.
-#[cfg(test)]
-static AFTER_OPEN_INIT_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next open after its opening cell initialized.
-#[cfg(test)]
-pub(crate) fn pause_after_open_init_for_test(id: Id) -> OpenPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    AFTER_OPEN_INIT_PAUSES
-        .lock()
-        .expect("the after-open pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next open after its opening cell initialized.
-#[cfg(test)]
-pub(crate) async fn pause_after_open_init(id: Id) {
-    let pause = AFTER_OPEN_INIT_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next open before its recovery starts, when a test asked to.
-#[cfg(test)]
-pub(crate) async fn pause_before_recovery(id: Id) {
-    let pause = OPEN_RECOVERY_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
 /// Returns the `host[:port]` authority of one public origin.
 pub(crate) fn public_authority(value: &str) -> Option<String> {
     let url = reqwest::Url::parse(value).ok()?;
@@ -1032,7 +855,6 @@ impl DeploymentRuntime {
     }
 
     /// Returns the cold-Owner Member provisioning wait budget.
-    #[cfg(feature = "postgres")]
     pub(crate) fn member_provision_wait(&self) -> Duration {
         Duration::from_millis(
             self.member_provision_wait_ms
@@ -1427,14 +1249,12 @@ impl RunningHosting {
         enum Winner {
             Listener,
             Maintenance,
-            #[cfg(feature = "postgres")]
             Cluster,
         }
         let winner = {
             let Self {
                 task,
                 maintenance,
-                #[cfg(feature = "postgres")]
                 cluster_task,
                 ..
             } = self;
@@ -1454,7 +1274,6 @@ impl RunningHosting {
                     None => std::future::pending::<()>().await,
                 }
             };
-            #[cfg(feature = "postgres")]
             let cluster = async move {
                 match cluster_task.as_mut() {
                     Some(cluster_task) => {
@@ -1463,21 +1282,10 @@ impl RunningHosting {
                     None => std::future::pending::<()>().await,
                 }
             };
-            #[cfg(not(feature = "postgres"))]
-            let cluster = std::future::pending::<()>();
             tokio::select! {
                 _ = listener => Winner::Listener,
                 _ = maint => Winner::Maintenance,
-                _ = cluster => {
-                    #[cfg(feature = "postgres")]
-                    {
-                        Winner::Cluster
-                    }
-                    #[cfg(not(feature = "postgres"))]
-                    {
-                        unreachable!()
-                    }
-                }
+                _ = cluster => Winner::Cluster,
             }
         };
         match winner {
@@ -1489,7 +1297,6 @@ impl RunningHosting {
                 self.maintenance = None;
                 "the hosting maintenance task exited"
             }
-            #[cfg(feature = "postgres")]
             Winner::Cluster => {
                 self.cluster_task = None;
                 "the Cluster task exited"
@@ -1506,6 +1313,41 @@ impl RunningHosting {
             .await
             .get(&space_id)
             .map(|runtime| Arc::clone(&runtime.server))
+    }
+
+    /// Pauses this deployment's next runtime open for one Space before it
+    /// activates.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause_open_for_test(&self, space_id: Id) -> PauseGuard<Id> {
+        self.hosting.pause_open_for_test(space_id)
+    }
+
+    /// Pauses this deployment's next MemberProvision control before the Owner
+    /// rechecks its lease.
+    #[cfg(feature = "test-support")]
+    pub fn pause_member_provision_for_test(&self, space_id: Id) -> PauseGuard<Id> {
+        self.hosting.pause_member_provision_for_test(space_id)
+    }
+
+    /// Pauses this deployment's next synchronous unfreeze cleanup for one
+    /// Space after the Space opens.
+    #[cfg(feature = "test-support")]
+    pub fn pause_unfreeze_cleanup_for_test(&self, space_id: Id) -> PauseGuard<Id> {
+        self.hosting.pause_unfreeze_cleanup_for_test(space_id)
+    }
+
+    /// Returns a notification fired when this deployment's unfreeze handler
+    /// leaves for one Space.
+    #[cfg(feature = "test-support")]
+    pub fn unfreeze_done_for_test(&self, space_id: Id) -> Arc<tokio::sync::Notify> {
+        self.hosting.unfreeze_done_for_test(space_id)
+    }
+
+    /// Holds this deployment's next unfreeze timeout for one Space open until
+    /// the test fires it.
+    #[cfg(feature = "test-support")]
+    pub fn hold_unfreeze_timeout_for_test(&self, space_id: Id) -> UnfreezeTimeoutHold {
+        self.hosting.hold_unfreeze_timeout_for_test(space_id)
     }
 
     /// Opens one Space through the Hosting claim path for failover tests.
@@ -1640,17 +1482,7 @@ impl RunningHosting {
             let _ = maintenance.await;
         }
         self.hosting.abort_all_background_wakes().await;
-        #[cfg(feature = "postgres")]
-        if let Some(node) = self.hosting.placement.cluster_node()
-            && let Err(error) = node.drain().await
-        {
-            tracing::warn!(
-                target: "neha::cluster",
-                event = "cluster.drain_failed",
-                error = %error,
-                "the Pod could not persist its draining marker"
-            );
-        }
+        self.hosting.drain_cluster_node_marker().await;
         // Wake the channel manager so pollers stop, draining Cluster leases are
         // released, and offline SQLite pools close before Spaces finish draining.
         let _ = self.channel_stop.send(true);
@@ -1761,26 +1593,8 @@ impl RunningHosting {
         // The fencing monitor ran through the drain; the scans stop last. A
         // rejoin drain already in flight gets a short grace to persist its
         // marker before the task is aborted.
-        #[cfg(feature = "postgres")]
-        if let Some(mut task) = self.cluster_task.take() {
-            if !task.is_finished()
-                && tokio::time::timeout(CLUSTER_TASK_GRACE, &mut task)
-                    .await
-                    .is_err()
-            {
-                task.abort();
-                if !task.is_finished() {
-                    let _ = task.await;
-                }
-            }
-            // A rejoin that published a fresh identity just before the task
-            // stopped may not have reached its own drain; repeat the idempotent
-            // draining marker for the active generation.
-            if let Some(node) = self.hosting.placement.cluster_node()
-                && !node.is_draining()
-            {
-                let _ = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, node.drain()).await;
-            }
+        if let Some(task) = self.cluster_task.take() {
+            self.hosting.finish_cluster_task(task).await;
         }
         if let Some(mut task) = self.push_relay_task.take()
             && !task.is_finished()
@@ -1817,7 +1631,6 @@ impl Drop for RunningHosting {
         if let Some(push_relay_task) = self.push_relay_task.take() {
             push_relay_task.abort();
         }
-        #[cfg(feature = "postgres")]
         if let Some(cluster_task) = self.cluster_task.take() {
             cluster_task.abort();
         }
@@ -2035,7 +1848,9 @@ impl DeploymentRuntime {
                 config,
                 host_schema_version: store.schema_version(),
                 store,
-                space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
+                space_backend: Arc::new(neha_space::space_backend::SqliteSpaceBackend::new(
+                    std::path::PathBuf::new(),
+                )),
                 key,
                 plugin_seed: Default::default(),
                 auth_state,
@@ -2061,8 +1876,7 @@ impl DeploymentRuntime {
                 billing_support_url: None,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads: neha_host::client_downloads::ClientDownloads::default(),
-                #[cfg(feature = "postgres")]
-                cluster_pool: None,
+                cluster_pool: neha_host::control_plane::ClusterPool::Local,
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -2079,10 +1893,6 @@ impl DeploymentRuntime {
             local_push_relay_url: None,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
-            #[cfg(feature = "postgres")]
-            wake_cursor: std::sync::Mutex::new(None),
-            #[cfg(feature = "postgres")]
-            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -2104,15 +1914,11 @@ impl DeploymentRuntime {
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: timers.unfreeze_timeout,
-            #[cfg(feature = "postgres")]
             member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
             ),
-            #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
-            #[cfg(feature = "postgres")]
             member_provision_rewake: timers.member_provision_rewake,
-            #[cfg(feature = "postgres")]
             cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
@@ -2123,10 +1929,8 @@ impl DeploymentRuntime {
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
             channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
-            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-            cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
-            default_reservation_pause: std::sync::Mutex::new(None),
+            barriers: Arc::new(DeploymentTestBarriers::default()),
         });
         hosting.install_space_control();
         hosting
@@ -2625,71 +2429,18 @@ impl DeploymentRuntime {
         if hosts_spaces {
             Self::check_deployment_storage(&storage).await?;
         }
-        #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database_with_plan(&database_plan, deployment)
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        #[cfg(not(feature = "postgres"))]
-        if database_plan.is_postgres() {
-            return Err(HostingError::Message(
-                "this build has no PostgreSQL backend; rebuild with the postgres feature"
-                    .to_owned(),
-            ));
-        }
+        let backend = crate::runtime::cluster::open_backend(
+            &database_plan,
+            deployment,
+            role,
+            &config,
+            &pool_config,
+            hosts_spaces,
+            addr,
+        )
+        .await?;
         let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
-        #[cfg(feature = "postgres")]
-        let mut cluster_node = None;
-        #[cfg(feature = "postgres")]
-        let mut cluster_pool = None;
-        #[cfg(feature = "postgres")]
-        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
-            neha_record_sql::postgres::Database::Postgres(pools) => {
-                if hosts_spaces {
-                    cluster_node = Some(
-                        neha_record_sql::postgres::cluster::ClusterNode::start(
-                            (*pools.heartbeat).clone(),
-                            addr.to_string(),
-                            &pool_config.compute_pool,
-                        )
-                        .await
-                        .map_err(|error| HostingError::Message(error.to_string()))?,
-                    );
-                }
-                cluster_pool = Some((*pools.business).clone());
-                let store = HostStore::open_postgres_with_control(
-                    (*pools.business).clone(),
-                    (*pools.control).clone(),
-                )
-                .await?;
-                let space_backend: Arc<dyn SpaceBackend> =
-                    Arc::new(neha_space::space_backend::postgres::PgSpaceBackend::new(
-                        (*pools.business).clone(),
-                        (*pools.control).clone(),
-                    ));
-                (store, space_backend)
-            }
-            neha_record_sql::postgres::Database::Sqlite => {
-                let store = HostStore::open(&config.root).await?;
-                let space_backend: Arc<dyn SpaceBackend> =
-                    Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
-                (store, space_backend)
-            }
-        };
-        #[cfg(not(feature = "postgres"))]
-        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = {
-            let store = HostStore::open(&config.root).await?;
-            let space_backend: Arc<dyn SpaceBackend> =
-                Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
-            (store, space_backend)
-        };
-        store.set_subject_key(key);
-        #[cfg(feature = "postgres")]
-        let auth_state = match &cluster_pool {
-            Some(pool) => auth_state::postgres(pool.clone()),
-            None => auth_state::local(),
-        };
-        #[cfg(not(feature = "postgres"))]
-        let auth_state = auth_state::local();
+        backend.store.set_subject_key(key);
         let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
@@ -2701,34 +2452,26 @@ impl DeploymentRuntime {
         if let Some(url) = plan_gateway_url {
             let _ = gateway_url.set(url);
         }
-        #[cfg(feature = "postgres")]
-        let placement = if deployment.is_cluster() {
-            SpacePlacement::cluster(role, cluster_node)
-        } else if let Some(node) = cluster_node {
-            SpacePlacement::in_process_with_node(node)
-        } else {
-            SpacePlacement::in_process()
-        };
-        #[cfg(not(feature = "postgres"))]
-        let placement = SpacePlacement::in_process();
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&backend.auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
-            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+            security::passkeys(origin, Arc::clone(&backend.auth_state), "host-external")
         });
-        let authenticators =
-            neha_host::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let authenticators = neha_host::authenticator::Challenges::with_backend(
+            Arc::clone(&backend.auth_state),
+            "host",
+        );
         let security = policy.security.clone();
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage,
                 config,
-                host_schema_version: store.schema_version(),
-                store,
-                space_backend,
+                host_schema_version: backend.store.schema_version(),
+                store: backend.store,
+                space_backend: backend.space_backend,
                 key,
                 plugin_seed,
-                auth_state,
+                auth_state: backend.auth_state,
                 reads_shared_direct_invitations: deployment.is_cluster() && role == Role::Space,
                 auth,
                 external: external_sign_in,
@@ -2751,8 +2494,7 @@ impl DeploymentRuntime {
                 billing_support_url,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads,
-                #[cfg(feature = "postgres")]
-                cluster_pool,
+                cluster_pool: backend.cluster_pool,
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -2762,17 +2504,13 @@ impl DeploymentRuntime {
                 ),
             })),
             feature_flags,
-            placement,
+            placement: backend.placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             default_local_space_name,
             local_push_relay_url,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
-            #[cfg(feature = "postgres")]
-            wake_cursor: std::sync::Mutex::new(None),
-            #[cfg(feature = "postgres")]
-            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -2794,15 +2532,11 @@ impl DeploymentRuntime {
             containerized,
             database_plan,
             unfreeze_timeout: timers.unfreeze_timeout,
-            #[cfg(feature = "postgres")]
             member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
             ),
-            #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
-            #[cfg(feature = "postgres")]
             member_provision_rewake: timers.member_provision_rewake,
-            #[cfg(feature = "postgres")]
             cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
@@ -2813,10 +2547,8 @@ impl DeploymentRuntime {
             gateway_url,
             host_router: std::sync::RwLock::new(None),
             channel_config,
-            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-            cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
-            default_reservation_pause: std::sync::Mutex::new(None),
+            barriers: Arc::new(DeploymentTestBarriers::default()),
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await
@@ -2886,8 +2618,6 @@ impl DeploymentRuntime {
         // instead of being reset by an abort. The runtime owns this signal; the
         // Control Plane only records draining and wakes Push Relay streams.
         let (shutdown_sender, mut shutdown) = tokio::sync::watch::channel(false);
-        #[cfg(feature = "postgres")]
-        let mut cluster_stop = shutdown.clone();
         let task = tokio::spawn(async move {
             use axum::serve::ListenerExt as _;
             let listener = listener.tap_io(|stream| {
@@ -3053,55 +2783,7 @@ impl DeploymentRuntime {
         } else {
             None
         };
-        #[cfg(feature = "postgres")]
-        let cluster_task = if self.placement.needs_cluster_task() {
-            let cluster_round_interval = self.cluster_round_interval;
-            let cluster_hosting = Arc::downgrade(&self);
-            let cluster_guard = BackgroundTaskGuard(cluster_hosting.clone());
-            Some(tokio::spawn(async move {
-                let _fatal = cluster_guard;
-                let mut ticks = 0_u8;
-                let mut rejoin = ClusterRejoin::default();
-                loop {
-                    if *cluster_stop.borrow() {
-                        break;
-                    }
-                    let Some(hosting) = cluster_hosting.upgrade() else {
-                        break;
-                    };
-                    let result = hosting
-                        .cluster_round(ticks.is_multiple_of(5), &mut rejoin)
-                        .await;
-                    let fatal = hosting.is_internally_fatal();
-                    if let Err(error) = result
-                        && !fatal
-                    {
-                        tracing::warn!(
-                            target: "neha::cluster",
-                            event = "cluster.maintenance_failed",
-                            error = %error,
-                            "Cluster maintenance will be retried"
-                        );
-                    }
-                    drop(hosting);
-                    if fatal || *cluster_stop.borrow() {
-                        break;
-                    }
-                    ticks = ticks.wrapping_add(1);
-                    tokio::select! {
-                        biased;
-                        changed = cluster_stop.changed() => {
-                            if changed.is_err() || *cluster_stop.borrow() {
-                                break;
-                            }
-                        }
-                        _ = tokio::time::sleep(cluster_round_interval) => {}
-                    }
-                }
-            }))
-        } else {
-            None
-        };
+        let cluster_task = Self::spawn_cluster_task(&self, shutdown_sender.subscribe());
 
         // The channel manager polls this deployment's Spaces from one process
         // task. It holds only a Weak runtime and wakes immediately on shutdown.
@@ -3118,7 +2800,6 @@ impl DeploymentRuntime {
             shutdown: shutdown_sender,
             channel_task: Some(channel_task),
             setup_url,
-            #[cfg(feature = "postgres")]
             cluster_task,
             push_relay_task,
         })
@@ -3321,7 +3002,7 @@ impl DeploymentRuntime {
         };
         let store = HostStore::open_postgres_with_control(pool.clone(), control.clone()).await?;
         store.set_subject_key(host_key);
-        let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+        let space_backend: Arc<dyn neha_space::space_backend::SpaceBackend> = Arc::new(
             neha_space::space_backend::postgres::PgSpaceBackend::new(pool.clone(), control.clone()),
         );
         let mail_http = mail::build_http_client()
@@ -3350,6 +3031,8 @@ impl DeploymentRuntime {
             0
         };
         let timers = RuntimeTimers::FOR_TEST;
+        let placement = SpacePlacement::cluster(role, node);
+        placement.set_cluster_test_pool(pool.clone(), control.clone());
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
@@ -3383,7 +3066,7 @@ impl DeploymentRuntime {
                 billing_support_url: None,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads: neha_host::client_downloads::ClientDownloads::default(),
-                cluster_pool: Some(pool.clone()),
+                cluster_pool: neha_host::control_plane::ClusterPool::Postgres(pool.clone()),
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -3393,17 +3076,13 @@ impl DeploymentRuntime {
                 ),
             })),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
-            placement: SpacePlacement::cluster(role, node),
+            placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             default_local_space_name: None,
             local_push_relay_url: None,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
-            #[cfg(feature = "postgres")]
-            wake_cursor: std::sync::Mutex::new(None),
-            #[cfg(feature = "postgres")]
-            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -3425,15 +3104,11 @@ impl DeploymentRuntime {
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: timers.unfreeze_timeout,
-            #[cfg(feature = "postgres")]
             member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
             ),
-            #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
-            #[cfg(feature = "postgres")]
             member_provision_rewake: timers.member_provision_rewake,
-            #[cfg(feature = "postgres")]
             cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
@@ -3444,10 +3119,8 @@ impl DeploymentRuntime {
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
             channel_config,
-            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-            cluster_test_pool: Some((pool, control)),
             #[cfg(any(test, feature = "test-support"))]
-            default_reservation_pause: std::sync::Mutex::new(None),
+            barriers: Arc::new(DeploymentTestBarriers::default()),
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await
@@ -3483,36 +3156,6 @@ impl DeploymentRuntime {
         );
 
         Ok(None)
-    }
-
-    /// Pauses this instance's next default-Space reservation after its row commits.
-    #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
-    pub(crate) fn pause_default_reservation_for_test(&self) -> OpenPause {
-        let pause = (
-            Arc::new(tokio::sync::Notify::new()),
-            Arc::new(tokio::sync::Notify::new()),
-        );
-        *self
-            .default_reservation_pause
-            .lock()
-            .expect("default reservation pause lock") = Some(pause.clone());
-        pause
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) async fn pause_default_reservation(&self) {
-        let pause = self
-            .default_reservation_pause
-            .lock()
-            .ok()
-            .and_then(|mut pause| pause.take());
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            tokio::time::timeout(Duration::from_secs(10), release.notified())
-                .await
-                .expect("the default-Space reservation pause was not released");
-        }
     }
 
     /// Refuses a SingleOrigin Host directory that does not describe its one

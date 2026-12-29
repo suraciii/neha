@@ -110,82 +110,40 @@ use crate::identity::Account;
 use neha_record::state::{RunStatus, RunView};
 use neha_record::store::read::RunUsageRead;
 
-use crate::commands::{CommandContext, Outcome, json_error, replay_owned, store_error};
+use crate::commands::{Outcome, RunsEnv, json_error, replay_owned, store_error};
 
 #[cfg(any(test, feature = "test-support"))]
 mod read_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, LazyLock, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
+    use neha_record::pause::PauseMap;
 
-    type Pause = (Arc<Notify>, Arc<Notify>);
-
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    pub(crate) enum Point {
-        Show,
-        Stop,
-        QuietFinish,
-    }
-
-    static PAUSES: LazyLock<Mutex<HashMap<(Point, Id), Pause>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    pub(crate) fn pause(point: Point, run: Id) -> Pause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        PAUSES
-            .lock()
-            .expect("Run read pause lock")
-            .insert((point, run), pause.clone());
-        pause
-    }
-
-    pub(crate) async fn reached(point: Point, run: Id) {
-        let pause = PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.remove(&(point, run)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
-    }
+    pub(super) static SHOW: PauseMap<Id> = PauseMap::new();
+    pub(super) static STOP: PauseMap<Id> = PauseMap::new();
+    pub(super) static QUIET_FINISH: PauseMap<Id> = PauseMap::new();
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_run_show_after_snapshot_for_test(
     run: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    read_pause::pause(read_pause::Point::Show, run)
+) -> neha_record::pause::PauseGuard<Id> {
+    read_pause::SHOW.arm(run)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_run_stop_after_identity_for_test(
     run: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    read_pause::pause(read_pause::Point::Stop, run)
+) -> neha_record::pause::PauseGuard<Id> {
+    read_pause::STOP.arm(run)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_quiet_finish_for_test(
-    run: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    read_pause::pause(read_pause::Point::QuietFinish, run)
+pub(crate) fn pause_quiet_finish_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
+    read_pause::QUIET_FINISH.arm(run)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) async fn pause_quiet_finish_reached(run: Id) {
-    read_pause::reached(read_pause::Point::QuietFinish, run).await;
+    read_pause::QUIET_FINISH.hit(&run).await;
 }
 
 /// Whether the account may stop the Run.
@@ -235,20 +193,22 @@ pub(crate) fn may_stop_run_identity(
 /// The run's own loop holds the same gate, so it sees the end at its next
 /// step, action, or append and writes nothing after it.
 pub(crate) async fn run_stop(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     run: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let (target, _) = stop_target(context, account, run, false).await?;
     // The status read and the end it writes are one step under the Bot's gate:
     // a second stop sees the first end, and the run's own writer cannot land
     // an event after it.
-    let gate = context.runs().gate(target.bot).await;
+    let gate = context.core.runs.gate(target.bot).await;
     let (target, status) = stop_target(context, account, run, true).await?;
     let result = serde_json::to_value(RunStopResult {
         run,
@@ -262,12 +222,13 @@ pub(crate) async fn run_stop(
         // the Computer leaves the queue instead of waking later.
         RunStatus::Cancelled => {
             if target.subagent.is_none()
-                && let Some(worker) = context.worker()
+                && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
             {
                 worker.clear_deferred_wake_for_conversation(target.chat, target.bot, target.thread);
             }
             context
-                .store()
+                .core
+                .store
                 .record_command_result(command_id, fingerprint, account.id, result.clone())
                 .await
                 .map_err(store_error)?;
@@ -316,16 +277,17 @@ pub(crate) async fn run_stop(
             let descendants = stop_descendants(context, active).await?;
             let descendant_ids: Vec<Id> = descendants.iter().map(|run| run.id).collect();
             let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
-                &context.store().reader(),
-                context.state(),
+                &context.core.store.reader(),
+                context.core.state,
                 &descendant_ids,
             )
             .await
             .map_err(store_error)?;
-            let mut drafts = stop_end_events(context, active).await?;
+            let mut drafts = stop_end_events(context.core, active).await?;
             {
                 let state = context
-                    .state()
+                    .core
+                    .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 for descendant in &descendants {
@@ -341,7 +303,7 @@ pub(crate) async fn run_stop(
             // this writer records the Run it was asked to stop and the live
             // descendants that no Task claim owns.
             let appended = crate::commit::append(
-                context.store(),
+                context.core.store,
                 account.id,
                 command_id,
                 fingerprint,
@@ -351,20 +313,25 @@ pub(crate) async fn run_stop(
             )
             .await?;
             if appended.existing {
-                return crate::commands::recorded_outcome(context.store(), command_id).await;
+                return crate::commands::recorded_outcome(context.core.store, command_id).await;
             }
-            release_ended_executions(context, &appended.events);
+            release_ended_executions(
+                context.core.runs,
+                context.computers.screens,
+                &appended.events,
+            );
             // The User ended this Chat's main work, so a Wake the Computer
             // still holds for it must go too: a Desktop that comes online later
             // must not resume work the User cancelled. Stopping a single
             // Subagent leaves the parent Conversation's background queue seat
             // intact.
             if active.subagent.is_none()
-                && let Some(worker) = context.worker()
+                && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
             {
                 let thread = {
                     let state = context
-                        .state()
+                        .core
+                        .state
                         .read()
                         .map_err(|_| ApiError::internal("state lock"))?;
                     state.run_thread_id(active)
@@ -376,24 +343,24 @@ pub(crate) async fn run_stop(
                 drop(gate);
                 if target.board
                     && let Ok(extra) = crate::commands::schedule_container(
-                        context.store(),
-                        context.state(),
-                        context.locks().groups(),
-                        context.runs(),
+                        context.core.store,
+                        context.core.state,
+                        context.core.locks.groups(),
+                        context.core.runs,
                         active.chat,
-                        context.config().limits.max_concurrent_runs_per_bot,
+                        context.core.config.limits.max_concurrent_runs_per_bot,
                     )
                     .await
                 {
                     queued.extend(extra);
                 }
                 if let Ok(extra) = crate::commands::schedule_for_bot(
-                    context.store(),
-                    context.state(),
-                    context.locks().groups(),
-                    context.runs(),
+                    context.core.store,
+                    context.core.state,
+                    context.core.locks.groups(),
+                    context.core.runs,
                     target.bot,
-                    context.config().limits.max_concurrent_runs_per_bot,
+                    context.core.config.limits.max_concurrent_runs_per_bot,
                 )
                 .await
                 {
@@ -415,16 +382,17 @@ pub(crate) async fn run_stop(
 /// The stop of a binding Run settles the Task and ends every participant of
 /// the claim with it. The reactor settles nothing on a partial claim, so the
 /// stop writes nothing and answers with an error the caller can retry.
-async fn refuse_unreadable_claim(context: &CommandContext<'_>, run: Id) -> Result<(), ApiError> {
+async fn refuse_unreadable_claim(context: &RunsEnv<'_>, run: Id) -> Result<(), ApiError> {
     let task = context
-        .store()
+        .core
+        .store
         .reader()
         .task_for_active_run(run)
         .await
         .map_err(store_error)?
         .filter(|task| neha_record::state::task_chain::is_bound(task.state));
     match task {
-        Some(task) => crate::commands::resolve_claim(context.store(), context.state(), &task)
+        Some(task) => crate::commands::resolve_claim(context.core.store, context.core.state, &task)
             .await
             .map(|_| ()),
         None => Ok(()),
@@ -438,7 +406,7 @@ async fn refuse_unreadable_claim(context: &CommandContext<'_>, run: Id) -> Resul
 /// queued delivery of its claim ends in the same transaction, because a Task
 /// that returns to the Board owns no lane any more.
 async fn settle_bound_task(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -451,7 +419,8 @@ async fn settle_bound_task(
     })
     .map_err(json_error)?;
     let view = context
-        .store()
+        .core
+        .store
         .reader()
         .task_for_active_run(run)
         .await
@@ -464,7 +433,8 @@ async fn settle_bound_task(
     }
     // The Task is released and its claim ends here: the record has to name
     // the whole claim before anything is written.
-    let chain = crate::commands::resolve_claim(context.store(), context.state(), &view).await?;
+    let chain =
+        crate::commands::resolve_claim(context.core.store, context.core.state, &view).await?;
     let mut drafts = vec![EventDraft::new(
         EventKind::TaskStateChanged,
         Author::User(account.id),
@@ -480,21 +450,23 @@ async fn settle_bound_task(
     )];
     let ending_ids: Vec<Id> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         chain.ending_runs(&state)
     };
     let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
-        &context.store().reader(),
-        context.state(),
+        &context.core.store.reader(),
+        context.core.state,
         &ending_ids,
     )
     .await
     .map_err(store_error)?;
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         drafts.extend(crate::commands::claim_cascade_drafts(
@@ -504,7 +476,7 @@ async fn settle_bound_task(
         ));
     }
     let appended = crate::commit::append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -514,9 +486,13 @@ async fn settle_bound_task(
     )
     .await?;
     if appended.existing {
-        return crate::commands::recorded_outcome(context.store(), command_id).await;
+        return crate::commands::recorded_outcome(context.core.store, command_id).await;
     }
-    release_ended_executions(context, &appended.events);
+    release_ended_executions(
+        context.core.runs,
+        context.computers.screens,
+        &appended.events,
+    );
     Ok(Outcome {
         committed: Some(appended.last_seq),
         result,
@@ -565,27 +541,30 @@ struct StopTarget {
 /// active; choosing the newer side keeps that end idempotent instead of
 /// turning it into a missing Run.
 async fn stop_target(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     run: Id,
     load_active_body: bool,
 ) -> Result<(StopTarget, RunStatus), ApiError> {
     let projected = context
-        .store()
+        .core
+        .store
         .reader()
         .run_identity(run)
         .await
         .map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
-    read_pause::reached(read_pause::Point::Stop, run).await;
+    read_pause::STOP.hit(&run).await;
     let active_task = context
-        .store()
+        .core
+        .store
         .reader()
         .task_for_active_run(run)
         .await
         .map_err(store_error)?;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let hot = state.runs.get(&run);
@@ -671,12 +650,12 @@ async fn stop_target(
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
 pub(crate) async fn stop_end_events(
-    context: &CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     run: &neha_record::state::RunView,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
-        &context.store().reader(),
-        context.state(),
+        &context.store.reader(),
+        context.state,
         &[run.id],
     )
     .await
@@ -684,7 +663,7 @@ pub(crate) async fn stop_end_events(
     .remove(&run.id);
     let drafts = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         neha_bot::run::drafts::stop_run_drafts_with(&state, run, pending_approval.as_ref())
@@ -708,7 +687,7 @@ pub(crate) async fn stop_end_events(
 /// read catches a descendant whose parent already left Hot state. The caller
 /// holds the Bot's gate from this read through the append that ends them.
 async fn stop_descendants(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     root: &neha_record::state::RunView,
 ) -> Result<Vec<neha_record::state::RunView>, ApiError> {
     /// The projection's per-parent child bound; a live child is also found
@@ -724,7 +703,8 @@ async fn stop_descendants(
         let mut children = Vec::new();
         {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             for run in state.runs.values() {
@@ -739,7 +719,8 @@ async fn stop_descendants(
         }
         for parent in &frontier {
             let batch = context
-                .store()
+                .core
+                .store
                 .reader()
                 .run_children(parent.id, parent.acting, parent.chat, CHILD_LIMIT)
                 .await
@@ -844,21 +825,23 @@ fn bounded_run(
 
 /// Reads one Run the account acts for, with its queue position when queued.
 pub(crate) async fn run_show(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     run: Id,
 ) -> Result<Outcome, ApiError> {
     let mut projected = context
-        .store()
+        .core
+        .store
         .reader()
         .run_snapshot(run)
         .await
         .map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
-    read_pause::reached(read_pause::Point::Show, run).await;
+    read_pause::SHOW.hit(&run).await;
     let reread = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         !state.runs.contains_key(&run)
@@ -868,7 +851,8 @@ pub(crate) async fn run_show(
     };
     if reread {
         projected = context
-            .store()
+            .core
+            .store
             .reader()
             .run_snapshot(run)
             .await
@@ -876,7 +860,8 @@ pub(crate) async fn run_show(
     }
     let (selected, charms) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let selected = choose_run(
@@ -899,7 +884,8 @@ pub(crate) async fn run_show(
     let position = if selected.status == RunStatus::Queued {
         Some(
             context
-                .store()
+                .core
+                .store
                 .reader()
                 .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: selected.bot,
@@ -916,9 +902,10 @@ pub(crate) async fn run_show(
     let busy_elsewhere = position == Some(1)
         && selected.subagent.is_none()
         && context
-            .runs()
+            .core
+            .runs
             .executing_main_count(selected.bot, Some(selected.id))
-            >= context.config().limits.max_concurrent_runs_per_bot as usize;
+            >= context.core.config.limits.max_concurrent_runs_per_bot as usize;
     Ok(run_outcome(show_run_value(
         &selected,
         position,
@@ -933,13 +920,14 @@ pub(crate) async fn run_show(
 /// columns of its projection row. The caller must act for the Run, as in
 /// `run_show`, so an unread Run stays indistinguishable from a missing one.
 pub(crate) async fn run_usage(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     run: Id,
 ) -> Result<Outcome, ApiError> {
     let hot = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.runs.get(&run).map(|view| RunUsageRead {
@@ -951,7 +939,8 @@ pub(crate) async fn run_usage(
     let read = match hot {
         Some(read) => read,
         None => context
-            .store()
+            .core
+            .store
             .reader()
             .run_usage(run)
             .await
@@ -1296,7 +1285,7 @@ mod tests {
             id: run.acting,
             ..crate::commands::fixtures::account(false)
         };
-        let shown = run_show(&space.context(), &account, run.id)
+        let shown = run_show(&space.context().runs_env(), &account, run.id)
             .await
             .unwrap()
             .result;
@@ -1449,7 +1438,8 @@ mod tests {
 
         // Besides the Run the User named, the batch holds a Run the Board
         // reactor ended: both executions must learn their end.
-        release_ended_executions(&space.context(), &[ended(named), ended(cascaded)]);
+        let ctx = space.context();
+        release_ended_executions(ctx.runs(), ctx.screens(), &[ended(named), ended(cascaded)]);
 
         assert!(
             named_cancel.is_cancelled(),
@@ -1561,7 +1551,7 @@ mod tests {
             ..crate::commands::fixtures::account(true)
         };
         let outcome = run_stop(
-            &space.context_with_worker(&worker),
+            &space.context_with_worker(&worker).runs_env(),
             &account,
             Id::new(),
             format!("stop:{run}"),
@@ -1720,7 +1710,7 @@ mod tests {
         };
         // Stopping the Subagent must not clear the parent Chat's wake.
         run_stop(
-            &space.context_with_worker(&worker),
+            &space.context_with_worker(&worker).runs_env(),
             &account,
             Id::new(),
             format!("stop:{sub_run}"),
@@ -1735,7 +1725,7 @@ mod tests {
 
         // An idempotent Stop on the already-cancelled main Run still clears the wake.
         let outcome = run_stop(
-            &space.context_with_worker(&worker),
+            &space.context_with_worker(&worker).runs_env(),
             &account,
             Id::new(),
             format!("stop:{main_run}"),

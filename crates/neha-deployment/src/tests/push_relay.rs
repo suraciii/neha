@@ -5,9 +5,9 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
+use super::DOMAIN;
 use super::Fixture;
 use super::single_origin::SingleFixture;
-use super::{Config, DOMAIN, Hosting, ORIGIN, Storage, session_cookie};
 
 /// Parses an SSE chunk stream until one event arrives or the deadline passes.
 async fn next_sse_event(
@@ -1413,6 +1413,8 @@ async fn push_relay_ack_is_atomic_with_strict_authorization_and_rejects_zero_ttl
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_push_relay_wakes_a_stream_on_another_host_pod() {
+    use super::{Config, Hosting, ORIGIN, Storage, session_cookie};
+
     let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Push Relay test: NEHA_TEST_DATABASE_URL is not set");
         return;

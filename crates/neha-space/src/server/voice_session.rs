@@ -306,7 +306,8 @@ pub(super) async fn session(
     {
         let context = server.command_context();
         crate::commands::authority::require_flag(
-            &context,
+            context.state(),
+            &context.deployment_flags(),
             neha::flags::FeatureFlag::VoiceRealtime,
             &account,
         )?;
@@ -336,15 +337,8 @@ pub(super) async fn session(
     let native = if preferences.mode == "hands_free"
         && preferences.vad != VadPreference::Off
         && query.voice_protocol.unwrap_or(0) >= 2
-        && {
-            let context = server.command_context();
-            crate::commands::authority::evaluate_flag(
-                &context,
-                neha::flags::FeatureFlag::VoiceLiveTalker,
-                &account,
-            )
-            .enabled
-        } {
+        && talker::flag_enabled(&server, neha::flags::FeatureFlag::VoiceLiveTalker, &account)
+    {
         talker::plan_native(talker::NativePlanRequest {
             server: &server,
             account: &account,
@@ -779,6 +773,27 @@ fn switch_replay_plan(
     replays
 }
 
+/// Releases the Bot's screen control for the listener's "I'm done" request
+/// when this account holds live control; never withdraws an unclaimed
+/// takeover request.
+pub(super) async fn release_screen_control(
+    server: &Arc<SpaceServer>,
+    account: &Account,
+    bot: Id,
+) -> bool {
+    let context = server.command_context();
+    matches!(
+        crate::commands::resume_screen(
+            &context.workspace_env(),
+            context.run_wake(),
+            account.id,
+            bot
+        )
+        .await,
+        crate::commands::ScreenResumeOutcome::Resumed
+    )
+}
+
 /// Serves one conversation until either end closes the socket.
 async fn serve(setup: SessionSetup) {
     let SessionSetup {
@@ -852,12 +867,12 @@ async fn serve(setup: SessionSetup) {
     // Subscribing first means a sign-in that ended before this point is
     // still caught, by the record rather than by the broadcast.
     let mut revocations = server.revocations.subscribe();
-    let mut run_events = server.events.subscribe();
     let mut stopping = server.subscribe_stopping();
     let mut liveness = tokio::time::interval(LIVENESS_INTERVAL);
     liveness.tick().await;
     let mut cascade_slot = Some(slot);
     let mut switch_reason: Option<String> = None;
+    let mut switch_client_info: Option<(bool, bool)> = None;
     if let Some(handoff) = native {
         let frame = text_frame(VoiceServerFrame::Ready {
             stt: None,
@@ -877,6 +892,7 @@ async fn serve(setup: SessionSetup) {
                         account: account.clone(),
                         credential: credential.clone(),
                         chat,
+                        bot,
                         locale,
                         slot: open_slot,
                         out: out.clone(),
@@ -895,9 +911,15 @@ async fn serve(setup: SessionSetup) {
                     .await
                 {
                     talker::TalkerExit::Closed => {}
-                    talker::TalkerExit::SwitchToCascade { reason, slot } => {
+                    talker::TalkerExit::SwitchToCascade {
+                        reason,
+                        slot,
+                        aec_active,
+                        allow_mp3,
+                    } => {
                         cascade_slot = slot;
                         switch_reason = Some(reason);
+                        switch_client_info = Some((aec_active, allow_mp3));
                     }
                 }
             }
@@ -937,6 +959,14 @@ async fn serve(setup: SessionSetup) {
             audio,
             epoch,
         });
+        if let Some((aec_active, allow_mp3)) = switch_client_info {
+            conversation.echo_guard.set_aec_active(aec_active);
+            conversation.allow_mp3 = allow_mp3;
+        }
+        // Subscribe to record events right before hydrating Cascade state so a
+        // mid-session switch from Native never replays stale native-era events
+        // while still catching any event or `labs_set` disable from here on.
+        let mut run_events = server.events.subscribe();
         // A socket can open while the Chat already waits on an Approval,
         // Credential, takeover, or Question. Restore those exact Runs before
         // the client is told the session is ready; if the directory cannot be

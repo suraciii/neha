@@ -74,6 +74,21 @@ impl Supervisor {
         }
         let headers =
             transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
+        let mut secret = self.transfer_secret_object(
+            computer,
+            actual_space.as_deref(),
+            generation,
+            &request.url,
+            &headers,
+        );
+        if let Some(parts) = &request.multipart {
+            let manifest =
+                neha::cluster::transfer::encode_archive_parts(parts).map_err(Error::BadRequest)?;
+            secret
+                .data
+                .get_or_insert_default()
+                .insert("parts.json".into(), k8s_openapi::ByteString(manifest));
+        }
         let mut repair = false;
         if recorded > 0 && generation == recorded {
             if pvc.annotations().get(CANCELLED_ARCHIVE) == Some(&generation.to_string()) {
@@ -106,13 +121,6 @@ impl Supervisor {
                     .map_err(backend_error)?
                     .is_none()
                 {
-                    let secret = self.transfer_secret_object(
-                        computer,
-                        actual_space.as_deref(),
-                        generation,
-                        &request.url,
-                        &headers,
-                    );
                     self.ensure_transfer_secret(
                         computer,
                         actual_space.as_deref(),
@@ -248,7 +256,8 @@ impl Supervisor {
         // `neha.image`, but the archive subcommand exists only in the current
         // Worker image. The archive Job therefore uses the configured image;
         // the PVC annotation and later Worker starts keep their existing
-        // semantics.
+        // semantics. With binary injection the Job uses the trusted Worker
+        // binary image instead.
         let image = self.config.worker_image().to_owned();
         let pvc = if repair {
             pvc
@@ -261,13 +270,6 @@ impl Supervisor {
         let pvc = self
             .set_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION, Some(generation))
             .await?;
-        let secret = self.transfer_secret_object(
-            computer,
-            actual_space.as_deref(),
-            generation,
-            &request.url,
-            &headers,
-        );
         self.ensure_transfer_secret(computer, actual_space.as_deref(), epoch, &pvc, &secret)
             .await?;
         let job = self.transfer_job(
@@ -336,29 +338,53 @@ impl Supervisor {
                     .await
                     .map_err(backend_error)?;
             }
-            if let Some(job) = job {
-                // Never retry a version conflict with a fresh Job: completion
-                // could have won the race and its evidence must survive.
-                let params = DeleteParams {
-                    preconditions: Some(Preconditions {
-                        uid: Some(
-                            job.uid()
-                                .ok_or_else(|| Error::Internal("archive Job has no uid".into()))?,
-                        ),
-                        resource_version: Some(resource_version(job.meta())?),
-                    }),
-                    ..DeleteParams::foreground()
-                };
-                self.verify_worker_epoch(computer, space_id, epoch, &pvc)
-                    .await?;
-                self.assert_live()?;
-                match self.jobs.delete(&job.name_any(), &params).await {
-                    Ok(_) => self.wait_for_jobs_gone(&[job], started).await?,
-                    Err(error) if is_not_found(&error) => (),
-                    Err(error) if is_conflict(&error) => {
-                        return Err(Error::Conflict("the archive Job changed".into()));
+            if let Some(mut current) = job {
+                let name = current.name_any();
+                let mut deleted = false;
+                for attempt in 0..EPOCH_ATTEMPTS {
+                    if attempt > 0 {
+                        let Some(fresh) = self.jobs.get_opt(&name).await.map_err(backend_error)?
+                        else {
+                            deleted = true;
+                            break;
+                        };
+                        ensure_same_uid(&fresh, &current)?;
+                        if job_is_complete(&fresh) {
+                            return Err(Error::Conflict("the archive Job completed".into()));
+                        }
+                        current = fresh;
                     }
-                    Err(error) => return Err(backend_error(error)),
+                    // Preconditions keep a racing completion from being deleted
+                    // blindly; a conflict re-checks UID and completion first.
+                    let params =
+                        DeleteParams {
+                            preconditions: Some(Preconditions {
+                                uid: Some(current.uid().ok_or_else(|| {
+                                    Error::Internal("archive Job has no uid".into())
+                                })?),
+                                resource_version: Some(resource_version(current.meta())?),
+                            }),
+                            ..DeleteParams::foreground()
+                        };
+                    self.verify_worker_epoch(computer, space_id, epoch, &pvc)
+                        .await?;
+                    self.assert_live()?;
+                    match self.jobs.delete(&name, &params).await {
+                        Ok(_) => {
+                            self.wait_for_jobs_gone(&[current], started).await?;
+                            deleted = true;
+                            break;
+                        }
+                        Err(error) if is_not_found(&error) => {
+                            deleted = true;
+                            break;
+                        }
+                        Err(error) if is_conflict(&error) => continue,
+                        Err(error) => return Err(backend_error(error)),
+                    }
+                }
+                if !deleted {
+                    return Err(Error::Conflict("the archive Job changed".into()));
                 }
             }
             self.verify_worker_epoch(computer, space_id, epoch, &pvc)
@@ -408,6 +434,7 @@ impl Supervisor {
                 generation: 0,
                 sha256: None,
                 bytes: None,
+                parts: None,
             });
         }
         let job = self
@@ -418,28 +445,22 @@ impl Supervisor {
                 TransferKind::Archive,
             )
             .await?;
-        let (state, sha256, bytes, terminal) = match job {
+        let (state, metadata, terminal) = match job {
             None => (
                 TransferState::Failed,
                 None,
-                None,
                 !pvc_has_intent(&pvc, TransferKind::Archive),
             ),
-            Some(job) if job_is_failed(&job) => (TransferState::Failed, None, None, true),
-            Some(job) if !job_is_complete(&job) => (TransferState::Running, None, None, false),
+            Some(job) if job_is_failed(&job) => (TransferState::Failed, None, true),
+            Some(job) if !job_is_complete(&job) => (TransferState::Running, None, false),
             Some(job) => {
                 let metadata = match self.transfer_pod(&job, computer).await? {
                     Some(pod) => transfer::archive_pod_metadata(&pod),
                     None => None,
                 };
                 match metadata {
-                    Some(metadata) => (
-                        TransferState::Complete,
-                        Some(metadata.sha256),
-                        Some(metadata.bytes),
-                        true,
-                    ),
-                    None => (TransferState::Failed, None, None, true),
+                    Some(metadata) => (TransferState::Complete, Some(metadata), true),
+                    None => (TransferState::Failed, None, true),
                 }
             }
         };
@@ -461,8 +482,9 @@ impl Supervisor {
         Ok(ArchiveStatusResponse {
             state,
             generation,
-            sha256,
-            bytes,
+            parts: metadata.as_ref().and_then(|metadata| metadata.parts),
+            bytes: metadata.as_ref().map(|metadata| metadata.bytes),
+            sha256: metadata.map(|metadata| metadata.sha256),
         })
     }
 
@@ -484,6 +506,7 @@ impl Supervisor {
         request: RestoreRequest,
     ) -> Result<u64, Error> {
         self.assert_live()?;
+        self.check_worker_image(request.image.as_deref())?;
         self.wait_cache_before_mutation().await?;
         let space_id = request.space_id.as_deref();
         let _guard = self.lock_space(space_id).await;

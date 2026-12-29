@@ -38,6 +38,8 @@ use neha_model_client::{ModelClient, ModelError};
 use neha_net::proxy::ProxyConfig;
 use neha_record::ownership::OwnershipGuard;
 
+use self::backend::Backend;
+
 pub(crate) use neha_net::authority::split_authority;
 #[doc(hidden)]
 pub use neha_net::authority::{canonical_authority, same_authority};
@@ -132,6 +134,7 @@ use widget_sandbox::{widget_asset, widget_content, widget_promote, widget_sandbo
 
 mod attention;
 mod auth;
+mod backend;
 mod bot_templates;
 mod card_sandbox;
 pub(crate) mod channel_api;
@@ -189,13 +192,8 @@ pub struct SpaceServer {
     pub(crate) ownership: Arc<dyn OwnershipGuard>,
     /// The raw Space record, for backend handles the projection cannot expose.
     pub(crate) record: Store,
-    /// The Pod membership recovered from the PostgreSQL backend, if any.
-    #[cfg(feature = "postgres")]
-    pub(crate) cluster_node: Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>>,
-    /// The PostgreSQL lease recovered from the backend, if any.
-    #[cfg(feature = "postgres")]
-    #[allow(dead_code)]
-    pub(crate) space_lease: Option<neha_record_sql::postgres::lease::SpaceLease>,
+    /// The backend's cluster membership and export pool, when it has them.
+    backend: Backend,
     /// The command authority shared with the Run pumps.
     pub(crate) plane: Arc<CommandPlane>,
     /// The pump handles a command context hands to a reset's wake guard.
@@ -208,10 +206,6 @@ pub struct SpaceServer {
     run_deps: std::sync::OnceLock<neha_bot::run::RunDeps>,
     /// This Space's home, for exports that read the local database and blobs.
     home: Home,
-    /// The PostgreSQL business pool this Space records in, when it runs on
-    /// PostgreSQL rather than SQLite.
-    #[cfg(feature = "postgres")]
-    pg_pool: Option<neha_record_sql::db::PgPool>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -468,6 +462,14 @@ impl SpaceServer {
     #[must_use]
     pub fn is_live_owner(&self) -> bool {
         self.ownership.assert_live().is_ok()
+    }
+
+    /// Returns whether this Space's PostgreSQL Pod membership self-fenced.
+    ///
+    /// A SQLite Space has no Pod membership and never reports fenced here.
+    #[must_use]
+    pub(crate) fn is_fenced(&self) -> bool {
+        self.backend.is_fenced()
     }
 
     /// The Computer update distributor `computer_apply_update` and the Auto
@@ -878,8 +880,6 @@ pub mod test_support {
     use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
 
-    #[cfg(feature = "postgres")]
-    use super::ServerError;
     use super::{
         ApiError, DelegatedIdentity, HostedComputePricing, PairingAttempts, SpaceServer,
         StreamError,
@@ -899,6 +899,10 @@ pub mod test_support {
         prepare_start_from_env_lookup, start_with_clock, start_with_external_origin,
         start_with_options_for_test, start_with_tool_timeout,
     };
+    #[cfg(feature = "postgres")]
+    mod postgres;
+    #[cfg(feature = "postgres")]
+    pub use postgres::*;
 
     /// Holds one accepted socket open so a stop waits for it, for tests of the
     /// bounded fenced socket wait.
@@ -975,7 +979,11 @@ pub mod test_support {
         subject: String,
     ) -> serde_json::Value {
         let server = &running.server;
-        let _ = crate::commands::ensure_primary_bot(&server.command_context(), &account).await;
+        let _ = crate::commands::ensure_primary_bot(
+            &server.command_context().workspace_env(),
+            &account,
+        )
+        .await;
         let token = format!("test-session-{}", neha::id::Id::new());
         TestSessionAuthority::add(
             server.space_id.clone(),
@@ -1041,12 +1049,16 @@ pub mod test_support {
     }
 
     /// Pauses the next live loop for one Account after its initial catch-up.
-    pub fn pause_live_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_live_for_test(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::socket::pause_live_for_test(account)
     }
 
     /// Pauses the next recovery send for one Account before its liveness check.
-    pub fn pause_recovery_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_recovery_for_test(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::socket::pause_recovery_for_test(account)
     }
 
@@ -1079,18 +1091,24 @@ pub mod test_support {
     }
 
     /// Pauses Member-leave after Bot deletion and before Computer cleanup.
-    pub fn pause_member_leave_computers(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_member_leave_computers(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_member_leave_computers_for_test(account)
     }
 
     /// Pauses Member-leave after it stops the departing Account's Runs.
-    pub fn pause_member_leave(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_member_leave(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_member_leave_for_test(account)
     }
 
     /// Pauses a departure or a freeze after it read the Task claims it may
-    /// release and before it takes the Bots' locks; returns (reached, release).
-    pub fn pause_claim_release(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// release and before it takes the Bots' locks.
+    pub fn pause_claim_release(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_claim_release_for_test(account)
     }
 
@@ -1113,7 +1131,7 @@ pub mod test_support {
     pub fn pause_action_image_after_snapshot_for_test(
         run: neha::id::Id,
         action: neha::id::Id,
-    ) -> (Arc<Notify>, Arc<Notify>) {
+    ) -> neha_record::pause::PauseGuard<(neha::id::Id, neha::id::Id)> {
         super::files::pause_action_image_after_snapshot_for_test(run, action)
     }
 
@@ -1143,23 +1161,6 @@ pub mod test_support {
         server.worker_runtime.is_some()
     }
 
-    /// Opens an independent PostgreSQL runtime for multi-owner tests.
-    #[cfg(feature = "postgres")]
-    pub async fn open_postgres(
-        home: Home,
-        pool: neha_record_sql::db::PgPool,
-        control_pool: neha_record_sql::db::PgPool,
-        space_id: neha::id::Id,
-    ) -> Result<SpaceServer, ServerError> {
-        super::SpaceServer::open_postgres_for_test(home, pool, control_pool, space_id).await
-    }
-
-    /// Fails the next PostgreSQL activation after its lease is acquired.
-    #[cfg(feature = "postgres")]
-    pub fn fail_next_open_for_test(space_id: neha::id::Id) {
-        super::SpaceServer::fail_next_open_for_test(space_id);
-    }
-
     /// Fails the next projected append after COMMIT and State application.
     #[cfg(feature = "test-support")]
     pub fn fail_next_append_after_apply_for_test(running: &crate::Running) {
@@ -1176,44 +1177,6 @@ pub mod test_support {
     #[cfg(feature = "test-support")]
     pub async fn join_run_pumps_for_test(running: &crate::Running) {
         running.server.runs.join_pumps_for_test().await;
-    }
-
-    /// Opens a PostgreSQL test runtime with an injected expiry clock.
-    #[cfg(feature = "postgres")]
-    pub async fn open_postgres_with_clock(
-        home: Home,
-        pool: neha_record_sql::db::PgPool,
-        control_pool: neha_record_sql::db::PgPool,
-        space_id: neha::id::Id,
-        clock: Arc<dyn neha_record::clock::Clock>,
-    ) -> Result<SpaceServer, ServerError> {
-        super::SpaceServer::open_postgres_for_test_with_clock(
-            home,
-            pool,
-            control_pool,
-            space_id,
-            clock,
-        )
-        .await
-    }
-
-    /// Simulates SIGKILL by stopping heartbeats without releasing the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn simulate_crash_for_test(server: &SpaceServer) {
-        server.record.simulate_crash_for_test().await;
-    }
-
-    /// Starts the real Automation scheduler for a cold runtime.
-    #[cfg(feature = "postgres")]
-    pub async fn spawn_automation_for_test(
-        server: Arc<SpaceServer>,
-    ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::commands::automation_loop::spawn(
-            Arc::clone(&server.plane),
-            server.run_deps(),
-            server.subscribe_stopping(),
-        )
-        .await
     }
 
     /// Returns the runtime's Record.
@@ -1397,65 +1360,6 @@ pub mod test_support {
         server.passivation_due(idle_window)
     }
 
-    /// Returns the acquired fencing token.
-    #[cfg(feature = "postgres")]
-    pub fn fencing_token_for_test(server: &SpaceServer) -> u64 {
-        server.ownership.fencing_token()
-    }
-
-    /// Returns the Pod identifier for database-clock failure injection.
-    #[cfg(feature = "postgres")]
-    pub fn pod_id_for_test(server: &SpaceServer) -> Option<uuid::Uuid> {
-        server.cluster_node().map(|node| node.pod_id())
-    }
-
-    /// Stops the Pod heartbeat without waiting for real time.
-    #[cfg(feature = "postgres")]
-    pub async fn stop_heartbeat_for_test(server: &SpaceServer) {
-        if let Some(node) = server.cluster_node() {
-            node.stop_heartbeat_for_test().await;
-        }
-    }
-
-    /// Advances the monotonic watchdog past its eight-second deadline.
-    #[cfg(feature = "postgres")]
-    pub fn expire_watchdog_for_test(server: &SpaceServer) {
-        if let Some(node) = server.cluster_node() {
-            node.expire_watchdog_for_test();
-        }
-    }
-
-    /// Persists the draining marker through the control pool.
-    #[cfg(feature = "postgres")]
-    pub async fn drain_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server
-            .cluster_node()
-            .expect("a PostgreSQL runtime has a Pod")
-            .drain()
-            .await
-            .map_err(StoreError::from)
-    }
-
-    /// Renews the Pod row without touching any Space lease.
-    #[cfg(feature = "postgres")]
-    pub async fn renew_heartbeat_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server
-            .cluster_node()
-            .expect("a PostgreSQL runtime has a Pod")
-            .renew()
-            .await
-            .map_err(StoreError::from)
-    }
-
-    /// Writes one durable wakeup deadline under the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn set_next_wakeup_for_test(
-        server: &SpaceServer,
-        at: Option<neha::time::Timestamp>,
-    ) -> Result<(), StoreError> {
-        server.record.set_next_wakeup_for_test(at).await
-    }
-
     /// Starts due work as the internal wake HTTP handler does.
     pub fn wake_runtime_for_test(server: &SpaceServer) {
         server.wake();
@@ -1468,12 +1372,6 @@ pub mod test_support {
         server.plane.events.subscribe()
     }
 
-    /// Runs the same local unload used by the fencing monitor.
-    #[cfg(feature = "postgres")]
-    pub async fn fence_local_for_test(server: &SpaceServer) -> bool {
-        server.fence_local().await
-    }
-
     /// Returns whether the runtime stopped accepting work.
     pub fn is_closed_for_test(server: &SpaceServer) -> bool {
         server.is_closed()
@@ -1482,41 +1380,6 @@ pub mod test_support {
     /// Returns how many SSH upgrade jobs are still running.
     pub fn ssh_upgrades_running_for_test(server: &SpaceServer) -> usize {
         server.ssh_upgrades.running_count()
-    }
-
-    /// Writes the passivation snapshot, verifies the wakeup index, and releases the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn prepare_passivation_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server.store.prepare_passivation().await
-    }
-
-    /// Releases the lease under its fencing token.
-    #[cfg(feature = "postgres")]
-    pub async fn release_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server.store.backend().release().await
-    }
-
-    /// Writes one sealed auxiliary secret under the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn put_secret_for_test(
-        server: &SpaceServer,
-        name: String,
-        ciphertext: Vec<u8>,
-    ) -> Result<(), StoreError> {
-        server.store.backend().put_secret(name, ciphertext).await
-    }
-
-    /// Replaces Web Push subscriptions under the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn save_push_for_test(
-        server: &SpaceServer,
-        subscriptions: Vec<neha_record_sql::store::StoredPushSubscription>,
-    ) -> Result<(), StoreError> {
-        server
-            .store
-            .backend()
-            .save_push_subscriptions(subscriptions)
-            .await
     }
 
     /// Why sending a reader's recorded pages stopped, as the socket reports it.
@@ -1781,14 +1644,6 @@ pub mod test_support {
         server.store.fail_after_apply_for_test();
     }
 
-    /// Returns the shared Pod membership handle for a PostgreSQL [`SpaceServer`].
-    #[cfg(feature = "postgres")]
-    pub fn cluster_node_for_test(
-        server: &SpaceServer,
-    ) -> Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>> {
-        server.cluster_node()
-    }
-
     /// Marks one Run active on a Bot's main lane and wakes the Bot's pump.
     pub fn set_active_run_and_enqueue_for_test(
         server: &SpaceServer,
@@ -1838,7 +1693,8 @@ pub mod test_support {
         server: &SpaceServer,
         account: &crate::identity::Account,
     ) -> Result<Option<crate::commands::Outcome>, ApiError> {
-        crate::commands::ensure_primary_bot(&server.command_context(), account).await
+        crate::commands::ensure_primary_bot(&server.command_context().workspace_env(), account)
+            .await
     }
 
     /// Returns the process-local bound URL recorded on a [`SpaceServer`].
@@ -1884,7 +1740,9 @@ pub mod test_support {
 
     /// Pauses Member-leave during Page transfer.
     #[cfg(feature = "test-support")]
-    pub fn pause_page_transfer(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_page_transfer(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_page_transfer_for_test(account)
     }
 
@@ -2266,15 +2124,15 @@ pub mod test_support {
         Home::open_without_ticket_directory(root)
     }
 
-    /// Installs a pause for one Bot's next run start; returns (reached, release).
-    pub fn pause_start_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Installs a pause for one Bot's next run start.
+    pub fn pause_start_for_test(bot: neha::id::Id) -> neha_record::pause::PauseGuard<neha::id::Id> {
         neha_bot::run::pause_start_for_test(bot)
     }
 
     /// Installs a pause for one Bot's pump before it takes the Bot's admit
-    /// lock; returns (reached, release). Commands that take the same lock still
+    /// lock. Commands that take the same lock still
     /// run while the pump waits.
-    pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_work_for_test(bot: neha::id::Id) -> neha_record::pause::PauseGuard<neha::id::Id> {
         neha_bot::run::pause_work_for_test(bot)
     }
 
@@ -2287,13 +2145,17 @@ pub mod test_support {
     }
 
     /// Installs a pause before the Computer's next Action is written.
-    pub fn pause_writer_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_writer_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::computer_link::pause_writer_for_test(computer)
     }
 
     /// Installs a pause after a lazy runtime bound the Computer's channel and
-    /// before its caller re-checks the Run; returns (reached, release).
-    pub fn pause_after_bind_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// before its caller re-checks the Run.
+    pub fn pause_after_bind_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::computer_link::pause_after_bind_for_test(computer)
     }
 
@@ -2332,8 +2194,10 @@ pub mod test_support {
     }
 
     /// Installs a pause after a process frame's last awaited preparation and
-    /// before its final check; returns (reached, release).
-    pub fn pause_process_dispatch_for_test(run: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// before its final check.
+    pub fn pause_process_dispatch_for_test(
+        run: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::runs::pause_process_dispatch_for_test(run)
     }
 
@@ -2436,7 +2300,9 @@ pub mod test_support {
     }
 
     /// Installs a pause after the sink buffers an Action but before its flush.
-    pub fn pause_writer_after_feed_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_writer_after_feed_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::computer_link::pause_writer_after_feed_for_test(computer)
     }
 
@@ -2446,14 +2312,18 @@ pub mod test_support {
     }
 
     /// Installs a pause after a viewer reconnection inherits a screen's
-    /// control and before the Computer is told; returns (reached, release).
-    pub fn pause_inherit_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// control and before the Computer is told.
+    pub fn pause_inherit_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_inherit_for_test(computer)
     }
 
     /// Installs a pause right before a watch waits for its Computer's
-    /// channel; returns (reached, release).
-    pub fn pause_attach_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// channel.
+    pub fn pause_attach_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_attach_for_test(bot)
     }
 
@@ -2467,7 +2337,7 @@ pub mod test_support {
     }
 
     /// Stalls one Bot's next write to its viewer until the write limit ends
-    /// it; returns (reached, release) for a stalled-socket test.
+    /// it for a stalled-socket test.
     pub fn stall_viewer_write_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         super::viewer::stall_viewer_write_for_test(bot)
     }
@@ -2479,36 +2349,42 @@ pub mod test_support {
     }
 
     /// Installs a pause after a watch's loop ends and before its teardown
-    /// starts; returns (reached, release).
-    pub fn pause_viewer_teardown_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// starts.
+    pub fn pause_viewer_teardown_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::viewer::pause_viewer_teardown_for_test(bot)
     }
 
     /// Installs a pause after a claim took one screen and before it records
-    /// what the claim binds; returns (reached, release).
-    pub fn pause_claim_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// what the claim binds.
+    pub fn pause_claim_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_claim_for_test(computer)
     }
 
     /// Installs a pause after a withdrawal read the accepted takeover it
-    /// answers and before it records the answer; returns (reached, release).
+    /// answers and before it records the answer.
     pub fn pause_withdraw_before_answer_for_test(
         computer: neha::id::Id,
-    ) -> (Arc<Notify>, Arc<Notify>) {
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_withdraw_before_answer_for_test(computer)
     }
 
     /// Installs a pause after a release read the waits its screen held and
-    /// before it records them; returns (reached, release).
+    /// before it records them.
     pub fn pause_release_before_resume_for_test(
         computer: neha::id::Id,
-    ) -> (Arc<Notify>, Arc<Notify>) {
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_release_before_resume_for_test(computer)
     }
 
     /// Installs a pause before a free screen resumes the runs that waited for
-    /// it; returns (reached, release).
-    pub fn pause_resume_control_if_free_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// it.
+    pub fn pause_resume_control_if_free_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::screens::pause_resume_free_for_test(bot)
     }
 
@@ -2577,20 +2453,25 @@ pub mod test_support {
     }
 
     /// Installs a pause after a run stood aside and before its wait is
-    /// recorded; returns (reached, release).
-    pub fn pause_wait_before_record_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// recorded.
+    pub fn pause_wait_before_record_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_wait_before_record_for_test(bot)
     }
 
     /// Installs a pause after a recovered final answer is planned and before
-    /// its gated end is written; returns (reached, release).
-    pub fn pause_recovered_final_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// its gated end is written.
+    pub fn pause_recovered_final_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_recovered_final_for_test(bot)
     }
 
-    /// Installs a pause after a run's next screen generation check; returns
-    /// (reached, release).
-    pub fn pause_after_screen_check_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Installs a pause after a run's next screen generation check.
+    pub fn pause_after_screen_check_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_after_screen_check_for_test(bot)
     }
 
@@ -2660,15 +2541,15 @@ pub mod test_support {
         running.server.screens.set_pointer_interval(interval);
     }
 
-    /// Pauses a Bot's next move before it orders the screens it ends; returns
-    /// (reached, release).
-    pub fn pause_move_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Pauses a Bot's next move before it orders the screens it ends.
+    pub fn pause_move_for_test(bot: neha::id::Id) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::screens::pause_move_for_test(bot)
     }
 
-    /// Pauses a reconnection before it restates one Computer's screens;
-    /// returns (reached, release).
-    pub fn pause_restate_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Pauses a reconnection before it restates one Computer's screens.
+    pub fn pause_restate_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_restate_for_test(computer)
     }
 

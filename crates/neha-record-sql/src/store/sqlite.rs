@@ -25,7 +25,6 @@ use neha_record::store::PruneEventsReport;
 
 #[cfg(any(test, feature = "test-support"))]
 use super::AppendResult;
-#[cfg(feature = "postgres")]
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background;
@@ -806,6 +805,39 @@ impl ArchiveStore for SqliteStore {
         })
     }
 
+    fn set_workspace_archive_upload<'a>(
+        &'a self,
+        computer: Id,
+        generation: i64,
+        object_key: &'a str,
+        upload_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                archive::validate_object_key(object_key)?;
+                archive::validate_upload_id(upload_id)?;
+                let object_key = object_key.to_owned();
+                let upload_id = upload_id.to_owned();
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::set_workspace_archive_upload(
+                                &mut exec,
+                                computer,
+                                generation,
+                                &object_key,
+                                &upload_id,
+                            )
+                            .await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn defer_workspace_archive(
         &self,
         computer: Id,
@@ -1457,7 +1489,6 @@ pub async fn read_history_snapshot(
 /// Reads every physical record row, retaining unknown presentation kinds as
 /// `None` so rebuild and migration can validate sequence continuity before
 /// skipping them.
-#[cfg(feature = "postgres")]
 pub async fn read_raw_events_from(
     connection: &mut SqliteConnection,
     cursor: Seq,

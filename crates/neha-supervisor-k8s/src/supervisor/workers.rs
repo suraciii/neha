@@ -22,6 +22,7 @@ use crate::transfer::{self, TransferState};
 
 use super::api::{backend_error, delete_observed_retry, ensure_same_uid, is_conflict};
 use super::capacity::{InFlightGuard, StartWorkerOutcome, queued_since_instant};
+use super::hold::HOLD_WAIT_BUDGET;
 use super::naming::{
     computer_from_name, computer_selector, config_map_name, pod_name, pvc_name, reset_job_name,
     secret_name, space_selector,
@@ -57,13 +58,12 @@ impl Supervisor {
         epoch: u64,
     ) -> Result<CreateWorkerResponse, Error> {
         self.assert_live()?;
+        let image = request.image.as_deref().map(str::trim);
+        self.check_worker_image(image)?;
+        let image = image.unwrap_or(self.config.worker_image());
         let _guard = self.lock_space(request.space_id.as_deref()).await;
         let computer = request.computer.as_str();
         let space_id = request.space_id.as_deref();
-        let image = request
-            .image
-            .as_deref()
-            .unwrap_or(self.config.worker_image());
         if let Some(space_id) = space_id {
             self.ensure_space_not_purged(space_id).await?;
         }
@@ -128,6 +128,14 @@ impl Supervisor {
         let _guard = self.lock_space(space_id).await;
         self.reject_purged_worker(computer, space_id).await?;
         let pvc = self.prepare_worker(computer, space_id, epoch).await?;
+        let image_annotation = pvc
+            .metadata
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.get(IMAGE_ANNOTATION))
+            .cloned();
+        self.check_worker_image(image_annotation.as_deref())?;
+        let image = image_annotation.unwrap_or_else(|| self.config.worker_image().to_owned());
         let actual_space = pvc_space(&pvc);
         let pod = self
             .pods
@@ -254,13 +262,6 @@ impl Supervisor {
                 "cannot remove the transfer index label during start"
             );
         }
-        let image = pvc
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|annotations| annotations.get(IMAGE_ANNOTATION))
-            .cloned()
-            .unwrap_or_else(|| self.config.worker_image().to_owned());
         let public_host = pvc
             .metadata
             .annotations
@@ -965,6 +966,30 @@ impl Supervisor {
         for pvc in &durable_pvcs {
             let computer = computer_from_name(pvc.name_any().as_str())?;
             pvcs.push(self.ensure_pvc_epoch(&computer, epoch, pvc).await?);
+        }
+
+        if keep_data && self.config.local_storage_hold() {
+            let mut pending_holds = Vec::new();
+            for pvc in &pvcs {
+                let computer = computer_from_name(pvc.name_any().as_str())?;
+                if let Some(node) = pods
+                    .iter()
+                    .find(|pod| pod.name_any() == pod_name(&computer))
+                    .and_then(|pod| pod.spec.as_ref())
+                    .and_then(|spec| spec.node_name.as_deref())
+                    .filter(|node| !node.is_empty())
+                    && let Some(pending) = self
+                        .ensure_hold_created(&computer, Some(space_id), epoch, pvc, node)
+                        .await?
+                {
+                    pending_holds.push(pending);
+                }
+            }
+            if !pending_holds.is_empty() {
+                let deadline = tokio::time::Instant::now() + HOLD_WAIT_BUDGET;
+                self.wait_for_holds_scheduled(pending_holds, deadline)
+                    .await?;
+            }
         }
 
         for job in &jobs {

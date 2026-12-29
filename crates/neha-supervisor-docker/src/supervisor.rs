@@ -6,6 +6,8 @@
 //! a `409`, never a wait: the Space retries its own requests and a queued
 //! operation would outlive the caller's deadline.
 
+mod transfer;
+
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,7 +19,8 @@ use neha::cluster::admission::{
     AdmissionConfig, AdmitDecision, MAX_QUEUED_SINCE_AGE, WorkerAdmissionQueue, WorkerKey,
 };
 use neha::cluster::{
-    CapacityPressure, CapacitySnapshot, ResetState, StartWorkerRequest, valid_identifier,
+    CapacityPressure, CapacitySnapshot, ResetState, StartWorkerRequest, WorkerImageAllowlist,
+    valid_identifier,
 };
 use serde_json::Value;
 use tokio::sync::{
@@ -29,15 +32,19 @@ use crate::bridge::LocalSpace;
 use crate::config::{EgressMode, Resources, RuntimeMode, StorageBackend};
 use crate::docker::{
     Docker, DockerError, DockerRequest, ImageReference, encode_component, encode_query,
+    inspect_image, pull_image,
 };
 use crate::error::Error;
 use crate::worker::{
     CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_ENV,
-    WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WorkerTarget, container_name,
-    local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
-    reset_helper_filters, space_volume_filters, space_worker_filters, volume_name, worker_filters,
+    WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WORKER_RUN_ARG, WorkerTarget,
+    cleanup_container_config, container_name, local_worker_filters, owner_labels, owns_volume,
+    plan_worker, reset_container_config, reset_helper_filters, space_volume_filters,
+    space_worker_filters, volume_name, worker_filters,
 };
+use crate::worker_bin::{self, WORKER_BIN_BINARY, WORKER_BIN_MOUNT, WorkerBin};
 use crate::workspace;
+use transfer::TransferTable;
 
 /// How long a failed Worker image pull is reported instead of retried.
 ///
@@ -131,6 +138,11 @@ pub struct Settings {
     pub mode: RuntimeMode,
     /// The image used when the Space names none.
     pub image: String,
+    /// The resolved Worker binary image and its read-only volume, when binary
+    /// injection is enabled.
+    pub worker_bin: Option<WorkerBin>,
+    /// Operator-approved prefixes for Worker image overrides.
+    pub image_allowlist: WorkerImageAllowlist,
     /// Whether `ensure_worker` pulls a missing Worker image automatically.
     pub pull_missing: bool,
     /// How Workspaces are stored, cleared, and mounted into Workers.
@@ -416,6 +428,11 @@ pub struct Supervisor {
     settings: Settings,
     locks: Locks,
     resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
+    /// Archive and restore generations observed by this process.
+    transfers: Mutex<TransferTable>,
+    /// Distinguishes the background task of one accepted transfer from its
+    /// replacement, cancellation, or deletion.
+    transfer_tokens: AtomicU64,
     /// One background pull per Worker image, shared by every Computer.
     image_pulls: Arc<AsyncMutex<HashMap<String, ImagePull>>>,
     /// One serialization gate per image reference: an inspect and the registry
@@ -484,6 +501,8 @@ impl Supervisor {
             settings,
             locks: Locks::default(),
             resets: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(TransferTable::default()),
+            transfer_tokens: AtomicU64::new(0),
             image_pulls: Arc::new(AsyncMutex::new(HashMap::new())),
             image_locks: Mutex::new(HashMap::new()),
             image_pull_tasks: Mutex::new(Vec::new()),
@@ -871,22 +890,26 @@ impl Supervisor {
             // An already-running Worker from an image without the guard would
             // already be serving unguarded; refuse to keep handing it work
             // instead of silently retrying an unsafe lifecycle.
-            let recreate = if self.egress_guard() {
-                let info = existing
-                    .as_ref()
-                    .expect("a worker that reports running exists");
-                self.ensure_egress_guard_image(container_image(info)?)
-                    .await?;
+            let info = existing
+                .as_ref()
+                .expect("a worker that reports running exists");
+            let mut recreate = false;
+            if self.egress_guard() {
+                if !self.injects_worker_bin() {
+                    self.ensure_egress_guard_image(container_image(info)?)
+                        .await?;
+                }
                 // `open -> auto` keeps the running container created under the
                 // old mode. Its image may now carry the guard label, but the
                 // container's own environment decides whether the image's
                 // entry point installs the guard: a container without
                 // `NEHA_WORKER_EGRESS_GUARD=1` never ran it. Reusing it would
                 // silently serve the Space's traffic unguarded.
-                !worker_has_egress_guard(info)
-            } else {
-                false
-            };
+                recreate = !worker_has_egress_guard(info);
+            }
+            if let Some(worker_bin) = &self.settings.worker_bin {
+                recreate |= !worker_has_injected_binary(info, &worker_bin.volume);
+            }
             if recreate {
                 let id = container_id(
                     existing
@@ -899,10 +922,10 @@ impl Supervisor {
                 self.worker_stopped(&key);
                 tracing::warn!(
                     target: "neha::supervisor",
-                    event = "supervisor.worker.unguarded_recreated",
+                    event = "supervisor.worker.running_recreated",
                     computer_id = request.computer,
                     space_id = request.space_id.unwrap_or(""),
-                    "a running Worker without the egress guard was stopped and is being recreated"
+                    "a running Worker without the required egress guard or injected Worker binary was stopped and is being recreated"
                 );
                 existing = None;
             }
@@ -972,13 +995,36 @@ impl Supervisor {
             }
             replaced = Some(id);
         }
-        if let Some(image_id) = pulled_image_id {
-            plan.config.image = image_id;
+        match pulled_image_id {
+            Some(image_id) => plan.config.image = image_id,
+            // Injection inspects the image before creating the Worker. Name
+            // the resolved immutable id in the create too, so a tag that
+            // moves after the inspect cannot bypass that check.
+            None if self.injects_worker_bin() => {
+                let reference = plan.config.image.clone();
+                match self.worker_image_id(&reference).await? {
+                    Some(image_id) => plan.config.image = image_id,
+                    None => {
+                        return Err(Error::Docker(format!(
+                            "the Worker image {reference:?} is not available; pull it before \
+                             creating the Worker"
+                        )));
+                    }
+                }
+            }
+            None => {}
+        }
+        // A business image may declare volumes that Docker would create as
+        // anonymous mounts, including below /opt/neha/bin, or labels that
+        // collide with Supervisor ownership. Refuse that image before
+        // creating or replacing anything.
+        if self.injects_worker_bin() {
+            self.ensure_injected_image(&plan.config.image).await?;
         }
         // The guard is the Worker image's entry point. Refuse an image that
         // predates it before creating anything (and before removing a drifted
         // Worker): such a container would run unguarded.
-        if self.egress_guard() {
+        if self.egress_guard() && !self.injects_worker_bin() {
             self.ensure_egress_guard_image(&plan.config.image).await?;
         }
         // Prepare the Workspace BEFORE removing a stopped drifted container so
@@ -1069,6 +1115,8 @@ impl Supervisor {
                 "a reset is running or failed; retry the reset before start".to_owned(),
             ));
         }
+        self.ensure_transfer_allows_lifecycle(computer, space_id)
+            .await?;
         let Some(info) = self.find_worker_info(computer, space_id).await? else {
             return Err(Error::Docker("no such worker".to_owned()));
         };
@@ -1124,8 +1172,10 @@ impl Supervisor {
         // again is a Docker no-op, and there is nothing to verify.
         if running {
             if self.egress_guard() {
-                self.ensure_egress_guard_image(container_image(&info)?)
-                    .await?;
+                if !self.injects_worker_bin() {
+                    self.ensure_egress_guard_image(container_image(&info)?)
+                        .await?;
+                }
                 if !worker_has_egress_guard(&info) {
                     // `open -> auto`: the running container was created
                     // without the guard variable, so its entry point never
@@ -1140,12 +1190,25 @@ impl Supervisor {
                     ));
                 }
             }
+            if let Some(worker_bin) = &self.settings.worker_bin
+                && !worker_has_injected_binary(&info, &worker_bin.volume)
+            {
+                self.remove_container(&id).await?;
+                self.worker_stopped(&key);
+                return Err(Error::Docker(
+                    "the running Worker was not created with the injected Worker binary; it was \
+                     removed so the next create uses it"
+                        .to_owned(),
+                ));
+            }
             guard.mark_started();
             return Ok(StartWorkerOutcome::Started);
         }
         if self.egress_guard() {
-            self.ensure_egress_guard_image(container_image(&info)?)
-                .await?;
+            if !self.injects_worker_bin() {
+                self.ensure_egress_guard_image(container_image(&info)?)
+                    .await?;
+            }
             if !worker_has_egress_guard(&info) {
                 // A stopped Worker created under `open` never installed the
                 // guard, so starting it now would serve unguarded. Remove it;
@@ -1158,6 +1221,17 @@ impl Supervisor {
                         .to_owned(),
                 ));
             }
+        }
+        if let Some(worker_bin) = &self.settings.worker_bin
+            && !worker_has_injected_binary(&info, &worker_bin.volume)
+        {
+            self.remove_container(&id).await?;
+            self.worker_stopped(&key);
+            return Err(Error::Docker(
+                "the stopped Worker was not created with the injected Worker binary; it was \
+                 removed so the next create uses it"
+                    .to_owned(),
+            ));
         }
         self.container_action(&id, "start").await?;
         if self.egress_guard()
@@ -1175,6 +1249,11 @@ impl Supervisor {
     fn egress_guard(&self) -> bool {
         self.settings.mode == RuntimeMode::Standalone
             && self.settings.egress == Some(EgressMode::Auto)
+    }
+
+    /// Whether Workers run the binary injected from `NEHA_WORKER_BIN_IMAGE`.
+    fn injects_worker_bin(&self) -> bool {
+        self.settings.worker_bin.is_some()
     }
 
     /// Refuses an image that cannot run the `auto` egress guard.
@@ -1217,6 +1296,49 @@ impl Supervisor {
                 "the auto Worker image {image:?} does not carry the \
                  {WORKER_EGRESS_GUARD_LABEL}={WORKER_EGRESS_GUARD_LABEL_VALUE} egress-guard label; \
                  the Supervisor and Worker images must ship the same version"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Refuses a Worker image whose declared volumes or labels would hide an
+    /// injected mount or confuse Supervisor ownership.
+    async fn ensure_injected_image(&self, image: &str) -> Result<(), Error> {
+        let info = self
+            .docker
+            .call(DockerRequest::get(format!(
+                "/images/{}/json",
+                encode_component(image)
+            )))
+            .await
+            .map_err(|error| {
+                Error::Docker(format!(
+                    "the Worker image {image:?} could not be inspected for volume declarations: {error}"
+                ))
+            })?;
+        if let Some(path) = worker_bin::conflicting_image_volume(&info) {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.worker_bin.image_volume_refused",
+                image = %image,
+                path = %path,
+                "the Worker image declares a volume that conflicts with an injected mount"
+            );
+            return Err(Error::Docker(format!(
+                "the Worker image {image:?} declares a volume at {path:?} that would shadow the \
+                 injected Worker binary or Workspace mount"
+            )));
+        }
+        if let Some(label) = worker_bin::conflicting_image_label(&info) {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.worker_bin.image_label_refused",
+                image = %image,
+                label = %label,
+                "the Worker image declares a Supervisor-owned label"
+            );
+            return Err(Error::Docker(format!(
+                "the Worker image {image:?} declares the Supervisor-owned label {label:?}"
             )));
         }
         Ok(())
@@ -1324,6 +1446,8 @@ impl Supervisor {
         {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
+        self.ensure_transfer_allows_lifecycle(computer, space_id)
+            .await?;
         let generation = self.begin_reset(computer, space_id)?;
         // The guard owns the per-Computer lock before the task is spawned and
         // moves into the task future, so even a task aborted before its first
@@ -1480,6 +1604,8 @@ impl Supervisor {
     ) -> Result<bool, Error> {
         let _operation = self.locks.computer(space_id, computer)?;
         self.enforce_epoch(space_id, epoch)?;
+        self.remove_transfers_for_computer(computer, space_id)
+            .await?;
         let key = WorkerKey::new(space_id, computer);
         let existing = self.find_worker_info(computer, space_id).await?;
         if let Some(info) = &existing {
@@ -1539,6 +1665,7 @@ impl Supervisor {
         }
         let _space = self.locks.space_exclusive(space_id)?;
         self.enforce_epoch(Some(space_id), epoch)?;
+        self.remove_transfers_for_space(space_id).await?;
         let filters = space_worker_filters(self.settings.mode, space_id);
         let query = serde_json::to_string(&filters)
             .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
@@ -1684,6 +1811,12 @@ impl Supervisor {
         WorkerTarget {
             mode: RuntimeMode::Local,
             image: self.settings.image.clone(),
+            image_allowlist: self.settings.image_allowlist.clone(),
+            worker_bin_volume: self
+                .settings
+                .worker_bin
+                .as_ref()
+                .map(|worker_bin| worker_bin.volume.clone()),
             storage: self.settings.storage.clone(),
             network: self.settings.network.clone(),
             extra_hosts: self.settings.extra_hosts.clone(),
@@ -1699,6 +1832,12 @@ impl Supervisor {
         WorkerTarget {
             mode: RuntimeMode::Standalone,
             image: self.settings.image.clone(),
+            image_allowlist: self.settings.image_allowlist.clone(),
+            worker_bin_volume: self
+                .settings
+                .worker_bin
+                .as_ref()
+                .map(|worker_bin| worker_bin.volume.clone()),
             storage: self.settings.storage.clone(),
             network: self.settings.network.clone(),
             extra_hosts: Vec::new(),
@@ -1722,6 +1861,12 @@ impl Supervisor {
         WorkerTarget {
             mode: RuntimeMode::Local,
             image: self.settings.image.clone(),
+            image_allowlist: self.settings.image_allowlist.clone(),
+            worker_bin_volume: self
+                .settings
+                .worker_bin
+                .as_ref()
+                .map(|worker_bin| worker_bin.volume.clone()),
             storage: self.settings.storage.clone(),
             network: self.settings.network.clone(),
             extra_hosts: self.settings.extra_hosts.clone(),
@@ -1943,18 +2088,9 @@ impl Supervisor {
     }
 
     async fn remove_container(&self, id: &str) -> Result<(), Error> {
-        match self
-            .docker
-            .call(DockerRequest::delete(format!(
-                "/containers/{}?force=1",
-                encode_component(id)
-            )))
+        crate::docker::remove_container(self.docker.as_ref(), id)
             .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.is_not_found() => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+            .map_err(Error::from)
     }
 
     /// Creates one Workspace volume and verifies the volume Docker returned.
@@ -2048,7 +2184,7 @@ impl Supervisor {
                 return if pulling {
                     Err(Error::ImagePulling)
                 } else {
-                    Ok(LocalImage::Unreadable(error))
+                    Ok(LocalImage::Unreadable(error.into()))
                 };
             }
             Ok(None) => {}
@@ -2126,7 +2262,7 @@ impl Supervisor {
                 "the Worker image is not present; pulling it in the background"
             );
             let pulled = tokio::select! {
-                result = docker.stream(reference.pull_request()) => result,
+                result = pull_image(docker.as_ref(), &reference) => result,
                 () = wait_for_shutdown(&mut shutdown) => return,
             };
             let _publication = decision.lock().await;
@@ -2337,15 +2473,19 @@ impl Supervisor {
             .unwrap_or_default();
         let name = format!("neha-worker-reset-{computer}-{nanos}");
         let path = format!("/containers/create?name={}", encode_component(&name));
-        let created = self
-            .docker
-            .call(DockerRequest::post(path).json(reset_container_config(
+        let body = match &self.settings.worker_bin {
+            Some(worker_bin) => cleanup_container_config(
                 self.settings.mode,
                 computer,
                 space_id,
-                image,
+                &worker_bin.image,
                 volume,
-            )))
+            ),
+            None => reset_container_config(self.settings.mode, computer, space_id, image, volume),
+        };
+        let created = self
+            .docker
+            .call(DockerRequest::post(path).json(body))
             .await?;
         let id = created
             .get("Id")
@@ -2377,17 +2517,7 @@ impl Supervisor {
     }
 
     async fn wait_for_container(&self, id: &str) -> Result<(), Error> {
-        let value = self
-            .docker
-            .call(DockerRequest::post(format!(
-                "/containers/{}/wait",
-                encode_component(id)
-            )))
-            .await?;
-        let status = value
-            .get("StatusCode")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| Error::Docker("Docker returned no helper exit status".to_owned()))?;
+        let status = crate::docker::wait_container(self.docker.as_ref(), id).await?;
         if status == 0 {
             Ok(())
         } else {
@@ -2485,6 +2615,23 @@ impl Supervisor {
         {
             return true;
         }
+        if !same_optional_command(
+            config.and_then(|config| config.get("Entrypoint")),
+            wanted.entrypoint.as_ref(),
+        ) || !same_optional_command(
+            config.and_then(|config| config.get("Cmd")),
+            wanted.cmd.as_ref(),
+        ) {
+            return true;
+        }
+        if let Some(healthcheck) = &wanted.healthcheck
+            && !same_optional_command(
+                config.and_then(|config| config.pointer("/Healthcheck/Test")),
+                Some(&healthcheck.test),
+            )
+        {
+            return true;
+        }
         let host = info.get("HostConfig");
         match (&wanted.host_config.binds, &wanted.host_config.mounts) {
             (Some(wanted_binds), None) => {
@@ -2500,6 +2647,13 @@ impl Supervisor {
                     return true;
                 }
                 if !same_mounts(info, wanted_mounts) {
+                    return true;
+                }
+            }
+            (Some(wanted_binds), Some(wanted_mounts)) => {
+                if !same_string_set(host.and_then(|host| host.get("Binds")), wanted_binds)
+                    || !same_mounts(info, wanted_mounts)
+                {
                     return true;
                 }
             }
@@ -2744,33 +2898,6 @@ fn container_image(info: &Value) -> Result<&str, Error> {
         .ok_or_else(|| Error::Docker("Docker returned no container image".to_owned()))
 }
 
-/// Inspects one image reference and returns the id the engine holds for it.
-///
-/// `Ok(None)` is the engine's own "no such image". Every other failure is the
-/// readable Docker failure a create answers, and an answer without an id is a
-/// failure rather than an empty image.
-async fn inspect_image(
-    docker: &dyn Docker,
-    reference: &ImageReference,
-) -> Result<Option<String>, Error> {
-    let inspected = match docker.call(reference.inspect_request()).await {
-        Ok(inspected) => inspected,
-        Err(error) if error.is_not_found() => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let image_id = inspected
-        .get("Id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            Error::Docker(format!(
-                "Docker returned no image id for {:?}; the Worker cannot be created",
-                reference.inspect_name()
-            ))
-        })?;
-    Ok(Some(image_id.to_owned()))
-}
-
 /// The failure a pull answers when the engine still has no image afterwards.
 fn still_missing_image_message(reference: &ImageReference) -> String {
     format!(
@@ -2863,6 +2990,39 @@ fn worker_has_egress_guard(info: &Value) -> bool {
                 .iter()
                 .any(|entry| entry.as_str() == Some(wanted.as_str()))
         })
+}
+
+/// Whether one Worker container was created to run the injected Worker
+/// binary from the expected volume with no business-image health check.
+fn worker_has_injected_binary(info: &Value, volume: &str) -> bool {
+    let config = info.get("Config");
+    let command = |field: &str, wanted: &str| {
+        config
+            .and_then(|config| config.get(field))
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.len() == 1 && items[0].as_str() == Some(wanted))
+    };
+    command("Entrypoint", WORKER_BIN_BINARY)
+        && command("Cmd", WORKER_RUN_ARG)
+        && config
+            .and_then(|config| config.pointer("/Healthcheck/Test"))
+            .and_then(Value::as_array)
+            .is_some_and(|test| test.len() == 1 && test[0].as_str() == Some("NONE"))
+        && info
+            .pointer("/HostConfig/Mounts")
+            .and_then(Value::as_array)
+            .is_some_and(|mounts| {
+                mounts.iter().any(|mount| {
+                    mount.get("Type").and_then(Value::as_str) == Some("volume")
+                        && mount.get("Source").and_then(Value::as_str) == Some(volume)
+                        && mount.get("Target").and_then(Value::as_str) == Some(WORKER_BIN_MOUNT)
+                        && mount.get("ReadOnly").and_then(Value::as_bool) == Some(true)
+                        && mount
+                            .pointer("/VolumeOptions/NoCopy")
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                })
+            })
 }
 
 /// Whether an inspect array is the same set of strings the plan carries.
@@ -2966,6 +3126,21 @@ fn same_worker_environment(observed: Option<&Value>, wanted: &[String]) -> bool 
     observed == wanted
 }
 
+/// Whether an optional ordered command matches. `None` keeps whatever the
+/// image supplies, so it is never drift.
+fn same_optional_command(observed: Option<&Value>, wanted: Option<&Vec<String>>) -> bool {
+    let Some(wanted) = wanted else {
+        return true;
+    };
+    observed.and_then(Value::as_array).is_some_and(|observed| {
+        observed.len() == wanted.len()
+            && observed
+                .iter()
+                .zip(wanted)
+                .all(|(observed, wanted)| observed.as_str() == Some(wanted.as_str()))
+    })
+}
+
 /// Whether the container's mounts are exactly the plan's one Workspace mount
 /// (including `VolumeOptions.Subpath` when configured).
 ///
@@ -2982,11 +3157,21 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
                         .and_then(Value::as_str)
                         .filter(|value| !value.is_empty())
                         .map(str::to_owned);
+                    let read_only = mount
+                        .get("ReadOnly")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let no_copy = mount
+                        .pointer("/VolumeOptions/NoCopy")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     Some((
                         mount.get("Type")?.as_str()?.to_owned(),
                         mount.get("Source")?.as_str()?.to_owned(),
                         mount.get("Target")?.as_str()?.to_owned(),
                         subpath,
+                        read_only,
+                        no_copy,
                     ))
                 })
                 .collect::<Option<Vec<_>>>()
@@ -3018,11 +3203,23 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
                                 .and_then(Value::as_str)
                                 .filter(|value| !value.is_empty())
                                 .map(str::to_owned);
+                            let read_only = mount
+                                .get("ReadOnly")
+                                .and_then(Value::as_bool)
+                                .or_else(|| mount.get("RW").and_then(Value::as_bool).map(|rw| !rw))
+                                .unwrap_or(false);
+                            let no_copy = mount
+                                .pointer("/VolumeOptions/NoCopy")
+                                .or_else(|| mount.get("NoCopy"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                             Some((
                                 kind.to_owned(),
                                 source.to_owned(),
                                 mount.get("Destination")?.as_str()?.to_owned(),
                                 subpath,
+                                read_only,
+                                no_copy,
                             ))
                         })
                         .collect::<Option<Vec<_>>>()
@@ -3041,7 +3238,14 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
                         == expected
                             .volume_options
                             .as_ref()
-                            .map(|options| options.subpath.as_str())
+                            .and_then(|options| options.subpath.as_deref())
+                    && mount.4 == expected.read_only.unwrap_or(false)
+                    && mount.5
+                        == expected
+                            .volume_options
+                            .as_ref()
+                            .and_then(|options| options.no_copy)
+                            .unwrap_or(false)
             })
         })
 }
@@ -3098,12 +3302,23 @@ mod tests {
     /// The inspect answer for one image id, with the guard label unless the
     /// test seeded an image that predates it.
     fn image_answer(state: &FakeState, id: &str) -> Value {
-        let labels = if state.unlabelled_images.contains(id) {
+        let labels = if let Some(labels) = state.image_labels.get(id) {
+            labels.clone()
+        } else if state.unlabelled_images.contains(id) {
             json!({})
         } else {
             json!({WORKER_EGRESS_GUARD_LABEL: WORKER_EGRESS_GUARD_LABEL_VALUE})
         };
-        json!({"Id": id, "Config": {"Labels": labels}})
+        let mut config = json!({"Labels": labels});
+        if let Some(volumes) = state.image_volumes.get(id) {
+            config["Volumes"] = Value::Object(
+                volumes
+                    .iter()
+                    .map(|path| (path.clone(), json!({})))
+                    .collect(),
+            );
+        }
+        json!({"Id": id, "Config": config})
     }
 
     #[derive(Default)]
@@ -3131,6 +3346,10 @@ mod tests {
         /// Image ids whose inspect answer carries no egress-guard label, as an
         /// image built before the guard does.
         unlabelled_images: std::collections::HashSet<String>,
+        /// Image-declared volumes by resolved image id.
+        image_volumes: HashMap<String, Vec<String>>,
+        /// Image-declared labels by resolved image id.
+        image_labels: HashMap<String, Value>,
         /// The answer the next `/volumes/create` returns instead of storing
         /// the requested volume, as when another caller created the name first.
         volume_create_response: Option<Value>,
@@ -3195,6 +3414,21 @@ mod tests {
             let mut state = self.state.lock().unwrap();
             state.images.insert(image.to_owned(), id.to_owned());
             state.unlabelled_images.insert(id.to_owned());
+        }
+
+        fn seed_image_volumes(&self, image: &str, id: &str, paths: &[&str]) {
+            let mut state = self.state.lock().unwrap();
+            state.images.insert(image.to_owned(), id.to_owned());
+            state.image_volumes.insert(
+                id.to_owned(),
+                paths.iter().map(|path| (*path).to_owned()).collect(),
+            );
+        }
+
+        fn seed_image_labels(&self, image: &str, id: &str, labels: Value) {
+            let mut state = self.state.lock().unwrap();
+            state.images.insert(image.to_owned(), id.to_owned());
+            state.image_labels.insert(id.to_owned(), labels);
         }
 
         fn push_container(&self, info: Value) {
@@ -3459,6 +3693,7 @@ mod tests {
                         "WorkingDir": body.get("WorkingDir").cloned(),
                         "Entrypoint": body.get("Entrypoint").cloned(),
                         "Cmd": body.get("Cmd").cloned(),
+                        "Healthcheck": body.get("Healthcheck").cloned(),
                     },
                     "State": {"Running": false},
                     "HostConfig": body.get("HostConfig").cloned().unwrap_or(Value::Null),
@@ -3884,12 +4119,32 @@ mod tests {
         max_active: Option<usize>,
         max_queue: Option<usize>,
     ) -> Arc<Supervisor> {
+        supervisor_with_settings(
+            fake,
+            registered,
+            None,
+            "ghcr.io/suraciii/neha-worker".parse().unwrap(),
+            max_active,
+            max_queue,
+        )
+    }
+
+    fn supervisor_with_settings(
+        fake: Arc<Fake>,
+        registered: bool,
+        worker_bin: Option<WorkerBin>,
+        image_allowlist: WorkerImageAllowlist,
+        max_active: Option<usize>,
+        max_queue: Option<usize>,
+    ) -> Arc<Supervisor> {
         let registration = Arc::new(RwLock::new(None));
         let supervisor = Arc::new(Supervisor::new(
             fake,
             Settings {
                 mode: RuntimeMode::Local,
                 image: IMAGE.to_owned(),
+                worker_bin,
+                image_allowlist,
                 pull_missing: true,
                 storage: StorageBackend::PerComputerVolume {
                     volume_prefix: "neha-local-ws".to_owned(),
@@ -3922,6 +4177,8 @@ mod tests {
             Settings {
                 mode: RuntimeMode::Standalone,
                 image: IMAGE.to_owned(),
+                worker_bin: None,
+                image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
                 pull_missing: false,
                 storage: StorageBackend::HostBind {
                     host_data_dir: PathBuf::from("/tmp/neha-test-host-data"),
@@ -4124,6 +4381,30 @@ mod tests {
             create.body.unwrap()["Image"],
             "image-sha",
             "the create names the id the inspect reported"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_refuses_a_disallowed_image_before_any_docker_call() {
+        let fake = Fake::new();
+        let supervisor = supervisor_with_settings(
+            Arc::clone(&fake),
+            true,
+            None,
+            WorkerImageAllowlist::default(),
+            None,
+            None,
+        );
+        let error = ensure_with_image(&supervisor, COMPUTER, Some("evil.example/image:latest"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::BadRequest(ref message) if message.contains("not allowed")),
+            "{error:?}"
+        );
+        assert!(
+            fake.calls().is_empty(),
+            "the allowlist is checked before Docker is touched"
         );
     }
 
@@ -4746,6 +5027,40 @@ mod tests {
         assert_eq!(
             supervisor.reset_status(COMPUTER, None).unwrap(),
             (ResetState::Complete, 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_with_binary_injection_runs_the_trusted_cleanup_helper() {
+        use crate::worker_bin::{WORKER_BIN_CLEANUP_ARG, WORKER_BIN_IMAGE_BINARY};
+
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let worker_bin = WorkerBin {
+            image: format!("sha256:{}", "1".repeat(64)),
+            volume: format!("neha-worker-bin-{}", "1".repeat(64)),
+        };
+        let supervisor = supervisor_with_settings(
+            Arc::clone(&fake),
+            true,
+            Some(worker_bin.clone()),
+            WorkerImageAllowlist::default(),
+            None,
+            None,
+        );
+        assert_eq!(supervisor.reset_worker(COMPUTER, None, 0).await.unwrap(), 1);
+        let create = fake
+            .calls_matching("/containers/create?name=neha-worker-reset-")
+            .pop()
+            .unwrap();
+        let body = create.body.unwrap();
+        assert_eq!(body["Image"], worker_bin.image);
+        assert_eq!(body["Entrypoint"], json!([WORKER_BIN_IMAGE_BINARY]));
+        assert_eq!(body["Cmd"], json!([WORKER_BIN_CLEANUP_ARG]));
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1)
         );
     }
 
@@ -5965,6 +6280,7 @@ mod tests {
             source: format!("neha-local-ws-{COMPUTER}"),
             target: "/workspace".to_owned(),
             volume_options: None,
+            read_only: None,
         }];
         let inspect = json!({
             "Mounts": [{
@@ -6046,7 +6362,10 @@ mod tests {
         use tempfile::TempDir;
 
         use super::*;
-        use crate::worker::{WORKER_EGRESS_GUARD_ENV, WORKER_GUARD_USER, WORKER_TMPFS_OPTIONS};
+        use crate::worker::{
+            WORKER_EGRESS_GUARD_ENV, WORKER_GUARD_USER, WORKER_RUN_ARG, WORKER_TMPFS_OPTIONS,
+        };
+        use crate::worker_bin::{WORKER_BIN_BINARY, WORKER_BIN_MOUNT};
 
         struct StandaloneFixture {
             fake: Arc<Fake>,
@@ -6067,6 +6386,47 @@ mod tests {
 
             fn bind_supervisor(&self, network: &str, public_host: Option<&str>) -> Arc<Supervisor> {
                 self.supervisor_with(network, public_host, false)
+            }
+
+            fn injected_supervisor(&self, worker_bin: WorkerBin) -> Arc<Supervisor> {
+                Arc::new(Supervisor::new(
+                    Arc::clone(&self.fake) as Arc<dyn Docker>,
+                    Settings {
+                        mode: RuntimeMode::Standalone,
+                        image: IMAGE.to_owned(),
+                        worker_bin: Some(worker_bin),
+                        image_allowlist: "worker:".parse().unwrap(),
+                        pull_missing: false,
+                        storage: StorageBackend::HostBind {
+                            host_data_dir: self.host_data.path().to_path_buf(),
+                            workspaces_dir: self.workspaces.path().to_path_buf(),
+                            spaces_dir: self.spaces.path().to_path_buf(),
+                        },
+                        network: "neha-workers".to_owned(),
+                        egress: Some(EgressMode::Auto),
+                        extra_hosts: Vec::new(),
+                        bridge_port: 0,
+                        space_url: Some("http://space:7337".to_owned()),
+                        public_host: Some("neha.example.com".to_owned()),
+                        resources: Resources::default(),
+                        max_active: None,
+                        max_queue: None,
+                    },
+                    Arc::new(RwLock::new(None)),
+                ))
+            }
+
+            fn seed_legacy_guarded_worker(&self, running: bool) {
+                let mut info = worker_info(COMPUTER, None, running, "image-sha");
+                info.pointer_mut("/Config/Labels")
+                    .and_then(Value::as_object_mut)
+                    .unwrap()
+                    .remove(LOCAL_OWNER_LABEL);
+                info.pointer_mut("/Config/Env")
+                    .and_then(Value::as_array_mut)
+                    .unwrap()
+                    .push(json!(format!("{WORKER_EGRESS_GUARD_ENV}=1")));
+                self.fake.push_container(info);
             }
 
             fn pulling_supervisor(&self) -> Arc<Supervisor> {
@@ -6113,6 +6473,8 @@ mod tests {
                     Settings {
                         mode: RuntimeMode::Standalone,
                         image: IMAGE.to_owned(),
+                        worker_bin: None,
+                        image_allowlist: "worker:".parse().unwrap(),
                         pull_missing,
                         storage: StorageBackend::HostBind {
                             host_data_dir: self.host_data.path().to_path_buf(),
@@ -6139,6 +6501,8 @@ mod tests {
                     Settings {
                         mode: RuntimeMode::Standalone,
                         image: IMAGE.to_owned(),
+                        worker_bin: None,
+                        image_allowlist: "worker:".parse().unwrap(),
                         pull_missing: false,
                         storage: StorageBackend::SharedVolumeSubpath {
                             workspaces_volume: Some("neha-workspaces".to_owned()),
@@ -6288,6 +6652,177 @@ mod tests {
             );
             assert_eq!(body["HostConfig"]["Tmpfs"]["/tmp"], WORKER_TMPFS_OPTIONS);
             assert_eq!(body["HostConfig"]["NetworkMode"], "neha-workers");
+        }
+
+        #[tokio::test]
+        async fn standalone_auto_injects_the_worker_binary_and_skips_the_guard_image_label() {
+            let fx = StandaloneFixture::new();
+            let worker_bin = WorkerBin {
+                image: format!("sha256:{}", "c".repeat(64)),
+                volume: format!("neha-worker-bin-{}", "c".repeat(64)),
+            };
+            // An image built without the single-image egress-guard label is
+            // acceptable when the entry point comes from the trusted volume.
+            fx.fake.seed_image_without_guard(IMAGE, "image-sha");
+            let sup = fx.injected_supervisor(worker_bin.clone());
+            let ws = workspace(COMPUTER);
+            let request = CreateWorker {
+                computer: COMPUTER,
+                workspace: &ws,
+                space_id: None,
+                public_host: None,
+                token: TOKEN,
+                image: None,
+            };
+            let id = sup.ensure_worker(request, 0).await.unwrap();
+            assert_eq!(id, "container-1");
+            let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
+            let body = create.body.unwrap();
+            assert_eq!(
+                body["Image"], "image-sha",
+                "the create names the inspected immutable image id"
+            );
+            assert_eq!(body["Entrypoint"], json!([WORKER_BIN_BINARY]));
+            assert_eq!(body["Cmd"], json!([WORKER_RUN_ARG]));
+            assert_eq!(body["Healthcheck"], json!({"Test": ["NONE"]}));
+            assert_eq!(body["User"], WORKER_GUARD_USER);
+            assert_eq!(
+                body["HostConfig"]["CapAdd"],
+                json!(crate::worker::WORKER_GUARD_CAPABILITIES)
+            );
+            assert!(
+                body["Env"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1")))
+            );
+            assert!(
+                body["HostConfig"]["Mounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|mount| {
+                        mount["Source"] == worker_bin.volume
+                            && mount["Target"] == WORKER_BIN_MOUNT
+                            && mount["ReadOnly"] == true
+                            && mount["VolumeOptions"]["NoCopy"] == true
+                    })
+            );
+
+            assert_eq!(sup.ensure_worker(request, 0).await.unwrap(), id);
+            assert_eq!(
+                fx.fake.calls_matching("/containers/create").len(),
+                1,
+                "a stopped injected Worker with matching configuration is reused"
+            );
+        }
+
+        #[tokio::test]
+        async fn standalone_injection_refuses_image_volumes_or_labels_that_shadow_supervisor_mounts()
+         {
+            for (case, expected) in [("volume", "volume"), ("label", "label")] {
+                let fx = StandaloneFixture::new();
+                if case == "volume" {
+                    fx.fake
+                        .seed_image_volumes(IMAGE, "image-sha", &["/opt/neha/bin/nft"]);
+                } else {
+                    fx.fake.seed_image_labels(
+                        IMAGE,
+                        "image-sha",
+                        json!({"neha.local.supervisor": "1"}),
+                    );
+                }
+                let sup = fx.injected_supervisor(WorkerBin {
+                    image: format!("sha256:{}", "e".repeat(64)),
+                    volume: format!("neha-worker-bin-{}", "e".repeat(64)),
+                });
+                let ws = workspace(COMPUTER);
+                let error = sup
+                    .ensure_worker(
+                        CreateWorker {
+                            computer: COMPUTER,
+                            workspace: &ws,
+                            space_id: None,
+                            public_host: None,
+                            token: TOKEN,
+                            image: None,
+                        },
+                        0,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(error, Error::Docker(ref message) if message.contains(expected)),
+                    "{case}: {error:?}"
+                );
+                assert!(fx.fake.calls_matching("/containers/create").is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn standalone_injection_refuses_to_start_legacy_workers_in_either_state() {
+            for running in [true, false] {
+                let fx = StandaloneFixture::new();
+                fx.seed_legacy_guarded_worker(running);
+                let sup = fx.injected_supervisor(WorkerBin {
+                    image: format!("sha256:{}", "3".repeat(64)),
+                    volume: format!("neha-worker-bin-{}", "3".repeat(64)),
+                });
+                let error = sup.start_worker(COMPUTER, None, 0).await.unwrap_err();
+                assert!(
+                    matches!(error, Error::Docker(ref message)
+                        if message.contains("injected Worker binary")),
+                    "running={running}: {error:?}"
+                );
+                assert!(
+                    fx.fake
+                        .calls_matching("/containers/")
+                        .iter()
+                        .any(|call| call.path.contains("force=1")),
+                    "running={running}: the legacy Worker is removed"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn standalone_injection_recreates_a_running_worker_created_without_it() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "image-sha");
+            // The guard is already present; only the missing injected entry
+            // point forces the running Worker to be replaced.
+            fx.seed_legacy_guarded_worker(true);
+            let sup = fx.injected_supervisor(WorkerBin {
+                image: format!("sha256:{}", "d".repeat(64)),
+                volume: format!("neha-worker-bin-{}", "d".repeat(64)),
+            });
+            let ws = workspace(COMPUTER);
+            let id = sup
+                .ensure_worker(
+                    CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    },
+                    0,
+                )
+                .await
+                .unwrap();
+            assert_eq!(id, "container-1");
+            assert!(
+                fx.fake
+                    .calls_matching("/containers/")
+                    .iter()
+                    .any(|call| call.path.contains("force=1")),
+                "the running uninjected Worker is removed"
+            );
+            let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
+            assert_eq!(
+                create.body.unwrap()["Entrypoint"],
+                json!([WORKER_BIN_BINARY])
+            );
         }
 
         #[tokio::test]
@@ -7313,6 +7848,17 @@ mod tests {
                     &'a self,
                     request: DockerRequest,
                 ) -> BoxFuture<'a, Result<Value, DockerError>> {
+                    // This script models disappearing Workers, not transfer resources.
+                    if request.method == DockerMethod::Get && request.path.contains("neha.transfer")
+                    {
+                        return Box::pin(async move {
+                            Ok(if request.path.starts_with("/volumes?") {
+                                json!({"Volumes": []})
+                            } else {
+                                json!([])
+                            })
+                        });
+                    }
                     let mut calls = self.calls.lock().unwrap();
                     calls.push((request.method, request.path.clone()));
                     let index = calls.len();
@@ -7363,6 +7909,8 @@ mod tests {
                     Settings {
                         mode: RuntimeMode::Standalone,
                         image: IMAGE.to_owned(),
+                        worker_bin: None,
+                        image_allowlist: "worker:".parse().unwrap(),
                         pull_missing: false,
                         storage: StorageBackend::HostBind {
                             host_data_dir: host_data.path().to_path_buf(),

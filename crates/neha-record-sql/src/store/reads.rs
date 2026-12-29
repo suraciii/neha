@@ -18,7 +18,6 @@ use neha::tool::{
 };
 use neha::usage::Usage;
 
-#[cfg(feature = "postgres")]
 use crate::db::DbVal;
 use crate::db::{DbExec, DbRow, Dialect, Sql, batch_chunks};
 use crate::projection::{
@@ -146,7 +145,6 @@ const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, comm
 pub(super) async fn event_facts_readable(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
     match exec.dialect() {
         Dialect::Sqlite => Ok(true),
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             let mut q = exec.sql();
             q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");

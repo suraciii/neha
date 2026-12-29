@@ -13,12 +13,12 @@ use neha_space_api::responses::{
 
 use crate::commands::runs::may_stop_run_identity;
 use crate::commands::{
-    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
+    Outcome, RunsEnv, append, json_error, recorded_outcome, replay_owned, store_error,
 };
 
 /// Lists the Subagents in one Conversation (bounded recent Run scan).
 pub(crate) async fn list(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     chat: Id,
     limit: Option<usize>,
@@ -31,7 +31,8 @@ pub(crate) async fn list(
         .min(neha::surface::MAX_SUBAGENT_LIST_LIMIT);
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_conversation(chat, account.id) {
@@ -39,7 +40,8 @@ pub(crate) async fn list(
         }
     }
     let batch = context
-        .store()
+        .core
+        .store
         .reader()
         .subagent_runs(SubagentQuery {
             chat: Some(chat),
@@ -59,7 +61,8 @@ pub(crate) async fn list(
         .filter_map(|runs| select_subagent_run(runs).map(|run| run.id))
         .collect();
     let tasks_by_run: std::collections::HashMap<Id, neha_record::state::TaskView> = context
-        .store()
+        .core
+        .store
         .reader()
         .tasks_for_active_runs(&latest_ids)
         .await
@@ -68,7 +71,8 @@ pub(crate) async fn list(
         .filter_map(|task| task.active_run.map(|run| (run, task)))
         .collect();
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if !state.reads_conversation(chat, account.id) {
@@ -106,19 +110,21 @@ pub(crate) async fn list(
 
 /// Shows one Subagent; a caller who is not its Acting User reads the summary.
 pub(crate) async fn show(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     subagent: Id,
 ) -> Result<Outcome, ApiError> {
     let run = latest_subagent(context, account, subagent).await?;
     let active_task = context
-        .store()
+        .core
+        .store
         .reader()
         .task_for_active_run(run.id)
         .await
         .map_err(store_error)?;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let acting = run.acting == account.id;
@@ -153,19 +159,22 @@ pub(crate) async fn show(
 
 /// Stops the Subagent's active Runs, or reports the end it already has.
 pub(crate) async fn stop(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     subagent: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let latest = latest_subagent(context, account, subagent).await?;
-    let _gate = context.runs().gate(latest.bot).await;
+    let _gate = context.core.runs.gate(latest.bot).await;
     let batch = context
-        .store()
+        .core
+        .store
         .reader()
         .subagent_runs(SubagentQuery {
             subagent: Some(subagent),
@@ -180,14 +189,16 @@ pub(crate) async fn stop(
         latest_subagent(context, account, subagent).await?
     };
     let latest_task = context
-        .store()
+        .core
+        .store
         .reader()
         .task_for_active_run(latest.id)
         .await
         .map_err(store_error)?;
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_conversation(latest.chat, account.id) {
@@ -206,13 +217,17 @@ pub(crate) async fn stop(
         )?;
     }
     let active_ids = batch.runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    let pending_approvals =
-        load_pending_approvals_for_runs(&context.store().reader(), context.state(), &active_ids)
-            .await
-            .map_err(store_error)?;
+    let pending_approvals = load_pending_approvals_for_runs(
+        &context.core.store.reader(),
+        context.core.state,
+        &active_ids,
+    )
+    .await
+    .map_err(store_error)?;
     let (target, stopped) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let runs = active_ids
@@ -240,7 +255,8 @@ pub(crate) async fn stop(
         })
         .map_err(json_error)?;
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
@@ -253,7 +269,7 @@ pub(crate) async fn stop(
     };
     let result: serde_json::Value = serde_json::from_str(&stopped.answer).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -263,9 +279,13 @@ pub(crate) async fn stop(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    super::cleanup::release_ended_executions(context, &appended.events);
+    super::cleanup::release_ended_executions(
+        context.core.runs,
+        context.computers.screens,
+        &appended.events,
+    );
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -279,14 +299,15 @@ fn select_subagent_run(runs: &[SubagentRun]) -> Option<&SubagentRun> {
 }
 
 async fn latest_subagent(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     subagent: Id,
 ) -> Result<SubagentRun, ApiError> {
     // Query full Subagent rows (not `active_only`) so active turns keep their
     // projected `steps` and `plan` counts while selecting by urgency priority.
     let batch = context
-        .store()
+        .core
+        .store
         .reader()
         .subagent_runs(SubagentQuery {
             subagent: Some(subagent),
@@ -298,7 +319,8 @@ async fn latest_subagent(
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such Subagent"))?;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if !state.reads_conversation(run.chat, account.id) {

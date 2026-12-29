@@ -40,7 +40,7 @@ use super::providers::{
     replay_provider_owned, require_provider_write_access, with_primary_bot_offer,
 };
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append, append_request, json_error, recorded_outcome,
+    CommandEnvelope, Outcome, ProvidersEnv, append, append_request, json_error, recorded_outcome,
     store_error,
 };
 use crate::model::deployment::{effective_space_default_model_id, try_load_deployment_catalog};
@@ -104,19 +104,19 @@ pub(super) fn recorded_model(view: &ModelView) -> RecordedModel {
 }
 
 async fn catalog_for(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     provider: &ProviderView,
 ) -> Result<Option<std::sync::Arc<Catalog>>, ApiError> {
     if provider.vendor.is_none() && provider.metadata_vendor.is_none() {
-        return Ok(context.catalog().catalog().await.ok());
+        return Ok(context.plugins.catalog.catalog().await.ok());
     }
-    Ok(Some(context.catalog().catalog().await.map_err(
+    Ok(Some(context.plugins.catalog.catalog().await.map_err(
         |error| ApiError::invalid_argument(error.to_string()),
     )?))
 }
 
 async fn append_models_updated(
-    command: CommandEnvelope<'_>,
+    command: CommandEnvelope<'_, &ProvidersEnv<'_>>,
     provider: Id,
     owner: Option<Id>,
     models: Vec<RecordedModel>,
@@ -154,9 +154,9 @@ async fn append_models_updated(
         }),
     }
     .map_err(json_error)?;
-    let _commit = context.locks().provider_commit().await;
+    let _commit = context.core.locks.provider_commit().await;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -170,7 +170,7 @@ async fn append_models_updated(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

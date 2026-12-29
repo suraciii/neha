@@ -16,10 +16,12 @@ pub mod format;
 pub mod import;
 
 #[cfg(feature = "postgres")]
-pub use export::export_postgres_snapshot;
+pub use self::{
+    export::postgres::export_postgres_snapshot,
+    import::ImportSummary,
+    import::postgres::{cleanup_postgres_space_rows, import_postgres_archive},
+};
 pub use export::export_sqlite_snapshot;
-#[cfg(feature = "postgres")]
-pub(crate) use export::prepare_postgres_export;
 pub(crate) use export::{
     ExportGuard, OwnedBlobSource, prepare_sqlite_export, write_archive_to_writer,
 };
@@ -27,6 +29,4 @@ pub use format::{
     BlobKind, EXPORT_FORMAT, EXPORT_TABLES, ExportBlob, ExportManifest, ExportMeta, ExportSource,
     ExportSummary, ExportTable, SpaceExportMeta, TransferError,
 };
-#[cfg(feature = "postgres")]
-pub use import::{ImportSummary, cleanup_postgres_space_rows, import_postgres_archive};
 pub use import::{cleanup_sqlite_space_dir, import_sqlite_archive};
