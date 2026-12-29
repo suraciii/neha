@@ -7,8 +7,6 @@ import type {
   Approval,
   Commands,
   Conversation,
-  FileSummary,
-  GroupApproval,
   Message,
   PlanEntry,
   PlanRead,
@@ -30,6 +28,7 @@ import {
   previewOf,
   unpackMessagePage,
 } from "./messages";
+import type { RefreshScope } from "./refreshScheduler";
 import type { LiveRetention } from "./retention";
 import type { RunRegistry } from "./runRegistry";
 import type { RunOutcome, RunStep } from "./runs";
@@ -946,104 +945,101 @@ export function createRunRuntime(deps: RunDeps) {
     }
   }
 
-  async function refreshActive(chat: Conversation, generation: number) {
+  async function refreshActive(chat: Conversation, generation: number, scope?: RefreshScope) {
     if (!isCurrentChat(chat, generation)) return;
+    const wants = (part: keyof RefreshScope) => scope === undefined || scope[part] === true;
     try {
-      let messages: Message[];
-      let hasMore = false;
-      let olderCursor: string | null = null;
-      let approvals: GroupApproval[];
-      let files: FileSummary[] = [];
-      let vault: VaultList | null = null;
-      if (isGroup(chat)) {
-        const [raw, cards, listed, requests] = await Promise.all([
-          deps.commands.command("conversation_read", {
-            conversation: chat.id,
-            roots_only: true,
-            limit: 50,
-          }),
-          deps.commands.command("approval_list", { chat: chat.id }),
-          deps.commands.command("file_list", { chat: chat.id }),
-          deps.readChatVault(chat.id),
-        ]);
-        const page = unpackMessagePage(raw);
-        messages = page.messages;
-        hasMore = page.has_more;
-        olderCursor = page.older_cursor ?? null;
-        approvals = cards;
-        files = listed;
-        vault = requests;
-      } else {
-        const [raw, listed, cards, requests] = await Promise.all([
-          deps.commands.command("chat_read", { chat: chat.id, limit: 50 }),
-          deps.commands.command("file_list", { chat: chat.id }),
-          deps.commands.command("approval_list", { chat: chat.id }),
-          deps.readChatVault(chat.id),
-        ]);
-        const page = unpackMessagePage(raw);
-        messages = page.messages;
-        hasMore = page.has_more;
-        olderCursor = page.older_cursor ?? null;
-        files = listed;
-        approvals = cards;
-        vault = requests;
-      }
+      const [raw, cards, listed, requests] = await Promise.all([
+        wants("messages")
+          ? isGroup(chat)
+            ? deps.commands.command("conversation_read", {
+                conversation: chat.id,
+                roots_only: true,
+                limit: 50,
+              })
+            : deps.commands.command("chat_read", { chat: chat.id, limit: 50 })
+          : null,
+        wants("approvals") ? deps.commands.command("approval_list", { chat: chat.id }) : null,
+        wants("files") ? deps.commands.command("file_list", { chat: chat.id }) : null,
+        wants("vault") ? deps.readChatVault(chat.id) : null,
+      ]);
       if (!isCurrentChat(chat, generation)) return;
-      if (vault) {
-        adoptChatCredentials(deps.setChatState, vault.requests);
+      if (requests) {
+        adoptChatCredentials(deps.setChatState, requests.requests);
         deps.applyRequestEvents();
       }
-      const shown = deps.retention.withCards(chat.id, messages);
-      if (isGroup(chat)) deps.noteThreads(shown);
-      const merged = mergeRefreshedMessages(deps.chat.messages, shown, hasMore);
+      let shown: Message[] | null = null;
+      let hasMore = false;
+      let messagePatch: Partial<ChatState> = {};
+      if (raw !== null) {
+        const page = unpackMessagePage(raw);
+        const messages = page.messages;
+        hasMore = page.has_more;
+        const olderCursor = page.older_cursor ?? null;
+        shown = deps.retention.withCards(chat.id, messages);
+        if (isGroup(chat)) deps.noteThreads(shown);
+        const merged = mergeRefreshedMessages(deps.chat.messages, shown, hasMore);
+        messagePatch = {
+          messages: merged,
+          ...(merged.length === shown.length ? { hasEarlierMessages: hasMore, olderCursor } : {}),
+        };
+      }
+      let approvalPatch: Partial<ChatState> = {};
+      if (cards !== null) {
+        approvalPatch = {
+          approvals: !isGroup(chat)
+            ? mergeApprovals(
+                cards.filter((card): card is Approval => !isAudienceApproval(card)),
+                deps.chat.approvals,
+              )
+            : [],
+        };
+      }
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
-      deps.updateChat({
-        messages: merged,
-        ...(merged.length === shown.length ? { hasEarlierMessages: hasMore, olderCursor } : {}),
-        approvals: !isGroup(chat)
-          ? mergeApprovals(
-              approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-              deps.chat.approvals,
-            )
-          : [],
-      });
-      rememberApprovalSeqs(
-        deps.setChatState,
-        approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-      );
-      if (isGroup(chat)) {
-        deps.setChatState((draft) => {
-          draft.groupApprovals[chat.id] = mergeGroupApprovals(
-            approvals,
-            draft.groupApprovals[chat.id] ?? [],
-          );
-        });
+      if (raw !== null || cards !== null) {
+        deps.updateChat({ ...messagePatch, ...approvalPatch });
       }
-      mergeFiles(deps.setChatState, files);
+      if (cards !== null) {
+        rememberApprovalSeqs(
+          deps.setChatState,
+          cards.filter((card): card is Approval => !isAudienceApproval(card)),
+        );
+        if (isGroup(chat)) {
+          deps.setChatState((draft) => {
+            draft.groupApprovals[chat.id] = mergeGroupApprovals(
+              cards,
+              draft.groupApprovals[chat.id] ?? [],
+            );
+          });
+        }
+      }
+      if (listed !== null) mergeFiles(deps.setChatState, listed);
       // A `skill_save` Card never names a Chat's preview, exactly as the
       // record's cold read skips it: the refresh names the last Message before
       // it, and a Chat that holds only such Cards has no preview.
-      const last = previewableMessage(shown);
-      if (last) {
-        // A Group refresh reads `roots_only: true`, so never let an older root
-        // message overwrite a newer Thread-reply preview already on the roster.
-        const existing = deps.chat.previews[chat.id];
-        const staleGroupRoot =
-          isGroup(chat) &&
-          existing &&
-          "at" in existing &&
-          existing.at !== undefined &&
-          compareTimestamps(existing.at, last.at) > 0;
-        if (!staleGroupRoot) setPreview(deps.setChatState, chat.id, previewOf(last));
-      } else if (shown.length > 0 && !isGroup(chat) && !hasMore) {
-        // The whole Chat is `skill_save` Cards, which the record never
-        // previews: drop any preview an earlier state left on the roster. A
-        // page with older history cannot prove that, and a Group's roots-only
-        // page leaves the preview to a Thread reply the record may name.
-        setPreview(deps.setChatState, chat.id, null);
+      if (shown !== null) {
+        const last = previewableMessage(shown);
+        if (last) {
+          // A Group refresh reads `roots_only: true`, so never let an older root
+          // message overwrite a newer Thread-reply preview already on the roster.
+          const existing = deps.chat.previews[chat.id];
+          const staleGroupRoot =
+            isGroup(chat) &&
+            existing &&
+            "at" in existing &&
+            existing.at !== undefined &&
+            compareTimestamps(existing.at, last.at) > 0;
+          if (!staleGroupRoot) setPreview(deps.setChatState, chat.id, previewOf(last));
+        } else if (shown.length > 0 && !isGroup(chat) && !hasMore) {
+          // The whole Chat is `skill_save` Cards, which the record never
+          // previews: drop any preview an earlier state left on the roster. A
+          // page with older history cannot prove that, and a Group's roots-only
+          // page leaves the preview to a Thread reply the record may name.
+          setPreview(deps.setChatState, chat.id, null);
+        }
       }
-      await reconcileRun(chat, shown, generation);
+      if (wants("run")) await reconcileRun(chat, shown ?? deps.chat.messages, generation);
     } catch (reason) {
       if (isCurrentChat(chat, generation)) deps.updateShell({ error: reason });
     }

@@ -802,6 +802,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         else host.rememberPendingUnknownUnread(chat);
       }
     }
+    // A Group Thread reply reaches its view through `groupMessageVersion`;
+    // the root stream did not change. Every other Message refresh reads only
+    // what a Message can change, plus the Files it carries.
+    if (chat === host.activeId() && !(isGroup && isThreadReply)) {
+      host.scheduler.queueRefresh({
+        messages: true,
+        ...(carriedFiles.length > 0 ? { files: true } : {}),
+      });
+    }
+    return;
   }
   if (event.kind === "neha.chat.compacted") {
     // A compaction moves the boundary Message the Chat marks, and only a read

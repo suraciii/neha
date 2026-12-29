@@ -1,6 +1,5 @@
 import type { Message } from "@/shared/api";
-import type { Locale } from "@/shared/i18n";
-import { dayLabel } from "@/shared/lib/format";
+import { effectiveTimeZone, zonedDayNumber } from "@/shared/lib/format";
 
 // How long a silence may sit between two Messages before the stream opens a new
 // time group. The reference groups a span of turns under one centred time; a
@@ -68,15 +67,31 @@ export function orderRows(previous: ChatRow[], snapshot: ChatRowSource[]): ChatR
 }
 
 // The day's first Message opens the day and its first group.
-export function startsDay(before: Message, message: Message, locale: Locale): boolean {
-  return dayLabel(before.at, locale) !== dayLabel(message.at, locale);
+// Calendar days compare as whole numbers in the reader's zone: a DST day is
+// still one day, and the locale never moves the boundary. An unreadable
+// timestamp cannot name a day, so only two readable ones can share a day.
+export function startsDay(
+  before: Message,
+  message: Message,
+  tz: string = effectiveTimeZone(),
+): boolean {
+  const previous = zonedDayNumber(new Date(before.at), tz);
+  const current = zonedDayNumber(new Date(message.at), tz);
+  if (Number.isNaN(previous) || Number.isNaN(current)) {
+    return Number.isNaN(previous) !== Number.isNaN(current);
+  }
+  return previous !== current;
 }
 
 // A time group opens a span of Messages under one centred time. A lull since
 // the last Message opens another, so a long conversation reads as a few spans,
 // not one endless run.
-export function startsTimeGroup(before: Message, message: Message, locale: Locale): boolean {
-  if (startsDay(before, message, locale)) return true;
+export function startsTimeGroup(
+  before: Message,
+  message: Message,
+  tz: string = effectiveTimeZone(),
+): boolean {
+  if (startsDay(before, message, tz)) return true;
   const from = Date.parse(before.at);
   const to = Date.parse(message.at);
   if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
@@ -85,10 +100,14 @@ export function startsTimeGroup(before: Message, message: Message, locale: Local
 
 // A run of turns by one author keeps one acting mark on the turn that starts
 // it; the day's first turn starts a run too.
-export function startsAuthorRun(before: Message, message: Message, locale: Locale): boolean {
+export function startsAuthorRun(
+  before: Message,
+  message: Message,
+  tz: string = effectiveTimeZone(),
+): boolean {
   return (
     before.author.kind !== message.author.kind ||
     before.author.id !== message.author.id ||
-    startsDay(before, message, locale)
+    startsDay(before, message, tz)
   );
 }

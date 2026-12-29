@@ -13,6 +13,7 @@ import {
   plainPreview,
   timeOfDay,
   tokenCount,
+  zonedDayNumber,
 } from "./format";
 
 beforeEach(() => {
@@ -84,6 +85,37 @@ describe("isToday", () => {
     const invalid = new Date("not a time");
     expect(isToday(invalid)).toBe(false);
     expect(isToday(new Date(), "UTC", invalid)).toBe(false);
+  });
+});
+
+describe("zonedDayNumber", () => {
+  it("gives the calendar day in the named zone", () => {
+    const at = new Date("2026-01-01T20:00:00.000Z");
+    // Shanghai has already turned to Jan 2 while UTC is still on Jan 1.
+    expect(zonedDayNumber(at, "Asia/Shanghai")).toBe(zonedDayNumber(at, "UTC") + 1);
+  });
+
+  it("keeps a DST day one day while the calendar turns at local midnight", () => {
+    // 2026-03-08 in New York is 23 hours long.
+    const springStart = new Date("2026-03-08T05:30:00.000Z"); // 00:30 EST
+    const springEnd = new Date("2026-03-09T03:30:00.000Z"); // 23:30 EDT
+    expect(zonedDayNumber(springEnd, "America/New_York")).toBe(
+      zonedDayNumber(springStart, "America/New_York"),
+    );
+    expect(zonedDayNumber(new Date("2026-03-09T04:30:00.000Z"), "America/New_York")).toBe(
+      zonedDayNumber(springStart, "America/New_York") + 1,
+    );
+
+    // 2026-11-01 in New York is 25 hours long.
+    const fallStart = new Date("2026-11-01T04:30:00.000Z"); // 00:30 EDT
+    const fallEnd = new Date("2026-11-02T04:30:00.000Z"); // 23:30 EST
+    expect(zonedDayNumber(fallEnd, "America/New_York")).toBe(
+      zonedDayNumber(fallStart, "America/New_York"),
+    );
+  });
+
+  it("treats a damaged timestamp as no day instead of asking Intl", () => {
+    expect(zonedDayNumber(new Date("not a time"), "UTC")).toBeNaN();
   });
 });
 

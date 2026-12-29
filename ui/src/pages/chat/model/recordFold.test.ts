@@ -796,6 +796,11 @@ describe("live Message Files", () => {
       { id: "m1", file: "f2", files: ["f2", "f3", "f1"] },
       { id: "m2", file: null, files: ["f4", "f5"] },
     ]);
+    expect(world.host.scheduler.queueRefresh).toHaveBeenCalledTimes(2);
+    expect(world.host.scheduler.queueRefresh).toHaveBeenLastCalledWith({
+      messages: true,
+      files: true,
+    });
   });
 });
 
@@ -1442,6 +1447,8 @@ describe("Space policy events", () => {
 
     expect(world.host.registry.threadOf("r-reply")).toBe("m-root");
     expect(world.host.registry.isRootRun("r-reply")).toBe(false);
+    expect(world.host.scheduler.queueRefresh).toHaveBeenCalledTimes(1);
+    expect(world.host.scheduler.queueRefresh).toHaveBeenCalledWith({ messages: true });
   });
 });
 

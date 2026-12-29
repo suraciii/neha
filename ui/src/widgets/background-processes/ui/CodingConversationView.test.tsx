@@ -21,6 +21,7 @@ type Turn = Conversation["turns"][number];
 const AT = "2026-05-01T09:00:00.000Z";
 const FIVE_MINUTES_LATER = "2026-05-01T09:05:00.000Z";
 const NINE_MINUTES_LATER = "2026-05-01T09:09:00.000Z";
+const LONG_PROMPT = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
 
 function turn(overrides: Partial<Turn> = {}): Turn {
   return {
@@ -418,6 +419,199 @@ describe("CodingConversationView header", () => {
       expect(h.view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
     );
     expect(h.view.baseElement.querySelector(".coding-conv__fold")).toBeNull();
+  });
+
+  it("keeps an expanded instruction mounted through a poll that streams the last turn", async () => {
+    vi.useFakeTimers();
+    let current = snapshot({
+      status: "running",
+      can_stop: true,
+      exit_code: undefined,
+      conversation: conversation({
+        status: "running",
+        turns: [
+          turn({ process_session_id: "session-1", prompt: LONG_PROMPT, replies: ["Earlier."] }),
+          turn({
+            process_session_id: "session-2",
+            status: "running",
+            prompt: "Streaming prompt.",
+            replies: ["Working."],
+            live_status: "running_command",
+          }),
+        ],
+      }),
+    });
+    const { commands } = makeCommands(() => current);
+    const view = render(() => (
+      <CodingConversationView
+        computer="p1"
+        sessionId="session-1"
+        commands={commands}
+        onClose={vi.fn()}
+      />
+    ));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const turnNode = element(document.body, '[data-turn="session-1"]');
+      const promptNode = element(document.body, '[data-turn="session-1"] .coding-conv__prompt');
+      const replyNode = element(
+        document.body,
+        '[data-turn="session-2"] .coding-conv__reply-markdown .chat__text',
+      );
+      const fold = element<HTMLButtonElement>(
+        document.body,
+        '[data-turn="session-1"] .coding-conv__fold',
+      );
+      fireEvent.click(fold);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fold.getAttribute("aria-expanded")).toBe("true");
+
+      current = snapshot({
+        status: "running",
+        can_stop: true,
+        exit_code: undefined,
+        conversation: conversation({
+          status: "running",
+          turns: [
+            turn({ process_session_id: "session-1", prompt: LONG_PROMPT, replies: ["Earlier."] }),
+            turn({
+              process_session_id: "session-2",
+              status: "running",
+              prompt: "Streaming prompt.",
+              replies: ["Working.", "Streamed reply."],
+              live_status: "editing",
+            }),
+          ],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(2_500);
+
+      expect(element(document.body, '[data-turn="session-1"]')).toBe(turnNode);
+      expect(element(document.body, '[data-turn="session-1"] .coding-conv__prompt')).toBe(
+        promptNode,
+      );
+      expect(fold.getAttribute("aria-expanded")).toBe("true");
+      expect(promptNode.getAttribute("data-collapsed")).toBe("false");
+      expect(
+        element(document.body, '[data-turn="session-2"] .coding-conv__reply-markdown .chat__text'),
+      ).toBe(replyNode);
+      expect(document.body.textContent).toContain("Streamed reply.");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a shifted turn folded when truncation moves it into another slot", async () => {
+    vi.useFakeTimers();
+    let current = snapshot({
+      status: "running",
+      can_stop: true,
+      exit_code: undefined,
+      conversation: conversation({
+        status: "running",
+        turns: [
+          turn({ process_session_id: "session-a", prompt: LONG_PROMPT, replies: ["A."] }),
+          turn({
+            process_session_id: "session-b",
+            status: "running",
+            prompt: LONG_PROMPT,
+            replies: ["B."],
+            live_status: "running_command",
+          }),
+        ],
+      }),
+    });
+    const { commands } = makeCommands(() => current);
+    const view = render(() => (
+      <CodingConversationView
+        computer="p1"
+        sessionId="session-a"
+        commands={commands}
+        onClose={vi.fn()}
+      />
+    ));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const foldA = element<HTMLButtonElement>(
+        document.body,
+        '[data-turn="session-a"] .coding-conv__fold',
+      );
+      fireEvent.click(foldA);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(foldA.getAttribute("aria-expanded")).toBe("true");
+
+      current = snapshot({
+        status: "running",
+        can_stop: true,
+        exit_code: undefined,
+        conversation: conversation({
+          status: "running",
+          truncated: true,
+          turns: [
+            turn({
+              process_session_id: "session-b",
+              status: "running",
+              prompt: LONG_PROMPT,
+              replies: ["B.", "More."],
+              live_status: "editing",
+            }),
+          ],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(2_500);
+
+      expect(document.body.querySelector('[data-turn="session-a"]')).toBeNull();
+      const foldB = element<HTMLButtonElement>(
+        document.body,
+        '[data-turn="session-b"] .coding-conv__fold',
+      );
+      expect(foldB.getAttribute("aria-expanded")).toBe("false");
+      expect(
+        element(document.body, '[data-turn="session-b"] .coding-conv__prompt').getAttribute(
+          "data-collapsed",
+        ),
+      ).toBe("true");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a switched conversation folded even when a session id is reused", async () => {
+    const h = setupReactive(
+      (_name, args) => {
+        const session = args?.session_id === "session-a" ? "session-a" : "session-b";
+        return snapshot({
+          session_id: session,
+          label: session === "session-a" ? "First work" : "Second work",
+          conversation: conversation({
+            turns: [turn({ process_session_id: "session-shared", prompt: LONG_PROMPT })],
+          }),
+        });
+      },
+      { computer: "p1", sessionId: "session-a", positionKey: "conv-a" },
+    );
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__title").textContent).toBe("First work"),
+    );
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__fold"));
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__fold").getAttribute("aria-expanded")).toBe(
+        "true",
+      ),
+    );
+
+    h.setTarget({ computer: "p1", sessionId: "session-b", positionKey: "conv-b" });
+    await waitFor(() =>
+      expect(element(document.body, ".coding-conv__title").textContent).toBe("Second work"),
+    );
+    expect(element(document.body, ".coding-conv__fold").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(element(document.body, ".coding-conv__prompt").getAttribute("data-collapsed")).toBe(
+      "true",
+    );
   });
 
   it("marks a turn with no prompt as a quiet separator instead of an empty bubble", async () => {

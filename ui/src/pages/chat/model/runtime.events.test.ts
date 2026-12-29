@@ -217,6 +217,36 @@ describe("the runtime's record-driven list refreshes", () => {
     expect(readComputers).toHaveBeenCalledTimes(1);
     expect(calls("vault_list")).toBe(1);
   });
+
+  it("narrows a Message event refresh to Messages and its Files", async () => {
+    vi.useFakeTimers();
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const { record, command } = runtime({
+      state: { chats: [chat], activeChat: chat },
+    });
+    command.mockClear();
+    const calls = () => command.mock.calls.map(([name]) => name);
+
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "h1", message: "m1", text: "hello" }),
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls()).toEqual(["chat_read"]);
+
+    command.mockClear();
+    record().handleRecordEvent(
+      event("neha.message.added", { chat: "h1", message: "m2", text: "", file: "f1" }),
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls()).toEqual(["chat_read", "file_list"]);
+  });
 });
 
 describe("the runtime's live Space policy", () => {
