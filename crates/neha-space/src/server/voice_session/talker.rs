@@ -21,6 +21,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use neha::billing::{CallEstimate, ReservationGuard};
 use neha::flags::FeatureFlag;
 use neha::id::Id;
+use neha::model::RealtimeDialogKind;
 use neha::record::{Author, InFlightMode, RunStatus};
 use neha::seq::Seq;
 use neha::surface::{CommandCall, MessageSend, MessageSendResult};
@@ -227,11 +228,19 @@ async fn plan_native_inner(request: NativePlanRequest<'_>) -> Option<NativeHando
         );
         return None;
     }
-    let inspect_enabled = target
-        .pricing
-        .as_ref()
-        .is_some_and(ModelPricing::has_image_pricing)
-        && screen_available(server, bot);
+    let Some(kind) = target.realtime_kind else {
+        tracing::warn!(
+            target: "neha::voice",
+            event = "voice.native.unavailable",
+            reason = "kind",
+            chat_id = %chat,
+            model = %target.model_name,
+            "the realtime dialog Model has no supported realtime dialog family"
+        );
+        return None;
+    };
+    let inspect_enabled =
+        inspect_tool_enabled(kind, target.pricing.as_ref(), screen_available(server, bot));
     let tools = talker_tools(inspect_enabled);
     let meter = voice::realtime_usage_meter(server, account.id, &target, bot, bot_name.to_owned());
     let estimate = CallEstimate {
@@ -282,22 +291,30 @@ async fn plan_native_inner(request: NativePlanRequest<'_>) -> Option<NativeHando
         }
     };
     let provider = target.provider_id.to_string();
-    let voice = voice::realtime_voice(preferences.voice.as_deref());
-    let session = match server
-        .model
-        .connect_openai_realtime_dialog(RealtimeDialogRequest {
-            base_url: &target.base_url,
-            api_key: &target.api_key,
-            model: &target.model_name,
-            provider: &provider,
-            provider_scope: target.scope,
-            protocol: target.protocol,
-            instructions: &hydration.instructions,
-            voice,
-            tools: Some(&tools),
-        })
-        .await
-    {
+    let voice = adapter_voice(kind, preferences.voice.as_deref());
+    let request = RealtimeDialogRequest {
+        base_url: &target.base_url,
+        api_key: &target.api_key,
+        model: &target.model_name,
+        provider: &provider,
+        provider_scope: target.scope,
+        protocol: target.protocol,
+        instructions: &hydration.instructions,
+        voice,
+        tools: Some(&tools),
+    };
+    let adapter = match kind {
+        RealtimeDialogKind::OpenAiRealtime => {
+            server.model.connect_openai_realtime_dialog(request).await
+        }
+        RealtimeDialogKind::DashScopeQwenOmni => {
+            server
+                .model
+                .connect_qwen_omni_realtime_dialog(request)
+                .await
+        }
+    };
+    let session = match adapter {
         Ok(session) => session,
         Err(error) => {
             tracing::warn!(
@@ -339,6 +356,31 @@ async fn plan_native_inner(request: NativePlanRequest<'_>) -> Option<NativeHando
 /// Whether one pricing record carries complete realtime rates.
 fn has_realtime_pricing(pricing: Option<&ModelPricing>) -> bool {
     pricing.is_some_and(|pricing| pricing.realtime.is_some())
+}
+
+/// Whether one native session may advertise and use `inspect_screen`.
+///
+/// Screen inspection sends an image tool result, which only the OpenAI
+/// Realtime adapter supports in this release. A Qwen-Omni session keeps the
+/// two text tools even when its Model happens to carry an image rate and the
+/// Bot has an inspectable Screen.
+fn inspect_tool_enabled(
+    kind: RealtimeDialogKind,
+    pricing: Option<&ModelPricing>,
+    screen_available: bool,
+) -> bool {
+    matches!(kind, RealtimeDialogKind::OpenAiRealtime)
+        && screen_available
+        && pricing.is_some_and(ModelPricing::has_image_pricing)
+}
+
+/// The realtime voice value sent in `session.update` for one Model family.
+///
+/// OpenAI accepts its built-in voice names and keeps the default `alloy`;
+/// Qwen names its own default `Tina`, so the OpenAI voice preference is never
+/// forwarded to a Qwen session.
+fn adapter_voice(kind: RealtimeDialogKind, preference: Option<&str>) -> Option<&str> {
+    voice::realtime_voice_for(kind, preference)
 }
 
 /// Whether this Bot's Computer can show a Screen at all.
@@ -3590,5 +3632,42 @@ mod tests {
         let long = renewal_estimate(u64::MAX, u64::MAX);
         assert_eq!(long.audio_milliseconds, u64::MAX);
         assert_eq!(long.max_output_tokens, u32::MAX);
+    }
+
+    #[test]
+    fn qwen_gets_no_openai_voice_and_no_screen_inspection() {
+        use super::{adapter_voice, inspect_tool_enabled};
+        use neha::model::RealtimeDialogKind::{DashScopeQwenOmni, OpenAiRealtime};
+
+        let mut with_image = realtime_pricing();
+        if let Some(realtime) = with_image.realtime.as_deref_mut() {
+            realtime.image_input_per_million = Some(5_000_000);
+        }
+        assert!(inspect_tool_enabled(
+            OpenAiRealtime,
+            Some(&with_image),
+            true
+        ));
+        assert!(!inspect_tool_enabled(
+            OpenAiRealtime,
+            Some(&realtime_pricing()),
+            true
+        ));
+        assert!(!inspect_tool_enabled(
+            OpenAiRealtime,
+            Some(&with_image),
+            false
+        ));
+        assert!(
+            !inspect_tool_enabled(DashScopeQwenOmni, Some(&with_image), true),
+            "a Qwen-Omni session never advertises screen inspection"
+        );
+
+        // OpenAI keeps its built-in voice preference; Qwen always lets its
+        // adapter use the default voice `Tina`.
+        assert_eq!(adapter_voice(OpenAiRealtime, Some("alloy")), Some("alloy"));
+        assert_eq!(adapter_voice(OpenAiRealtime, Some("nova")), Some("nova"));
+        assert_eq!(adapter_voice(DashScopeQwenOmni, Some("alloy")), None);
+        assert_eq!(adapter_voice(DashScopeQwenOmni, Some("Tina")), None);
     }
 }

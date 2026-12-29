@@ -1246,6 +1246,7 @@ mod tests {
                         tts_per_million_chars: Some(1_000_000),
                         ..ModelPricing::free()
                     }),
+                    realtime_kind: None,
                 },
                 voice: None,
                 negotiated: super::NegotiatedFormat::new(),

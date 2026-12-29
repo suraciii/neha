@@ -154,6 +154,13 @@ enum DialogResponse {
     Empty,
 }
 
+/// Which realtime dialog protocol the fake endpoint speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogDialect {
+    OpenAi,
+    Qwen,
+}
+
 /// One scripted user utterance of the fake realtime dialog.
 #[derive(Clone, Debug)]
 struct DialogTurn {
@@ -232,6 +239,8 @@ struct PendingDialogFinish {
 #[derive(Clone, Default)]
 struct Upstream {
     stt_requests: Arc<Mutex<Vec<RecordedStt>>>,
+    /// Qwen realtime dialog handshake requests, with their query and headers.
+    qwen_requests: Arc<Mutex<Vec<Value>>>,
     stt_text: Arc<Mutex<String>>,
     tts_requests: Arc<Mutex<Vec<RecordedTts>>>,
     /// Holds the next transcription request until released.
@@ -324,6 +333,7 @@ impl FakeUpstream {
             .route("/v1/tts/bytes", post(tts_handler))
             .route("/v1/chat/completions", post(chat_handler))
             .route("/v1/realtime", get(realtime_handler))
+            .route("/api-ws/v1/realtime", get(qwen_realtime_handler))
             .route("/api-ws/v1/inference", get(cosyvoice_handler))
             .with_state(Arc::clone(&state));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -560,6 +570,11 @@ impl FakeUpstream {
     /// Never confirms `session.update` with `session.updated`.
     fn delay_dialog_updated(&self) {
         self.state.dialog.lock().unwrap().delay_updated = true;
+    }
+
+    /// The Qwen realtime dialog handshake requests this upstream received.
+    fn qwen_requests(&self) -> Vec<Value> {
+        self.state.qwen_requests.lock().unwrap().clone()
     }
 
     fn dialog_sessions(&self) -> usize {
@@ -1019,7 +1034,34 @@ async fn realtime_handler(
     if state.dialog.lock().unwrap().refuse {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| dialog_session(socket, state))
+    ws.on_upgrade(move |socket| dialog_session(socket, state, DialogDialect::OpenAi))
+}
+
+/// The Qwen-Omni-Realtime dialog endpoint: records the handshake request and
+/// serves the same scripted dialog with Qwen event names.
+async fn qwen_realtime_handler(
+    AxumState(state): AxumState<Arc<Upstream>>,
+    RawQuery(query): RawQuery,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let authorization = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let beta = headers
+        .get("openai-beta")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    state.qwen_requests.lock().unwrap().push(json!({
+        "query": query,
+        "authorization": authorization,
+        "beta": beta,
+    }));
+    if state.dialog.lock().unwrap().refuse {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(move |socket| dialog_session(socket, state, DialogDialect::Qwen))
 }
 
 /// One OpenAI Realtime Transcription session: the first append earns a
@@ -1155,6 +1197,58 @@ fn dialog_usage() -> Value {
     })
 }
 
+/// The token usage the fake Qwen dialog reports for one response.
+fn qwen_dialog_usage() -> Value {
+    json!({
+        "input_tokens": 120,
+        "output_tokens": 60,
+        "input_tokens_details": {
+            "text_tokens": 20,
+            "audio_tokens": 100,
+        },
+        "output_tokens_details": {
+            "text_tokens": 10,
+            "audio_tokens": 50,
+        },
+    })
+}
+
+/// The usage frame for one dialect.
+fn dialog_usage_for(dialect: DialogDialect) -> Value {
+    if dialect == DialogDialect::Qwen {
+        qwen_dialog_usage()
+    } else {
+        dialog_usage()
+    }
+}
+
+/// The audio-delta event name for one dialect.
+fn dialog_audio_delta_type(dialect: DialogDialect) -> &'static str {
+    if dialect == DialogDialect::Qwen {
+        "response.audio.delta"
+    } else {
+        "response.output_audio.delta"
+    }
+}
+
+/// The transcript-delta event name for one dialect.
+fn dialog_transcript_delta_type(dialect: DialogDialect) -> &'static str {
+    if dialect == DialogDialect::Qwen {
+        "response.audio_transcript.delta"
+    } else {
+        "response.output_audio_transcript.delta"
+    }
+}
+
+/// The transcript-done event name for one dialect.
+fn dialog_transcript_done_type(dialect: DialogDialect) -> &'static str {
+    if dialect == DialogDialect::Qwen {
+        "response.audio_transcript.done"
+    } else {
+        "response.output_audio_transcript.done"
+    }
+}
+
 /// A deterministic 24 kHz mono PCM16 audio payload of `bytes` bytes.
 fn dialog_pcm(bytes: usize) -> Vec<u8> {
     (0..bytes).map(|index| (index % 251) as u8).collect()
@@ -1166,6 +1260,7 @@ async fn send_dialog_response(
     response: &DialogResponse,
     response_index: &mut usize,
     pause: Option<DialogPause>,
+    dialect: DialogDialect,
 ) -> Option<PendingDialogFinish> {
     let response_id = format!("resp_{}", *response_index);
     *response_index += 1;
@@ -1186,7 +1281,7 @@ async fn send_dialog_response(
             release: Arc::clone(&pause.release),
         });
     }
-    send_dialog_response_body(socket, response, &response_id, pause).await
+    send_dialog_response_body(socket, response, &response_id, pause, dialect).await
 }
 
 /// Sends the frames of one response after its `response.created`.
@@ -1195,6 +1290,7 @@ async fn send_dialog_response_body(
     response: &DialogResponse,
     response_id: &str,
     pause: Option<DialogPause>,
+    dialect: DialogDialect,
 ) -> Option<PendingDialogFinish> {
     match response {
         DialogResponse::Message {
@@ -1217,7 +1313,7 @@ async fn send_dialog_response_body(
             send_dialog_frame(
                 socket,
                 json!({
-                    "type": "response.output_audio.delta",
+                    "type": dialog_audio_delta_type(dialect),
                     "response_id": response_id,
                     "item_id": item_id,
                     "delta": STANDARD.encode(first),
@@ -1227,7 +1323,7 @@ async fn send_dialog_response_body(
             send_dialog_frame(
                 socket,
                 json!({
-                    "type": "response.output_audio_transcript.delta",
+                    "type": dialog_transcript_delta_type(dialect),
                     "item_id": item_id,
                     "delta": transcript,
                 }),
@@ -1236,7 +1332,7 @@ async fn send_dialog_response_body(
             send_dialog_frame(
                 socket,
                 json!({
-                    "type": "response.output_audio.delta",
+                    "type": dialog_audio_delta_type(dialect),
                     "response_id": response_id,
                     "item_id": item_id,
                     "delta": STANDARD.encode(second),
@@ -1246,7 +1342,7 @@ async fn send_dialog_response_body(
             send_dialog_frame(
                 socket,
                 json!({
-                    "type": "response.output_audio_transcript.done",
+                    "type": dialog_transcript_done_type(dialect),
                     "item_id": item_id,
                     "transcript": transcript,
                 }),
@@ -1292,7 +1388,7 @@ async fn send_dialog_response_body(
                     "response": {
                         "id": response_id,
                         "status": "completed",
-                        "usage": dialog_usage(),
+                        "usage": dialog_usage_for(dialect),
                     },
                 }),
             )
@@ -1352,7 +1448,7 @@ async fn send_dialog_response_body(
                     "response": {
                         "id": response_id,
                         "status": "completed",
-                        "usage": dialog_usage(),
+                        "usage": dialog_usage_for(dialect),
                     },
                 }),
             )
@@ -1375,7 +1471,7 @@ async fn send_dialog_response_body(
 /// One OpenAI Realtime dialog session: completes the handshake, plays the
 /// scripted input turns as appended audio crosses their thresholds, and
 /// answers every `response.create` with the next scripted response.
-async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
+async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: DialogDialect) {
     let (turns, mut responses, delay_created, delay_updated) = {
         let dialog = state.dialog.lock().unwrap();
         (
@@ -1386,7 +1482,18 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
         )
     };
     if !delay_created {
-        send_dialog_frame(&mut socket, json!({"type": "session.created"})).await;
+        if dialect == DialogDialect::Qwen {
+            send_dialog_frame(
+                &mut socket,
+                json!({
+                    "type": "session.created",
+                    "session": {"id": "sess_q", "type": "realtime"},
+                }),
+            )
+            .await;
+        } else {
+            send_dialog_frame(&mut socket, json!({"type": "session.created"})).await;
+        }
     }
     let mut next_turn = 0usize;
     let mut input_bytes = 0usize;
@@ -1415,6 +1522,7 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                             &response,
                             &finish.response_id,
                             None,
+                            dialect,
                         )
                         .await;
                     } else {
@@ -1437,7 +1545,7 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                                 "response": {
                                     "id": finish.response_id,
                                     "status": "completed",
-                                    "usage": dialog_usage(),
+                                    "usage": dialog_usage_for(dialect),
                                 },
                             }),
                         )
@@ -1459,17 +1567,25 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                 script.updates.lock().unwrap().push(frame.clone());
                 script.sessions.fetch_add(1, Ordering::SeqCst);
                 if !delay_updated {
+                    let session = if dialect == DialogDialect::Qwen {
+                        json!({
+                            "id": "sess_q",
+                            "audio": {
+                                "input": {"format": {"type": "pcm", "sample_rate": 16000}},
+                                "output": {"format": {"type": "pcm", "sample_rate": 24000}},
+                            },
+                        })
+                    } else {
+                        json!({
+                            "audio": {
+                                "input": {"format": {"type": "audio/pcm", "rate": 24000}},
+                                "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+                            },
+                        })
+                    };
                     send_dialog_frame(
                         &mut socket,
-                        json!({
-                            "type": "session.updated",
-                            "session": {
-                                "audio": {
-                                    "input": {"format": {"type": "audio/pcm", "rate": 24000}},
-                                    "output": {"format": {"type": "audio/pcm", "rate": 24000}},
-                                },
-                            },
-                        }),
+                        json!({"type": "session.updated", "session": session}),
                     )
                     .await;
                 }
@@ -1520,9 +1636,14 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                             .lock()
                             .unwrap()
                             .pop_front();
-                        pending =
-                            send_dialog_response(&mut socket, response, &mut response_index, pause)
-                                .await;
+                        pending = send_dialog_response(
+                            &mut socket,
+                            response,
+                            &mut response_index,
+                            pause,
+                            dialect,
+                        )
+                        .await;
                     }
                     if turn.late_transcript {
                         send_dialog_frame(
@@ -1573,7 +1694,7 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                     json!({
                         "id": response_id,
                         "status": "cancelled",
-                        "usage": dialog_usage(),
+                        "usage": dialog_usage_for(dialect),
                     })
                 } else {
                     json!({"id": response_id, "status": "cancelled"})
@@ -1598,8 +1719,14 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>) {
                     .lock()
                     .unwrap()
                     .pop_front();
-                pending =
-                    send_dialog_response(&mut socket, &response, &mut response_index, pause).await;
+                pending = send_dialog_response(
+                    &mut socket,
+                    &response,
+                    &mut response_index,
+                    pause,
+                    dialect,
+                )
+                .await;
             }
             _ => {}
         }
@@ -1839,6 +1966,24 @@ fn realtime_pricing() -> ModelPricing {
     }
 }
 
+/// The published Qwen-Omni-Realtime rates used by the fake Model declaration.
+fn qwen_realtime_pricing() -> ModelPricing {
+    ModelPricing {
+        input: 0,
+        output: 0,
+        realtime: Some(Box::new(RealtimePricing {
+            text_input_per_million: 550_000,
+            text_output_per_million: 3_300_000,
+            audio_input_per_million: 4_500_000,
+            audio_output_per_million: 17_700_000,
+            cached_text_input_per_million: None,
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
+        })),
+        ..ModelPricing::free()
+    }
+}
+
 /// One scripted dialog user turn.
 fn dialog_turn(at_bytes: usize, transcript: &str, response: Option<DialogResponse>) -> DialogTurn {
     DialogTurn {
@@ -1948,6 +2093,36 @@ async fn native_fixture() -> Fixture {
     )
     .await;
     fixture
+}
+
+/// Starts a hosted Space whose only realtime dialog Model is a Qwen-Omni one.
+async fn native_qwen_fixture() -> Fixture {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    set_voice_live_talker(&mut fixture.socket, Some(true)).await;
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["qwen3.5-omni-flash-realtime"],
+        qwen_realtime_pricing(),
+        false,
+    )
+    .await;
+    fixture
+}
+
+/// Opens a Qwen-Omni native conversation and checks its `ready` frame.
+async fn open_native_qwen_voice(running: &Running, token: &str, chat: Id) -> (Voice, Value) {
+    let (voice, ready) = open_voice_query(running, token, &native_query(chat)).await;
+    assert_eq!(ready["engine"], json!("native"), "{ready}");
+    assert_eq!(
+        ready["dialog_model"],
+        json!("qwen3.5-omni-flash-realtime"),
+        "{ready}"
+    );
+    assert_eq!(ready["stt"], json!(null), "{ready}");
+    assert_eq!(ready["tts"], json!(null), "{ready}");
+    assert_eq!(ready["server_vad"], json!(true), "{ready}");
+    (voice, ready)
 }
 
 /// Starts a Local Bot fixture whose chat Model answers from a wire script,
@@ -9323,4 +9498,240 @@ async fn native_barge_during_inspect_delivers_the_late_output_without_a_response
     viewer.close(None).await.ok();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
     drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_qwen_session_speaks_small_talk_and_records_one_turn() {
+    let mut fixture = native_qwen_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "hello qwen",
+            Some(dialog_message("out_1", "Hi from Qwen.", 80)),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_qwen_voice(running, &fixture.token, chat).await;
+
+    // The adapter used the Qwen endpoint with its model query and Bearer key,
+    // sent no OpenAI-Beta header, and kept the nested tool schema and default
+    // voice Tina. `inspect_screen` is OpenAI-only.
+    let requests = fixture.upstream.qwen_requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let query = requests[0]["query"].as_str().unwrap_or_default();
+    assert!(
+        query.contains("model=qwen3.5-omni-flash-realtime"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        requests[0]["authorization"],
+        json!("Bearer sk-voice-test"),
+        "{requests:?}"
+    );
+    assert!(requests[0]["beta"].is_null(), "{requests:?}");
+    let updates = fixture.upstream.dialog_updates();
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    let session = &updates[0]["session"];
+    assert_eq!(session["voice"], json!("Tina"), "{session}");
+    assert_eq!(
+        session["audio"]["input"]["format"]["sample_rate"],
+        json!(16000),
+        "{session}"
+    );
+    assert_eq!(
+        session["audio"]["output"]["format"]["sample_rate"],
+        json!(24000),
+        "{session}"
+    );
+    let tools: Vec<&str> = session["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| {
+            tool["function"]["name"]
+                .as_str()
+                .expect("a nested tool name")
+        })
+        .collect();
+    assert_eq!(tools, vec!["delegate_to_bot", "pause_or_stop_work"]);
+
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello qwen"));
+    voice.until("done").await;
+
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["hello qwen", "Hi from Qwen."],
+        "{messages:?}"
+    );
+    assert_eq!(user_messages(&messages).len(), 1);
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            state.runs.values().all(|run| run.chat != chat),
+            "small talk writes no Run"
+        );
+    }
+
+    // Qwen usage maps text/audio details into one speech row priced at the
+    // declared Qwen rates.
+    let rows = ledger_rows(running, fixture.owner).await;
+    assert_eq!(rows.len(), 1, "one response, one ledger row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.call_kind, UsageCallKind::Speech);
+    assert_eq!(row.model_name, "qwen3.5-omni-flash-realtime");
+    assert_eq!(row.bot_id, Some(fixture.bot));
+    assert_eq!(row.run_id, None);
+    assert_eq!(row.usage.uncached_input, 120);
+    assert_eq!(row.usage.cache_read, 0);
+    assert_eq!(row.usage.output, 60);
+    assert_eq!(row.cost_micro_usd, 1_379, "{row:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_qwen_delegate_writes_one_user_message_and_run() {
+    let mut fixture = native_qwen_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["Qwen run reply."]);
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "please check the tests",
+            Some(dialog_tool_call("call_item", "call_1", "check the tests")),
+        )],
+        vec![
+            dialog_message("out_transition", "On it.", 60),
+            dialog_message("out_conclusion", "All done.", 60),
+        ],
+    );
+    let (mut voice, _) = open_native_qwen_voice(running, &fixture.token, chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (final_transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(final_transcript["text"], json!("please check the tests"));
+
+    wait_until(|| !fixture.upstream.dialog_tool_outputs().is_empty()).await;
+    let outputs = fixture.upstream.dialog_tool_outputs();
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let output: Value =
+        serde_json::from_str(outputs[0]["output"].as_str().unwrap()).expect("the tool output JSON");
+    assert_eq!(output["status"], json!("ok"), "{output}");
+    let run_id: Id = serde_json::from_value(output["run_id"].clone()).unwrap();
+
+    let (transition, _) = voice.until("speaking").await;
+    assert_eq!(transition["seq"], json!(1), "{transition}");
+    let (transition_end, _) = voice.until("audio_end").await;
+    assert_eq!(transition_end["seq"], json!(1));
+    let (conclusion, _) = voice.until("speaking").await;
+    assert_eq!(conclusion["seq"], json!(2), "{conclusion}");
+    let (conclusion_end, _) = voice.until("audio_end").await;
+    assert_eq!(conclusion_end["seq"], json!(2));
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["check the tests", "Qwen run reply."],
+        "{messages:?}"
+    );
+    assert_eq!(user_messages(&messages).len(), 1);
+    let run: Id = serde_json::from_value(messages[0]["run"].clone()).expect("the Run");
+    assert_eq!(run, run_id);
+    let shown = wait_run(&mut fixture.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_qwen_barge_cancels_without_a_truncate_frame() {
+    let mut fixture = native_qwen_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    let (_paused, _release) = fixture.upstream.pause_dialog_before_done();
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "speak long",
+            Some(dialog_message("out_1", "Long answer.", 200)),
+        )],
+        Vec::new(),
+    );
+    let (mut voice, _) = open_native_qwen_voice(running, &fixture.token, chat).await;
+
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("speak long"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+
+    // Qwen documents no `conversation.item.truncate`: the Talker still
+    // cancels the active response and marks its own output truncated.
+    voice.send(json!({"type": "barge_in"})).await;
+    let (audio_end, _) = voice.until("audio_end").await;
+    assert_eq!(audio_end["seq"], json!(1));
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+    wait_until(|| fixture.upstream.dialog_cancels() >= 1).await;
+    assert!(
+        fixture.upstream.dialog_truncates().is_empty(),
+        "Qwen sessions never send conversation.item.truncate"
+    );
+
+    // Only the final User words are recorded; the unplayed assistant reply is
+    // not written.
+    let deadline = wait_deadline();
+    loop {
+        let messages = chat_messages(&mut fixture.socket, chat).await;
+        if !texts_of(&messages).is_empty() {
+            assert_eq!(texts_of(&messages), vec!["speak long"], "{messages:?}");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the interrupted User turn is recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_qwen_without_realtime_pricing_stays_on_cascade() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    set_voice_live_talker(&mut fixture.socket, Some(true)).await;
+    // The Qwen model exists but carries no realtime pricing, so it is not a
+    // native candidate and the same socket opens on Cascade.
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["qwen3.5-omni-flash-realtime"],
+        speech_pricing(),
+        false,
+    )
+    .await;
+    let (voice, ready) = open_voice_query(
+        &fixture.running,
+        &fixture.token,
+        &native_query(fixture.chat),
+    )
+    .await;
+    assert_eq!(ready["engine"], json!("cascade"), "{ready}");
+    assert_eq!(fixture.upstream.qwen_requests().len(), 0);
+    assert_eq!(fixture.upstream.dialog_sessions(), 0);
+
+    voice.close().await;
+    shutdown(fixture).await;
 }

@@ -561,7 +561,7 @@ fn tts_endpoint(request: &CosyVoiceRequest<'_>) -> Result<Endpoint, ModelError> 
 /// Points the URL at a DashScope WebSocket endpoint, which lives under
 /// `/api-ws/v1` on the base's host; a base that already names that prefix
 /// keeps its own path.
-fn dashscope_segment(url: &mut reqwest::Url, segment: &str) {
+pub(super) fn dashscope_segment(url: &mut reqwest::Url, segment: &str) {
     let base = if url.path().contains("/api-ws/v1") {
         url.path().trim_end_matches('/')
     } else {

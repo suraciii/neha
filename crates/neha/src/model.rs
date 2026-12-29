@@ -64,16 +64,20 @@ pub enum SpeechRole {
 pub enum RealtimeDialogKind {
     /// OpenAI's GA Realtime API (`gpt-realtime` family).
     OpenAiRealtime,
+    /// DashScope Qwen-Omni-Realtime (`qwen*omni*realtime` family).
+    DashScopeQwenOmni,
 }
 
 /// Classifies a Model identifier by the native realtime dialog family it
 /// belongs to.
 ///
-/// The first slice recognizes `gpt-realtime`, `gpt-realtime-mini`, and their
-/// dated snapshot variants, with an optional vendor prefix. Preview, Qwen,
-/// Gemini, and transcription Models stay unclassified; the transcription
-/// classifier runs first in [`speech_role_for_name`] and realtime names never
-/// gain a STT/TTS role there.
+/// Recognizes `gpt-realtime`, `gpt-realtime-mini`, and their dated snapshot
+/// variants, with an optional vendor prefix, plus `qwen*` Omni-Realtime
+/// Models (such as `qwen3.5-omni-flash-realtime`) with an optional vendor
+/// prefix or date suffix. Preview, ASR transcribers, Gemini, and
+/// transcription Models stay unclassified; the transcription classifier runs
+/// first in [`speech_role_for_name`] and realtime names never gain a STT/TTS
+/// role there.
 #[must_use]
 pub fn realtime_dialog_kind_for_name(name: &str) -> Option<RealtimeDialogKind> {
     let lower = name.trim().to_ascii_lowercase();
@@ -81,7 +85,6 @@ pub fn realtime_dialog_kind_for_name(name: &str) -> Option<RealtimeDialogKind> {
         return None;
     }
     let model = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    let rest = model.strip_prefix("gpt-realtime")?;
     let dated = |suffix: &str| {
         let bytes = suffix.as_bytes();
         bytes.len() == 10
@@ -91,12 +94,34 @@ pub fn realtime_dialog_kind_for_name(name: &str) -> Option<RealtimeDialogKind> {
             && bytes[5..7].iter().all(u8::is_ascii_digit)
             && bytes[8..].iter().all(u8::is_ascii_digit)
     };
-    if rest.is_empty() || rest == "-mini" || dated(rest.strip_prefix('-').unwrap_or_default()) {
-        Some(RealtimeDialogKind::OpenAiRealtime)
-    } else if let Some(suffix) = rest.strip_prefix("-mini-")
-        && dated(suffix)
-    {
-        Some(RealtimeDialogKind::OpenAiRealtime)
+    if let Some(rest) = model.strip_prefix("gpt-realtime") {
+        if rest.is_empty() || rest == "-mini" || dated(rest.strip_prefix('-').unwrap_or_default()) {
+            return Some(RealtimeDialogKind::OpenAiRealtime);
+        }
+        if let Some(suffix) = rest.strip_prefix("-mini-")
+            && dated(suffix)
+        {
+            return Some(RealtimeDialogKind::OpenAiRealtime);
+        }
+        return None;
+    }
+    let tokens: Vec<&str> = model
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let qwen = tokens
+        .first()
+        .is_some_and(|token| token.starts_with("qwen"));
+    let omni = tokens.contains(&"omni");
+    let realtime = tokens.contains(&"realtime");
+    let transcriber = tokens.iter().any(|token| {
+        matches!(
+            *token,
+            "asr" | "stt" | "transcribe" | "transcription" | "transcriber"
+        )
+    });
+    if qwen && omni && realtime && !transcriber {
+        Some(RealtimeDialogKind::DashScopeQwenOmni)
     } else {
         None
     }
@@ -888,7 +913,6 @@ mod tests {
             "gpt-realtime-preview",
             "gpt-4o-realtime-preview",
             "gpt-realtime-transcribe",
-            "qwen3-omni-flash-realtime",
             "gemini-2.5-flash-native-audio-dialog",
             "gpt-4o-mini-tts",
         ] {
@@ -904,6 +928,49 @@ mod tests {
             Some(SpeechRole::Synthesize),
             Some(RealtimeDialogKind::OpenAiRealtime)
         ));
+        assert!(is_voice_only_model(
+            None,
+            Some(RealtimeDialogKind::DashScopeQwenOmni)
+        ));
+    }
+
+    #[test]
+    fn qwen_omni_realtime_selects_the_dashscope_realtime_dialog_kind() {
+        for name in [
+            "qwen3.5-omni-flash-realtime",
+            "Qwen/Qwen3.5-Omni-Flash-Realtime",
+            "qwen3.5-omni-flash-realtime-2026-12-30",
+            "dashscope/qwen3.5-omni-flash-realtime-2026-12-30",
+            "qwen3-omni-flash-realtime",
+            "  QWEN3.5-OMNI-FLASH-REALTIME  ",
+        ] {
+            assert_eq!(
+                realtime_dialog_kind_for_name(name),
+                Some(RealtimeDialogKind::DashScopeQwenOmni),
+                "{name:?}"
+            );
+            assert_eq!(
+                speech_role_for_name(name),
+                None,
+                "{name:?} is voice-only, not STT/TTS"
+            );
+        }
+        for name in [
+            "",
+            "qwen3.5-omni-flash",
+            "qwen3-omni-flash",
+            "qwen3.5-omni-flash-realtime-transcribe",
+            "qwen3-asr-flash-realtime",
+            "Qwen/Qwen3-ASR-Flash-Realtime",
+            "gemini-2.5-flash-native-audio-dialog",
+        ] {
+            assert_eq!(realtime_dialog_kind_for_name(name), None, "{name:?}");
+        }
+        assert_eq!(
+            speech_role_for_name("qwen3-asr-flash-realtime"),
+            Some(SpeechRole::Transcribe),
+            "Qwen ASR realtime stays a streaming transcriber"
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ use neha::surface::{
     AccountCreditSummary, BotCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderEdit,
     ProviderProtocol, SpaceQuotaDefaultSet,
 };
-use neha::usage::{ModelPricing, PricingStatus, ProviderScope, UsageCallKind};
+use neha::usage::{ModelPricing, PricingStatus, ProviderScope, RealtimePricing, UsageCallKind};
 use neha_net::proxy::ProxyConfig;
 use neha_record::billing::UsageRecordRow;
 use neha_record::state::{ModelView, ProviderView};
@@ -3814,6 +3814,121 @@ async fn voice_config_exposes_each_tts_models_speech_api() {
     };
     assert_eq!(api_of("tts-1"), "openai");
     assert_eq!(api_of("sonic-3.6-2026-08-27"), "cartesia");
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_config_lists_qwen_realtime_candidates_only_with_complete_pricing() {
+    let (_directory, running, mut socket, token, _owner) = owner_setup().await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    let realtime_pricing = || ModelPricing {
+        realtime: Some(Box::new(RealtimePricing {
+            text_input_per_million: 550_000,
+            text_output_per_million: 3_300_000,
+            audio_input_per_million: 4_500_000,
+            audio_output_per_million: 17_700_000,
+            cached_text_input_per_million: None,
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
+        })),
+        ..ModelPricing::free()
+    };
+    let (personal_provider, personal_models) = add_provider(
+        &mut socket,
+        provider_add(
+            "Personal Qwen",
+            "http://127.0.0.1:9/v1",
+            vec![declaration(
+                "qwen3.5-omni-flash-realtime",
+                false,
+                Some(realtime_pricing()),
+                None,
+            )],
+            None,
+            true,
+        ),
+    )
+    .await;
+    let (space_qwen_provider, space_qwen_models) = add_provider(
+        &mut socket,
+        provider_add(
+            "Space Qwen",
+            "http://127.0.0.1:9/v1",
+            vec![declaration(
+                "qwen3.5-omni-flash-realtime",
+                false,
+                Some(realtime_pricing()),
+                None,
+            )],
+            None,
+            false,
+        ),
+    )
+    .await;
+    let (unpriced_provider, unpriced_models) = add_provider(
+        &mut socket,
+        provider_add(
+            "Unpriced Qwen",
+            "http://127.0.0.1:9/v1",
+            vec![declaration(
+                "qwen3.5-omni-flash-realtime",
+                false,
+                None,
+                None,
+            )],
+            None,
+            false,
+        ),
+    )
+    .await;
+    let (openai_provider, openai_models) = add_provider(
+        &mut socket,
+        provider_add(
+            "Space OpenAI",
+            "http://127.0.0.1:9/v1",
+            vec![declaration(
+                "gpt-realtime",
+                false,
+                Some(realtime_pricing()),
+                None,
+            )],
+            None,
+            false,
+        ),
+    )
+    .await;
+
+    let config = voice_config(&running, &token).await;
+    // Flags stay off in this fixture, so availability is false, but the
+    // summary still lists every priced native candidate.
+    assert_eq!(config["realtime"]["available"], json!(false));
+    assert_eq!(config["realtime"]["auto"], Value::Null);
+    let models = config["realtime"]["models"].as_array().unwrap();
+    assert_eq!(models.len(), 3, "{config}");
+    assert_eq!(models[0]["model_id"], json!(personal_models[0]));
+    assert_eq!(models[0]["provider_scope"], json!("personal"));
+    assert_eq!(
+        models[0]["provider_id"],
+        json!(personal_provider),
+        "the Personal Qwen candidate leads"
+    );
+    assert_eq!(models[1]["model_id"], json!(openai_models[0]));
+    assert_eq!(
+        models[1]["provider_id"],
+        json!(openai_provider),
+        "OpenAI's default preference still ranks before Qwen within one scope"
+    );
+    assert_eq!(models[2]["model_id"], json!(space_qwen_models[0]));
+    assert_eq!(models[2]["provider_id"], json!(space_qwen_provider));
+    assert!(
+        !config.to_string().contains(&unpriced_provider.to_string()),
+        "a Qwen Model without explicit complete realtime pricing is not a candidate: {config}"
+    );
+    assert!(
+        !config.to_string().contains(&unpriced_models[0].to_string()),
+        "{config}"
+    );
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
