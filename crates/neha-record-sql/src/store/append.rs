@@ -57,19 +57,10 @@ pub(crate) async fn append_in_tx(
         let last = row.get_i64("last_seq")?;
         let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
         let stored = row.get_opt_str("result")?;
-        match request.actor_id {
-            Some(actor) => {
-                let owner = stored_actor
-                    .or_else(|| stored.as_deref().and_then(auxiliary::legacy_result_actor));
-                if owner != Some(actor) {
-                    return Err(StoreError::CommandActorMismatch(request.command));
-                }
-            }
-            None => {
-                if stored_actor.is_some() {
-                    return Err(StoreError::CommandActorMismatch(request.command));
-                }
-            }
+        let owner =
+            stored_actor.or_else(|| stored.as_deref().and_then(auxiliary::legacy_result_actor));
+        if owner != request.actor_id {
+            return Err(StoreError::CommandActorMismatch(request.command));
         }
         let result = append_rules::replay_result(&request, &fingerprint, stored.as_deref())?;
         return Ok(PlannedAppend {

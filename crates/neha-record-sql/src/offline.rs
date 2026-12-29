@@ -455,7 +455,7 @@ pub struct OfflinePageRow {
 async fn read_marker(
     transaction: &mut PgConnection,
     space_id: Id,
-) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
+) -> Result<Option<ProjectionMetadata>, StoreError> {
     let row = sqlx::query(
         "WITH marker AS ( \
            SELECT c.last_seq, \
@@ -469,24 +469,32 @@ async fn read_marker(
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
-    .await?;
+    .await
+    .map_err(database)?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
-        return Ok(None);
+    let Some(last_seq) = Seq::from_i64(row.try_get("last_seq").map_err(database)?) else {
+        return Err(corrupt("the Space database has an unreadable cursor"));
     };
-    let Some(floor_seq) = parse_optional_meta_seq(row.try_get("floor_seq")?) else {
-        return Ok(None);
+    let Some(floor_seq) = parse_optional_meta_seq(row.try_get("floor_seq").map_err(database)?)
+    else {
+        return Err(corrupt("the Space database has an unreadable floor_seq"));
     };
-    let projection_seq: Option<String> = row.try_get("projection_seq")?;
-    let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
-        return Ok(None);
+    let projection_seq: Option<String> = row.try_get("projection_seq").map_err(database)?;
+    let Some(rebuild_cursor) =
+        parse_optional_meta_seq(row.try_get("rebuild_cursor").map_err(database)?)
+    else {
+        return Err(corrupt(
+            "the Space database has an unreadable rebuild_cursor",
+        ));
     };
     let Some(min_reader_version) =
-        parse_optional_min_reader_version(row.try_get("min_reader_version")?)
+        parse_optional_min_reader_version(row.try_get("min_reader_version").map_err(database)?)
     else {
-        return Ok(None);
+        return Err(corrupt(
+            "the Space database requires a newer release or has an unreadable min_reader_version",
+        ));
     };
     Ok(Some(ProjectionMetadata {
         last_seq,
@@ -562,10 +570,7 @@ pub async fn read_postgres_directory(
         .await
         .map_err(database)?;
     let result: Result<Option<OfflineDirectory>, StoreError> = async {
-        let Some(metadata) = read_marker(tx.conn_mut(), space_id)
-            .await
-            .map_err(database)?
-        else {
+        let Some(metadata) = read_marker(tx.conn_mut(), space_id).await? else {
             return Ok(None);
         };
         if !offline_metadata_trusted(&metadata) {
@@ -744,10 +749,7 @@ impl PostgresDepartureReader {
         let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id)
             .await
             .map_err(database)?;
-        let Some(metadata) = read_marker(tx.conn_mut(), space_id)
-            .await
-            .map_err(database)?
-        else {
+        let Some(metadata) = read_marker(tx.conn_mut(), space_id).await? else {
             tx.commit().await.map_err(database)?;
             return Ok(Self {
                 transaction: None,
@@ -1526,7 +1528,42 @@ mod tests {
             Some(last_seq)
         );
 
-        // min_reader_version > SCHEMA_VERSION is refused (returns None, matching SQLite).
+        // An already-78 PG Space without `projection_seq` stays trusted.
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(crate::schema::SCHEMA_VERSION.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space_id.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let directory = read_postgres_directory(&pool, space_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(directory.roles, vec![(owner, Role::Owner)]);
+        assert_eq!(
+            read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .unwrap(),
+            Some(last_seq)
+        );
+        PostgresDepartureReader::open(&pool, space_id, owner)
+            .await
+            .unwrap()
+            .finish()
+            .await
+            .unwrap();
+
+        // min_reader_version > SCHEMA_VERSION fails closed for directory and
+        // departure reads and disables the watermark fast path.
         let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
         sqlx::query(
             "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
@@ -1537,12 +1574,14 @@ mod tests {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        assert!(
-            read_postgres_directory(&pool, space_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(matches!(
+            read_postgres_directory(&pool, space_id).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert!(matches!(
+            PostgresDepartureReader::open(&pool, space_id, owner).await,
+            Err(StoreError::Corrupt(_))
+        ));
         assert_eq!(
             read_postgres_roster_watermark(&pool, space_id)
                 .await
