@@ -10862,3 +10862,66 @@ async fn deleting_space_workers_creates_holds_only_for_bound_workers_when_keepin
             .is_none()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn deleting_a_space_with_three_bound_workers_shares_one_hold_wait_budget() {
+    let app = hold_app(true, true);
+    let workers = [
+        (COMPUTER, "node-a"),
+        (COMPUTER_2, "node-b"),
+        (COMPUTER_3, "node-c"),
+    ];
+    for (computer, _) in workers {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    for (computer, node) in workers {
+        assert_eq!(
+            app.call("POST", &worker_uri(computer, "start"), None, Some(2), true)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        bind_pod(&app.mock, &pod_name(computer), node);
+    }
+
+    // All 3 Hold Pods remain Pending; sharing one 3s wait deadline keeps the
+    // Space freeze well within the 9s REQUEST_BUDGET.
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    for (computer, node) in workers {
+        assert!(app.mock.get("pods", &pod_name(computer)).is_none());
+        assert!(
+            app.mock
+                .get("persistentvolumeclaims", &pvc_name(computer))
+                .is_some()
+        );
+        let hold = app
+            .mock
+            .get("pods", &hold_pod_name(computer))
+            .expect("each bound Worker gets a Hold Pod");
+        let affinity = &hold["spec"]["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+            ["nodeSelectorTerms"][0]["matchExpressions"][0];
+        assert_eq!(affinity["values"], json!([node]));
+    }
+}

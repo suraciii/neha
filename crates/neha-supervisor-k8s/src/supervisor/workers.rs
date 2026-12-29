@@ -22,6 +22,7 @@ use crate::transfer::{self, TransferState};
 
 use super::api::{backend_error, delete_observed_retry, ensure_same_uid, is_conflict};
 use super::capacity::{InFlightGuard, StartWorkerOutcome, queued_since_instant};
+use super::hold::HOLD_WAIT_BUDGET;
 use super::naming::{
     computer_from_name, computer_selector, config_map_name, pod_name, pvc_name, reset_job_name,
     secret_name, space_selector,
@@ -968,6 +969,7 @@ impl Supervisor {
         }
 
         if keep_data && self.config.local_storage_hold() {
+            let mut pending_holds = Vec::new();
             for pvc in &pvcs {
                 let computer = computer_from_name(pvc.name_any().as_str())?;
                 if let Some(node) = pods
@@ -976,10 +978,17 @@ impl Supervisor {
                     .and_then(|pod| pod.spec.as_ref())
                     .and_then(|spec| spec.node_name.as_deref())
                     .filter(|node| !node.is_empty())
+                    && let Some(pending) = self
+                        .ensure_hold_created(&computer, Some(space_id), epoch, pvc, node)
+                        .await?
                 {
-                    self.ensure_hold_before_stop(&computer, Some(space_id), epoch, pvc, node)
-                        .await?;
+                    pending_holds.push(pending);
                 }
+            }
+            if !pending_holds.is_empty() {
+                let deadline = tokio::time::Instant::now() + HOLD_WAIT_BUDGET;
+                self.wait_for_holds_scheduled(pending_holds, deadline)
+                    .await?;
             }
         }
 

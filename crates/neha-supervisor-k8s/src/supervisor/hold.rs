@@ -18,6 +18,15 @@ use super::observed::{
     pvc_epoch, validate_pvc_owner, worker_releases_hold,
 };
 
+pub(super) const HOLD_WAIT_BUDGET: Duration = Duration::from_secs(3);
+
+pub(super) struct PendingHold {
+    computer: String,
+    name: String,
+    node: String,
+    hold: Pod,
+}
+
 impl Supervisor {
     /// Leave room in the stop request for the Worker deletion even when the
     /// node is full or already cordoned.
@@ -29,6 +38,27 @@ impl Supervisor {
         pvc: &PersistentVolumeClaim,
         node: &str,
     ) -> Result<(), Error> {
+        if let Some(pending) = self
+            .ensure_hold_created(computer, space_id, epoch, pvc, node)
+            .await?
+        {
+            let deadline = tokio::time::Instant::now() + HOLD_WAIT_BUDGET;
+            self.wait_for_holds_scheduled(vec![pending], deadline)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Create or validate a Worker's Hold Pod, returning `Some` when it still
+    /// needs scheduling wait and `None` when it is already scheduled on `node`.
+    pub(super) async fn ensure_hold_created(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        pvc: &PersistentVolumeClaim,
+        node: &str,
+    ) -> Result<Option<PendingHold>, Error> {
         let uid = pvc
             .metadata
             .uid
@@ -65,26 +95,79 @@ impl Supervisor {
                     }
                 })?
         };
-        let scheduled = tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                self.assert_live()?;
-                let current = self.pods.get(&name).await.map_err(backend_error)?;
-                ensure_same_uid(&current, &hold)?;
-                if current.metadata.deletion_timestamp.is_some() || pod_is_unschedulable(&current) {
-                    return Ok::<_, Error>(false);
+        if hold.metadata.deletion_timestamp.is_none()
+            && hold
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.node_name.as_deref())
+                == Some(node)
+        {
+            return Ok(None);
+        }
+        Ok(Some(PendingHold {
+            computer: computer.to_owned(),
+            name,
+            node: node.to_owned(),
+            hold,
+        }))
+    }
+
+    /// Poll pending Hold Pods together under one shared deadline so stopping
+    /// multiple Workers in a Space never multiplies wait time against the
+    /// request budget.
+    pub(super) async fn wait_for_holds_scheduled(
+        &self,
+        mut pending: Vec<PendingHold>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Error> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut unscheduled = Vec::new();
+        let wait = tokio::time::timeout_at(deadline, async {
+            while !pending.is_empty() {
+                let mut idx = 0;
+                while idx < pending.len() {
+                    self.assert_live()?;
+                    let Some(current) = self
+                        .pods
+                        .get_opt(&pending[idx].name)
+                        .await
+                        .map_err(backend_error)?
+                    else {
+                        unscheduled.push(pending.swap_remove(idx));
+                        continue;
+                    };
+                    ensure_same_uid(&current, &pending[idx].hold)?;
+                    if current.metadata.deletion_timestamp.is_some()
+                        || pod_is_unschedulable(&current)
+                    {
+                        unscheduled.push(pending.swap_remove(idx));
+                        continue;
+                    }
+                    if let Some(bound) = current.spec.and_then(|spec| spec.node_name) {
+                        let item = pending.swap_remove(idx);
+                        if bound != item.node {
+                            unscheduled.push(item);
+                        }
+                        continue;
+                    }
+                    idx += 1;
                 }
-                if let Some(bound) = current.spec.and_then(|spec| spec.node_name) {
-                    return Ok(bound == node);
+                if !pending.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            Ok::<_, Error>(())
         })
-        .await
-        .unwrap_or(Ok(false))?;
-        if !scheduled {
+        .await;
+        if let Ok(result) = wait {
+            result?;
+        }
+        for item in unscheduled.into_iter().chain(pending) {
             tracing::warn!(
-                computer,
-                node,
+                computer = item.computer,
+                node = item.node,
                 "Hold Pod not scheduled; stopping the Worker without a hold"
             );
         }
