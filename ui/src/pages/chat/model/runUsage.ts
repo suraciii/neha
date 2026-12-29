@@ -2,6 +2,7 @@
 // accepted whole-Run total and its sequence, serializes the event-driven reads
 // per Run, and lets a snapshot restore a cancelled card without inventing one.
 import type { Commands, Usage } from "@/shared/api";
+import { ProtocolError } from "@/shared/lib/errors";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import { type UsageAdoption, UsageLedger } from "./usage";
 
@@ -19,12 +20,24 @@ export interface RunUsage {
   clear(): void;
 }
 
+function isUnsupportedUsageCommand(reason: unknown): boolean {
+  // An older Space cannot decode a command it does not know and answers the
+  // whole frame with a protocol error before dispatch. Only that clear
+  // rejection falls back to `run_show`; a normal command or connection
+  // failure keeps the last authoritative total.
+  return reason instanceof ProtocolError && reason.code === "protocol";
+}
+
 export function createRunUsage(deps: RunUsageDeps): RunUsage {
   const ledger = new UsageLedger();
   // Usage refreshes are serialized per Run. Same-tick events share one read;
   // an event during a read requests exactly one follow-up after it settles.
   const refreshes = new Map<string, { generation: number; again: boolean }>();
   const scheduled = new Map<string, number>();
+  // A Space that rejected `run_usage` once predates the command. The session
+  // keeps using `run_show` instead of closing its command connection again on
+  // every usage update.
+  let unsupported = false;
 
   function queueRunUsage(run: string): void {
     const refreshing = refreshes.get(run);
@@ -42,12 +55,26 @@ export function createRunUsage(deps: RunUsageDeps): RunUsage {
     });
   }
 
+  async function readUsage(run: string): Promise<{ usage: Usage | null; usage_seq: string }> {
+    if (!unsupported) {
+      try {
+        return await deps.commands.command("run_usage", { run }, 10_000, undefined, {
+          certainOnFrameError: true,
+        });
+      } catch (reason) {
+        if (!isUnsupportedUsageCommand(reason)) throw reason;
+        unsupported = true;
+      }
+    }
+    return deps.commands.command("run_show", { run }, 10_000);
+  }
+
   async function refreshRunUsage(run: string): Promise<void> {
     const generation = deps.epochs.run();
     const refresh = { generation, again: false };
     refreshes.set(run, refresh);
     try {
-      const view = await deps.commands.command("run_show", { run }, 10_000);
+      const view = await readUsage(run);
       if (generation !== deps.epochs.run()) return;
       const adopted = ledger.adopt(run, view.usage_seq, view.usage);
       if (!adopted.accepted) return;

@@ -23,8 +23,8 @@ pub use crate::state::wakeup::{PendingWaitExpiry, WakeupHydration, WakeupQuietRu
 pub use decode::{
     ActionImageRow, AutomationHistoryRow, PageVersionReadRow, QuestionReadRow, RunIdentityRow,
     RunReadRow, SubagentReadRow, automation_baseline_runs, boolean, bytes, corrupt, count, id,
-    json, optional_id, optional_seq, optional_timestamp, page_summary, read_limit, scalar,
-    search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, timestamp, total,
+    json, optional_id, optional_seq, optional_timestamp, page_summary, projected_usage, read_limit,
+    scalar, search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, timestamp, total,
 };
 pub use history::{
     AutomationBaselineRequest, AutomationOccurrence, BotReplyQuery, HandoffBudgetRequest,
@@ -45,9 +45,9 @@ pub use queries::{
     ParticipatedThreadsResult, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
     READ_BATCH_ROWS, ReadWatermark, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery,
-    RunSnapshot, RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun,
-    TaskAssignment, ThreadActivity, ThreadActivityRequest, ThreadSnapshot, UnreadRootSignal,
-    UnreadThreadSignal, history_list_limit, truncate_preview_text,
+    RunSnapshot, RunSnapshotBatch, RunStatusCounts, RunUsageRead, SubagentBatch, SubagentQuery,
+    SubagentRun, TaskAssignment, ThreadActivity, ThreadActivityRequest, ThreadSnapshot,
+    UnreadRootSignal, UnreadThreadSignal, history_list_limit, truncate_preview_text,
 };
 
 /// Maximum ordinary (non-`manual_unread`) Thread watermarks returned by a
@@ -108,6 +108,10 @@ pub enum ReadRequest {
         run: Id,
     },
     RunIdentity {
+        run: Id,
+    },
+    /// Reads only the acting User and usage total of one Run.
+    RunUsage {
         run: Id,
     },
     /// Returns the Schedule Automation a Run's `RunQueued` fact named for its
@@ -456,6 +460,7 @@ pub enum ReadResponse {
     Message(Box<Option<MessageView>>),
     Run(Box<Option<RunView>>),
     RunIdentity(Box<Option<RunIdentity>>),
+    RunUsage(Box<Option<RunUsageRead>>),
     RunOriginAutomation(Option<Id>),
     Runs(RunSnapshotBatch),
     RunInputMessages(HashMap<Id, Vec<Id>>),
@@ -637,6 +642,7 @@ impl ReadResponse {
             (message, Message, Option<MessageView>, "message"),
             (run, Run, Option<RunView>, "run"),
             (run_identity, RunIdentity, Option<RunIdentity>, "Run identity"),
+            (run_usage, RunUsage, Option<RunUsageRead>, "Run usage"),
             (automation_occurrence, AutomationOccurrence, AutomationOccurrence, "Automation occurrence"),
             (wakeup_hydration, WakeupHydration, WakeupHydration, "WakeupState hydration"),
             (thread, Thread, Option<ThreadView>, "Thread"),

@@ -512,6 +512,23 @@ pub async fn read_projection_snapshot_with_batch(
                 .transpose()?;
             Ok(ReadResponse::RunIdentity(Box::new(identity)))
         }
+        ReadRequest::RunUsage { run } => {
+            let mut q = exec.sql();
+            q.push(
+                "SELECT acting_id, usage_seq, usage_uncached_input, usage_cache_read, \
+                 usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests \
+                 FROM runs WHERE ",
+            )
+            .where_space()
+            .push("run_id = ")
+            .bind(run);
+            let row = exec.fetch_optional(q).await?;
+            let usage = row
+                .as_ref()
+                .map(|row| RunUsageRead::from_db_row(row))
+                .transpose()?;
+            Ok(ReadResponse::RunUsage(Box::new(usage)))
+        }
         ReadRequest::RunOriginAutomation { run, queued_seq } => {
             Ok(ReadResponse::RunOriginAutomation(
                 read_run_origin_automation(exec, run, queued_seq).await?,

@@ -1646,6 +1646,10 @@ message?: string, } } | { "name": "search", "args": Search } | { "name": "messag
 /**
  * The run.
  */
+run: string, } } | { "name": "run_usage", "args": {
+/**
+ * The run.
+ */
 run: string, } } | { "name": "run_stop", "args": {
 /**
  * The run.
@@ -4025,6 +4029,24 @@ next_action_cursor?: number,
  * The Subagent Runs this Run spawned, when it is a main Run.
  */
 subagents?: Array<RunListItem>, };
+
+/**
+ * The `run_usage` answer: one Run's whole usage total and the event that last
+ * changed it.
+ */
+export type RunUsageResult = {
+/**
+ * The run identifier.
+ */
+run: string,
+/**
+ * The usage the Model reported, when it reported any.
+ */
+usage: Usage | null,
+/**
+ * The last event that changed the Run's usage total.
+ */
+usage_seq: string, };
 
 /**
  * The parameters of `search`.
