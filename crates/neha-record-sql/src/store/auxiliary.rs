@@ -877,17 +877,37 @@ fn legacy_result_actor_value(result: &serde_json::Value) -> Option<Id> {
 /// Only that one field is read: the result is never deserialized into a
 /// response type, and a malformed document yields `None` instead of failing
 /// the migration.
-fn legacy_result_actor(stored: &str) -> Option<Id> {
+pub(crate) fn legacy_result_actor(stored: &str) -> Option<Id> {
     let result: serde_json::Value = serde_json::from_str(stored).ok()?;
     legacy_result_actor_value(&result)
+}
+
+/// Verifies that an existing command receipt belongs to `caller`.
+///
+/// Resolves ownership from the schema 78 `actor_id` column, falling back to
+/// the pre-78 `result["user"]` marker when `actor_id` is absent. Callers must
+/// invoke this before comparing `fingerprint` so another User cannot use
+/// `IdempotencyConflict` as a parameter-guessing oracle.
+pub(crate) fn verify_existing_command_actor(
+    command_id: Id,
+    existing_actor: Option<Id>,
+    existing_result: Option<&serde_json::Value>,
+    caller: Id,
+) -> Result<(), StoreError> {
+    let owner = existing_actor.or_else(|| existing_result.and_then(legacy_result_actor_value));
+    if owner != Some(caller) {
+        return Err(StoreError::CommandActorMismatch(command_id));
+    }
+    Ok(())
 }
 
 /// Records a command's result without appending events.
 ///
 /// `actor` is the User who ran the command; it is written with the receipt so
 /// an idempotent replay is authorized from the column alone. An existing
-/// receipt with a matching fingerprint keeps its result and only gains `actor`
-/// when a pre-78 row's legacy `result["user"]` marker proves the same owner.
+/// receipt owned by `actor` with a matching fingerprint keeps its result and
+/// heals `actor_id` when a pre-78 row's legacy `result["user"]` marker proved
+/// ownership; any other caller is refused before fingerprint comparison.
 pub async fn record_command_result(
     exec: &mut DbExec<'_>,
     command_id: Id,
@@ -896,12 +916,16 @@ pub async fn record_command_result(
     result: &serde_json::Value,
 ) -> Result<(), StoreError> {
     if let Some(existing) = command(exec, command_id).await? {
+        verify_existing_command_actor(
+            command_id,
+            existing.actor_id,
+            existing.result.as_ref(),
+            actor,
+        )?;
         if existing.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command_id));
         }
-        if existing.actor_id.is_none()
-            && existing.result.as_ref().and_then(legacy_result_actor_value) == Some(actor)
-        {
+        if existing.actor_id.is_none() {
             heal_command_actor(exec, command_id, actor).await?;
         }
         return Ok(());
@@ -2092,12 +2116,11 @@ pub async fn claim_command(
     actor: Id,
 ) -> Result<Option<CommandRecord>, StoreError> {
     if let Some(record) = command(exec, command_id).await? {
+        verify_existing_command_actor(command_id, record.actor_id, record.result.as_ref(), actor)?;
         if record.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command_id));
         }
-        if record.actor_id.is_none()
-            && record.result.as_ref().and_then(legacy_result_actor_value) == Some(actor)
-        {
+        if record.actor_id.is_none() {
             heal_command_actor(exec, command_id, actor).await?;
             return command(exec, command_id).await;
         }

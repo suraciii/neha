@@ -33,10 +33,10 @@ use crate::commands::bot_capabilities::{
 };
 use crate::commands::{
     CommandContext, Outcome, append, append_with_secrets, checked_grant, computer_users,
-    discard_hosted_workspace, effective_space_default_model_id, existing, existing_outcome,
-    fresh_hosted, hosted_workspace, json_error, load_deployment_catalog, local_computer,
-    normalized_grants_for, offer_computer, read, recorded_outcome, replay_owned, stop_end_events,
-    store_error, viewed_computer, viewed_computer_for,
+    discard_hosted_workspace, effective_space_default_model_id, existing_outcome, fresh_hosted,
+    hosted_workspace, json_error, load_deployment_catalog, local_computer, normalized_grants_for,
+    offer_computer, read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    viewed_computer, viewed_computer_for,
 };
 
 mod create;

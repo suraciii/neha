@@ -42,8 +42,8 @@ pub(crate) async fn bot_move(
     };
     // A recorded move answers from the record; it must not hold the Bot's
     // place while it waits for the recorded result.
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     // Taking the next place and recording the move happen under the Bot's
     // admit lock, so its check of the Bot's Computer and the event it appends

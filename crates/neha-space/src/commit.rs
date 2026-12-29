@@ -123,6 +123,9 @@ pub(crate) fn store_error(error: neha_record_sql::store::StoreError) -> ApiError
                 "command {id} was reused with different parameters"
             ))
         }
+        neha_record_sql::store::StoreError::CommandActorMismatch(_) => {
+            ApiError::forbidden("a recorded command belongs to another User")
+        }
         neha_record_sql::store::StoreError::UpgradeRequired { kind } => {
             ApiError::unsupported_version(format!("this Space must be upgraded to read {kind}"))
         }

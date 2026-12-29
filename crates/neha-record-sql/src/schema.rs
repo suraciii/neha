@@ -1901,28 +1901,46 @@ async fn ensure_pre_retirement_sqlite_trust(
             _ => {}
         }
     }
+    let last_seq = match last_seq_raw.as_deref() {
+        Some(raw) => parse_pre_retirement_seq(raw, "last_seq")?,
+        None => Seq::ZERO,
+    };
+    verify_pre_retirement_trust_markers(
+        last_seq,
+        floor_seq_raw.as_deref(),
+        projection_seq_raw.as_deref(),
+        rebuild_cursor.as_deref(),
+    )
+}
+
+fn parse_pre_retirement_seq(raw: &str, name: &str) -> Result<Seq, SchemaError> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(SchemaError::Refused(format!(
+            "the saved {name} is unreadable"
+        )));
+    }
+    raw.parse::<i64>()
+        .ok()
+        .and_then(Seq::from_i64)
+        .ok_or_else(|| SchemaError::Refused(format!("the saved {name} is unreadable")))
+}
+
+/// Verifies that a pre-78 Space's saved projection markers (`floor_seq`,
+/// `projection_seq`, `rebuild_cursor`) certify its `last_seq` before
+/// retiring `projection_seq` at schema 78.
+pub fn verify_pre_retirement_trust_markers(
+    last_seq: Seq,
+    floor_seq_raw: Option<&str>,
+    projection_seq_raw: Option<&str>,
+    rebuild_cursor: Option<&str>,
+) -> Result<(), SchemaError> {
     if rebuild_cursor.is_some() {
         return Err(SchemaError::Refused(
             "previous projection rebuild did not finish".to_owned(),
         ));
     }
-    let parse_seq = |raw: &str, name: &str| -> Result<Seq, SchemaError> {
-        if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(SchemaError::Refused(format!(
-                "the saved {name} is unreadable"
-            )));
-        }
-        raw.parse::<i64>()
-            .ok()
-            .and_then(Seq::from_i64)
-            .ok_or_else(|| SchemaError::Refused(format!("the saved {name} is unreadable")))
-    };
-    let last_seq = match last_seq_raw.as_deref() {
-        Some(raw) => parse_seq(raw, "last_seq")?,
-        None => Seq::ZERO,
-    };
-    let floor_seq = match floor_seq_raw.as_deref() {
-        Some(raw) => parse_seq(raw, "floor_seq")?,
+    let floor_seq = match floor_seq_raw {
+        Some(raw) => parse_pre_retirement_seq(raw, "floor_seq")?,
         None => Seq::ZERO,
     };
     if floor_seq > last_seq {
@@ -1935,12 +1953,12 @@ async fn ensure_pre_retirement_sqlite_trust(
     if last_seq == Seq::ZERO {
         return Ok(());
     }
-    let Some(marker) = projection_seq_raw.as_deref() else {
+    let Some(marker) = projection_seq_raw else {
         return Err(SchemaError::Refused(
             "the saved state cursor is missing".to_owned(),
         ));
     };
-    let projection_seq = parse_seq(marker, "state cursor")?;
+    let projection_seq = parse_pre_retirement_seq(marker, "state cursor")?;
     if projection_seq > last_seq {
         return Err(SchemaError::Refused(format!(
             "the saved state cursor {projection_seq:?} is ahead of last_seq {last_seq:?}",

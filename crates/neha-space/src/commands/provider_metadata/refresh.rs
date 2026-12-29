@@ -11,14 +11,16 @@ pub(in crate::commands) async fn provider_refresh(
     fingerprint: String,
     provider: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let _provider_write = context.locks().provider_writes().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let (view, old_models) = {
         let state = context

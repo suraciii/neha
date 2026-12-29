@@ -13,7 +13,7 @@ use neha_space_api::responses::{
 
 use crate::commands::runs::may_stop_run_identity;
 use crate::commands::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error,
+    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
 };
 
 /// Lists the Subagents in one Conversation (bounded recent Run scan).
@@ -159,8 +159,8 @@ pub(crate) async fn stop(
     fingerprint: String,
     subagent: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let latest = latest_subagent(context, account, subagent).await?;
     let _gate = context.runs().gate(latest.bot).await;
@@ -252,7 +252,6 @@ pub(crate) async fn stop(
         });
     };
     let result: serde_json::Value = serde_json::from_str(&stopped.answer).map_err(json_error)?;
-    let recorded_fingerprint = fingerprint.clone();
     let appended = append(
         context.store(),
         account.id,
@@ -264,10 +263,7 @@ pub(crate) async fn stop(
     )
     .await?;
     if appended.existing {
-        let record = existing(context.store(), command_id, &recorded_fingerprint)
-            .await?
-            .ok_or_else(|| ApiError::internal("a replayed stop lost its command"))?;
-        return existing_outcome(context.store(), command_id, record).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     super::cleanup::release_ended_executions(context, &appended.events);
     Ok(Outcome {

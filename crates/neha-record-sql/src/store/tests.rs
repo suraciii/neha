@@ -1381,42 +1381,49 @@ async fn heal_command_actor_never_allows_another_user_to_hijack_legacy_or_unowne
     raw.close().await.unwrap();
 
     // Bob hitting record_command_result or claim_command with matching
-    // (command_id, fingerprint) must never hijack Alice's legacy row or claim
-    // an unowned row.
-    store
+    // (command_id, fingerprint) must be refused with CommandActorMismatch
+    // and never hijack Alice's legacy row or claim an unowned row.
+    let err = store
         .record_command_result(
             alice_cmd,
             "fp:shared".to_owned(),
             bob,
             serde_json::json!({"user": bob}),
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(
+        matches!(err, Err(StoreError::CommandActorMismatch(id)) if id == alice_cmd),
+        "another user must be refused on Alice's unbackfilled receipt: {err:?}"
+    );
     assert_eq!(
         store.command(alice_cmd).await.unwrap().unwrap().actor_id,
         None,
         "another user must not hijack Alice's unbackfilled receipt"
     );
 
-    let replayed = store
-        .claim_command(alice_claim, "fp:shared", bob)
-        .await
-        .unwrap()
-        .expect("existing row returned");
+    let err = store.claim_command(alice_claim, "fp:shared", bob).await;
+    assert!(
+        matches!(err, Err(StoreError::CommandActorMismatch(id)) if id == alice_claim),
+        "claim_command must refuse a non-matching caller: {err:?}"
+    );
     assert_eq!(
-        replayed.actor_id, None,
+        store.command(alice_claim).await.unwrap().unwrap().actor_id,
+        None,
         "claim_command must not heal actor_id for a non-matching caller"
     );
 
-    store
+    let err = store
         .record_command_result(
             unowned_cmd,
             "fp:shared".to_owned(),
             bob,
             serde_json::json!({"ok": true}),
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(
+        matches!(err, Err(StoreError::CommandActorMismatch(id)) if id == unowned_cmd),
+        "an unowned receipt without result[\"user\"] must refuse a user caller: {err:?}"
+    );
     assert_eq!(
         store.command(unowned_cmd).await.unwrap().unwrap().actor_id,
         None,

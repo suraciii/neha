@@ -17,6 +17,9 @@ pub enum StoreError {
     /// A command identifier was reused with different parameters.
     #[error("command {0} was reused with different parameters")]
     IdempotencyConflict(Id),
+    /// A command identifier belongs to another User.
+    #[error("command {0} belongs to another User")]
+    CommandActorMismatch(Id),
     /// A client or reader requested events starting before the pruned `floor_seq`.
     #[error("event cursor {cursor:?} was pruned (floor_seq={floor_seq:?})")]
     CursorExpired {

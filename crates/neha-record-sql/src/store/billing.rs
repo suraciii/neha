@@ -1332,6 +1332,12 @@ pub async fn set_quota_policy_with_command(
     result: &serde_json::Value,
 ) -> Result<Option<CommandRecord>, StoreError> {
     if let Some(record) = read_command_in_tx(exec, command).await? {
+        super::auxiliary::verify_existing_command_actor(
+            command,
+            record.actor_id,
+            record.result.as_ref(),
+            actor,
+        )?;
         if record.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command));
         }
@@ -1451,6 +1457,12 @@ pub async fn set_member_quota_with_command(
     result: &serde_json::Value,
 ) -> Result<Option<CommandRecord>, StoreError> {
     if let Some(record) = read_command_in_tx(exec, command).await? {
+        super::auxiliary::verify_existing_command_actor(
+            command,
+            record.actor_id,
+            record.result.as_ref(),
+            actor,
+        )?;
         if record.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command));
         }

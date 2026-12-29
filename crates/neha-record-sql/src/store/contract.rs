@@ -476,9 +476,11 @@ async fn claimed_commands_settle_once<F: ContractFixture>() {
         "settle keeps the claimed actor"
     );
 
-    // A recorded result names its actor, and a repeated record by another
-    // caller neither replaces the result nor moves the actor.
+    // A recorded result names its actor: the same actor replays cleanly, while
+    // another caller is refused before fingerprint comparison and neither
+    // replaces the result nor moves the actor.
     let recorded = Id::new();
+    let other_actor = Id::new();
     fixture
         .store
         .record_command_result(recorded, "effect:recorded", actor, json!({"ok": true}))
@@ -486,14 +488,40 @@ async fn claimed_commands_settle_once<F: ContractFixture>() {
         .unwrap();
     fixture
         .store
-        .record_command_result(
-            recorded,
-            "effect:recorded",
-            Id::new(),
-            json!({"ok": "later"}),
-        )
+        .record_command_result(recorded, "effect:recorded", actor, json!({"ok": "retry"}))
         .await
         .unwrap();
+    assert!(matches!(
+        fixture
+            .store
+            .record_command_result(
+                recorded,
+                "effect:recorded",
+                other_actor,
+                json!({"ok": "later"}),
+            )
+            .await,
+        Err(StoreError::CommandActorMismatch(id)) if id == recorded
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .record_command_result(
+                recorded,
+                "effect:wrong-fp",
+                other_actor,
+                json!({"ok": "later"}),
+            )
+            .await,
+        Err(StoreError::CommandActorMismatch(id)) if id == recorded
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .claim_command(command, "effect:wrong-fp", other_actor)
+            .await,
+        Err(StoreError::CommandActorMismatch(id)) if id == command
+    ));
     let row = fixture.store.command(recorded).await.unwrap().unwrap();
     assert_eq!(row.actor_id, Some(actor));
     assert_eq!(row.result, Some(json!({"ok": true})));
@@ -532,14 +560,42 @@ async fn command_receipts_keep_their_actor_across_confirmations<F: ContractFixtu
         "a confirmation fills the result and never invents an actor"
     );
 
-    // The replay of the same command reports the stored receipt, not a new one.
+    // A matching actor replays the stored receipt; another actor or a system
+    // append colliding with a user-owned row is refused before fingerprint check.
     let replayed = fixture
         .store
-        .append(AppendRequest::new(command, "confirming", vec![event()]))
+        .append(AppendRequest::new(command, "confirming", vec![event()]).with_actor(actor))
         .await
         .unwrap();
     assert!(replayed.existing);
     assert_eq!(replayed.result, Some(json!({"ok": true})));
+
+    let other_actor = Id::new();
+    assert!(matches!(
+        fixture
+            .store
+            .append(
+                AppendRequest::new(command, "different-fp", vec![event()])
+                    .with_actor(other_actor),
+            )
+            .await,
+        Err(StoreError::CommandActorMismatch(id)) if id == command
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .append(AppendRequest::new(command, "confirming", vec![event()]))
+            .await,
+        Err(StoreError::CommandActorMismatch(id)) if id == command
+    ));
+    // A system command still replays for another system caller.
+    let system_replay = fixture
+        .store
+        .append(AppendRequest::new(confirmed, "confirmed", vec![event()]))
+        .await
+        .unwrap();
+    assert!(system_replay.existing);
+    assert_eq!(system_replay.result, Some(json!({"done": true})));
 }
 
 async fn sequence_allocation_is_monotonic_and_unique<F: ContractFixture>() {

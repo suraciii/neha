@@ -68,6 +68,10 @@ fn a_store_failure_keeps_the_command_surface_mapping() {
             neha_record_sql::store::StoreError::IdempotencyConflict(command),
         ),
         (
+            neha_record_sql::store::StoreError::CommandActorMismatch(command),
+            neha_record_sql::store::StoreError::CommandActorMismatch(command),
+        ),
+        (
             neha_record_sql::store::StoreError::UpgradeRequired {
                 kind: "future.event".to_owned(),
             },

@@ -403,6 +403,7 @@ async fn apply_offline_contract_with_role(
     let (space_version, space_min, host_version, host_min) =
         ensure_offline_preconditions(connection).await?;
     verify_contract_objects_present(connection).await?;
+    ensure_pre_retirement_postgres_trust(connection).await?;
     let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
     let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
     if effective_space_min < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
@@ -555,6 +556,7 @@ async fn apply_with_role(
                         }
                         old_nodes
                     };
+                    ensure_pre_retirement_postgres_trust(connection).await?;
                     drop_retired_space_tables(connection).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
                     finalize_event_delete_guard_for(connection, true, runtime_role).await?;
@@ -573,6 +575,11 @@ async fn apply_with_role(
                             "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
                         )));
                     }
+                    // Verify every pre-78 Space's saved projection markers before
+                    // any backfill, table drop, or `min_reader_version` promotion
+                    // retires `projection_seq`. Runs before usage-total table locks
+                    // so the lock order matches live writers (`space_cursors` first).
+                    ensure_pre_retirement_postgres_trust(connection).await?;
                     // Reconcile every idle Space an N-1 Pod wrote during Expand
                     // before flipping `min_reader_version`, seed the schema 76
                     // `memory_tombstones` rows while the gate is still below
@@ -641,6 +648,95 @@ async fn apply_with_role(
         updated_spaces,
         old_nodes,
     })
+}
+
+/// Refuses to advance any pre-78 PostgreSQL Space across the marker
+/// retirement gate when its saved markers are missing, lagging, or interrupted.
+///
+/// Spaces whose per-Space `meta.min_reader_version` is already `>= 78` are
+/// skipped with zero row locks. Every other Space locks `space_cursors FOR
+/// UPDATE` (matching the live writer lock order) and rechecks `meta` under
+/// that lock before certifying its markers.
+async fn ensure_pre_retirement_postgres_trust(
+    connection: &mut PgConnection,
+) -> Result<(), PostgresError> {
+    let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
+        .fetch_all(&mut *connection)
+        .await?;
+    for space in spaces {
+        let uuid = space.parse::<Uuid>().map_err(|error| {
+            PostgresError::Config(format!("host_spaces contains an invalid Space id: {error}"))
+        })?;
+        set_space_scope(connection, uuid).await?;
+        let stored_min: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+        )
+        .bind(uuid)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let parsed_min = stored_min
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<i64>()
+                    .map_err(|_| SchemaError::InvalidMinReaderVersion)
+            })
+            .transpose()?;
+        if neha_record::projection::projection_markers_retired(parsed_min) {
+            continue;
+        }
+        let cursor: Option<i64> = sqlx::query_scalar(
+            "SELECT last_seq FROM space_cursors WHERE space_id = $1::uuid FOR UPDATE",
+        )
+        .bind(uuid)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let last_seq = match cursor {
+            Some(raw) => neha::seq::Seq::from_i64(raw).ok_or_else(|| {
+                SchemaError::Refused("the saved last_seq is unreadable".to_owned())
+            })?,
+            None => neha::seq::Seq::ZERO,
+        };
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM meta \
+             WHERE space_id = $1::uuid \
+               AND key IN ('min_reader_version', 'floor_seq', 'projection_seq', 'rebuild_cursor')",
+        )
+        .bind(uuid)
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut min_reader_raw: Option<String> = None;
+        let mut floor_seq_raw: Option<String> = None;
+        let mut projection_seq_raw: Option<String> = None;
+        let mut rebuild_cursor: Option<String> = None;
+        for (key, value) in rows {
+            match key.as_str() {
+                "min_reader_version" => min_reader_raw = Some(value),
+                "floor_seq" => floor_seq_raw = Some(value),
+                "projection_seq" => projection_seq_raw = Some(value),
+                "rebuild_cursor" => rebuild_cursor = Some(value),
+                _ => {}
+            }
+        }
+        let parsed_min = min_reader_raw
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<i64>()
+                    .map_err(|_| SchemaError::InvalidMinReaderVersion)
+            })
+            .transpose()?;
+        if neha_record::projection::projection_markers_retired(parsed_min) {
+            continue;
+        }
+        neha_record_sql::schema::verify_pre_retirement_trust_markers(
+            last_seq,
+            floor_seq_raw.as_deref(),
+            projection_seq_raw.as_deref(),
+            rebuild_cursor.as_deref(),
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether one Space's schema 70 reservation table lags its record cursor.
@@ -3436,6 +3532,11 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
+        sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '4')")
+            .bind(*space.as_uuid())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
 
         run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
@@ -5745,5 +5846,117 @@ mod tests {
         runtime.close().await;
         drop_test_schema(&iso_url, &schema).await.unwrap();
         isolated.drop_database().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn contract_and_offline_refuse_lagging_pre_78_space_before_retiring_markers() {
+        use neha::id::Id;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 77, min_reader_version = 77")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'lagging-pre78', 'Lagging Pre78', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 5)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '2')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        // `--contract` must refuse while the Space's pre-78 projection_seq lags.
+        let contract_err = run_migrate_schema(&mut conn, SchemaMigration::Contract).await;
+        assert!(
+            matches!(
+                contract_err,
+                Err(PostgresError::Schema(neha::schema::SchemaError::Refused(_)))
+            ),
+            "contract must refuse a lagging pre-78 Space: {contract_err:?}"
+        );
+
+        // `--offline` must also refuse while the Space's pre-78 projection_seq lags.
+        let offline_err = run_migrate_schema(&mut conn, SchemaMigration::Offline).await;
+        assert!(
+            matches!(
+                offline_err,
+                Err(PostgresError::Schema(neha::schema::SchemaError::Refused(_)))
+            ),
+            "offline migration must refuse a lagging pre-78 Space: {offline_err:?}"
+        );
+
+        // Confirm neither migration advanced `neha_schema.min_reader_version`
+        // or the Space's `meta.min_reader_version`.
+        let (version, min_reader): (i64, Option<i64>) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(version, 77);
+        assert_eq!(min_reader, Some(77));
+
+        let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
+            .await
+            .unwrap();
+        let space_min: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_optional(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(space_min, None);
+
+        // Catching up `projection_seq` allows `--contract` to succeed.
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE meta SET value = '5' WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let report = run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_eq!(report.space_min_reader_version, SCHEMA_VERSION);
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 }
