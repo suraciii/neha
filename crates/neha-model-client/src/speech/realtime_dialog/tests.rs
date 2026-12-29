@@ -464,6 +464,12 @@ async fn openai_realtime_dialog_speaks_the_ga_protocol_and_maps_events() {
         other => panic!("expected a finished input transcript, got {other:?}"),
     }
     match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_1");
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
         RealtimeDialogEvent::OutputStarted {
             item_id,
             response_id,
@@ -899,6 +905,19 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
         .await;
         let create = next_json(&mut socket, &seen).await;
         assert_eq!(create, json!({"type": "response.create"}));
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_2"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_2", "status": "completed"},
+            }),
+        )
+        .await;
         read_until_close(&mut socket, &seen).await;
     })
     .await;
@@ -911,6 +930,15 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
         next_session_event(&mut session).await,
         RealtimeDialogEvent::Ready
     ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(
+                response_id, "resp_1",
+                "the created response id reaches the caller"
+            );
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
     match next_session_event(&mut session).await {
         RealtimeDialogEvent::ToolCall {
             call_id,
@@ -944,6 +972,25 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
             assert_eq!(status, "completed");
         }
         other => panic!("expected a finished response, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(
+                response_id, "resp_2",
+                "the tool result's response reports its own id"
+            );
+        }
+        other => panic!("expected the tool response to start, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_2");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected the tool response to finish, got {other:?}"),
     }
     session.close();
     assert!(matches!(
@@ -1075,6 +1122,12 @@ async fn truncate_sends_exact_parameters_and_cancel_reaches_an_active_response()
         next_session_event(&mut session).await,
         RealtimeDialogEvent::Ready
     ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_1");
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
     assert!(matches!(
         next_session_event(&mut session).await,
         RealtimeDialogEvent::OutputStarted { .. }
@@ -1182,6 +1235,12 @@ async fn a_truncate_rejection_ends_the_session_with_an_error_and_one_closed() {
         next_session_event(&mut session).await,
         RealtimeDialogEvent::Ready
     ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_1");
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
     assert!(matches!(
         next_session_event(&mut session).await,
         RealtimeDialogEvent::OutputStarted { .. }
@@ -1437,6 +1496,19 @@ async fn context_injections_are_system_items_with_optional_voice_and_disabled_to
             }),
             "an injected context response never calls a tool"
         );
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_ctx"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_ctx", "status": "completed"},
+            }),
+        )
+        .await;
         read_until_close(&mut socket, &seen).await;
     })
     .await;
@@ -1456,6 +1528,25 @@ async fn context_injections_are_system_items_with_optional_voice_and_disabled_to
     session
         .inject_context("record event 2".to_owned(), true)
         .unwrap();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(
+                response_id, "resp_ctx",
+                "the injected context response reports its real id"
+            );
+        }
+        other => panic!("expected the injected response to start, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_ctx");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected the injected response to finish, got {other:?}"),
+    }
     session.close();
     assert!(matches!(
         next_session_event(&mut session).await,

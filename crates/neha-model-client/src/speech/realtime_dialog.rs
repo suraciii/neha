@@ -98,6 +98,15 @@ pub enum RealtimeDialogEvent {
         /// Provider sent no speech markers.
         duration_ms: u64,
     },
+    /// The Provider created one response, before any item or transcript of
+    /// it. Its identifier is the one the response's
+    /// [`RealtimeDialogEvent::OutputStarted`] and
+    /// [`RealtimeDialogEvent::ResponseFinished`] events carry, so the caller
+    /// can recognize a response even before its first item arrives.
+    ResponseStarted {
+        /// The Provider's response identifier.
+        response_id: String,
+    },
     /// The Provider began one assistant message item; its audio and transcript
     /// events follow. Emitted before the item's first audio frame.
     OutputStarted {
@@ -968,6 +977,13 @@ async fn handle_event(
         }
         "response.created" => {
             state.active_response = true;
+            let response_id = value
+                .pointer("/response/id")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("response_id").and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned();
+            let _ = events.send(RealtimeDialogEvent::ResponseStarted { response_id });
         }
         "response.output_item.added" => {
             let Some(item) = value.get("item") else {

@@ -55,6 +55,8 @@ const CONCLUSION_INJECTION_CHARS: usize = 2000;
 const MAX_DELEGATE_INSTRUCTION_CHARS: usize = 4000;
 /// Bytes of 24 kHz 16-bit mono PCM per millisecond.
 const OUTPUT_BYTES_PER_MS: u64 = 48;
+/// Bytes of 16 kHz 16-bit mono PCM per millisecond.
+const INPUT_BYTES_PER_MS: u64 = 32;
 /// How long a reservation lasts before it is renewed.
 const RENEW_INTERVAL: Duration = Duration::from_secs(60);
 /// How often deployment flag rules are re-read during a native session.
@@ -93,12 +95,39 @@ pub(super) struct NativePlanRequest<'a> {
     pub(super) preferences: &'a SessionPreferences,
 }
 
+/// The total time the pre-upgrade native attempt may take.
+///
+/// The adapter waits up to its own READY timeout for the handshake and
+/// `session.updated`; the browser's handshake timeout is 10 s, so the server
+/// gives the whole native attempt a budget under it. Expiring the budget
+/// drops the partially built session and reservation and falls through to
+/// Cascade, so a slow Provider cannot make the browser's handshake fail.
+const NATIVE_START_BUDGET: Duration = Duration::from_secs(8);
+
 /// Tries to open the native Talker before the HTTP upgrade.
 ///
 /// Every failure returns `None` after logging its category, so the session
 /// falls through to the Cascade plans. A partially built reservation or
 /// session drops with the failed attempt.
 pub(super) async fn plan_native(request: NativePlanRequest<'_>) -> Option<NativeHandoff> {
+    let chat = request.chat;
+    match tokio::time::timeout(NATIVE_START_BUDGET, plan_native_inner(request)).await {
+        Ok(handoff) => handoff,
+        Err(_) => {
+            tracing::warn!(
+                target: "neha::voice",
+                event = "voice.native.unavailable",
+                reason = "budget",
+                chat_id = %chat,
+                "the native voice engine did not become ready within its start budget; falling back to cascade"
+            );
+            None
+        }
+    }
+}
+
+/// The native attempt that runs inside [`NATIVE_START_BUDGET`].
+async fn plan_native_inner(request: NativePlanRequest<'_>) -> Option<NativeHandoff> {
     let NativePlanRequest {
         server,
         account,
@@ -270,6 +299,26 @@ fn has_realtime_pricing(pricing: Option<&ModelPricing>) -> bool {
 fn flag_enabled(server: &SpaceServer, flag: FeatureFlag, account: &Account) -> bool {
     let context = server.command_context();
     crate::commands::feature_flags::evaluate_flag(&context, flag, account).enabled
+}
+
+/// The reservation estimate for a renewal after `input_audio_ms` of input and
+/// `output_audio_bytes` of 24 kHz output audio.
+///
+/// Input audio converts at roughly ten tokens per second (`ms / 100`) and
+/// output audio at the same rate; both go into the realtime estimator's fields
+/// (`audio_milliseconds` and `max_output_tokens`), with the base output budget
+/// kept on top of the produced output tokens.
+fn renewal_estimate(input_audio_ms: u64, output_audio_bytes: u64) -> CallEstimate {
+    let output_ms = output_audio_bytes / OUTPUT_BYTES_PER_MS;
+    let output_tokens = output_ms / 100;
+    let max_output_tokens = u32::try_from(output_tokens)
+        .unwrap_or(u32::MAX)
+        .saturating_add(INITIAL_OUTPUT_TOKENS);
+    CallEstimate {
+        audio_milliseconds: input_audio_ms,
+        max_output_tokens,
+        ..CallEstimate::default()
+    }
 }
 
 /// The hydrated instructions and starting safety state of one native session.
@@ -499,11 +548,12 @@ pub(super) struct TalkerCoordinator {
     followup_pending: bool,
     /// The response id currently producing output.
     current_response_id: Option<String>,
-    /// Whether the next response is one our context injection asked for.
-    injected_response_pending: bool,
-    /// Whether the current response is a system injection rather than an
-    /// answer to the user's turn.
-    system_response: bool,
+    /// Response ids that a spoken context injection asked the Provider for.
+    injected_responses: BTreeSet<String>,
+    /// Whether an injection's response has not started yet.
+    injection_requested: bool,
+    /// Whether an injection is queued behind the active response.
+    injection_after_current: bool,
     /// Cached `delegate_to_bot` tool outputs by provider call id.
     delegates: HashMap<String, String>,
     /// Whether the coordinator is switching to Cascade.
@@ -514,6 +564,9 @@ pub(super) struct TalkerCoordinator {
     accept_input: bool,
     /// Input audio bytes received, for quota renewal estimates.
     input_audio_bytes: u64,
+    /// Output audio bytes sent across every response and item, never pruned,
+    /// so a renewal keeps covering the audio the Provider has produced.
+    output_audio_bytes: u64,
 }
 
 /// What one native run ends with.
@@ -668,13 +721,15 @@ impl TalkerCoordinator {
             in_response: false,
             followup_pending: false,
             current_response_id: None,
-            injected_response_pending: false,
-            system_response: false,
+            injected_responses: BTreeSet::new(),
+            injection_requested: false,
+            injection_after_current: false,
             delegates: HashMap::new(),
             switching: false,
             closing: false,
             accept_input: true,
             input_audio_bytes: 0,
+            output_audio_bytes: 0,
         }
     }
 
@@ -807,11 +862,18 @@ impl TalkerCoordinator {
     }
 
     /// Closes the native session and the socket.
+    ///
+    /// A turn whose User transcript was already final but whose response never
+    /// completed is still recorded under the same interrupted policy as a
+    /// barge-in or an engine switch: the final User words are not lost, no
+    /// unplayed assistant text is invented, and a delegated turn is not
+    /// written twice.
     async fn finish_closed(&mut self) -> TalkerExit {
         if !self.closing {
             self.closing = true;
             self.accept_input = false;
             self.interrupt_current().await;
+            self.flush_turn().await;
             self.session.close();
         }
         TalkerExit::Closed
@@ -833,16 +895,20 @@ impl TalkerCoordinator {
         }
     }
 
-    /// Renews the in-flight quota reservation for the audio received so far.
+    /// Renews the in-flight quota reservation for the audio exchanged so far.
+    ///
+    /// The estimate covers both the cumulative input audio and the output
+    /// audio tokens produced so far, on top of the base output budget; a long
+    /// conversation therefore keeps asking for a growing hold instead of the
+    /// fixed initial allowance.
     async fn renew_reservation(&mut self) -> bool {
         let Some(guard) = self.reservation.as_mut() else {
             return true;
         };
-        let estimate = CallEstimate {
-            audio_milliseconds: self.input_audio_bytes / 32,
-            max_output_tokens: INITIAL_OUTPUT_TOKENS,
-            ..CallEstimate::default()
-        };
+        let estimate = renewal_estimate(
+            self.input_audio_bytes / INPUT_BYTES_PER_MS,
+            self.output_audio_bytes,
+        );
         match self.meter.renew_attempt(guard, estimate).await {
             Ok(()) => true,
             Err(detail) => {
@@ -862,8 +928,15 @@ impl TalkerCoordinator {
     /// Reads the tail's new events after each broadcast wakeup.
     async fn pump_tail(&mut self) -> Option<TalkerExit> {
         match self.record_tail.poll().await {
-            Ok(events) => {
-                for event in events {
+            Ok(page) => {
+                if page.resynced {
+                    // The retention floor passed the cursor, so events in
+                    // between are gone; rebuild the authoritative safety
+                    // state rather than keeping a wait that was already
+                    // resolved or opened inside the pruned range.
+                    self.resync_safety();
+                }
+                for event in page.events {
                     if let Some(exit) = self.on_tail(event).await {
                         return Some(exit);
                     }
@@ -874,7 +947,7 @@ impl TalkerCoordinator {
                 // rebuild waits from the projection and try again on the next
                 // page; the Conversation still works from the authoritative
                 // wait guard for delegation.
-                self.refresh_waits();
+                self.resync_safety();
                 tracing::warn!(
                     target: "neha::voice",
                     event = "voice.native.tail_failed",
@@ -884,6 +957,23 @@ impl TalkerCoordinator {
             }
         }
         None
+    }
+
+    /// Rebuilds the Runs and waits from the authoritative projection after a
+    /// tail gap, a pruned cursor range, or a failed tail read.
+    fn resync_safety(&mut self) {
+        match chat_safety_state(&self.server, self.chat) {
+            Some((runs, waits)) => {
+                self.runs = runs;
+                self.waits = waits;
+                if !self.has_active_main_run() && self.working_tool.is_some() {
+                    self.working_tool = None;
+                }
+            }
+            None => {
+                self.refresh_waits();
+            }
+        }
     }
 
     /// Handles one Record tail event.
@@ -1021,9 +1111,7 @@ impl TalkerCoordinator {
                 self.input_item = None;
                 self.followup_pending = false;
                 self.in_response = false;
-                self.current_response_id = None;
-                self.injected_response_pending = false;
-                self.system_response = false;
+                self.reset_response_tracking();
                 let state = if self.waits.is_empty() {
                     "listening"
                 } else {
@@ -1098,17 +1186,14 @@ impl TalkerCoordinator {
                     self.force_state("waiting", None).await;
                 }
             }
+            RealtimeDialogEvent::ResponseStarted { response_id } => {
+                self.begin_response(&response_id);
+            }
             RealtimeDialogEvent::OutputStarted {
                 item_id,
                 response_id,
             } => {
-                if self.current_response_id.as_deref() != Some(response_id.as_str()) {
-                    self.current_response_id = Some(response_id);
-                    self.system_response = self.injected_response_pending;
-                    self.injected_response_pending = false;
-                }
-                let system = self.system_response;
-                self.in_response = true;
+                let system = self.begin_response(&response_id);
                 self.ensure_output(&item_id);
                 if !system && let Some(turn) = self.turn.as_mut() {
                     turn.saw_response = true;
@@ -1126,6 +1211,9 @@ impl TalkerCoordinator {
                 // its interruption; only items announced by OutputStarted are
                 // forwarded, so no late audio reaches the listener.
                 let seq = self.item_seqs.get(&item_id).copied()?;
+                self.output_audio_bytes = self
+                    .output_audio_bytes
+                    .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 let announce = {
                     let track = self.outputs.get_mut(&seq)?;
                     let announce = !track.speaking_sent;
@@ -1194,16 +1282,31 @@ impl TalkerCoordinator {
                 response_id: _,
                 status,
             } => {
-                let system = self.system_response;
+                let system = self
+                    .current_response_id
+                    .as_ref()
+                    .is_some_and(|response_id| self.injected_responses.contains(response_id));
+                if let Some(response_id) = self.current_response_id.take() {
+                    self.injected_responses.remove(&response_id);
+                }
                 self.in_response = false;
-                self.current_response_id = None;
-                self.system_response = false;
+                if self.injection_after_current {
+                    // The injection was queued behind this response; its own
+                    // response starts next and is marked by its real id.
+                    self.injection_after_current = false;
+                    self.injection_requested = true;
+                }
                 let completed = status.eq_ignore_ascii_case("completed");
-                if completed && self.followup_pending {
+                let saw_turn_response = self.turn.as_ref().is_some_and(|turn| turn.saw_response);
+                if completed && (self.followup_pending || self.injection_requested) {
                     // A response we asked for (a tool output or a spoken
-                    // context injection) is queued behind this one; do not
-                    // announce the end of the reply yet.
+                    // context injection) is queued behind this one; the user's
+                    // own response is still complete and records its turn,
+                    // while the end of the reply is not announced yet.
                     self.followup_pending = false;
+                    if saw_turn_response && !system {
+                        self.flush_turn().await;
+                    }
                     let state = if self.waits.is_empty() {
                         "thinking"
                     } else {
@@ -1213,7 +1316,8 @@ impl TalkerCoordinator {
                     return None;
                 }
                 self.followup_pending = false;
-                let saw_turn_response = self.turn.as_ref().is_some_and(|turn| turn.saw_response);
+                self.injection_requested = false;
+                self.injection_after_current = false;
                 if completed {
                     if saw_turn_response && !system {
                         self.flush_turn().await;
@@ -1255,6 +1359,45 @@ impl TalkerCoordinator {
             }
         }
         None
+    }
+
+    /// Whether the Provider has an active response, either announced by
+    /// ResponseStarted/OutputStarted or still finishing.
+    fn response_active(&self) -> bool {
+        self.in_response || self.current_response_id.is_some()
+    }
+
+    /// Registers one response id and returns whether it is a system response
+    /// requested by a spoken context injection.
+    ///
+    /// `ResponseStarted` arrives on the Provider's `response.created`, so the
+    /// real id is known before its first item; a response that existed before
+    /// an injection therefore never inherits the injection's mark.
+    fn begin_response(&mut self, response_id: &str) -> bool {
+        if self.current_response_id.as_deref() == Some(response_id) {
+            return self.injected_responses.contains(response_id);
+        }
+        self.current_response_id = Some(response_id.to_owned());
+        self.in_response = true;
+        if self.injection_requested {
+            self.injected_responses.insert(response_id.to_owned());
+            self.injection_requested = false;
+        }
+        self.injected_responses.contains(response_id)
+    }
+
+    /// Forgets pending injection marks when the active response is cancelled
+    /// or abandoned; the adapter drops a queued `response.create` with it.
+    fn reset_injection_tracking(&mut self) {
+        self.injection_requested = false;
+        self.injection_after_current = false;
+        self.injected_responses.clear();
+    }
+
+    /// Forgets every response and injection mark between engine phases.
+    fn reset_response_tracking(&mut self) {
+        self.current_response_id = None;
+        self.reset_injection_tracking();
     }
 
     /// Drops output bookkeeping of turns that are already settled.
@@ -1334,7 +1477,7 @@ impl TalkerCoordinator {
         self.session.truncate(item_id, 0, truncate_at);
         self.session.cancel();
         self.followup_pending = false;
-        self.injected_response_pending = false;
+        self.reset_injection_tracking();
         if let Some(seq) = audio_end {
             self.send(text_frame(VoiceServerFrame::AudioEnd { seq }))
                 .await;
@@ -1359,7 +1502,7 @@ impl TalkerCoordinator {
         } else if self.in_response {
             self.session.cancel();
             self.followup_pending = false;
-            self.injected_response_pending = false;
+            self.reset_injection_tracking();
         }
     }
 
@@ -1852,9 +1995,14 @@ it is open."
         match self.session.inject_context(text, speak) {
             Ok(()) => {
                 if speak {
-                    self.injected_response_pending = true;
-                    if self.in_response {
+                    if self.response_active() {
+                        // The Provider is already producing a response; the
+                        // injection is queued behind it and its own response
+                        // id is learned from ResponseStarted.
+                        self.injection_after_current = true;
                         self.followup_pending = true;
+                    } else {
+                        self.injection_requested = true;
                     }
                 }
                 speak
@@ -2145,4 +2293,64 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INITIAL_OUTPUT_TOKENS, OUTPUT_BYTES_PER_MS, renewal_estimate};
+    use neha::billing::estimate_call_reservation_micro_usd;
+    use neha::usage::{ModelPricing, RealtimePricing};
+
+    fn realtime_pricing() -> ModelPricing {
+        ModelPricing {
+            input: 0,
+            output: 0,
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..ModelPricing::free()
+        }
+    }
+
+    #[test]
+    fn the_renewal_estimate_grows_with_cumulative_output_audio() {
+        let initial = renewal_estimate(60_000, 0);
+        assert_eq!(initial.audio_milliseconds, 60_000);
+        assert_eq!(initial.max_output_tokens, INITIAL_OUTPUT_TOKENS);
+
+        // 2,400 ms of sent output audio is 24 audio tokens on top of the base.
+        let after = renewal_estimate(120_000, 2_400 * OUTPUT_BYTES_PER_MS);
+        assert_eq!(after.max_output_tokens, INITIAL_OUTPUT_TOKENS + 24);
+        let after_estimate = renewal_estimate(120_000, 100_000);
+        let output_ms = 100_000 / OUTPUT_BYTES_PER_MS;
+        assert_eq!(
+            after_estimate.max_output_tokens,
+            INITIAL_OUTPUT_TOKENS + u32::try_from(output_ms / 100).unwrap()
+        );
+        assert!(after_estimate.max_output_tokens > initial.max_output_tokens);
+
+        // The realtime estimator charges both the larger input and the extra
+        // output tokens: the held amount grows with the conversation.
+        let pricing = realtime_pricing();
+        let first = estimate_call_reservation_micro_usd(Some(&pricing), initial);
+        assert_eq!(first, 281_344, "60 s input and 4096 output tokens");
+        let second = estimate_call_reservation_micro_usd(Some(&pricing), after_estimate);
+        assert_eq!(second, 301_824, "120 s input and 4096 + 20 output tokens");
+        assert!(second > first);
+    }
+
+    #[test]
+    fn the_renewal_estimate_saturates_a_long_output_history() {
+        let huge = renewal_estimate(0, u64::MAX);
+        assert_eq!(huge.max_output_tokens, u32::MAX);
+        assert_eq!(huge.audio_milliseconds, 0);
+        // No overflow when the input millisecond counter is also large.
+        let long = renewal_estimate(u64::MAX, u64::MAX);
+        assert_eq!(long.audio_milliseconds, u64::MAX);
+        assert_eq!(long.max_output_tokens, u32::MAX);
+    }
 }

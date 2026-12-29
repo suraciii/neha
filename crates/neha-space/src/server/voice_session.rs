@@ -664,6 +664,121 @@ fn new_conversation(parts: ConversationParts) -> Conversation {
     }
 }
 
+/// The Chat's active Runs a voice conversation may speak for, in record order.
+fn active_voice_runs(server: &SpaceServer, chat: Id) -> Vec<Id> {
+    let Ok(state) = server.state.read() else {
+        return Vec::new();
+    };
+    let mut runs: Vec<_> = state
+        .runs
+        .values()
+        .filter(|run| run.chat == chat && run.status.is_active())
+        .filter(|run| speak_eligible(run.quiet, run.subagent, run.origin))
+        .collect();
+    runs.sort_by_key(|run| run.seq);
+    runs.into_iter().map(|run| run.id).collect()
+}
+
+/// The completed reply Messages of `runs`, with their text.
+///
+/// Reading happens in one state snapshot first and then one Message read per
+/// reply, so a caller can compare two snapshots around the VoiceSink
+/// registration and tell which reply text the new sink's deltas already cover.
+async fn active_run_replies(server: &SpaceServer, chat: Id, runs: &[Id]) -> Vec<(Id, Id, String)> {
+    let replies: Vec<(Id, Id)> = {
+        let Ok(state) = server.state.read() else {
+            return Vec::new();
+        };
+        runs.iter()
+            .filter_map(|run| {
+                state
+                    .runs
+                    .get(run)
+                    .and_then(|view| view.reply)
+                    .map(|reply| (*run, reply))
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (run, reply) in replies {
+        let Ok(page) = server
+            .store
+            .reader()
+            .message_page(neha_record::store::read::MessagePageQuery {
+                chat,
+                thread: None,
+                roots_only: false,
+                after: None,
+                before: None,
+                message: Some(reply),
+                limit: 1,
+            })
+            .await
+        else {
+            continue;
+        };
+        let Some(message) = page
+            .messages
+            .into_iter()
+            .find(|message| message.id == reply)
+        else {
+            continue;
+        };
+        let text = message.text.trim();
+        if !text.is_empty() {
+            out.push((run, reply, text.to_owned()));
+        }
+    }
+    out
+}
+
+/// Decides which completed reply texts the switched Cascade lane must replay.
+///
+/// `old` is the snapshot read before the VoiceSink registered, `current` the
+/// snapshot read after hydration, and `queued_text` the deltas the new sink
+/// already queued. A reply recorded before the sink existed has no queued
+/// deltas and is replayed once; a reply recorded while the sink was live is
+/// covered by its queued deltas and skipped; an older reply followed by a
+/// streaming new step replays only the older one.
+fn switch_replay_plan(
+    runs: &[Id],
+    old: &HashMap<Id, (Id, String)>,
+    current: &HashMap<Id, (Id, String)>,
+    queued_text: &HashMap<Id, String>,
+) -> Vec<(Id, String)> {
+    let mut replays = Vec::new();
+    for run in runs {
+        let old = old.get(run);
+        let now = current.get(run);
+        let streamed = queued_text
+            .get(run)
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty());
+        if let Some(streamed) = streamed {
+            if let Some((old_reply, old_text)) = old
+                && now.is_none_or(|(new_reply, _)| new_reply != old_reply)
+            {
+                // An older reply was completed before the sink registered; a
+                // newer step is streaming after it.
+                replays.push((*run, old_text.clone()));
+            }
+            if let Some((_, now_text)) = now {
+                let now_text = now_text.trim();
+                let streamed_covered =
+                    streamed.starts_with(now_text) || now_text.starts_with(streamed);
+                if !streamed_covered {
+                    replays.push((*run, now_text.to_owned()));
+                }
+            }
+        } else if let Some((_, now_text)) = now {
+            replays.push((*run, now_text.trim().to_owned()));
+        } else if let Some((_, old_text)) = old {
+            replays.push((*run, old_text.trim().to_owned()));
+        }
+    }
+    replays
+}
+
 /// Serves one conversation until either end closes the socket.
 async fn serve(setup: SessionSetup) {
     let SessionSetup {
@@ -796,6 +911,15 @@ async fn serve(setup: SessionSetup) {
             mode = "push_to_talk";
         }
         let switched = switch_reason.take();
+        // Read the completed replies BEFORE the VoiceSink registers. A reply
+        // recorded before the sink existed has no queued deltas; replaying it
+        // after registering cannot double text the new sink also streams.
+        let pre_switch_replies = if switched.is_some() {
+            let runs = active_voice_runs(&server, chat);
+            active_run_replies(&server, chat, &runs).await
+        } else {
+            Vec::new()
+        };
         let mut conversation = new_conversation(ConversationParts {
             server: Arc::clone(&server),
             account,
@@ -870,54 +994,53 @@ async fn serve(setup: SessionSetup) {
                 if conversation.waiting.is_empty() {
                     conversation.force_state("listening", None).await;
                 }
-                // Active Runs already wrote reply text the native engine did
-                // not stream to a VoiceSink: replay it into the Cascade lane so
-                // the listener still hears what the Bot produced.
-                let active_replies: Vec<(Id, Id)> = server
-                    .state
-                    .read()
-                    .map(|state| {
-                        conversation
-                            .runs
-                            .iter()
-                            .filter(|(_, track)| track.eligible && !track.quiet)
-                            .filter_map(|(run, _)| {
-                                state
-                                    .runs
-                                    .get(run)
-                                    .and_then(|view| view.reply)
-                                    .map(|reply| (*run, reply))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for (run, reply) in active_replies {
-                    let text = server
-                        .store
-                        .reader()
-                        .message_page(neha_record::store::read::MessagePageQuery {
-                            chat,
-                            thread: None,
-                            roots_only: false,
-                            after: None,
-                            before: None,
-                            message: Some(reply),
-                            limit: 1,
-                        })
-                        .await
-                        .ok()
-                        .and_then(|page| {
-                            page.messages
-                                .into_iter()
-                                .find(|message| message.id == reply)
-                        })
-                        .map(|message| message.text.trim().to_owned())
-                        .filter(|text| !text.is_empty());
-                    if let Some(text) = text {
-                        conversation
-                            .on_loop_event(LoopEvent::Reply(ReplyEvent::Delta(run, text)))
-                            .await;
+                // Reconcile the pre-sink reply snapshot with the current
+                // replies and the deltas the new VoiceSink already queued:
+                // replay every reply the deltas do not cover, then apply the
+                // queued deltas in their original order. No text is spoken
+                // twice and no streaming delta is dropped.
+                let current_runs: Vec<Id> = conversation
+                    .runs
+                    .iter()
+                    .filter(|(_, track)| track.eligible && !track.quiet)
+                    .map(|(run, _)| *run)
+                    .collect();
+                let current_replies = active_run_replies(&server, chat, &current_runs).await;
+                let mut queued = Vec::new();
+                while let Ok(event) = events_rx.try_recv() {
+                    queued.push(event);
+                }
+                let mut queued_text: HashMap<Id, String> = HashMap::new();
+                for event in &queued {
+                    match event {
+                        LoopEvent::Reply(ReplyEvent::Delta(run, text)) => {
+                            queued_text
+                                .entry(*run)
+                                .and_modify(|body| body.push_str(text))
+                                .or_insert_with(|| text.clone());
+                        }
+                        LoopEvent::Reply(ReplyEvent::Restart(run)) => {
+                            queued_text.remove(run);
+                        }
+                        _ => {}
                     }
+                }
+                let pre: HashMap<Id, (Id, String)> = pre_switch_replies
+                    .iter()
+                    .map(|(run, reply, text)| (*run, (*reply, text.clone())))
+                    .collect();
+                let current: HashMap<Id, (Id, String)> = current_replies
+                    .iter()
+                    .map(|(run, reply, text)| (*run, (*reply, text.clone())))
+                    .collect();
+                let replays = switch_replay_plan(&current_runs, &pre, &current, &queued_text);
+                for (run, text) in replays {
+                    conversation
+                        .on_loop_event(LoopEvent::Reply(ReplyEvent::Delta(run, text)))
+                        .await;
+                }
+                for event in queued {
+                    conversation.on_loop_event(event).await;
                 }
                 run_loop(
                     &mut conversation,
@@ -1255,7 +1378,12 @@ fn str_at(data: &Value, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Locale, VadPreference, resolve_turn_detection, session_locale};
+    use std::collections::HashMap;
+
+    use super::{
+        Locale, VadPreference, resolve_turn_detection, session_locale, switch_replay_plan,
+    };
+    use neha::id::Id;
     use neha_model_client::{SttEagerness, SttTurnDetection};
 
     #[test]
@@ -1326,5 +1454,67 @@ mod tests {
                 "{invalid:?} falls back to English"
             );
         }
+    }
+
+    #[test]
+    fn a_reply_recorded_before_the_sink_registers_is_replayed_once() {
+        let run = Id::new();
+        let reply = Id::new();
+        let old = HashMap::from([(run, (reply, "Step one.".to_owned()))]);
+        let current = old.clone();
+        assert_eq!(
+            switch_replay_plan(&[run], &old, &current, &HashMap::new()),
+            vec![(run, "Step one.".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_reply_covered_by_the_new_sink_deltas_is_not_replayed_again() {
+        let run = Id::new();
+        let previous = Id::new();
+        let latest = Id::new();
+        let old = HashMap::from([(run, (previous, "Step one.".to_owned()))]);
+        let current = HashMap::from([(run, (latest, "Step two.".to_owned()))]);
+        let streamed = HashMap::from([(run, "Step two.".to_owned())]);
+        // The completed Step two came from deltas the new sink already
+        // queued; only the older Step one needs a replay.
+        assert_eq!(
+            switch_replay_plan(&[run], &old, &current, &streamed),
+            vec![(run, "Step one.".to_owned())]
+        );
+        assert!(
+            switch_replay_plan(&[run], &HashMap::new(), &current, &streamed).is_empty(),
+            "a reply rebuilt entirely from queued deltas is not spoken twice"
+        );
+    }
+
+    #[test]
+    fn an_older_reply_before_a_streaming_step_is_replayed_once() {
+        let run = Id::new();
+        let reply = Id::new();
+        let old = HashMap::from([(run, (reply, "Step one.".to_owned()))]);
+        let current = old.clone();
+        let streamed = HashMap::from([(run, "Step two.".to_owned())]);
+        assert_eq!(
+            switch_replay_plan(&[run], &old, &current, &streamed),
+            vec![(run, "Step one.".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_reply_the_queued_deltas_do_not_cover_is_still_replayed() {
+        let run = Id::new();
+        let reply = Id::new();
+        let current = HashMap::from([(run, (reply, "Step two.".to_owned()))]);
+        let streamed = HashMap::from([(run, "Later step.".to_owned())]);
+        assert_eq!(
+            switch_replay_plan(&[run], &HashMap::new(), &current, &streamed),
+            vec![(run, "Step two.".to_owned())]
+        );
+        let partial = HashMap::from([(run, "Step ".to_owned())]);
+        assert!(
+            switch_replay_plan(&[run], &HashMap::new(), &current, &partial).is_empty(),
+            "a partially streamed reply is already being spoken by the sink"
+        );
     }
 }

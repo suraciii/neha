@@ -9,12 +9,13 @@
 
 use super::*;
 
+use futures_util::future::BoxFuture;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{Author, EventKind, RunStatus};
 use neha::seq::Seq;
 use neha_record::state::State;
 use neha_record::state::waits::{ActiveWait, active_waits_for_chat};
-use neha_record::store::StoreError;
+use neha_record::store::{EventPage, RecordBackend, StoreError};
 
 /// How many record events one page reads.
 const TAIL_PAGE: usize = 256;
@@ -55,9 +56,49 @@ pub(super) enum TailEvent {
     LabsFlagSet,
 }
 
+/// One page of filtered tail events and whether the cursor had to skip
+/// events the record already pruned.
+pub(super) struct TailPage {
+    /// The events that belong to this conversation, in record order.
+    pub(super) events: Vec<TailEvent>,
+    /// Whether the retention floor passed the cursor, so the coordinator must
+    /// rebuild its authoritative safety state from the projection.
+    pub(super) resynced: bool,
+}
+
+/// The ordered event source the tail pages through.
+///
+/// Kept as a small trait so the paging, dedupe, and cursor-expiry rules are
+/// unit-testable without a Space record.
+trait TailSource: Send + Sync {
+    fn events_from<'a>(
+        &'a self,
+        cursor: Seq,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<EventPage, StoreError>>;
+    fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>>;
+}
+
+/// The Space record as an ordered event source.
+struct ServerTail(Arc<dyn RecordBackend>);
+
+impl TailSource for ServerTail {
+    fn events_from<'a>(
+        &'a self,
+        cursor: Seq,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<EventPage, StoreError>> {
+        self.0.events_from(cursor, limit)
+    }
+
+    fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        self.0.last_seq()
+    }
+}
+
 /// The ordered tail of one Chat's record events.
 pub(super) struct RecordTail {
-    server: Arc<SpaceServer>,
+    source: Arc<dyn TailSource>,
     chat: Id,
     account: Id,
     cursor: Seq,
@@ -77,8 +118,18 @@ impl RecordTail {
     /// from the record before the first [`Self::poll`]; starting after the
     /// read means no event between the subscribe and the first page is lost.
     pub(super) fn new(server: Arc<SpaceServer>, chat: Id, account: Id, cursor: Seq) -> Self {
+        Self::from_source(
+            Arc::new(ServerTail(server.store.record())),
+            chat,
+            account,
+            cursor,
+        )
+    }
+
+    /// Builds a tail over any ordered event source.
+    fn from_source(source: Arc<dyn TailSource>, chat: Id, account: Id, cursor: Seq) -> Self {
         Self {
-            server,
+            source,
             chat,
             account,
             cursor,
@@ -119,18 +170,22 @@ impl RecordTail {
     /// its sequence and is skipped, so the cursor still advances past it. A
     /// cursor the retention floor passed is moved to the end of the record;
     /// the caller refreshes the authoritative wait state from projection.
-    pub(super) async fn poll(&mut self) -> Result<Vec<TailEvent>, StoreError> {
+    pub(super) async fn poll(&mut self) -> Result<TailPage, StoreError> {
         let mut out = Vec::new();
         loop {
             let before = self.cursor;
-            let page = match self.server.store.events_from(self.cursor, TAIL_PAGE).await {
+            let page = match self.source.events_from(self.cursor, TAIL_PAGE).await {
                 Ok(page) => page,
                 Err(StoreError::CursorExpired { .. }) => {
                     // The record pruned events before the floor. Nothing in
-                    // between can be replayed, so resume at the end and let
-                    // the coordinator rebuild wait state from the projection.
-                    self.cursor = self.server.store.last_seq().await?;
-                    return Ok(out);
+                    // between can be replayed, so resume at the end and tell
+                    // the coordinator to rebuild wait state from the
+                    // projection; a wait in the pruned range must not linger.
+                    self.cursor = self.source.last_seq().await?;
+                    return Ok(TailPage {
+                        events: out,
+                        resynced: true,
+                    });
                 }
                 Err(error) => return Err(error),
             };
@@ -153,7 +208,10 @@ impl RecordTail {
                 break;
             }
         }
-        Ok(out)
+        Ok(TailPage {
+            events: out,
+            resynced: false,
+        })
     }
 
     /// Converts one record event into a tail event, or `None` when it is not
@@ -418,12 +476,100 @@ pub(super) fn truncate_chars(text: &str, limit: usize) -> String {
     format!("{kept}…")
 }
 
-/// A short extraction of the owner Guidelines for the unit tests.
+/// Focused tests for the tail's paging, cursor-expiry, filtering, and dedupe.
 #[cfg(test)]
 mod tests {
-    use super::{truncate_chars, waits_from_state};
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use neha::id::Id;
+    use neha::record::{Author, Event, EventKind};
+    use neha::time::Timestamp;
     use neha_record::state::State;
+
+    /// A scripted event source that records every cursor it is asked for.
+    struct FakeTail {
+        pages: Mutex<VecDeque<Result<EventPage, StoreError>>>,
+        last_seq: Seq,
+        cursors: Mutex<Vec<Seq>>,
+        calls: AtomicUsize,
+    }
+
+    impl FakeTail {
+        fn new(pages: Vec<Result<EventPage, StoreError>>, last_seq: Seq) -> Arc<Self> {
+            Arc::new(Self {
+                pages: Mutex::new(pages.into()),
+                last_seq,
+                cursors: Mutex::new(Vec::new()),
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn cursors(&self) -> Vec<Seq> {
+            self.cursors.lock().unwrap().clone()
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl TailSource for FakeTail {
+        fn events_from<'a>(
+            &'a self,
+            cursor: Seq,
+            _limit: usize,
+        ) -> BoxFuture<'a, Result<EventPage, StoreError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.cursors.lock().unwrap().push(cursor);
+                match self.pages.lock().unwrap().pop_front() {
+                    Some(page) => page,
+                    None => Ok(EventPage {
+                        events: Vec::new(),
+                        next: cursor,
+                    }),
+                }
+            })
+        }
+
+        fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>> {
+            Box::pin(async move { Ok(self.last_seq) })
+        }
+    }
+
+    fn seq(value: i64) -> Seq {
+        Seq::from_i64(value).unwrap()
+    }
+
+    fn event(at: i64, kind: EventKind, data: Value) -> Event {
+        Event {
+            seq: Seq::from_i64(at).unwrap(),
+            kind,
+            version: 1,
+            at: Timestamp::from_microseconds(0).unwrap(),
+            author: Author::Bot(Id::new()),
+            acting: None,
+            command: None,
+            data,
+        }
+    }
+
+    fn user_message(seq: i64, chat: Id, message: Id, text: &str) -> Event {
+        let mut event = event(
+            seq,
+            EventKind::MessageAdded,
+            serde_json::json!({"message": message, "chat": chat, "text": text}),
+        );
+        event.author = Author::User(Id::new());
+        event
+    }
+
+    fn tail(source: Arc<FakeTail>, chat: Id, account: Id) -> RecordTail {
+        RecordTail::from_source(source, chat, account, Seq::ZERO)
+    }
 
     #[test]
     fn truncation_keeps_the_limit() {
@@ -435,5 +581,200 @@ mod tests {
     fn an_empty_state_has_no_waits() {
         let state = State::default();
         assert!(waits_from_state(&state, Id::new()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn pages_past_a_gap_until_the_cursor_stops_advancing() {
+        let chat = Id::new();
+        let account = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let source = FakeTail::new(
+            vec![
+                Ok(EventPage {
+                    events: vec![
+                        event(
+                            2,
+                            EventKind::RunQueued,
+                            serde_json::json!({"run": run, "chat": chat, "bot": bot}),
+                        ),
+                        event(
+                            5,
+                            EventKind::ActionStarted,
+                            serde_json::json!({"run": run, "chat": chat, "tool": "shell"}),
+                        ),
+                    ],
+                    next: seq(5),
+                }),
+                Ok(EventPage {
+                    events: vec![event(
+                        6,
+                        EventKind::ActionFinished,
+                        serde_json::json!({"run": run, "chat": chat}),
+                    )],
+                    next: seq(6),
+                }),
+                Ok(EventPage {
+                    events: Vec::new(),
+                    next: seq(6),
+                }),
+            ],
+            seq(6),
+        );
+        let mut tail = tail(Arc::clone(&source), chat, account);
+        let page = tail.poll().await.unwrap();
+        assert!(!page.resynced);
+        assert_eq!(page.events.len(), 3);
+        assert!(matches!(page.events[0], TailEvent::RunQueued { run: r, .. } if r == run));
+        assert!(matches!(page.events[1], TailEvent::ActionStarted { run: r, .. } if r == run));
+        assert!(matches!(page.events[2], TailEvent::ActionFinished { run: r } if r == run));
+        assert_eq!(
+            source.cursors(),
+            vec![Seq::ZERO, seq(5), seq(6)],
+            "each page starts strictly after the last applied sequence"
+        );
+        // Caught up: another poll reads once from the final cursor and stops.
+        let empty = tail.poll().await.unwrap();
+        assert!(empty.events.is_empty());
+        assert!(!empty.resynced);
+        assert_eq!(source.cursors().last().copied(), Some(seq(6)));
+    }
+
+    #[tokio::test]
+    async fn a_pruned_cursor_resumes_at_the_end_and_asks_for_a_resync() {
+        let chat = Id::new();
+        let account = Id::new();
+        let source = FakeTail::new(
+            vec![Err(StoreError::CursorExpired {
+                cursor: Seq::ZERO,
+                floor_seq: seq(8),
+            })],
+            seq(12),
+        );
+        let mut tail = tail(Arc::clone(&source), chat, account);
+        let page = tail.poll().await.unwrap();
+        assert!(
+            page.resynced,
+            "the caller must refresh waits from projection"
+        );
+        assert!(page.events.is_empty());
+        let next = tail.poll().await.unwrap();
+        assert!(!next.resynced);
+        assert_eq!(
+            source.cursors(),
+            vec![Seq::ZERO, seq(12)],
+            "the cursor jumped to the record end after the expiry"
+        );
+        assert_eq!(source.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn filters_to_the_chat_and_followed_runs_and_dedupes_own_events() {
+        let chat = Id::new();
+        let other_chat = Id::new();
+        let account = Id::new();
+        let other_account = Id::new();
+        let run = Id::new();
+        let unknown_run = Id::new();
+        let question = Id::new();
+        let own_command = Id::new();
+        let own_message = Id::new();
+        let message = Id::new();
+        let events = vec![
+            user_message(1, chat, message, "hello"),
+            {
+                let mut event = user_message(2, chat, Id::new(), "mine");
+                event.command = Some(own_command);
+                event
+            },
+            user_message(3, chat, own_message, "own message"),
+            user_message(4, other_chat, Id::new(), "other chat"),
+            {
+                let mut event = user_message(5, chat, Id::new(), "bot echo");
+                event.author = Author::Bot(Id::new());
+                event
+            },
+            event(
+                6,
+                EventKind::RunQueued,
+                serde_json::json!({"run": Id::new(), "chat": other_chat, "bot": Id::new()}),
+            ),
+            event(
+                7,
+                EventKind::RunQueued,
+                serde_json::json!({"run": run, "chat": chat, "bot": Id::new()}),
+            ),
+            event(
+                8,
+                EventKind::ActionStarted,
+                serde_json::json!({"run": run, "chat": chat, "tool": "shell"}),
+            ),
+            event(
+                9,
+                EventKind::ActionStarted,
+                serde_json::json!({"run": unknown_run, "chat": chat, "tool": "shell"}),
+            ),
+            event(
+                10,
+                EventKind::RunFinished,
+                serde_json::json!({"run": run, "status": "succeeded"}),
+            ),
+            event(
+                11,
+                EventKind::LabsFlagSet,
+                serde_json::json!({"key": "voice_live_talker", "user": other_account}),
+            ),
+            event(
+                12,
+                EventKind::LabsFlagSet,
+                serde_json::json!({"key": "voice_live_talker", "user": account}),
+            ),
+            event(
+                13,
+                EventKind::QuestionRequested,
+                serde_json::json!({
+                    "run": unknown_run,
+                    "chat": chat,
+                    "question": question,
+                    "input": {"text": "Which one?", "options": ["Alpha", "Beta"], "multi": true},
+                }),
+            ),
+        ];
+        let source = FakeTail::new(
+            vec![Ok(EventPage {
+                events,
+                next: seq(13),
+            })],
+            seq(13),
+        );
+        let mut tail = tail(Arc::clone(&source), chat, account);
+        tail.mark_own_command(own_command);
+        tail.mark_own_messages([own_message]);
+        let page = tail.poll().await.unwrap();
+        let labels: Vec<&str> = page
+            .events
+            .iter()
+            .map(|event| match event {
+                TailEvent::MessageAdded { text } => match text.as_str() {
+                    "hello" => "message",
+                    other => panic!("unexpected Message {other:?}"),
+                },
+                TailEvent::RunQueued { .. } => "queued",
+                TailEvent::ActionStarted { .. } => "started",
+                TailEvent::RunFinished { .. } => "finished",
+                TailEvent::WaitRequested { wait, summary } => {
+                    assert!(matches!(wait, Waiting::Question { multi: true, .. }));
+                    assert_eq!(summary, "Which one?");
+                    "wait"
+                }
+                TailEvent::LabsFlagSet => "labs",
+                _ => panic!("unexpected tail event"),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["message", "queued", "started", "finished", "labs", "wait"],
+            "only this Chat, the followed Run, own-account flags, and external User Messages pass"
+        );
     }
 }

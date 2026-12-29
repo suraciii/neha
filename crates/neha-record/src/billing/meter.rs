@@ -5,14 +5,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use neha::id::Id;
+use neha::time::Timestamp;
 use neha::usage::{
     ModelPricing, PricingStatus, ProviderScope, RealtimeUsage, Usage, UsageCallKind,
 };
 
+use super::quota::read_quota_budgets_for_renewal;
 use super::{
     BillingNotifier, BoxMeterFuture, CallEstimate, DelegatedModels, DeploymentUsageDebit,
-    QuotaCheckContext, QuotaReservations, ReservationGuard, SubjectResolver, UsageMeter,
-    UsageRecordRow, calculate_call_billing, check_and_reserve_quota,
+    QuotaCheckContext, QuotaRefusal, QuotaReservations, ReservationGuard, SubjectResolver,
+    UsageMeter, UsageRecordRow, calculate_call_billing, check_and_reserve_quota,
     estimate_call_reservation_micro_usd, has_space_unsynced, mark_space_unsynced,
     reconcile_unsynced_deployment_usage,
 };
@@ -239,6 +241,38 @@ impl RunUsageMeter {
 
     fn worker_runtime(&self) -> Option<Arc<dyn BillingNotifier>> {
         self.worker_runtime.as_ref().and_then(Weak::upgrade)
+    }
+
+    fn quota_check_context<'a>(
+        &'a self,
+        worker: Option<&'a dyn BillingNotifier>,
+        now: Timestamp,
+    ) -> QuotaCheckContext<'a> {
+        QuotaCheckContext {
+            store: self.store.as_ref(),
+            delegated_models: self.delegated_models.as_ref(),
+            subject_resolver: self.subject_resolver.as_deref(),
+            space_id: self.space_id,
+            reservations: self.reservations.as_ref(),
+            worker_runtime: worker,
+            scope: self.scope,
+            model_name: &self.model_name,
+            model_priced: self.pricing.is_some(),
+            acting_user: self.acting_user_id,
+            skip_when_low_budget: self.skip_when_low_budget,
+            now,
+        }
+    }
+
+    fn refusal_message(&self, refusal: QuotaRefusal) -> String {
+        // Any Run or tool call inside a shared Group/Board is read by other
+        // Members, so the acting Member's exact Account credit and Space limit
+        // amounts must stay out of its refusal.
+        if self.shared_audience || self.call_kind == UsageCallKind::Group {
+            refusal.privacy_safe().message()
+        } else {
+            refusal.message()
+        }
     }
 
     /// Clones this meter for one Auto review call, priced as the reviewer
@@ -585,22 +619,28 @@ impl RunUsageMeter {
     /// Renews one in-flight reservation for a long-lived call.
     ///
     /// The reservation amount is recomputed from the same estimate shape
-    /// [`Self::begin_attempt`] uses and replaced atomically under the
-    /// reservation tracker's lock; the guard is never dropped and reacquired.
-    /// Refusals use the same privacy mapping as admission.
+    /// [`Self::begin_attempt`] uses, and the current Deployment credit / Member
+    /// quota is read again through the admission budget reader before the
+    /// fresh snapshots are handed to [`ReservationGuard::renew_with_budgets`].
+    /// The hold is replaced atomically under the tracker's lock; the guard is
+    /// never dropped and reacquired, and the active count stays one. A budget
+    /// read or refusal failure leaves the previous hold untouched and returns
+    /// an error (fail closed). Refusals use the same privacy mapping as
+    /// admission.
     pub async fn renew_attempt(
         &self,
         guard: &mut ReservationGuard,
         estimate: CallEstimate,
     ) -> Result<(), String> {
         let reserve = estimate_call_reservation_micro_usd(self.pricing.as_ref(), estimate);
-        guard.renew(reserve).map_err(|refusal| {
-            if self.shared_audience || self.call_kind == UsageCallKind::Group {
-                refusal.privacy_safe().message()
-            } else {
-                refusal.message()
-            }
-        })
+        let worker = self.worker_runtime();
+        let context = self.quota_check_context(worker.as_deref(), self.clock.now());
+        let budgets = read_quota_budgets_for_renewal(&context, reserve)
+            .await
+            .map_err(|refusal| self.refusal_message(refusal))?;
+        guard
+            .renew_with_budgets(reserve, budgets.deployment, budgets.member)
+            .map_err(|refusal| self.refusal_message(refusal))
     }
 
     /// Writes one immutable ledger row and runs its notifications and
@@ -799,32 +839,10 @@ impl UsageMeter for RunUsageMeter {
         Box::pin(async move {
             let reserve = estimate_call_reservation_micro_usd(self.pricing.as_ref(), estimate);
             let worker = self.worker_runtime();
-            let context = QuotaCheckContext {
-                store: self.store.as_ref(),
-                delegated_models: self.delegated_models.as_ref(),
-                subject_resolver: self.subject_resolver.as_deref(),
-                space_id: self.space_id,
-                reservations: self.reservations.as_ref(),
-                worker_runtime: worker.as_deref(),
-                scope: self.scope,
-                model_name: &self.model_name,
-                model_priced: self.pricing.is_some(),
-                acting_user: self.acting_user_id,
-                skip_when_low_budget: self.skip_when_low_budget,
-                now: self.clock.now(),
-            };
+            let context = self.quota_check_context(worker.as_deref(), self.clock.now());
             check_and_reserve_quota(context, reserve)
                 .await
-                .map_err(|refusal| {
-                    // Any Run or tool call inside a shared Group/Board is read
-                    // by other Members, so the acting Member's exact Account
-                    // credit and Space limit amounts must stay out of its refusal.
-                    if self.shared_audience || self.call_kind == UsageCallKind::Group {
-                        refusal.privacy_safe().message()
-                    } else {
-                        refusal.message()
-                    }
-                })
+                .map_err(|refusal| self.refusal_message(refusal))
         })
     }
 

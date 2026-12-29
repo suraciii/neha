@@ -280,6 +280,7 @@ impl Fixture {
         self.space
             .plane
             .store
+            .reader()
             .events_from(Seq::ZERO, 10_000)
             .await
             .unwrap()

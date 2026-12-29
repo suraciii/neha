@@ -86,8 +86,11 @@ pub fn estimate_call_reservation_micro_usd(
         };
         // Realtime audio is tokenized; roughly ten audio tokens per second
         // (one token per 100 ms) is the conservative estimate used for the
-        // in-flight reservation. Output is reserved at the audio output rate,
-        // the more expensive of the two output rates.
+        // in-flight reservation. `audio_milliseconds` is the cumulative input
+        // audio, while `max_output_tokens` is the total output-token budget:
+        // Talker passes the base output budget plus cumulative output audio
+        // tokens (about output ms / 100). Every output token is reserved at
+        // the more expensive audio output rate.
         let audio_tokens = estimate.audio_milliseconds / 100;
         let reserved = realtime.calculate(RealtimeUsage {
             input_tokens: estimate.estimated_input_tokens.saturating_add(audio_tokens),
@@ -149,17 +152,37 @@ impl ReservationGuard {
     /// stays one. A renewal that would exceed the captured remaining budget
     /// leaves the previous hold untouched and returns the refusal.
     pub fn renew(&mut self, reserve_micro_usd: u64) -> Result<(), QuotaRefusal> {
+        let deployment_budget = self.deployment_budget;
+        let member_budget = self.member_budget;
+        self.renew_with_budgets(reserve_micro_usd, deployment_budget, member_budget)
+    }
+
+    /// Replaces this guard's held reservation atomically using fresh budget
+    /// snapshots read immediately before the call.
+    ///
+    /// The guard keeps its original tracker keys and active count; only the
+    /// held amount is replaced under the tracker lock. The caller reads the
+    /// current Deployment credit and Member quota outside the lock (see
+    /// `RunUsageMeter::renew_attempt`); a fresh snapshot that no longer fits
+    /// the new amount refuses the renewal and leaves both the previous hold
+    /// and the previous stored snapshots untouched. Passing `None` for a scope
+    /// whose guard is held means that scope no longer has a finite budget and
+    /// the hold is still replaced without a cap.
+    pub fn renew_with_budgets(
+        &mut self,
+        reserve_micro_usd: u64,
+        deployment_budget: Option<DeploymentBudget>,
+        member_budget: Option<MemberBudget>,
+    ) -> Result<(), QuotaRefusal> {
         let mut state = self
             .tracker
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(budget) = self.deployment_budget {
-            let (reserved, _) = state
-                .deployment
-                .get(&budget.user_id)
-                .copied()
-                .unwrap_or((0, 0));
+        if let Some((user_id, _)) = self.deployment
+            && let Some(budget) = deployment_budget
+        {
+            let (reserved, _) = state.deployment.get(&user_id).copied().unwrap_or((0, 0));
             let held = self.deployment.map_or(0, |(_, amount)| amount);
             let others = reserved.saturating_sub(held);
             let total = others.saturating_add(reserve_micro_usd);
@@ -174,12 +197,10 @@ impl ReservationGuard {
                 });
             }
         }
-        if let Some(budget) = self.member_budget {
-            let (reserved, _) = state
-                .members
-                .get(&budget.user_id)
-                .copied()
-                .unwrap_or((0, 0));
+        if let Some((user_id, _)) = self.member
+            && let Some(budget) = member_budget
+        {
+            let (reserved, _) = state.members.get(&user_id).copied().unwrap_or((0, 0));
             let held = self.member.map_or(0, |(_, amount)| amount);
             let others = reserved.saturating_sub(held);
             let total = others.saturating_add(reserve_micro_usd);
@@ -210,6 +231,12 @@ impl ReservationGuard {
                 .saturating_sub(old)
                 .saturating_add(reserve_micro_usd);
             self.member = Some((user_id, reserve_micro_usd));
+        }
+        if self.deployment.is_some() {
+            self.deployment_budget = deployment_budget;
+        }
+        if self.member.is_some() {
+            self.member_budget = member_budget;
         }
         Ok(())
     }
@@ -714,6 +741,18 @@ mod tests {
             // 600 audio input tokens * $32 + 4,096 output tokens * $64.
             19_200 + 262_144
         );
+        // A Talker renewal passes cumulative input audio and base output plus
+        // cumulative output audio tokens; both growths raise the hold.
+        let renewed = estimate_call_reservation_micro_usd(
+            Some(&realtime),
+            CallEstimate {
+                audio_milliseconds: 120_000,
+                max_output_tokens: 4_096 + 600,
+                ..CallEstimate::default()
+            },
+        );
+        assert_eq!(renewed, 1_200 * 32 + 4_696 * 64);
+        assert!(renewed > 19_200 + 262_144);
     }
 
     #[test]
@@ -757,6 +796,101 @@ mod tests {
         ));
         drop(guard);
         assert_eq!(reservations.member_snapshot(user), (0, 0));
+    }
+
+    #[test]
+    fn renewal_uses_fresh_member_budget_and_keeps_the_hold_on_refusal() {
+        let reservations = Arc::new(QuotaReservations::default());
+        let user = Id::new();
+        let resets_at = Timestamp::now();
+        let admission = MemberBudget {
+            user_id: user,
+            limit_micro_usd: 150_000,
+            spent_micro_usd: 0,
+            remaining_micro_usd: 150_000,
+            resets_at,
+        };
+        let mut guard = reservations
+            .check_or_reserve(None, Some(admission), Some(50_000))
+            .expect("admission")
+            .expect("guard");
+        // The admission snapshot would admit a much larger hold; the fresh
+        // snapshot reflects settled spend growth and must refuse it.
+        let fresh = MemberBudget {
+            spent_micro_usd: 80_000,
+            remaining_micro_usd: 70_000,
+            ..admission
+        };
+        let refused = guard
+            .renew_with_budgets(100_000, None, Some(fresh))
+            .expect_err("fresh spent budget refuses the renewal");
+        assert_eq!(
+            refused,
+            QuotaRefusal::MemberLimitExceeded {
+                spent_micro_usd: 150_000,
+                limit_micro_usd: 150_000,
+                resets_at,
+                for_owner: true,
+            }
+        );
+        assert_eq!(guard.reserved_micro_usd(), 50_000);
+        assert_eq!(
+            reservations.member_snapshot(user),
+            (50_000, 1),
+            "a refused renewal keeps the old hold and active count"
+        );
+
+        let fresh = MemberBudget {
+            spent_micro_usd: 80_000,
+            remaining_micro_usd: 70_000,
+            ..admission
+        };
+        guard
+            .renew_with_budgets(70_000, None, Some(fresh))
+            .expect("the fresh remaining budget admits the renewal");
+        assert_eq!(guard.reserved_micro_usd(), 70_000);
+        assert_eq!(reservations.member_snapshot(user), (70_000, 1));
+        drop(guard);
+        assert_eq!(reservations.member_snapshot(user), (0, 0));
+    }
+
+    #[test]
+    fn renewal_uses_fresh_deployment_credit_and_refuses_exhaustion() {
+        let reservations = Arc::new(QuotaReservations::default());
+        let user = Id::new();
+        let admission = super::DeploymentBudget {
+            user_id: user,
+            granted_micro_usd: 200_000,
+            effective_spent_micro_usd: 0,
+            effective_remaining_micro_usd: 200_000,
+        };
+        let mut guard = reservations
+            .check_or_reserve(Some(admission), None, Some(50_000))
+            .expect("admission")
+            .expect("guard");
+        let fresh = super::DeploymentBudget {
+            effective_spent_micro_usd: 180_000,
+            effective_remaining_micro_usd: 20_000,
+            ..admission
+        };
+        assert_eq!(
+            guard
+                .renew_with_budgets(60_000, Some(fresh), None)
+                .expect_err("fresh credit refuses the renewal"),
+            QuotaRefusal::AccountCreditExhausted {
+                granted_micro_usd: 200_000,
+                spent_micro_usd: 200_000,
+                for_owner: true,
+            }
+        );
+        assert_eq!(reservations.deployment_snapshot(user), (50_000, 1));
+        assert_eq!(guard.reserved_micro_usd(), 50_000);
+        guard
+            .renew_with_budgets(20_000, Some(fresh), None)
+            .expect("renewal within fresh remaining");
+        assert_eq!(reservations.deployment_snapshot(user), (20_000, 1));
+        drop(guard);
+        assert_eq!(reservations.deployment_snapshot(user), (0, 0));
     }
 
     #[test]
