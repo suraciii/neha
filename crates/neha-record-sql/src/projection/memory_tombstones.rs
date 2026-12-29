@@ -87,21 +87,12 @@ pub async fn replay_memory_tombstones(
         return Ok(rows);
     }
 
-    // When projections are populated, drop tombstones whose Bot, acting User,
-    // or scope Conversation was cascade-deleted (for example, a solo Group or
-    // Board retired by `UserRemoved`, which emits no standalone `GroupDeleted`
-    // or `BoardDeleted` event). Unprojected raw-event fixtures have no
-    // `meta.projection_seq` and keep their replayed rows untouched.
-    let mut meta_q = exec.sql();
-    meta_q
-        .push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'projection_seq'");
-    let projection_seq = match exec.fetch_optional(meta_q).await? {
-        Some(row) => row.get_str("value")?.parse::<i64>().ok(),
-        None => None,
-    };
-    if let Some(projection_seq) = projection_seq {
+    // Drop tombstones whose Bot, acting User, or scope Conversation was
+    // cascade-deleted (for example, a solo Group or Board retired by
+    // `UserRemoved`, which emits no standalone `GroupDeleted` or `BoardDeleted`
+    // event), bounded by the authoritative `last_seq` cursor.
+    let projection_seq = crate::store::auxiliary::read_last_seq(exec).await?.as_i64();
+    {
         let mut bot_ids = BTreeSet::new();
         let mut user_ids = BTreeSet::new();
         let mut chat_ids = BTreeSet::new();

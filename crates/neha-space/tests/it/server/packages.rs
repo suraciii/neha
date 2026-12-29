@@ -1031,6 +1031,7 @@ async fn a_package_servers_configured_headers_reach_discovery() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
     let running = crate::start(home, 0).await.unwrap();
     let invite = String::new();
     let mut socket = admin_socket(&running, &invite).await;

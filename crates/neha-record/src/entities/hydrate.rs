@@ -141,9 +141,9 @@ pub fn hydrate_hot_state(hot_projections: &HotProjectionRows) -> Result<State, S
 /// Validates and reconstructs Hot [`State`] from authoritative canonical SQL
 /// rows in a single pass.
 ///
-/// When `max_updated_seq` is supplied (the certified `projection_seq` /
-/// `last_seq`), any row whose cursor exceeds it fails validation so the caller
-/// rebuilds from seq0 (when unpruned) instead of trusting ahead-of-cursor rows.
+/// When `max_updated_seq` is supplied (the authoritative `last_seq`), any row
+/// whose cursor exceeds it fails validation so the caller refuses the Space
+/// instead of trusting ahead-of-cursor rows.
 pub fn hydrate_hot_state_checked(
     hot_projections: &HotProjectionRows,
     max_updated_seq: Option<Seq>,
@@ -174,7 +174,7 @@ fn hydrate_hot_projections(
             return Err(invalid(
                 table,
                 row_id,
-                format!("{field} is ahead of projection_seq"),
+                format!("{field} is ahead of last_seq"),
             ));
         }
         Ok(seq)

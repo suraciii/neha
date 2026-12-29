@@ -1870,6 +1870,7 @@ async fn a_message_from_before_runs_were_named_still_reads() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&root).await;
 
     let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;

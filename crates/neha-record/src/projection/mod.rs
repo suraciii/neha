@@ -1,18 +1,18 @@
 //! Backend-neutral materialization of the canonical Space tables and projections.
 //!
 //! Both SQLite and PostgreSQL write these owned rows atomically in the append
-//! transaction alongside the bounded event stream and command receipt. Trust
-//! markers certify those writes; no read-path switch lives here.
+//! transaction alongside the bounded event stream and command receipt.
+//! Canonical tables are the truth read back on open; no read-path switch lives
+//! here.
 
 pub mod manifest;
 pub mod mutate;
 
 pub use manifest::HOT_STATE_MANIFEST_VERSION;
+pub use manifest::MARKER_RETIREMENT_SCHEMA_VERSION;
 pub use manifest::MIN_COMPATIBLE_MANIFEST_VERSION;
 pub use manifest::ProjectionTrust;
 pub use manifest::manifest_version_compatible;
-pub use manifest::runtime_rebuild_refused;
-pub use manifest::validate_append_marker;
 pub use manifest::{
     HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
     StoredActiveRunChildrenRow, StoredVaultRunGrantRow,

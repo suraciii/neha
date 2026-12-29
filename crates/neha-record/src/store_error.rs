@@ -64,6 +64,11 @@ pub enum StoreError {
     /// The database schema cannot be created or is newer than this build.
     #[error("schema error: {0}")]
     Schema(String),
+    /// The Space's saved state cannot be trusted; the operator must restore a backup.
+    #[error(
+        "this Space cannot be opened safely ({0}); restore it from a backup taken before the upgrade (the Desktop app keeps an automatic backup of local Spaces before installing an update)"
+    )]
+    Refused(String),
 }
 
 impl StoreError {

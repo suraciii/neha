@@ -2535,6 +2535,7 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     running
@@ -2685,6 +2686,7 @@ async fn a_legacy_custom_model_keeps_its_values_when_refresh_discovers_it() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     running
@@ -4235,7 +4237,9 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
     // replay the seeded record into the projection.
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    let running = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let home = test_home(dir.path());
+    rebuild_projections_offline(&home).await;
+    let running = crate::start(home, 0).await.unwrap();
     let token = sign_in(&running, "Ada").await;
     let mut socket = open_socket(&running, &token).await;
 

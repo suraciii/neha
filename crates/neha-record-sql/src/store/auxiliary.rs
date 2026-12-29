@@ -198,8 +198,8 @@ pub struct PruneFloorPlan {
 /// using O(log N) read-only index seeks (no exclusive write lock).
 ///
 /// Retains the wider of `retention_days` and `min_keep_events` events behind
-/// `last_seq`, never advances past `projection_seq` or `last_seq`, and never
-/// lowers an existing `floor_seq`. Callers must validate each bounded step with
+/// `last_seq`, never advances past `last_seq`, and never lowers an existing
+/// `floor_seq`. Callers must validate each bounded step with
 /// [`scan_prune_floor_step`] before committing via [`commit_event_prune_floor`].
 pub async fn plan_event_prune_floor(
     exec: &mut DbExec<'_>,
@@ -219,21 +219,8 @@ pub async fn plan_event_prune_floor(
     if retention_days == 0 {
         return Ok(noop);
     }
-    let mut proj_q = exec.sql();
-    proj_q
-        .push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'projection_seq'");
-    let Some(proj_text) = exec.fetch_opt_str(proj_q).await? else {
-        return Ok(noop);
-    };
-    let Ok(projection_seq) = parse_meta_seq(&proj_text, "projection_seq") else {
-        return Ok(noop);
-    };
     let floor_by_count = last_seq.as_i64().saturating_sub(min_keep_events.max(0));
-    let upper_bound = floor_by_count
-        .min(projection_seq.as_i64())
-        .min(last_seq.as_i64());
+    let upper_bound = floor_by_count.min(last_seq.as_i64());
     if upper_bound <= current_floor.as_i64() {
         return Ok(noop);
     }
@@ -322,30 +309,15 @@ pub async fn scan_prune_floor_step(
 }
 
 /// Persists a validated `meta.floor_seq` advance inside a short O(1) write
-/// transaction, re-checking `last_seq`, `projection_seq`, and existing
-/// `floor_seq` under lock so `floor_seq` never regresses or overtakes live
-/// cursors.
+/// transaction, re-checking `last_seq` and existing `floor_seq` under lock so
+/// `floor_seq` never regresses or overtakes the live cursor.
 pub async fn commit_event_prune_floor(
     exec: &mut DbExec<'_>,
     candidate: Seq,
 ) -> Result<Seq, StoreError> {
     let last_seq = read_last_seq_for_update(exec).await?;
     let existing = read_floor_seq(exec).await?;
-    let mut proj_q = exec.sql();
-    proj_q
-        .push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'projection_seq'");
-    let Some(proj_text) = exec.fetch_opt_str(proj_q).await? else {
-        return Ok(existing);
-    };
-    let Ok(projection_seq) = parse_meta_seq(&proj_text, "projection_seq") else {
-        return Ok(existing);
-    };
-    let bounded = candidate
-        .as_i64()
-        .min(last_seq.as_i64())
-        .min(projection_seq.as_i64());
+    let bounded = candidate.as_i64().min(last_seq.as_i64());
     if bounded <= existing.as_i64() {
         return Ok(existing);
     }

@@ -95,6 +95,12 @@ curl --fail http://127.0.0.1:7337/healthz
 
 The endpoint returns `ok`. Sign in, open a recent Chat, check a File and a Vault entry, and verify that any paired Local Computers reconnect. If startup fails, check the diagnostic report described in [Diagnostics](diagnostics.md#a-failed-start).
 
+## If a Space refuses to open
+
+Neha opens a Space only when its saved state matches the recorded history. If the saved state is inconsistent or damaged, the Space refuses to start instead of clearing data or replaying history from the beginning.
+
+Restore that Space from the backup you took before upgrading, as described in [Roll back with a snapshot](#roll-back-with-a-snapshot). The Desktop app automatically backs up local Space databases before installing an update, so a Desktop-managed Local Space can be restored from that automatic backup. For Local or Standalone deployments outside the Desktop app, use the snapshot you created with `neha deployment backup`; if the database is external, restore it from your PostgreSQL backup.
+
 ## Upgrade Local Computers and Workers
 
 After the Space is running on the new release:
@@ -161,7 +167,7 @@ To move from Beta previews back to Stable releases:
 
 ## What an upgrade does not do
 
-- It does not create a backup automatically before migrating.
+- It does not create a backup automatically before migrating on servers or from the CLI; the Desktop app backs up local Space databases before installing an update.
 - It does not downgrade databases or binaries.
 - It does not back up external S3 buckets or external PostgreSQL instances.
 - Replacing the Space does not by itself update a Local Computer daemon or a Worker image. Use the Computer's update control or `neha update` for the daemon, and the matching Worker image for Hosted Computers.

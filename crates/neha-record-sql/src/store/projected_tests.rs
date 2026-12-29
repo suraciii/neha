@@ -36,6 +36,28 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
     (directory, record, projected)
 }
 
+/// Rebuilds every canonical projection table from the retained record through
+/// the explicit offline helper, replacing the retired runtime rebuild.
+async fn rebuild_sqlite_offline(record: &Store) {
+    let path = record
+        .database_file()
+        .expect("SQLite record path")
+        .to_path_buf();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let mut tx = sqlx::Connection::begin(&mut connection).await.unwrap();
+    crate::store::projection_metadata::rebuild_projections_in_tx(&mut crate::db::DbExec::Sqlite(
+        &mut tx,
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 async fn an_automation_attribution_survives_a_cold_open() {
     let (directory, _record, projected) = sqlite_store().await;
@@ -520,7 +542,7 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
         "a corrupt pages row must fail closed on SQL read"
     );
     drop(reopened);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = ProjectedStore::open(record).await.unwrap();
     let row = rebuilt
         .reader()
@@ -3154,7 +3176,7 @@ async fn page_public_links_follow_incremental_appends_cascades_and_a_rebuild() {
 
     // 7. A seq0 rebuild lands on the same rows: no Page, no link.
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
     assert!(
         rebuilt
@@ -3315,7 +3337,7 @@ async fn bot_template_links_follow_incremental_appends_cascades_and_a_rebuild() 
 
     // A seq0 rebuild lands on the same active row.
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
     let reader = rebuilt.reader();
     assert_eq!(
@@ -3517,7 +3539,7 @@ async fn approval_exceptions_follow_incremental_appends_cascades_and_a_rebuild()
     drop(reopened);
 
     // A seq0 rebuild lands on the same table.
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
     {
         let shared = rebuilt.shared_state();
@@ -3944,7 +3966,7 @@ async fn bot_usage_totals_follow_incremental_appends_cascades_and_a_rebuild() {
 
     // A seq0 rebuild produces the same totals from the surviving started Runs.
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
     let reader = rebuilt.reader();
     let repaired = reader.bot_usage(bot, now).await.unwrap();

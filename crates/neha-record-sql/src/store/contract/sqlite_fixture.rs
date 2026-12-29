@@ -22,7 +22,7 @@ impl ContractFixture for SqliteFixture {
         ContractStores {
             _directory: directory,
             store,
-            rebuild: super::RebuildMode::Runtime,
+            rebuild: super::RebuildMode::SqliteOffline,
         }
     }
 

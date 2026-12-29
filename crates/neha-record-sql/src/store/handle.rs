@@ -19,7 +19,6 @@ use neha::seq::Seq;
 use neha_record::config::WorkspaceArchivePolicy;
 use neha_record::ownership::OwnershipGuard;
 use neha_record::projection::ProjectionMetadata;
-use neha_record::state::State;
 use neha_record::store::archive::WorkspaceArchiveRow;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessSummary};
 use neha_record::store::rows::{
@@ -240,6 +239,11 @@ impl Store {
     }
 
     /// Appends the events of one command, or returns the ones it wrote before.
+    ///
+    /// Raw unplanned appends exist only for fixtures; production writes go
+    /// through [`ProjectedStore`], which plans the batch and updates the
+    /// canonical projection tables in the same transaction.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn append(&self, request: AppendRequest) -> Result<AppendResult, StoreError> {
         let appended = self.backend.append(request).await?;
         #[cfg(any(test, feature = "test-support"))]
@@ -1284,7 +1288,14 @@ impl RecordBackend for Store {
         self.backend.refuse_next_append_matching_for_test(prefix)
     }
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>> {
-        Box::pin(async move { Store::append(self, request).await })
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            Box::pin(async move { Store::append(self, request).await })
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            self.backend.append(request)
+        }
     }
     fn append_planned(
         &self,
@@ -1298,19 +1309,6 @@ impl RecordBackend for Store {
     }
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         self.backend.projection_metadata()
-    }
-    fn runtime_projection_rebuild_supported(&self) -> bool {
-        self.backend.runtime_projection_rebuild_supported()
-    }
-    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        self.backend.rebuild_projections()
-    }
-    fn catch_up_projections(
-        &self,
-        state: State,
-        from_seq: Seq,
-    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        self.backend.catch_up_projections(state, from_seq)
     }
     fn prune_events(
         &self,
@@ -1626,9 +1624,6 @@ impl RecordBackend for Store {
     fn refuse_next_append_before_commit_for_test(&self, prefix: String) {
         self.backend
             .refuse_next_append_before_commit_for_test(prefix)
-    }
-    fn enforce_projection_marker_guard_for_test(&self) {
-        self.backend.enforce_projection_marker_guard_for_test()
     }
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         self.backend.set_min_reader_version(version)

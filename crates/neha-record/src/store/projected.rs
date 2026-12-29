@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
-use crate::projection::{HydratedProjectionTrust, runtime_rebuild_refused};
+use crate::projection::HydratedProjectionTrust;
 use crate::state::{ColdStore, FatalHandlers, SharedState, State, WakeupState, cold_read};
 
 use crate::config::WorkspaceArchivePolicy;
@@ -106,13 +106,12 @@ pub struct ProjectedStore {
 
 impl ProjectedStore {
     /// Opens a record, certifies its canonical tables, and hydrates the bounded
-    /// Hot directory cache (`State`) in a single pass. Untrusted caches on
-    /// unpruned Spaces are rebuilt from seq0 only on backends that allow
-    /// runtime rebuild (SQLite); backends that treat canonical tables as
-    /// authoritative (PostgreSQL) fail closed.
+    /// Hot directory cache (`State`) in a single pass. Canonical tables are the
+    /// authoritative truth; a Space that cannot be trusted at `last_seq` is
+    /// refused and must be restored from a backup.
     pub async fn open(record: Arc<dyn RecordBackend>) -> Result<Arc<Self>, StoreError> {
         let metadata = record.projection_metadata().await?;
-        let projected = match metadata.trust_and_hydrate(record.build_schema_version()) {
+        let projected = match metadata.trust_and_hydrate() {
             HydratedProjectionTrust::Fresh => {
                 let wakeup = WakeupState::from_state(&State::default(), &ColdStore::complete())
                     .map_err(StoreError::Corrupt)?;
@@ -127,54 +126,14 @@ impl ProjectedStore {
                     .map_err(StoreError::Corrupt)?;
                 Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)?
             }
-            HydratedProjectionTrust::CatchUp { state, from_seq } => {
-                tracing::info!(
-                    target: "neha::startup",
-                    event = "projection.catch_up",
-                    from_seq = from_seq.as_i64(),
-                    last_seq = metadata.last_seq.as_i64(),
-                    "projection cursor lags last_seq; replaying tail incrementally"
-                );
-                let (state, seq) = record.catch_up_projections(*state, from_seq).await?;
-                let wakeup_request =
-                    crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
-                let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
-                let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
-                    .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, seq, wakeup)?
-            }
-            HydratedProjectionTrust::Rebuild(reason) => {
-                if !record.runtime_projection_rebuild_supported() {
-                    tracing::error!(
-                        target: "neha::startup",
-                        event = "projection.rebuild_refused",
-                        reason = %reason,
-                        "the projection trust markers failed and this backend refuses runtime seq0 rebuild"
-                    );
-                    return Err(runtime_rebuild_refused(&reason));
-                }
-                tracing::warn!(
-                    target: "neha::startup",
-                    event = "projection.rebuild",
-                    reason,
-                    "the projection trust markers failed; rebuilding from seq0"
-                );
-                let (state, seq) = record.rebuild_projections().await?;
-                let wakeup_request =
-                    crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
-                let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
-                let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
-                    .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, seq, wakeup)?
-            }
-            HydratedProjectionTrust::Corrupt(reason) => {
+            HydratedProjectionTrust::Refuse(reason) => {
                 tracing::error!(
                     target: "neha::startup",
-                    event = "projection.corrupt_pruned",
+                    event = "projection.refused",
                     reason = %reason,
-                    "refusing seq0 rebuild because event history has been pruned"
+                    "the Space's saved state cannot be trusted; refusing to open"
                 );
-                return Err(StoreError::Corrupt(reason));
+                return Err(StoreError::Refused(reason));
             }
         };
         // One authoritative refresh at open while archiving is enabled and the
@@ -2129,19 +2088,6 @@ impl RecordBackend for ProjectedStore {
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         self.inner.record.projection_metadata()
     }
-    fn runtime_projection_rebuild_supported(&self) -> bool {
-        self.inner.record.runtime_projection_rebuild_supported()
-    }
-    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        self.inner.record.rebuild_projections()
-    }
-    fn catch_up_projections(
-        &self,
-        state: State,
-        from_seq: Seq,
-    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        self.inner.record.catch_up_projections(state, from_seq)
-    }
     fn prune_events(
         &self,
         retention_days: u32,
@@ -2473,9 +2419,6 @@ impl RecordBackend for ProjectedStore {
         self.inner
             .record
             .refuse_next_append_before_commit_for_test(_prefix)
-    }
-    fn enforce_projection_marker_guard_for_test(&self) {
-        self.inner.record.enforce_projection_marker_guard_for_test()
     }
     fn set_min_reader_version(&self, _version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         self.inner.record.set_min_reader_version(_version)

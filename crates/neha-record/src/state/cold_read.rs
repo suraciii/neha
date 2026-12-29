@@ -40,7 +40,7 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
-use crate::projection::{RunScope, manifest_version_compatible};
+use crate::projection::RunScope;
 use crate::state::{
     ColdSnapshot, FileLog, FileView, MessageLog, MessageView, ReadSet, State, StateAccess,
 };
@@ -67,15 +67,6 @@ pub enum ColdReadError {
     /// This reader has no projection rows to serve a cold read.
     #[error("this record reader does not support cold reads")]
     Unsupported,
-    /// The projection marker does not certify the File-scope table.
-    ///
-    /// A version 2 manifest was written before `file_scopes` existed, so
-    /// its rows cannot be trusted for a cold read. The Space must rebuild.
-    #[error("the projection manifest does not certify File scopes; restart to rebuild projections")]
-    Untrusted,
-    /// The projection cursor is not recorded, so no snapshot can be validated.
-    #[error("the projection cursor is not recorded")]
-    MissingCursor,
 }
 
 /// The historical entities, cascade scopes, and watermark one commit batch
@@ -907,29 +898,6 @@ impl ColdReadBatch {
     }
 }
 
-/// Validates the marker pair a cold read took from one projection snapshot.
-///
-/// The manifest must certify the File-scope table, otherwise the rows cannot be
-/// distinguished from a projection written before that table existed.
-pub fn projection_snapshot(
-    cursor: Option<&str>,
-    manifest: Option<&str>,
-) -> Result<Seq, ColdReadError> {
-    if !manifest_version_compatible(manifest) {
-        return Err(ColdReadError::Untrusted);
-    }
-    let cursor = cursor.ok_or(ColdReadError::MissingCursor)?;
-    cursor
-        .parse::<i64>()
-        .ok()
-        .and_then(Seq::from_i64)
-        .ok_or_else(|| {
-            ColdReadError::Store(StoreError::Corrupt(
-                "the projection cursor is not a cursor".to_owned(),
-            ))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use neha::record::{Author, EventKind};
@@ -937,7 +905,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::projection::HOT_STATE_MANIFEST_VERSION;
     use crate::state::{ChatStatus, ChatView, FileLog};
 
     fn seq(value: i64) -> Seq {
@@ -1270,51 +1237,6 @@ mod tests {
             batch.cold.files.get_keyed(&(file, chat_b)).unwrap().chat,
             chat_b
         );
-    }
-
-    /// The writer manifest covers `BoardDto.failed`, `BoardDto.deleted_bots`,
-    /// standalone Board deletion projection cleanup, Vault secure-form DTO
-    /// fields (`ephemeral_only` and `one_time_code`), the discovery description
-    /// on a Bot, Board, or Group, a Local Computer's owner-chosen execution
-    /// policy, the Space's chosen review Model, the host key fingerprint an
-    /// SSH Computer create card pins, a Hosted Computer's screen size, the
-    /// configured working folders of a Bot and a Local Computer, a Run's
-    /// pinned working directory source, and the external taint level of an
-    /// active Run.
-    /// Older writers cannot certify them, so their snapshots are untrusted and
-    /// rebuild instead of hydrating stale or incompatible rows.
-    #[test]
-    fn the_writer_manifest_covers_board_dto_and_delete_cleanup() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "32");
-        for older in [
-            "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
-        ] {
-            assert!(
-                projection_snapshot(Some("1"), Some(older)).is_err(),
-                "an older writer's snapshot is untrusted"
-            );
-        }
-    }
-
-    #[test]
-    fn projection_snapshot_requires_the_manifest_and_cursor() {
-        assert_eq!(
-            projection_snapshot(Some("3"), Some(HOT_STATE_MANIFEST_VERSION)).unwrap(),
-            seq(3)
-        );
-        assert_eq!(projection_snapshot(Some("3"), Some("33")).unwrap(), seq(3));
-        assert!(matches!(
-            projection_snapshot(Some("3"), Some("2")).unwrap_err(),
-            ColdReadError::Untrusted
-        ));
-        assert!(matches!(
-            projection_snapshot(Some("3"), None).unwrap_err(),
-            ColdReadError::Untrusted
-        ));
-        assert!(matches!(
-            projection_snapshot(None, Some(HOT_STATE_MANIFEST_VERSION)).unwrap_err(),
-            ColdReadError::MissingCursor
-        ));
     }
 
     #[test]

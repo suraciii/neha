@@ -26,14 +26,11 @@ use sqlx::{Arguments as _, Connection, Row, SqliteConnection};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::commit::CommitPlan;
 use crate::config::WorkspaceArchivePolicy;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::secrets::{self, SecretsError};
 use neha_crypto::kek;
 use neha_record::projection::{MemoryTombstoneBackfill, ProjectionTable, ProjectionTrust};
-use neha_record::state::cold_read::{ColdReadBatch, ColdReadRequest};
-use neha_record::state::{ReplayState, State, WakeupState};
 use neha_record_sql::postgres::schema::{
     BOT_USAGE_COST_TOTALS_BACKFILL_DELETE, BOT_USAGE_COST_TOTALS_BACKFILL_INSERT,
     BOT_USAGE_TOTALS_BACKFILL_DELETE, BOT_USAGE_TOTALS_BACKFILL_INSERT,
@@ -50,7 +47,7 @@ use neha_record_sql::schema::{
     V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES,
     V77_TABLES,
 };
-use neha_record_sql::store::{Projection, StoreError, postgres as postgres_store, sqlite};
+use neha_record_sql::store::{StoreError, sqlite};
 
 const SPACE_SOURCE_TABLES: [&str; 13] = [
     "meta",
@@ -221,11 +218,8 @@ pub struct SourceSpace {
     id: Id,
     schema_version: i64,
     max_seq: Seq,
-    floor_seq: Seq,
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
-    state: Option<ReplayState>,
-    rebuild_projections: bool,
 }
 
 impl SourceSpace {
@@ -235,36 +229,20 @@ impl SourceSpace {
     }
 
     fn summary_counts(&self) -> (usize, usize, usize) {
-        if let Some(state) = &self.state {
-            (
-                state.users.len(),
-                state.bots.len(),
-                state.cold_snapshot().messages.len(),
-            )
-        } else {
-            let table_count = |clean: &'static str| {
-                usize::try_from(self.counts.get(clean).copied().unwrap_or(0)).unwrap_or(0)
-            };
-            (
-                table_count("space_users"),
-                table_count("bots"),
-                table_count("messages"),
-            )
-        }
-    }
-
-    fn should_rebuild_projections(&self) -> bool {
-        self.rebuild_projections
+        let table_count = |clean: &'static str| {
+            usize::try_from(self.counts.get(clean).copied().unwrap_or(0)).unwrap_or(0)
+        };
+        (
+            table_count("space_users"),
+            table_count("bots"),
+            table_count("messages"),
+        )
     }
 
     fn total_source_rows(&self) -> i64 {
         self.counts
             .values()
             .fold(0_i64, |acc, count| acc.saturating_add(*count))
-    }
-
-    fn can_copy_projections(&self) -> bool {
-        !self.should_rebuild_projections()
     }
 
     /// A source older than schema 63 has no digest watermark table; the target
@@ -343,13 +321,6 @@ impl SourceSpace {
                 format!("Space database is missing table {table}")
             })?;
         }
-        let file_scopes_present = V38_PROJECTION_TABLES
-            .iter()
-            .all(|table| tables.contains(*table));
-        let has_v50_tables = V50_TABLES.iter().all(|table| tables.contains(*table));
-        let has_v51_tables = V51_TABLES.iter().all(|table| tables.contains(*table));
-        let has_v52_tables = V52_TABLES.iter().all(|table| tables.contains(*table));
-        let has_v56_tables = V56_TABLES.iter().all(|table| tables.contains(*table));
         for table in &tables {
             require(
                 required_source_tables().any(|known| known == table.as_str())
@@ -478,99 +449,32 @@ impl SourceSpace {
             })?;
         }
 
-        let has_v49_projection_columns = columns
-            .get("run_actions")
-            .is_some_and(|cols| cols.contains("screenshot_generation"))
-            && columns
-                .get("messages")
-                .is_some_and(|cols| cols.contains("bot_id"));
-        let has_v52_question_columns = columns.get("questions").is_some_and(|cols| {
-            cols.contains("call_index")
-                && cols.contains("answer_app_context_seq")
-                && cols.contains("answer_app_context_json")
-        });
-        if (!has_v49_projection_columns
-            || !has_v50_tables
-            || !has_v51_tables
-            || !has_v52_tables
-            || !has_v52_question_columns
-            || !has_v56_tables)
-            && floor_seq > Seq::ZERO
-        {
-            return Err(invalid(format!(
-                "source has pruned events (floor_seq = {}) and lacks schema 49/50/51/52/56 projection tables; open with this build first",
-                floor_seq.as_i64()
-            )));
-        }
-
-        let trust_requires_rebuild = if has_v49_projection_columns
-            && has_v50_tables
-            && has_v51_tables
-            && has_v52_tables
-            && has_v52_question_columns
-            && has_v56_tables
-        {
-            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
-                .await
-                .map_err(|error| {
-                    invalid(format!(
-                        "cannot read source projection trust metadata: {error}"
-                    ))
-                })?;
-            // Rebuild when the source marker lags (`CatchUp`) or is untrusted
-            // (`Rebuild`), or when the source predates any additive projection
-            // table/column. Fail closed on `Corrupt` (including a pruned source
-            // whose markers cannot be trusted).
-            match metadata.trust(neha_record_sql::schema::build_schema_version()) {
-                ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
-                ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
-                ProjectionTrust::Corrupt(reason) => {
-                    return Err(invalid(format!(
-                        "source projection metadata is corrupt: {reason}"
-                    )));
-                }
-            }
-        } else {
-            true
-        };
-        let rebuild_projections = trust_requires_rebuild
-            || !file_scopes_present
-            || !has_v49_projection_columns
-            || !has_v50_tables
-            || !has_v51_tables
-            || !has_v52_tables
-            || !has_v52_question_columns
-            || !has_v56_tables;
-        let state = if rebuild_projections {
-            if floor_seq > Seq::ZERO {
+        // Canonical tables are the truth: a source must already be hydrated
+        // and trusted at `last_seq` by this build before an offline migration
+        // can copy it directly.
+        let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+            .await
+            .map_err(|error| {
+                invalid(format!(
+                    "cannot read source projection trust metadata ({error}); restore the Space from a backup or open it with the previous release before migrating"
+                ))
+            })?;
+        match metadata.trust() {
+            ProjectionTrust::Fresh | ProjectionTrust::Trusted => {}
+            ProjectionTrust::Refuse(reason) => {
                 return Err(invalid(format!(
-                    "source has pruned events (floor_seq = {}) and requires projection rebuild; open with this build first",
-                    floor_seq.as_i64()
+                    "source Space projection state at last_seq={} is not trusted ({reason}); restore the Space from a backup or open it with the previous release before migrating",
+                    metadata.last_seq.as_i64()
                 )));
             }
-            let mut state = ReplayState::default();
-            let replayed = replay_sqlite(&mut connection, &mut state).await?;
-            require(replayed == max_seq, || {
-                format!(
-                    "source replay reached {} but max(seq) is {}",
-                    replayed.as_i64(),
-                    max_seq.as_i64()
-                )
-            })?;
-            Some(state)
-        } else {
-            None
-        };
+        }
         Ok(Self {
             root: root.to_path_buf(),
             id,
             schema_version,
             max_seq,
-            floor_seq,
             counts,
             columns,
-            state,
-            rebuild_projections,
         })
     }
 
@@ -608,12 +512,12 @@ impl SourceSpace {
         build_space_plans(
             connection,
             &self.columns,
-            self.can_copy_projections(),
+            true,
             self.can_copy_v63(),
             self.can_copy_v64(),
             self.can_copy_v65(),
-            self.can_copy_v69() && self.can_copy_projections(),
-            self.can_copy_v70() && self.can_copy_projections(),
+            self.can_copy_v69(),
+            self.can_copy_v70(),
             self.can_copy_v74(),
             self.can_copy_v76(),
             self.can_copy_v77(),
@@ -735,55 +639,6 @@ pub async fn count_sqlite(
     .await?)
 }
 
-async fn replay_sqlite(
-    connection: &mut SqliteConnection,
-    projection: &mut dyn Projection,
-) -> Result<Seq, MigrationError> {
-    let mut cursor = Seq::ZERO;
-    loop {
-        let page = sqlite::read_raw_events_from(connection, cursor, 1_024).await?;
-        let events = page.clone().into_events(cursor)?;
-        for event in &events {
-            projection.apply(event).map_err(|reason| {
-                invalid(format!(
-                    "cannot replay source event {}: {reason}",
-                    event.seq.as_i64()
-                ))
-            })?;
-        }
-        if page.next == cursor {
-            break;
-        }
-        cursor = page.next;
-    }
-    Ok(cursor)
-}
-
-async fn replay_postgres(
-    connection: &mut PgConnection,
-    space: Id,
-    projection: &mut dyn Projection,
-) -> Result<Seq, MigrationError> {
-    let mut cursor = Seq::ZERO;
-    loop {
-        let page = postgres_store::read_raw_events_from(connection, space, cursor, 1_024).await?;
-        let events = page.clone().into_events(cursor)?;
-        for event in &events {
-            projection.apply(event).map_err(|reason| {
-                invalid(format!(
-                    "cannot replay target event {} for Space {space}: {reason}",
-                    event.seq.as_i64()
-                ))
-            })?;
-        }
-        if page.next == cursor {
-            break;
-        }
-        cursor = page.next;
-    }
-    Ok(cursor)
-}
-
 #[derive(Clone)]
 
 pub struct TargetColumn {
@@ -805,95 +660,6 @@ struct TableVerification {
     target_count: i64,
     source_checksum: Option<String>,
     target_checksum: Option<String>,
-}
-
-/// Replays source events through the normal mutation pipeline into an isolated
-/// SQLite read model. Migration verification compares that source-derived
-/// oracle with the PostgreSQL target instead of comparing the target to itself.
-async fn projection_oracle(
-    source: &mut SqliteConnection,
-    last: Seq,
-) -> Result<SqliteConnection, MigrationError> {
-    let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
-    neha_record_sql::schema::migrate(&mut oracle).await?;
-    let mut state = State::default();
-    let mut wakeup = WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    let mut cursor = Seq::ZERO;
-    let mut applied_seq = Seq::ZERO;
-    while cursor < last {
-        let page = sqlite::read_raw_events_from(source, cursor, 256).await?;
-        if page.next <= cursor {
-            return Err(invalid("source projection replay made no progress"));
-        }
-        let events = page.clone().into_events_until(cursor, last)?;
-        cursor = page.next;
-        if events.is_empty() {
-            continue;
-        }
-        let next = events.last().expect("nonempty event page").seq;
-        // Read only this batch's cold rows from the oracle written by earlier
-        // batches; the snapshot is released as soon as the plan is built.
-        let cold_req = ColdReadRequest::for_events(&state, applied_seq, &events);
-        let cold = if cold_req.needs_cold_read() {
-            let mut exec = neha_sql::db::DbExec::Sqlite(&mut oracle);
-            neha_record_sql::store::reads::read_cold_unchecked(&mut exec, cold_req).await?
-        } else {
-            ColdReadBatch::empty_for_request(applied_seq, cold_req)
-        };
-        let plan = CommitPlan::build_replay_with_cold_read(
-            &state,
-            applied_seq,
-            events,
-            &wakeup,
-            Timestamp::now(),
-            Some(cold),
-        )
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        let mut transaction = oracle.begin().await?;
-        let mut exec = neha_sql::db::DbExec::Sqlite(&mut transaction);
-        neha_record_sql::projection::writer::write_projections(
-            &mut exec,
-            plan.projection_mutations(),
-        )
-        .await?;
-        transaction.commit().await?;
-        plan.apply(applied_seq, &mut state, &mut wakeup)
-            .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-        applied_seq = next;
-    }
-    if cursor != last {
-        return Err(invalid(format!(
-            "source projection replay ended at {cursor:?}, expected last_seq {last:?}"
-        )));
-    }
-    let mut transaction = oracle.begin().await?;
-    let mut exec = neha_sql::db::DbExec::Sqlite(&mut transaction);
-    if last == Seq::ZERO {
-        let settings_row = neha_record::projection::SpaceSettingsRow::from_state(&state, Seq::ZERO)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        neha_record_sql::projection::writer::write_projections(
-            &mut exec,
-            &[
-                neha_record::projection::ProjectionMutation::SpaceSettingsUpsert(Box::new(
-                    settings_row,
-                )),
-            ],
-        )
-        .await?;
-    }
-    neha_record_sql::projection::writer::write_marker(&mut exec, last).await?;
-    transaction.commit().await?;
-    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-        .fetch_one(&mut oracle)
-        .await?;
-    let fts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages_fts")
-        .fetch_one(&mut oracle)
-        .await?;
-    require(messages == fts, || {
-        format!("source projection oracle FTS rows {fts} do not match messages {messages}")
-    })?;
-    Ok(oracle)
 }
 
 fn primary_key(table: &str) -> Result<&'static [&'static str], MigrationError> {
@@ -2090,7 +1856,7 @@ async fn verify_usage_totals_backfill(
 /// Finishes the schema 70 `bot_workspace_dir_reservations` state on the
 /// PostgreSQL migration target: backfills it from the copied `bots`/`computers`
 /// rows and legacy meta markers for an N-1/N-2 source, then aligns
-/// `meta.workspace_dir_table_seq` with `meta.projection_seq` and — when the
+/// `meta.workspace_dir_table_seq` with `last_seq` and — when the
 /// target still serves N-1 readers — rewrites the legacy folder maps from the
 /// authoritative table.
 async fn finalize_workspace_dir_reservations(
@@ -2681,13 +2447,6 @@ pub async fn migrate_space(
     report: &mut String,
 ) -> Result<(), MigrationError> {
     let archive_policy = options.archive_policy;
-    if source.should_rebuild_projections() && source.floor_seq > Seq::ZERO {
-        return Err(invalid(format!(
-            "Space {} has pruned events (floor_seq = {}) and cannot rebuild projections from seq0",
-            source.id,
-            source.floor_seq.as_i64(),
-        )));
-    }
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
@@ -2705,22 +2464,18 @@ pub async fn migrate_space(
         _ => None,
     };
 
-    // An N-1/N-2 source predates schema 69 and carries no totals rows, and a
-    // rebuilt projection chain recreates them from the record. Only a direct
-    // copy of a schema 69 source lands exact totals rows on its own.
-    let backfill_totals = !source.can_copy_v69() || source.should_rebuild_projections();
+    // An N-1/N-2 source predates schema 69 and carries no totals rows. Only a
+    // direct copy of a schema 69 source lands exact totals rows on its own.
+    let backfill_totals = !source.can_copy_v69();
     // A schema 70 source carries the reservation table and a direct copy lands
-    // it; an older source or a rebuilt projection chain needs the backfill or
-    // replay to produce the rows.
-    let backfill_workspace_dirs = !source.can_copy_v70() && !source.should_rebuild_projections();
+    // it; an older source needs the backfill to produce the rows.
+    let backfill_workspace_dirs = !source.can_copy_v70();
     // A schema 76 source carries its tombstones and a direct copy lands them; an
-    // older source is backfilled from the copied record, while a rebuilt
-    // projection chain recreates them from the replayed events.
-    let backfill_tombstones = !source.can_copy_v76() && !source.should_rebuild_projections();
+    // older source is backfilled from the copied record.
+    let backfill_tombstones = !source.can_copy_v76();
     // A schema 77 source carries its event-fact columns and run_steers rows;
-    // an older source is backfilled from the copied record, while a rebuilt
-    // projection chain recreates them from the replayed events.
-    let backfill_event_facts = !source.can_copy_v77() && !source.should_rebuild_projections();
+    // an older source is backfilled from the copied record.
+    let backfill_event_facts = !source.can_copy_v77();
     let atomic_small_resume =
         options.resume && source.total_source_rows() <= RESUME_ATOMIC_ROW_LIMIT;
     let counts = if atomic_small_resume {
@@ -2756,9 +2511,6 @@ pub async fn migrate_space(
             .bind(source.max_seq.as_i64())
             .execute(&mut *transaction)
             .await?;
-        if source.should_rebuild_projections() {
-            postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
-        }
         if backfill_totals {
             backfill_usage_totals(&mut transaction, source.id).await?;
         }
@@ -2819,11 +2571,6 @@ pub async fn migrate_space(
                 .bind(source.max_seq.as_i64())
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
-            }
-            if source.should_rebuild_projections() {
-                let mut tx = runtime.begin().await?;
-                postgres_store::rebuild_projections_in_transaction(&mut tx, source.id).await?;
                 tx.commit().await?;
             }
             if backfill_totals {
@@ -2947,72 +2694,8 @@ async fn verify_space_in_transaction(
             .await?;
     let pg_now = Timestamp::from_microseconds(pg_now_micros)
         .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
-    let rebuild_projections = source.should_rebuild_projections();
-    let backfill_event_facts = !source.can_copy_v77() && !rebuild_projections;
-    let base_wakeup = if rebuild_projections {
-        if source.floor_seq > Seq::ZERO {
-            return Err(invalid(format!(
-                "Space {} has pruned events (floor_seq = {}) and cannot rebuild projections from seq0",
-                source.id,
-                source.floor_seq.as_i64()
-            )));
-        }
-        let mut state = ReplayState::default();
-        let replayed = replay_postgres(connection, source.id, &mut state).await?;
-        require(replayed == source.max_seq, || {
-            format!(
-                "Space {} target replay reached {}, expected {}",
-                source.id,
-                replayed.as_i64(),
-                source.max_seq.as_i64()
-            )
-        })?;
-        let expected_state = match &source.state {
-            Some(state) => std::borrow::Cow::Borrowed(state),
-            None => {
-                let mut source_conn =
-                    open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
-                let mut replayed_source = ReplayState::default();
-                let source_seq = replay_sqlite(&mut source_conn, &mut replayed_source).await?;
-                require(source_seq == source.max_seq, || {
-                    format!(
-                        "source replay reached {} but max(seq) is {}",
-                        source_seq.as_i64(),
-                        source.max_seq.as_i64()
-                    )
-                })?;
-                std::borrow::Cow::Owned(replayed_source)
-            }
-        };
-        require(state == *expected_state, || {
-            format!("Space {} projection differs after replay", source.id)
-        })?;
-        let expected_marker = source.max_seq.as_i64().to_string();
-        let marker: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*source.id.as_uuid())
-        .fetch_optional(&mut *connection)
-        .await?;
-        require(marker.as_deref() == Some(expected_marker.as_str()), || {
-            "the rebuilt target projection_seq does not match max(seq)".to_owned()
-        })?;
-        let manifest: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*source.id.as_uuid())
-        .fetch_optional(&mut *connection)
-        .await?;
-        require(
-            manifest.as_deref() == Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
-            || "the rebuilt target has no supported hot-state manifest".to_owned(),
-        )?;
-        neha_record::state::schedule::next_wakeup_at_including_overdue_with_cold(
-            state.hot(),
-            state.cold(),
-            pg_now,
-        )
-    } else if source.max_seq == Seq::ZERO {
+    let backfill_event_facts = !source.can_copy_v77();
+    let base_wakeup = if source.max_seq == Seq::ZERO {
         None
     } else {
         let mut exec = neha_sql::db::DbExec::Postgres {
@@ -3063,11 +2746,6 @@ async fn verify_space_in_transaction(
         }
     }
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
-    let mut oracle = if rebuild_projections {
-        Some(projection_oracle(&mut source_connection, source.max_seq).await?)
-    } else {
-        None
-    };
     let target_counts = count_target_spaces(connection, plans, source.id).await?;
     let mut counts = Vec::with_capacity(plans.len());
     for plan in plans {
@@ -3080,24 +2758,11 @@ async fn verify_space_in_transaction(
             .get(&plan.target)
             .copied()
             .ok_or_else(|| invalid(format!("missing target row count for {}", plan.target)))?;
-        let is_rebuilt_projection = V37_TABLES.contains(&plan.target.as_str())
-            || V38_PROJECTION_TABLES.contains(&plan.target.as_str())
-            || V50_TABLES.contains(&plan.target.as_str())
-            || V51_TABLES.contains(&plan.target.as_str())
-            || V52_TABLES.contains(&plan.target.as_str())
-            || V56_TABLES.contains(&plan.target.as_str())
-            || V59_TABLES.contains(&plan.target.as_str())
-            || V60_TABLES.contains(&plan.target.as_str())
-            || V76_TABLES.contains(&plan.target.as_str())
-            || V77_TABLES.contains(&plan.target.as_str());
-        let rebuilt_projections = rebuild_projections && is_rebuilt_projection;
-        let backfilled_memory_tombstones = V76_TABLES.contains(&plan.target.as_str())
-            && !source.can_copy_v76()
-            && !rebuild_projections;
-        let backfilled_run_steers = V77_TABLES.contains(&plan.target.as_str())
-            && !source.can_copy_v77()
-            && !rebuild_projections;
-        if plan.target == "meta" && !rebuild_projections {
+        let backfilled_memory_tombstones =
+            V76_TABLES.contains(&plan.target.as_str()) && !source.can_copy_v76();
+        let backfilled_run_steers =
+            V77_TABLES.contains(&plan.target.as_str()) && !source.can_copy_v77();
+        if plan.target == "meta" {
             let source_keys: BTreeSet<String> =
                 sqlx::query_scalar::<_, String>("SELECT key FROM meta")
                     .fetch_all(&mut source_connection)
@@ -3143,12 +2808,7 @@ async fn verify_space_in_transaction(
             }
         } else if plan.target == "space_next_wakeups" {
             i64::from(next_wakeup.is_some())
-        } else if (plan.target == "meta" && !rebuild_projections)
-            || rebuilt_projections
-            || (rebuild_projections && plan.target == "meta")
-            || backfilled_memory_tombstones
-            || backfilled_run_steers
-        {
+        } else if plan.target == "meta" || backfilled_memory_tombstones || backfilled_run_steers {
             target
         } else {
             source_count
@@ -3160,7 +2820,6 @@ async fn verify_space_in_transaction(
             )
         })?;
         let (source_checksum, target_checksum) = if plan.target == "events"
-            || is_rebuilt_projection
             || V38_TABLES.contains(&plan.target.as_str())
             || V40_TABLES.contains(&plan.target.as_str())
             || V42_TABLES.contains(&plan.target.as_str())
@@ -3181,24 +2840,7 @@ async fn verify_space_in_transaction(
             || V70_TABLES.contains(&plan.target.as_str())
             || V74_TABLES.contains(&plan.target.as_str())
         {
-            let (source_checksum, target_checksum) = if rebuilt_projections {
-                let target_checksum = if target == 0 {
-                    empty_v37_checksum(plan)
-                } else {
-                    postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?
-                };
-                (
-                    sqlite_v37_checksum(
-                        oracle.as_mut().expect("rebuilt projection oracle"),
-                        &plan.target,
-                        plan,
-                        CHECKSUM_BATCH_ROWS,
-                        &[],
-                    )
-                    .await?,
-                    target_checksum,
-                )
-            } else if backfilled_memory_tombstones {
+            let (source_checksum, target_checksum) = if backfilled_memory_tombstones {
                 (
                     sqlite_memory_tombstones_checksum(&mut source_connection, plan).await?,
                     postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?,
@@ -3766,9 +3408,9 @@ mod tests {
             .expect("pruned source lacking canonical tables must be refused");
         let message = error.to_string();
         assert!(
-            message.contains("pruned events (floor_seq = 1)")
-                && message.contains("open with this build first"),
-            "pruned source must fail with actionable upgrade message before replay: {message}"
+            message.contains("restore the Space from a backup")
+                && message.contains("previous release"),
+            "pruned source must fail with an actionable recovery message: {message}"
         );
     }
 
@@ -3860,10 +3502,6 @@ mod tests {
             "a schema 75 source predates run_steers"
         );
         assert!(
-            !source.rebuild_projections,
-            "certified N-2 schema 75 source copies directly without rebuild"
-        );
-        assert!(
             source
                 .columns
                 .get("background_processes")
@@ -3925,8 +3563,8 @@ mod tests {
             "a schema 75 source carries the schema 70 reservation table"
         );
 
-        // 3. A schema 75 source missing `page_public_links` triggers projection
-        //    rebuild cleanly instead of failing plan validation.
+        // 3. A schema 75 source missing `page_public_links` is not trusted and
+        //    must be opened and repaired with this build before migrating.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
@@ -3936,22 +3574,14 @@ mod tests {
             .unwrap();
         conn.close().await.unwrap();
 
-        let rebuilt = SourceSpace::load(dir.path(), None)
+        let error = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 75 source missing page_public_links falls back to rebuild");
+            .err()
+            .expect("a schema 75 source missing page_public_links must be refused");
+        let message = error.to_string();
         assert!(
-            rebuilt.rebuild_projections,
-            "missing page_public_links on schema 75 must trigger projection rebuild"
-        );
-        assert!(
-            !rebuilt.columns.contains_key("page_public_links"),
-            "the absent table is not inspected"
-        );
-        let mut report = String::new();
-        rebuilt.render_source_only(&mut report);
-        assert!(
-            report.contains("page_public_links: 0 -> -"),
-            "the dry run lists the missing table: {report}"
+            message.contains("page_public_links") && message.contains("previous release"),
+            "unexpected refusal: {message}"
         );
     }
 
@@ -4010,10 +3640,6 @@ mod tests {
         assert!(
             !source.can_copy_v77(),
             "a schema 75 source predates run_steers"
-        );
-        assert!(
-            !source.rebuild_projections,
-            "the missing newer columns are treated as empty instead of forcing a rebuild"
         );
         assert!(
             source.columns.contains_key("p2p_peers"),
@@ -4127,11 +3753,6 @@ mod tests {
             !source.can_copy_v77(),
             "a schema 75 source predates run_steers"
         );
-        assert_eq!(source.floor_seq, Seq::from_i64(1).unwrap());
-        assert!(
-            !source.rebuild_projections,
-            "pruned schema 75 source copies directly without rebuilding"
-        );
         assert!(
             source.columns.contains_key("p2p_peers"),
             "schema 75 carries p2p_peers"
@@ -4224,10 +3845,6 @@ mod tests {
         assert!(
             !source.can_copy_v77(),
             "a schema 75 source predates run_steers"
-        );
-        assert!(
-            !source.rebuild_projections,
-            "the missing schema 62 index does not force a rebuild"
         );
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());

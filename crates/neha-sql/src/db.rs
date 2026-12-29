@@ -1050,12 +1050,17 @@ pub struct ScopedPgTx {
 #[cfg(feature = "postgres")]
 impl ScopedPgTx {
     /// Opens a read-only Space-scoped PostgreSQL transaction with RLS active.
+    ///
+    /// `BEGIN READ ONLY` runs before `set_config` so the database engine itself
+    /// rejects any write attempted through this transaction.
     pub async fn begin_read(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
         let permit = crate::postgres::space_semaphore(space_id)
             .acquire_owned()
             .await
             .map_err(|_| sqlx::Error::PoolClosed)?;
-        let mut tx = pool.begin().await?;
+        let mut tx = pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN READ ONLY"))
+            .await?;
         let uuid = *space_id.as_uuid();
         set_space_config(&mut tx, uuid).await?;
         Ok(Self {
@@ -1089,7 +1094,18 @@ impl ScopedPgTx {
     /// Opens an unfenced Space-scoped PostgreSQL read-write transaction (used
     /// for offline/channel maintenance that does not hold a Space writer lease).
     pub async fn begin_space_tx(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
-        Self::begin_read(pool, space_id).await
+        let permit = crate::postgres::space_semaphore(space_id)
+            .acquire_owned()
+            .await
+            .map_err(|_| sqlx::Error::PoolClosed)?;
+        let mut tx = pool.begin().await?;
+        let uuid = *space_id.as_uuid();
+        set_space_config(&mut tx, uuid).await?;
+        Ok(Self {
+            tx,
+            space_id: uuid,
+            _permit: Some(permit),
+        })
     }
 
     /// Opens a Space-scoped control-pool transaction without acquiring the

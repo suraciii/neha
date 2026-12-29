@@ -1232,11 +1232,6 @@ macro_rules! common_record_backend_methods {
             .push(prefix);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    fn enforce_projection_marker_guard_for_test(&self) {
-        self.marker_guard_bypass.store(false, Ordering::SeqCst);
-    }
-
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1504,17 +1499,6 @@ macro_rules! common_record_backend_methods {
 /// both SQL backends.
 macro_rules! common_store_inherent_methods {
     () => {
-        fn marker_enforced(&self) -> bool {
-            #[cfg(not(any(test, feature = "test-support")))]
-            {
-                true
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                !self.marker_guard_bypass.load(Ordering::SeqCst)
-            }
-        }
-
         #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
         fn take_refuse_before_commit(&self, fingerprint: &str) -> bool {
             #[cfg(any(test, feature = "test-support"))]

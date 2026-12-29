@@ -15,18 +15,18 @@ use sqlx::postgres::{PgConnection, PgRow};
 
 use super::{
     DepartureAutomationRow, DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact,
-    DeparturePageRow, DepartureTaskRow,
+    DeparturePageRow, DepartureTaskRow, offline_metadata_trusted,
 };
 use crate::identity::Identity;
 use neha::record::{EventDraft, EventKind};
 use neha_record::projection::ProjectionMetadata;
 use neha_record_sql::postgres::cluster::ClusterNode;
 use neha_record_sql::postgres::existing_tables;
-use neha_record_sql::store::postgres::{purge, read_projection, read_raw_events_from};
+use neha_record_sql::store::postgres::purge;
 use neha_record_sql::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
 use neha_sql::db::{ScopedPgTx, set_space_config};
 
-use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, offline_marker_seq};
+use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError};
 
 /// Reads and maintains cold Spaces in the shared PostgreSQL database.
 #[derive(Clone)]
@@ -56,13 +56,10 @@ async fn read_marker(
         "WITH marker AS ( \
            SELECT c.last_seq, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor \
            FROM space_cursors c WHERE c.space_id = $1 \
          ) \
-         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version FROM marker",
+         SELECT last_seq, floor_seq, rebuild_cursor FROM marker",
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
@@ -83,9 +80,8 @@ async fn read_marker(
         last_seq,
         floor_seq: floor_seq.unwrap_or(Seq::ZERO),
         rebuild_cursor,
-        projection_seq: row.try_get("projection_seq")?,
-        manifest_version: row.try_get("manifest_version")?,
-        max_authority_kind_version: row.try_get("max_authority_kind_version")?,
+        projection_seq: None,
+        min_reader_version: None,
         hot_projections: None,
         has_projection_rows: None,
     }))
@@ -100,9 +96,6 @@ const ROSTER_WATERMARK_SQL: &str = "SELECT \
        c.last_seq, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
-       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
-       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
-       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
        GREATEST( \
          COALESCE((SELECT MAX(updated_seq) FROM space_users WHERE space_id = c.space_id), 0), \
          COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE space_id = c.space_id AND singleton = 'singleton'), 0) \
@@ -114,23 +107,15 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
     let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
         return Ok(None);
     };
-    let Some(floor_seq) = parse_optional_meta_seq(row.try_get("floor_seq")?) else {
+    let floor_seq: Option<String> = row.try_get("floor_seq")?;
+    let rebuild_cursor: Option<String> = row.try_get("rebuild_cursor")?;
+    let Some(floor_seq) = parse_optional_meta_seq(floor_seq) else {
         return Ok(None);
     };
-    let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
+    let Some(rebuild_cursor) = parse_optional_meta_seq(rebuild_cursor) else {
         return Ok(None);
     };
-    let metadata = ProjectionMetadata {
-        last_seq,
-        floor_seq: floor_seq.unwrap_or(Seq::ZERO),
-        rebuild_cursor,
-        projection_seq: row.try_get("projection_seq")?,
-        manifest_version: row.try_get("manifest_version")?,
-        max_authority_kind_version: row.try_get("max_authority_kind_version")?,
-        hot_projections: None,
-        has_projection_rows: None,
-    };
-    if offline_marker_seq(&metadata) != Some(last_seq) {
+    if rebuild_cursor.is_some() || floor_seq.unwrap_or(Seq::ZERO) > last_seq {
         return Ok(None);
     }
     let Some(roster_seq) = Seq::from_i64(row.try_get("roster_seq")?) else {
@@ -225,9 +210,17 @@ impl PgSpaceBackend {
             else {
                 return Ok(None);
             };
-            let Some(projection_seq) = offline_marker_seq(&metadata) else {
-                return Ok(None);
-            };
+            if !offline_metadata_trusted(&metadata) {
+                return Err(super::corrupt_space(
+                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
+                ));
+            }
+            if metadata.last_seq == Seq::ZERO {
+                return Ok(Some(DirectDirectory {
+                    roles: Vec::new(),
+                    roster_seq: None,
+                }));
+            }
             let users: Vec<(String, String, i64)> = sqlx::query_as(
                 "SELECT user_id, role, updated_seq FROM space_users \
                  WHERE space_id = $1 ORDER BY user_id",
@@ -244,37 +237,16 @@ impl PgSpaceBackend {
             .fetch_all(tx.conn_mut())
             .await
             .map_err(crate::space_backend::database)?;
-            let Some((mut roster, roster_seq)) =
-                OfflineRoster::from_canonical_rows(&users, &settings, projection_seq)
+            let Some((roster, roster_seq)) =
+                OfflineRoster::from_canonical_rows(&users, &settings, metadata.last_seq)
             else {
-                return Ok(None);
+                return Err(super::corrupt_space(
+                    "the Space's roster rows are not valid at its cursor",
+                ));
             };
-            let mut cursor = projection_seq;
-            while cursor < metadata.last_seq {
-                let page = match read_raw_events_from(tx.conn_mut(), space_id, cursor, 256).await {
-                    Ok(page) => page,
-                    Err(_) => return Ok(None),
-                };
-                let events = match page.clone().into_events_until(cursor, metadata.last_seq) {
-                    Ok(events) => events,
-                    Err(_) => return Ok(None),
-                };
-                for event in &events {
-                    if roster.apply(event).is_none() {
-                        return Ok(None);
-                    }
-                }
-                if page.next <= cursor {
-                    return Ok(None);
-                }
-                cursor = page.next;
-            }
-            let certified_seq = (projection_seq == metadata.last_seq)
-                .then_some(roster_seq)
-                .flatten();
             Ok(Some(DirectDirectory {
                 roles: roster.into_roles(),
-                roster_seq: certified_seq,
+                roster_seq,
             }))
         }
         .await;
@@ -295,13 +267,15 @@ impl PgSpaceBackend {
                 .await
                 .map_err(crate::space_backend::database)?
             else {
-                return Ok(None);
+                return Ok(Some(DepartureImpact::default()));
             };
-            let Some(projection_seq) = offline_marker_seq(&metadata) else {
-                return Ok(None);
-            };
-            if projection_seq != metadata.last_seq {
-                return Ok(None);
+            if !offline_metadata_trusted(&metadata) {
+                return Err(super::corrupt_space(
+                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
+                ));
+            }
+            if metadata.last_seq == Seq::ZERO {
+                return Ok(Some(DepartureImpact::default()));
             }
 
             struct OwnedBoardRow {
@@ -946,17 +920,7 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let (roles, roster_seq) = match this.read_directory_direct(space_id).await? {
                 Some(direct) => (direct.roles, direct.roster_seq),
-                None => {
-                    let state = read_projection(&pool, space_id)
-                        .await
-                        .map_err(crate::space_backend::sql)?;
-                    let roles = state
-                        .users
-                        .values()
-                        .map(|user| (user.id, user.role))
-                        .collect();
-                    (roles, None)
-                }
+                None => (Vec::new(), None),
             };
             let identity = Identity::open_postgres_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
@@ -1047,10 +1011,9 @@ impl SpaceBackend for PgSpaceBackend {
             if let Some(impact) = this.departure_impact_direct(space_id, account.id).await? {
                 return Ok(impact);
             }
-            let state = read_projection(&pool, space_id)
-                .await
-                .map_err(crate::space_backend::sql)?;
-            Ok(super::departure_impact_for_state(&state, account.id))
+            Err(super::corrupt_space(
+                "the Space's saved rows are not valid for departure",
+            ))
         })
     }
 
@@ -1229,15 +1192,6 @@ mod tests {
                 .await?;
             tx.commit().await?;
             Ok(result)
-        }
-
-        async fn fetch_one(self, pool: &PgPool) -> Result<PgRow, sqlx::Error> {
-            let mut tx = ScopedPgTx::begin_space_tx(pool, self.space).await?;
-            let row = sqlx::query_with(self.sql, self.args)
-                .fetch_one(tx.conn_mut())
-                .await?;
-            tx.commit().await?;
-            Ok(row)
         }
 
         async fn fetch_all(self, pool: &PgPool) -> Result<Vec<PgRow>, sqlx::Error> {
@@ -1858,10 +1812,6 @@ mod tests {
             expected
         );
         break_history_before_marker(&fixture.admin, fixture.space).await;
-        assert!(
-            read_projection(&fixture.pool, fixture.space).await.is_err(),
-            "the fallback sentinel must reject the broken pre-marker history"
-        );
         let before = database_snapshot(&fixture.pool, fixture.space).await;
         let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(
@@ -1954,9 +1904,8 @@ mod tests {
 
         fixture.close().await;
     }
-
     #[tokio::test]
-    async fn postgres_offline_directory_marker_failures_fall_back_without_writes() {
+    async fn postgres_offline_directory_ignores_retired_markers_and_rejects_bad_rows() {
         let Some(fixture) = fixture().await else {
             return;
         };
@@ -1979,14 +1928,6 @@ mod tests {
             "missing_authority",
             "malformed_authority",
             "negative_authority",
-            "bad_role",
-            "bad_user_id",
-            "updated_seq_ahead",
-            "missing_user",
-            "missing_settings",
-            "bad_user_order",
-            "extra_user_order",
-            "duplicate_user_order",
         ] {
             match case {
                 "missing" => {
@@ -2056,6 +1997,29 @@ mod tests {
                     )
                     .await;
                 }
+                _ => unreachable!(),
+            }
+            let before = database_snapshot(&fixture.pool, fixture.space).await;
+            let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+            assert_eq!(sorted_roles(directory.roles), expected, "{case}");
+            assert_eq!(
+                database_snapshot(&fixture.pool, fixture.space).await,
+                before,
+                "{case}"
+            );
+            restore_markers(&fixture.pool, fixture.space, last_seq).await;
+        }
+        for case in [
+            "bad_role",
+            "bad_user_id",
+            "updated_seq_ahead",
+            "missing_user",
+            "missing_settings",
+            "bad_user_order",
+            "extra_user_order",
+            "duplicate_user_order",
+        ] {
+            match case {
                 "bad_role" => {
                     scoped_query(
                         fixture.space,
@@ -2151,8 +2115,15 @@ mod tests {
                 _ => unreachable!(),
             }
             let before = database_snapshot(&fixture.pool, fixture.space).await;
-            let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
-            assert_eq!(sorted_roles(directory.roles), expected, "{case}");
+            let error = fixture
+                .backend
+                .read_directory(fixture.space)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, SpaceBackendError::Store(_)),
+                "{case}: unexpected error {error}"
+            );
             assert_eq!(
                 database_snapshot(&fixture.pool, fixture.space).await,
                 before,
@@ -2165,7 +2136,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_offline_directory_replays_only_the_roster_tail() {
+    async fn postgres_offline_directory_uses_canonical_roster_not_event_history() {
         let Some(fixture) = fixture().await else {
             return;
         };
@@ -2217,18 +2188,15 @@ mod tests {
         )
         .await;
         let original_history = break_history_before_marker(&fixture.admin, fixture.space).await;
-        assert!(
-            read_projection(&fixture.pool, fixture.space).await.is_err(),
-            "the stale fallback sentinel must reject the broken pre-marker history"
-        );
         let before = database_snapshot(&fixture.pool, fixture.space).await;
         let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(
             sorted_roles(directory.roles),
             sorted_roles(vec![
                 (fixture.owner, Role::Owner),
-                (fixture.member, Role::Admin),
-            ])
+                (fixture.member, Role::Member),
+            ]),
+            "offline directory reads the canonical roster at last_seq"
         );
         assert_eq!(
             database_snapshot(&fixture.pool, fixture.space).await,
@@ -2258,146 +2226,13 @@ mod tests {
         .await
         .unwrap();
         let before = database_snapshot(&fixture.pool, fixture.space).await;
-        let error = fixture
-            .backend
-            .read_directory(fixture.space)
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            SpaceBackendError::Store(message)
-                if message.starts_with("this version must understand the recorded event kind")
-        ));
+        let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(
-            database_snapshot(&fixture.pool, fixture.space).await,
-            before
-        );
-        fixture.close().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_offline_departure_untrusted_cache_falls_back_to_full_projection() {
-        let Some(fixture) = fixture().await else {
-            return;
-        };
-        append_departure_corpus(&fixture).await;
-        let expected = DepartureImpact {
-            owned_bots: 2,
-            shared_bots: 1,
-            affected_other_automations: 1,
-            shared_pages_to_archive: 3,
-            private_pages_deleted: 1,
-            groups_needing_successor: 1,
-            open_tasks_to_cancel: Some(0),
-        };
-        let last_seq = fixture.projected.seq().as_i64();
-        set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
-        let before = database_snapshot(&fixture.pool, fixture.space).await;
-        assert_eq!(
-            fixture
-                .backend
-                .departure_impact(fixture.space, "member-subject")
-                .await
-                .unwrap(),
-            expected
-        );
-        assert_eq!(
-            database_snapshot(&fixture.pool, fixture.space).await,
-            before
-        );
-        restore_markers(&fixture.pool, fixture.space, last_seq).await;
-
-        let bot = scoped_query(
-            fixture.space,
-            "SELECT bot_id, access_json FROM bots WHERE space_id = $1 ORDER BY bot_id LIMIT 1",
-        )
-        .bind(*fixture.space.as_uuid())
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
-        let bot_id: String = bot.try_get("bot_id").unwrap();
-        let bot_access_json: String = bot.try_get("access_json").unwrap();
-        scoped_query(
-            fixture.space,
-            "UPDATE bots SET access_json = '{' WHERE space_id = $1 AND bot_id = $2",
-        )
-        .bind(*fixture.space.as_uuid())
-        .bind(&bot_id)
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-        let before = database_snapshot(&fixture.pool, fixture.space).await;
-        assert_eq!(
-            fixture
-                .backend
-                .departure_impact(fixture.space, "member-subject")
-                .await
-                .unwrap(),
-            expected
-        );
-        assert_eq!(
-            database_snapshot(&fixture.pool, fixture.space).await,
-            before
-        );
-        scoped_query(
-            fixture.space,
-            "UPDATE bots SET access_json = $2 WHERE space_id = $1 AND bot_id = $3",
-        )
-        .bind(*fixture.space.as_uuid())
-        .bind(bot_access_json)
-        .bind(bot_id)
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-
-        set_marker(&fixture.pool, fixture.space, "projection_seq", Some("0")).await;
-        scoped_query(
-            fixture.space,
-            "UPDATE bots SET access_json = '{\"kind\":\"owner_only\"}' WHERE space_id = $1",
-        )
-        .bind(*fixture.space.as_uuid())
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-        scoped_query(
-            fixture.space,
-            "DELETE FROM standing_works WHERE space_id = $1",
-        )
-        .bind(*fixture.space.as_uuid())
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-        scoped_query(
-            fixture.space,
-            "DELETE FROM group_members WHERE space_id = $1",
-        )
-        .bind(*fixture.space.as_uuid())
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-        scoped_query(fixture.space, "DELETE FROM groups WHERE space_id = $1")
-            .bind(*fixture.space.as_uuid())
-            .execute(&fixture.pool)
-            .await
-            .unwrap();
-        scoped_query(
-            fixture.space,
-            "UPDATE pages SET access = '{\"kind\":\"owner_only\"}', read_only = 0 \
-             WHERE space_id = $1 AND owner_id = $2",
-        )
-        .bind(*fixture.space.as_uuid())
-        .bind(fixture.member.to_string())
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-        let before = database_snapshot(&fixture.pool, fixture.space).await;
-        assert_eq!(
-            fixture
-                .backend
-                .departure_impact(fixture.space, "member-subject")
-                .await
-                .unwrap(),
-            expected
+            sorted_roles(directory.roles),
+            sorted_roles(vec![
+                (fixture.owner, Role::Owner),
+                (fixture.member, Role::Member),
+            ])
         );
         assert_eq!(
             database_snapshot(&fixture.pool, fixture.space).await,
@@ -2405,7 +2240,6 @@ mod tests {
         );
         fixture.close().await;
     }
-
     #[tokio::test]
     async fn postgres_offline_departure_reads_v51_tables_and_falls_back_when_pre_contract_lagging()
     {
@@ -2544,8 +2378,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_roster_watermark_tracks_certified_roster_changes_and_rejects_untrusted_markers()
-     {
+    async fn postgres_roster_watermark_tracks_certified_roster_changes_and_ignores_retired_markers()
+    {
         let Some(fixture) = fixture().await else {
             return;
         };
@@ -2585,17 +2419,9 @@ mod tests {
         let dir = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(dir.roster_seq, Some(updated_seq));
 
-        // Stale or missing marker returns None so callers fall back to full read.
+        // The retired marker is not consulted: canonical rows still certify the
+        // watermark at the record cursor.
         set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
-        assert_eq!(
-            fixture
-                .backend
-                .roster_watermark(fixture.space)
-                .await
-                .unwrap(),
-            None
-        );
-        restore_markers(&fixture.pool, fixture.space, updated_seq.as_i64()).await;
         assert_eq!(
             fixture
                 .backend
@@ -2604,6 +2430,7 @@ mod tests {
                 .unwrap(),
             Some(updated_seq)
         );
+        restore_markers(&fixture.pool, fixture.space, updated_seq.as_i64()).await;
         fixture.close().await;
     }
 
@@ -2670,15 +2497,17 @@ mod tests {
         assert_eq!(batch.get(&space_b), Some(&seq_b));
         assert!(!batch.contains_key(&missing_space));
 
-        // Untrusted projection marker on space_a omits only space_a under RLS isolation.
+        // Retired markers are ignored; canonical rows keep both Spaces readable
+        // under RLS isolation.
         set_marker(&fixture.pool, space_a, "projection_seq", None).await;
-        let partial = fixture
+        let both = fixture
             .backend
             .roster_watermarks(&[space_a, space_b])
             .await
             .unwrap();
-        assert_eq!(partial.len(), 1);
-        assert_eq!(partial.get(&space_b), Some(&seq_b));
+        assert_eq!(both.len(), 2);
+        assert_eq!(both.get(&space_a), Some(&seq_a));
+        assert_eq!(both.get(&space_b), Some(&seq_b));
 
         drop(projected_b);
         Arc::try_unwrap(record_b)

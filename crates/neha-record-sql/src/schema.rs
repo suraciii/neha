@@ -1168,7 +1168,7 @@ pub fn workspace_dir_reservations_from_legacy(
     by_computer_json: Option<&str>,
     owners_by_computer_json: Option<&str>,
     complete_seq: Option<&str>,
-    projection_seq: Option<&str>,
+    last_seq: Option<&str>,
 ) -> Result<BTreeMap<(String, String), Option<String>>, SchemaError> {
     let flat: Vec<String> = match flat_json {
         Some(value) => serde_json::from_str(value).map_err(|_| {
@@ -1225,8 +1225,8 @@ pub fn workspace_dir_reservations_from_legacy(
     let complete_seq = complete_seq
         .map(|value| parse_workspace_meta_seq(value, "used_bot_workspace_dirs_complete_seq"))
         .transpose()?;
-    let projection_seq = projection_seq
-        .map(|value| parse_workspace_meta_seq(value, "projection_seq"))
+    let last_seq = last_seq
+        .map(|value| parse_workspace_meta_seq(value, "last_seq"))
         .transpose()
         .ok()
         .flatten();
@@ -1242,7 +1242,7 @@ pub fn workspace_dir_reservations_from_legacy(
     // overwrote earlier owners; sort so the same Bot wins deterministically.
     live.sort();
 
-    let mut legacy = projection_seq.is_none() || complete_seq != projection_seq;
+    let mut legacy = last_seq.is_none() || complete_seq != last_seq;
     legacy |= by_computer.is_empty() || owners.is_empty();
     if !legacy {
         legacy = flat.iter().any(|folder| {
@@ -1407,12 +1407,12 @@ pub async fn rewrite_legacy_workspace_dir_meta(
     Ok(())
 }
 
-/// Sets `meta.workspace_dir_table_seq` equal to the projection marker.
+/// Sets `meta.workspace_dir_table_seq` equal to the record cursor.
 pub async fn set_workspace_dir_table_seq(
     exec: &mut DbExec<'_>,
-    projection_seq: Option<&str>,
+    last_seq: Option<&str>,
 ) -> Result<(), SchemaError> {
-    match projection_seq {
+    match last_seq {
         Some(seq) => {
             let mut q = exec.sql();
             q.push("INSERT INTO meta (")
@@ -1437,23 +1437,22 @@ pub async fn set_workspace_dir_table_seq(
     Ok(())
 }
 
-/// Reads `meta.projection_seq` and aligns `meta.workspace_dir_table_seq`.
+/// Reads `last_seq` and aligns `meta.workspace_dir_table_seq`.
 pub async fn sync_workspace_dir_table_seq_from_meta(
     exec: &mut DbExec<'_>,
 ) -> Result<Option<String>, SchemaError> {
-    let mut q = exec.sql();
-    q.push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'projection_seq'");
-    let projection_seq = exec.fetch_opt_str(q).await.map_err(schema_database)?;
-    set_workspace_dir_table_seq(exec, projection_seq.as_deref()).await?;
-    Ok(projection_seq)
+    let last_seq = crate::store::auxiliary::read_last_seq(exec)
+        .await
+        .map_err(|error| SchemaError::Database(error.to_string()))?;
+    let last_seq = last_seq.to_string();
+    set_workspace_dir_table_seq(exec, Some(&last_seq)).await?;
+    Ok(Some(last_seq))
 }
 
 /// Rebuilds the schema 70 reservation rows for the current Space from the
 /// canonical `bots`/`computers` tables and the legacy
 /// `meta.used_bot_workspace_dirs*` markers, then aligns
-/// `meta.workspace_dir_table_seq` to `meta.projection_seq`.
+/// `meta.workspace_dir_table_seq` to `last_seq`.
 ///
 /// Used by the SQLite v69 -> v70 migration, PostgreSQL `--expand`,
 /// `open()`/`--contract` reconciliation, and the offline `migrate-db`
@@ -1491,14 +1490,13 @@ pub async fn backfill_workspace_dir_reservations(
             "key IN ('used_bot_workspace_dirs', \
              'used_bot_workspace_dirs_by_computer', \
              'used_bot_workspace_dir_owners_by_computer', \
-             'used_bot_workspace_dirs_complete_seq', 'projection_seq')",
+             'used_bot_workspace_dirs_complete_seq')",
         );
     let meta_rows = exec.fetch_all(meta_q).await.map_err(schema_database)?;
     let mut flat = None;
     let mut by_computer = None;
     let mut owners_by_computer = None;
     let mut complete_seq = None;
-    let mut projection_seq = None;
     for row in meta_rows {
         let key = row.get_str("key").map_err(schema_database)?;
         let value = row.get_str("value").map_err(schema_database)?;
@@ -1507,10 +1505,13 @@ pub async fn backfill_workspace_dir_reservations(
             "used_bot_workspace_dirs_by_computer" => by_computer = Some(value),
             "used_bot_workspace_dir_owners_by_computer" => owners_by_computer = Some(value),
             "used_bot_workspace_dirs_complete_seq" => complete_seq = Some(value),
-            "projection_seq" => projection_seq = Some(value),
             _ => {}
         }
     }
+    let last_seq = crate::store::auxiliary::read_last_seq(exec)
+        .await
+        .map_err(|error| SchemaError::Database(error.to_string()))?
+        .to_string();
     let reservations = workspace_dir_reservations_from_legacy(
         &computers,
         &bots,
@@ -1518,7 +1519,7 @@ pub async fn backfill_workspace_dir_reservations(
         by_computer.as_deref(),
         owners_by_computer.as_deref(),
         complete_seq.as_deref(),
-        projection_seq.as_deref(),
+        Some(&last_seq),
     )?;
     let mut delete_q = exec.sql();
     delete_q
@@ -1539,7 +1540,7 @@ pub async fn backfill_workspace_dir_reservations(
             .push(")");
         exec.execute(q).await.map_err(schema_database)?;
     }
-    set_workspace_dir_table_seq(exec, projection_seq.as_deref()).await?;
+    set_workspace_dir_table_seq(exec, Some(&last_seq)).await?;
     Ok(reservations.len())
 }
 

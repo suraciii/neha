@@ -640,20 +640,20 @@ async fn apply_with_role(
     })
 }
 
-/// Whether one Space's schema 70 reservation table lags its projection marker.
+/// Whether one Space's schema 70 reservation table lags its record cursor.
 async fn workspace_dir_table_lagging(
     connection: &mut PgConnection,
     space: Uuid,
 ) -> Result<bool, PostgresError> {
-    let (projection_seq, table_seq): (Option<String>, Option<String>) = sqlx::query_as(
+    let (last_seq, table_seq): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT \
-           (SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'projection_seq'), \
+           (SELECT last_seq::text FROM space_cursors WHERE space_id = $1::uuid), \
            (SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'workspace_dir_table_seq')",
     )
     .bind(space)
     .fetch_one(&mut *connection)
     .await?;
-    Ok(projection_seq != table_seq)
+    Ok(last_seq != table_seq)
 }
 
 /// Reconciles every Space's schema rollout backfills whose reader gate has not
@@ -2650,8 +2650,9 @@ mod tests {
         use neha::id::Id;
         use neha::memory::MemoryScope;
         use neha::record::{Author, EventDraft, EventKind};
-        use neha_record_sql::store::{AppendRequest, Store};
+        use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
         use serde_json::json;
+        use std::sync::Arc;
 
         let Some(url) = test_database_url() else {
             return;
@@ -2679,9 +2680,55 @@ mod tests {
         .execute(&mut *conn)
         .await
         .unwrap();
-        let store = Store::open_postgres((*runtime).clone(), space)
+        let store = Arc::new(
+            Store::open_postgres((*runtime).clone(), space)
+                .await
+                .unwrap(),
+        );
+        // Establish the live Bot and User that the memory belongs to.
+        let (computer, chat) = (Id::new(), Id::new());
+        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "old-memory-writer:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(user),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(user),
+                        json!({
+                            "computer": computer,
+                            "owner": user,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(user),
+                        json!({
+                            "bot": bot,
+                            "owner": user,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(user),
+                        json!({"chat": chat, "owner": user, "bot": bot}),
+                    ),
+                ],
+            ))
             .await
             .unwrap();
+        drop(projected);
         // A pre-76 writer records the events without updating the new table.
         store
             .append(AppendRequest::new(
