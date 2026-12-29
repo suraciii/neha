@@ -68,7 +68,7 @@ jobs:
           import sys
 
           tag = sys.argv[1]
-          pattern = r"v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?"
+          pattern = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?"
           if re.fullmatch(pattern, tag) is None:
               raise SystemExit(
                   f"invalid release tag {tag!r}; use vYYYY.M.N or vYYYY.M.N-beta.K"
@@ -90,7 +90,7 @@ jobs:
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "build_id=${sha:0:12}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify the tagged commit is on main and passed CI
+      - name: Verify the tagged commit is on main or its release branch and passed CI
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -98,21 +98,51 @@ jobs:
           COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          compare_status="$(gh api "repos/$GH_REPO/compare/main...$COMMIT_SHA" --jq '.status')"
-          if [ "$compare_status" != "identical" ] && [ "$compare_status" != "behind" ]; then
-            echo "::error::Tag $TAG ($COMMIT_SHA) is not on main (compare status: $compare_status). Cut releases only from main."
+          # Derive the matching release branch strictly from the already-validated
+          # tag before executing any Python code from the checked-out commit.
+          tag_version="${TAG#v}"
+          release_branch="release/${tag_version%%-beta.*}"
+          matched_branches=()
+          main_status="$(gh api "repos/$GH_REPO/compare/refs/heads/main...$COMMIT_SHA" --jq '.status')"
+          if [ "$main_status" = "identical" ] || [ "$main_status" = "behind" ]; then
+            matched_branches+=("main")
+          fi
+          release_status="not found"
+          if rel_out="$(gh api "repos/$GH_REPO/compare/refs/heads/${release_branch}...$COMMIT_SHA" --jq '.status' 2>"$RUNNER_TEMP/release-compare.err")"; then
+            release_status="$rel_out"
+            if [ "$release_status" = "identical" ] || [ "$release_status" = "behind" ]; then
+              matched_branches+=("$release_branch")
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/release-compare.err"; then
+            cat "$RUNNER_TEMP/release-compare.err" >&2
             exit 1
           fi
-          for workflow in ci.yml cross-platform.yml; do
-            passed="$(gh run list --repo "$GH_REPO" --branch main --workflow "$workflow" --commit "$COMMIT_SHA" \
-              --status completed --json conclusion,event \
-              --jq '[.[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch"))] | length')"
-            if [ "${passed:-0}" -lt 1 ]; then
-              echo "::error::Tag $TAG ($COMMIT_SHA) has no passing main push/dispatch $workflow run. Wait for CI to finish green before releasing."
-              exit 1
+          if [ "${#matched_branches[@]}" -eq 0 ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) is not on main (status: $main_status) or $release_branch (status: $release_status). Cut releases only from main or $release_branch."
+            exit 1
+          fi
+          verified_branch=""
+          for candidate in "${matched_branches[@]}"; do
+            all_passed=true
+            for workflow in ci.yml cross-platform.yml; do
+              passed="$(gh run list --repo "$GH_REPO" --branch "$candidate" --workflow "$workflow" --commit "$COMMIT_SHA" \
+                --status completed --json conclusion,event \
+                --jq '[.[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch"))] | length')"
+              if [ "${passed:-0}" -lt 1 ]; then
+                all_passed=false
+                break
+              fi
+            done
+            if [ "$all_passed" = "true" ]; then
+              verified_branch="$candidate"
+              break
             fi
           done
-          echo "verified $TAG ($COMMIT_SHA) is on main and passed ci.yml and cross-platform.yml"
+          if [ -z "$verified_branch" ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) has no passing push/dispatch ci.yml and cross-platform.yml runs on any matching branch (${matched_branches[*]}). Wait for CI to finish green before releasing."
+            exit 1
+          fi
+          echo "verified $TAG ($COMMIT_SHA) is on $verified_branch and passed ci.yml and cross-platform.yml"
 
       - name: Validate the workspace version
         id: version

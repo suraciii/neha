@@ -19,7 +19,7 @@ name: Cross-platform
 # never stall main's Linux checks, Tests, or Cargo cache updates in ci.yml.
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
   pull_request:
   merge_group:
   schedule:
@@ -61,6 +61,7 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           HEAD_SHA: ${{ github.sha }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
           FORCE_MACOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos') }}
@@ -77,13 +78,11 @@ jobs:
                 --github-output "$out"
               ;;
             push)
-              # Diff against the last successful cross-platform main run rather
-              # than github.event.before: when concurrency drops an intermediate
-              # pending push, diffing from the last green commit keeps its
-              # changed code in scope. Main always runs the platform runtime
-              # probe when the platform jobs run, so a service-only diff can
-              # never skip a runtime regression.
-              last="$(gh run list --workflow=cross-platform.yml --branch=main --event=push \
+              # Diff against the last successful cross-platform run on this
+              # branch rather than github.event.before. Fresh release/*
+              # branches have no prior green run and therefore run --all with
+              # the full platform runtime probe.
+              last="$(gh run list --workflow=cross-platform.yml --branch="$REF_NAME" --event=push \
                 --status=success --limit=1 --json headSha --jq '.[0].headSha // ""' || true)"
               if [ -n "$last" ] && [ "$last" != "$HEAD_SHA" ]; then
                 python3 scripts/ci_changes.py \
