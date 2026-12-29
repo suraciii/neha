@@ -247,6 +247,8 @@ Preferences → Experimental features** (or run `neha feature enable
 voice_realtime`) first. Once enabled, it is available in one-to-one Chats when
 the Space advertises it. It is not offered in Groups or Board Task threads.
 
+On Neha Desktop for macOS and Windows, the Quick Ask companion bar can start and control a hands-free voice conversation without showing the main window: its **Voice** button becomes a compact strip with the Bot, its phase, **Mute**/**Unmute**, and **Hang up**. Keep the main window hidden; the Space keeps audio and power awake while the call is active. The bar returns to its start button when the call ends, and hanging up leaves the task and any waiting card untouched. See [Desktop](desktop.md).
+
 The optional native engine (`voice_live_talker`, also off by default) uses an
 OpenAI `gpt-realtime` Model over the OpenAI Realtime WebSocket, with the Space
 relaying audio and tools. Turn on **Live voice** under the same Experimental

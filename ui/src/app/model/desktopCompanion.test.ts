@@ -28,9 +28,11 @@ const voiceTest = vi.hoisted(
   (): {
     read: () => { active: boolean; phase: string; muted: boolean; chatId: string | null };
     stopVoice: () => void;
+    current: { setMuted: (muted: boolean) => void } | null;
   } => ({
     read: () => ({ active: false, phase: "idle", muted: false, chatId: null }),
     stopVoice: () => {},
+    current: null,
   }),
 );
 
@@ -39,6 +41,7 @@ vi.mock("@/shared/voice", async (importOriginal) => {
   return {
     ...actual,
     voiceCallSummary: () => voiceTest.read(),
+    currentVoiceSession: () => voiceTest.current,
     stopVoiceSession: () => voiceTest.stopVoice(),
   };
 });
@@ -47,6 +50,7 @@ afterEach(() => {
   Reflect.deleteProperty(window, "nehaDesktop");
   voiceTest.read = () => ({ active: false, phase: "idle", muted: false, chatId: null });
   voiceTest.stopVoice = () => {};
+  voiceTest.current = null;
 });
 
 function fakeCommands(): Commands {
@@ -1691,6 +1695,104 @@ describe("desktop companion voice state and stopVoice", () => {
       expect(stops).toBe(2);
       expect(received).toHaveLength(afterStop);
       expect(commandCalls.map(([name]) => name)).toEqual(["message_send"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("routes setVoiceMuted to the live session and ignores it when no call is open", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const [call, setCall] = createSignal<TestVoiceCall>({
+      active: true,
+      phase: "listening",
+      muted: false,
+      chatId: "c1",
+    });
+    voiceTest.read = call;
+    const setMuted = vi.fn((muted: boolean) => {
+      setCall((current) => ({ ...current, muted }));
+    });
+    voiceTest.current = { setMuted };
+    const commands = {
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+      connectionRevision: () => 0,
+      command: vi.fn(async () => ({})),
+    } as unknown as Commands;
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      featureFlags: { voice_realtime: true },
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+    try {
+      flush();
+      relay.send?.({ type: "setVoiceMuted", muted: true });
+      await Promise.resolve();
+      flush();
+      expect(setMuted).toHaveBeenCalledWith(true);
+      expect(received.at(-1)?.voice).toMatchObject({
+        active: true,
+        phase: "listening",
+        muted: true,
+      });
+
+      relay.send?.({ type: "setVoiceMuted", muted: false });
+      await Promise.resolve();
+      flush();
+      expect(setMuted).toHaveBeenLastCalledWith(false);
+      expect(received.at(-1)?.voice?.muted).toBe(false);
+
+      // Without a live session the command is quiet and touches nothing.
+      voiceTest.current = null;
+      setCall({ active: false, phase: "idle", muted: false, chatId: null });
+      flush();
+      relay.send?.({ type: "setVoiceMuted", muted: true });
+      await Promise.resolve();
+      flush();
+      expect(setMuted).toHaveBeenCalledTimes(2);
+      expect(received.at(-1)?.voice?.active).toBe(false);
+      expect(received.at(-1)?.voice?.muted).toBe(false);
     } finally {
       dispose();
     }

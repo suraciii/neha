@@ -263,6 +263,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         // or stop already ended the Space unexpectedly.
         ctx.destroyCompanion?.();
         ctx.sleepBlocker.release();
+        ctx.voiceSleepBlocker?.release();
         ctx.tray?.destroy();
         ctx.tray = null;
       });

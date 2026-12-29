@@ -30,7 +30,7 @@ import { ApiError, api } from "@/shared/http";
 import { locale } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { actionLabel } from "@/shared/lib/tools";
-import { stopVoiceSession, voiceCallSummary } from "@/shared/voice";
+import { currentVoiceSession, stopVoiceSession, voiceCallSummary } from "@/shared/voice";
 import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
@@ -761,6 +761,12 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         await Promise.resolve();
         window.dispatchEvent(new CustomEvent(eventName, { detail: { botId: command.botId } }));
       })();
+      return;
+    }
+    if (command.type === "setVoiceMuted") {
+      // The live session publishes its mute state to the voice summary, so the
+      // snapshot effect updates the Bar without the shell reaching the Composer.
+      currentVoiceSession()?.setMuted(command.muted);
       return;
     }
     if (command.type === "stopVoice") {

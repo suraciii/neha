@@ -638,6 +638,8 @@ function createWindows({ ctx, electron, lib }) {
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
   /** @type {WeakMap<object, string>} */
   const viewPageKinds = new WeakMap();
+  /** Space views whose background throttling this shell relaxed for a call. */
+  const voiceUnthrottledViews = new WeakMap();
   // Tests may inject a clipboard through the Electron subset; the real shell
   // resolves Electron's clipboard lazily when a context menu copies a link.
   /** @type {import("electron").Clipboard | null} */
@@ -1329,6 +1331,11 @@ function createWindows({ ctx, electron, lib }) {
         nodeIntegration: false,
         preload: path.join(__dirname, "preload.js"),
         additionalArguments,
+        // Only a Space hosts a voice call. Starting one from the companion
+        // Bar while the main window is hidden needs audio to start without a
+        // gesture on the Space page; trusted, root, and foreign pages keep
+        // Electron's default.
+        ...(kind === "space" ? { autoplayPolicy: "no-user-gesture-required" } : {}),
       },
     });
     const contents = view.webContents;
@@ -1941,6 +1948,30 @@ function createWindows({ ctx, electron, lib }) {
     try {
       ctx.mainWindow.contentView.removeChildView(view);
     } catch {}
+  }
+
+  /**
+   * Relaxes background throttling on one Space view while that Space holds a
+   * live voice call in a hidden window, and restores Electron's default once
+   * the call ends. Only Space views are eligible; trusted, root, and picker
+   * pages never host voice and are never touched. Repeated calls are no-ops.
+   * @param {string} spaceKey
+   * @param {boolean} active
+   */
+  function setSpaceVoiceActive(spaceKey, active) {
+    const entry = typeof spaceKey === "string" ? ctx.spaces.get(spaceKey) : undefined;
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed?.()) return false;
+    const wanted = active === true;
+    if ((voiceUnthrottledViews.get(contents) === true) === wanted) return true;
+    if (typeof contents.setBackgroundThrottling !== "function") return false;
+    try {
+      contents.setBackgroundThrottling(!wanted);
+    } catch {
+      return false;
+    }
+    voiceUnthrottledViews.set(contents, wanted);
+    return true;
   }
 
   function allViews() {
@@ -2828,6 +2859,7 @@ function createWindows({ ctx, electron, lib }) {
     returnToRootSpace,
     returnToRootSpaceAt,
     retryLoadError,
+    setSpaceVoiceActive,
     setOnline,
     settleEntry,
     showLauncher,
