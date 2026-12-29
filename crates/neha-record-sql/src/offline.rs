@@ -399,7 +399,6 @@ pub struct OfflineDepartureRows {
     pub groups: Vec<OfflineGroupRow>,
     pub boards: Vec<OfflineBoardRow>,
     pub tasks: Vec<OfflineTaskRow>,
-    pub pages: Vec<OfflinePageRow>,
 }
 
 #[cfg(feature = "postgres")]
@@ -678,26 +677,46 @@ pub async fn read_postgres_landing_title(
     Ok(name)
 }
 
-/// Reads a cold PostgreSQL Space's departure rows for one Member.
+/// A bounded-memory reader for one departing Member's PostgreSQL departure rows.
 ///
-/// `Ok(None)` means a row could not be decoded for the departure policy;
-/// an absent/empty Space returns empty rows. An untrusted saved projection
-/// state is refused.
+/// The non-Page rows are read once inside a repeatable-read read-only
+/// transaction; owner Pages are streamed in `READ_BATCH_ROWS` keyset windows
+/// through [`Self::read_pages`] so the caller applies the departure policy per
+/// batch without retaining every Page row.
 #[cfg(feature = "postgres")]
-pub async fn read_postgres_departure_rows(
-    pool: &PgPool,
+pub struct PostgresDepartureReader {
+    transaction: Option<ScopedPgTx>,
     space_id: Id,
     account: Id,
-) -> Result<Option<OfflineDepartureRows>, StoreError> {
-    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id)
-        .await
-        .map_err(database)?;
-    let result: Result<Option<OfflineDepartureRows>, StoreError> = async {
+    rows: OfflineDepartureRows,
+}
+
+#[cfg(feature = "postgres")]
+fn invalid_departure() -> StoreError {
+    corrupt("the Space's saved rows are not valid for departure")
+}
+
+#[cfg(feature = "postgres")]
+impl PostgresDepartureReader {
+    /// Opens the snapshot and reads the non-Page departure rows.
+    ///
+    /// An absent/empty Space returns empty rows. An untrusted saved projection
+    /// state or an undecodable row is refused.
+    pub async fn open(pool: &PgPool, space_id: Id, account: Id) -> Result<Self, StoreError> {
+        let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id)
+            .await
+            .map_err(database)?;
         let Some(metadata) = read_marker(tx.conn_mut(), space_id)
             .await
             .map_err(database)?
         else {
-            return Ok(Some(OfflineDepartureRows::default()));
+            tx.commit().await.map_err(database)?;
+            return Ok(Self {
+                transaction: None,
+                space_id,
+                account,
+                rows: OfflineDepartureRows::default(),
+            });
         };
         if !offline_metadata_trusted(&metadata) {
             return Err(corrupt(
@@ -705,7 +724,13 @@ pub async fn read_postgres_departure_rows(
             ));
         }
         if metadata.last_seq == Seq::ZERO {
-            return Ok(Some(OfflineDepartureRows::default()));
+            tx.commit().await.map_err(database)?;
+            return Ok(Self {
+                transaction: None,
+                space_id,
+                account,
+                rows: OfflineDepartureRows::default(),
+            });
         }
         let mut rows = OfflineDepartureRows::default();
 
@@ -722,29 +747,28 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Ok(owner) = row
                 .try_get::<String, _>("owner_id")
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let access_json: String = row.try_get("access_json").map_err(database)?;
             let Ok(access) = serde_json::from_str::<BotAccess>(&access_json) else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             rows.bots.push((id, owner, access));
         }
 
-        let work_rows = sqlx::query(
-            "SELECT bot_id, creator_id FROM standing_works WHERE space_id = $1",
-        )
-        .bind(*space_id.as_uuid())
-        .fetch_all(tx.conn_mut())
-        .await
-        .map_err(database)?;
+        let work_rows =
+            sqlx::query("SELECT bot_id, creator_id FROM standing_works WHERE space_id = $1")
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(database)?;
         rows.automations.reserve(work_rows.len());
         for row in work_rows {
             let Ok(bot) = row
@@ -752,14 +776,14 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Ok(creator) = row
                 .try_get::<String, _>("creator_id")
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             rows.automations.push((bot, creator));
         }
@@ -781,14 +805,14 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Ok(owner) = row
                 .try_get::<String, _>("owner_id")
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let everyone = match row
                 .try_get::<Option<String>, _>("everyone_role")
@@ -796,7 +820,7 @@ pub async fn read_postgres_departure_rows(
             {
                 Some(raw) => match serde_json::from_value::<GroupRole>(Value::String(raw)) {
                     Ok(role) => Some(role),
-                    Err(_) => return Ok(None),
+                    Err(_) => return Err(invalid_departure()),
                 },
                 None => None,
             };
@@ -819,13 +843,13 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Some(members) = group_members.get_mut(&group_id) else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Some(member) = decode_member_view(&row)? else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             members.push(member);
         }
@@ -858,22 +882,19 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Ok(owner) = row
                 .try_get::<String, _>("owner_id")
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
-            let standalone = match row
-                .try_get::<i32, _>("standalone")
-                .map_err(database)?
-            {
+            let standalone = match row.try_get::<i32, _>("standalone").map_err(database)? {
                 0 => false,
                 1 => true,
-                _ => return Ok(None),
+                _ => return Err(invalid_departure()),
             };
             let everyone = match row
                 .try_get::<Option<String>, _>("everyone_role")
@@ -881,7 +902,7 @@ pub async fn read_postgres_departure_rows(
             {
                 Some(raw) => match serde_json::from_value::<GroupRole>(Value::String(raw)) {
                     Ok(role) => Some(role),
-                    Err(_) => return Ok(None),
+                    Err(_) => return Err(invalid_departure()),
                 },
                 None => None,
             };
@@ -903,13 +924,13 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Some(members) = board_grants.get_mut(&board_id) else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Some(member) = decode_principal_view(&row)? else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             members.push(member);
         }
@@ -941,14 +962,14 @@ pub async fn read_postgres_departure_rows(
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let Ok(owner) = row
                 .try_get::<String, _>("owner_id")
                 .map_err(database)?
                 .parse::<Id>()
             else {
-                return Ok(None);
+                return Err(invalid_departure());
             };
             let state: String = row.try_get("state").map_err(database)?;
             let state = match state.as_str() {
@@ -959,9 +980,41 @@ pub async fn read_postgres_departure_rows(
                 "blocked" => TaskState::Blocked,
                 _ => continue,
             };
-            rows.tasks.push(OfflineTaskRow { group, owner, state });
+            rows.tasks.push(OfflineTaskRow {
+                group,
+                owner,
+                state,
+            });
         }
 
+        Ok(Self {
+            transaction: Some(tx),
+            space_id,
+            account,
+            rows,
+        })
+    }
+
+    /// The non-Page departure rows read by [`Self::open`].
+    pub fn rows(&self) -> &OfflineDepartureRows {
+        &self.rows
+    }
+
+    /// Streams the departing Member's owner Pages in bounded keyset windows.
+    ///
+    /// Each callback receives at most `READ_BATCH_ROWS` rows, and the rows are
+    /// discarded immediately after the callback returns so a large Page set
+    /// stays O(batch) in memory while the same snapshot transaction remains
+    /// open.
+    pub async fn read_pages<F>(&mut self, mut on_batch: F) -> Result<(), StoreError>
+    where
+        F: FnMut(&[OfflinePageRow]),
+    {
+        let Some(tx) = self.transaction.as_mut() else {
+            return Ok(());
+        };
+        let space_id = self.space_id;
+        let account = self.account;
         let page_batch =
             i64::try_from(neha_record::store::read::READ_BATCH_ROWS).unwrap_or(i64::MAX);
         let mut after: Option<(i64, String)> = None;
@@ -980,18 +1033,18 @@ pub async fn read_postgres_departure_rows(
                 .bind(*space_id.as_uuid())
                 .bind(account.to_string());
             query = match &after {
-                Some((updated, page_id)) => query
-                    .bind(*updated)
-                    .bind(page_id.clone())
-                    .bind(page_batch),
+                Some((updated, page_id)) => {
+                    query.bind(*updated).bind(page_id.clone()).bind(page_batch)
+                }
                 None => query.bind(page_batch),
             };
             let page_rows = query.fetch_all(tx.conn_mut()).await.map_err(database)?;
             let count = page_rows.len();
+            let mut pages = Vec::with_capacity(page_rows.len());
             for page in &page_rows {
                 let owner: String = page.try_get("owner_id").map_err(database)?;
                 if owner.parse::<Id>().ok() != Some(account) {
-                    return Ok(None);
+                    return Err(invalid_departure());
                 }
                 let source_chat: Id = match page
                     .try_get::<String, _>("chat_id")
@@ -999,26 +1052,29 @@ pub async fn read_postgres_departure_rows(
                     .parse()
                 {
                     Ok(chat) => chat,
-                    Err(_) => return Ok(None),
+                    Err(_) => return Err(invalid_departure()),
                 };
                 let access: PageAccess = match page.try_get::<String, _>("access") {
                     Ok(text) => match serde_json::from_str(&text) {
                         Ok(access) => access,
-                        Err(_) => return Ok(None),
+                        Err(_) => return Err(invalid_departure()),
                     },
-                    Err(_) => return Ok(None),
+                    Err(_) => return Err(invalid_departure()),
                 };
                 let read_only = match page.try_get::<i32, _>("read_only").map_err(database)? {
                     0 => false,
                     1 => true,
-                    _ => return Ok(None),
+                    _ => return Err(invalid_departure()),
                 };
-                rows.pages.push(OfflinePageRow {
+                pages.push(OfflinePageRow {
                     owner: account,
                     access,
                     source_chat,
                     read_only,
                 });
+            }
+            if !pages.is_empty() {
+                on_batch(&pages);
             }
             if let Some(last) = page_rows.last() {
                 after = Some((
@@ -1030,12 +1086,16 @@ pub async fn read_postgres_departure_rows(
                 break;
             }
         }
-
-        Ok(Some(rows))
+        Ok(())
     }
-    .await;
-    tx.commit().await.map_err(database)?;
-    result
+
+    /// Commits the read-only snapshot transaction.
+    pub async fn finish(mut self) -> Result<(), StoreError> {
+        if let Some(tx) = self.transaction.take() {
+            tx.commit().await.map_err(database)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "postgres")]

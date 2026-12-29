@@ -35,13 +35,6 @@ pub(crate) fn store<E: std::fmt::Display>(error: E) -> SpaceBackendError {
     SpaceBackendError::Store(error.to_string())
 }
 
-#[cfg(feature = "postgres")]
-fn corrupt_space(message: impl Into<String>) -> SpaceBackendError {
-    SpaceBackendError::Store(
-        neha_record_sql::store::StoreError::Corrupt(message.into()).to_string(),
-    )
-}
-
 /// Maps a SQL-layer error through the Record store error it becomes.
 #[cfg(feature = "postgres")]
 pub(crate) fn sql<E: Into<neha_record_sql::store::StoreError>>(error: E) -> SpaceBackendError {

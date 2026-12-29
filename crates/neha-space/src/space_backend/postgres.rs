@@ -40,66 +40,73 @@ impl PgSpaceBackend {
         &self,
         space_id: Id,
         account: Id,
-    ) -> Result<Option<DepartureImpact>, SpaceBackendError> {
-        let Some(rows) =
-            neha_record_sql::offline::read_postgres_departure_rows(&self.pool, space_id, account)
+    ) -> Result<DepartureImpact, SpaceBackendError> {
+        let mut departure =
+            neha_record_sql::offline::PostgresDepartureReader::open(&self.pool, space_id, account)
                 .await
-                .map_err(super::offline)?
-        else {
-            return Ok(None);
-        };
-        let solo_boards: HashSet<Id> = rows
-            .boards
-            .iter()
-            .filter(|board| {
-                board.standalone
-                    && board.owner == account
-                    && !super::departure_board_is_shared(
-                        board.owner,
-                        board.everyone,
-                        &board.members,
-                    )
-            })
-            .map(|board| board.board)
-            .collect();
-        let mut page_tally = super::DeparturePageTally::from_solo_boards(account, solo_boards);
-        for page in &rows.pages {
-            page_tally.add_page(page.owner, &page.access, page.source_chat, page.read_only);
-        }
-        let impact = super::departure_impact_for_rows(
-            rows.bots.iter().map(|(id, owner, access)| DepartureBotRow {
-                id: *id,
-                owner: *owner,
-                access,
-            }),
-            rows.automations
+                .map_err(super::offline)?;
+        let (solo_boards, impact) = {
+            let rows = departure.rows();
+            let solo_boards: HashSet<Id> = rows
+                .boards
                 .iter()
-                .map(|(bot, creator)| DepartureAutomationRow {
-                    bot: *bot,
-                    creator: *creator,
+                .filter(|board| {
+                    board.standalone
+                        && board.owner == account
+                        && !super::departure_board_is_shared(
+                            board.owner,
+                            board.everyone,
+                            &board.members,
+                        )
+                })
+                .map(|board| board.board)
+                .collect();
+            let impact = super::departure_impact_for_rows(
+                rows.bots.iter().map(|(id, owner, access)| DepartureBotRow {
+                    id: *id,
+                    owner: *owner,
+                    access,
                 }),
-            rows.groups.iter().map(|group| DepartureGroupRow {
-                group: group.group,
-                owner: group.owner,
-                members: &group.members,
-                everyone: group.everyone,
-            }),
-            rows.boards.iter().map(|board| DepartureBoardRow {
-                board: board.board,
-                owner: board.owner,
-                standalone: board.standalone,
-                members: &board.members,
-                everyone: board.everyone,
-            }),
-            std::iter::empty::<DeparturePageRow<'_>>(),
-            rows.tasks.iter().map(|task| DepartureTaskRow {
-                group: task.group,
-                owner: task.owner,
-                state: task.state,
-            }),
-            account,
-        );
-        Ok(Some(page_tally.finish_with(impact)))
+                rows.automations
+                    .iter()
+                    .map(|(bot, creator)| DepartureAutomationRow {
+                        bot: *bot,
+                        creator: *creator,
+                    }),
+                rows.groups.iter().map(|group| DepartureGroupRow {
+                    group: group.group,
+                    owner: group.owner,
+                    members: &group.members,
+                    everyone: group.everyone,
+                }),
+                rows.boards.iter().map(|board| DepartureBoardRow {
+                    board: board.board,
+                    owner: board.owner,
+                    standalone: board.standalone,
+                    members: &board.members,
+                    everyone: board.everyone,
+                }),
+                std::iter::empty::<DeparturePageRow<'_>>(),
+                rows.tasks.iter().map(|task| DepartureTaskRow {
+                    group: task.group,
+                    owner: task.owner,
+                    state: task.state,
+                }),
+                account,
+            );
+            (solo_boards, impact)
+        };
+        let mut page_tally = super::DeparturePageTally::from_solo_boards(account, solo_boards);
+        departure
+            .read_pages(|pages| {
+                for page in pages {
+                    page_tally.add_page(page.owner, &page.access, page.source_chat, page.read_only);
+                }
+            })
+            .await
+            .map_err(super::offline)?;
+        departure.finish().await.map_err(super::offline)?;
+        Ok(page_tally.finish_with(impact))
     }
 }
 
@@ -310,12 +317,7 @@ impl SpaceBackend for PgSpaceBackend {
             else {
                 return Ok(DepartureImpact::default());
             };
-            if let Some(impact) = this.departure_impact_direct(space_id, account.id).await? {
-                return Ok(impact);
-            }
-            Err(super::corrupt_space(
-                "the Space's saved rows are not valid for departure",
-            ))
+            this.departure_impact_direct(space_id, account.id).await
         })
     }
 
@@ -1873,6 +1875,126 @@ mod tests {
         neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_departure_pages_stream_per_batch_for_large_owner_page_sets() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        let batch = neha_record::store::read::READ_BATCH_ROWS;
+        let private_pages = batch * 2 + 2;
+        let shared_pages = batch / 2 + 3;
+        let total_pages = private_pages + shared_pages;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(fixture.member),
+                json!({
+                    "computer": computer,
+                    "owner": fixture.member,
+                    "kind": "hosted",
+                    "workspace": "/tmp/large-departure-pages",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(fixture.member),
+                json!({
+                    "bot": bot,
+                    "owner": fixture.member,
+                    "name": "Large Pages Bot",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(fixture.member),
+                json!({"chat": chat, "owner": fixture.member, "bot": bot}),
+            ),
+        ];
+        for index in 0..total_pages {
+            let page = Id::new();
+            drafts.push(
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": fixture.member,
+                        "bot": bot,
+                        "source_chat": chat,
+                        "title": format!("Page {index}"),
+                    }),
+                )
+                .acting(fixture.member),
+            );
+            if index < shared_pages {
+                drafts.push(EventDraft::new(
+                    EventKind::PageAccessChanged,
+                    Author::User(fixture.member),
+                    json!({
+                        "page": page,
+                        "previous": {"kind": "owner_only"},
+                        "access": {"kind": "space"},
+                    }),
+                ));
+            }
+        }
+        for (index, chunk) in drafts.chunks(200).enumerate() {
+            fixture
+                .projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    format!("large-departure-pages:{index}"),
+                    chunk.to_vec(),
+                ))
+                .await
+                .unwrap();
+        }
+
+        // The reader streams Pages in keyset windows through a callback and
+        // never retains them on the non-Page departure rows.
+        let mut departure = neha_record_sql::offline::PostgresDepartureReader::open(
+            &fixture.pool,
+            fixture.space,
+            fixture.member,
+        )
+        .await
+        .unwrap();
+        let mut batch_sizes = Vec::new();
+        let mut total = 0usize;
+        departure
+            .read_pages(|pages| {
+                batch_sizes.push(pages.len());
+                total += pages.len();
+            })
+            .await
+            .unwrap();
+        departure.finish().await.unwrap();
+        assert_eq!(total, total_pages);
+        assert_eq!(
+            batch_sizes,
+            vec![batch, batch, total_pages - 2 * batch],
+            "owner Pages must stream one READ_BATCH_ROWS window per callback"
+        );
+        assert!(
+            batch_sizes.iter().all(|len| *len <= batch),
+            "each batch stays bounded: {batch_sizes:?}"
+        );
+
+        let impact = fixture
+            .backend
+            .departure_impact(fixture.space, "member-subject")
+            .await
+            .unwrap();
+        assert_eq!(impact.private_pages_deleted, private_pages);
+        assert_eq!(impact.shared_pages_to_archive, shared_pages);
+        fixture.close().await;
     }
 
     #[tokio::test]
