@@ -1592,7 +1592,14 @@ describe("phone Group thread rows", () => {
     );
     expect(row.dataset.threadState).toBe("running");
     expect(row.textContent).toContain("×2");
+    expect(row.textContent).toContain("Working");
+    expect(row.textContent).not.toContain("Latest reply");
+    expect(row.textContent).not.toMatch(/\d{1,2}:\d{2}/);
     expect(row.querySelector('use[href="/sprite.svg#i-coding"]')).toBeTruthy();
+    expect(within(row).getByText("Working")).toBeTruthy();
+    expect(within(row).getByText("×2")).toBeTruthy();
+    expect(row.getAttribute("aria-label")).toContain("Working");
+    expect(row.getAttribute("aria-label")).toContain("2 running");
     expect(
       [...view.getAllByRole("button")].some((button) =>
         button.classList.contains("coding-entry--message"),
@@ -1636,6 +1643,7 @@ describe("phone Group thread rows", () => {
     const view = renderTimeline({
       group,
       messages: [root],
+      threadSummaries: [threadSummary("t-task-failed", { replies: 2, status: "idle" })],
       tasks: [
         {
           task: "tk1",
@@ -1660,6 +1668,182 @@ describe("phone Group thread rows", () => {
     );
     expect(row.dataset.threadState).toBe("failed");
     expect(row.textContent).toContain("Failed");
+    expect(row.textContent).toContain("2 replies");
+    expect(row.textContent).not.toContain("Latest reply");
+    expect(within(row).getByText("Failed")).toBeTruthy();
+    expect(within(row).getByText("2 replies")).toBeTruthy();
+    expect(row.textContent.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")).toContain("Failed");
+    expect(row.getAttribute("aria-label")).not.toContain("Latest reply");
+  });
+
+  it("swaps a desktop waiting Group row's metadata for its prompt and arrow", async () => {
+    stubMatchMedia({ width: 1200 });
+    const root = userMessage("t-wait-d", "Waiting root", { chat: "g1", seq: "t-wait-d" });
+    const questionMessage = botMessage("q-msg-d", "Ship it?", {
+      chat: "g1",
+      thread_id: "t-wait-d",
+      seq: "q-seq-d",
+      card: { kind: "question", question: "q1-d" },
+    });
+    const question: QuestionView = {
+      question: "q1-d",
+      answer: null,
+      message: "q-msg-d",
+      run: "r-wait-d",
+      chat: "g1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Ship the desktop row?", options: ["Yes", "No"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "2",
+    };
+    const onOpenThread = vi.fn();
+    const view = renderTimeline({
+      group,
+      questions: { "q1-d": question },
+      messages: [root, questionMessage],
+      onOpenThread,
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-wait-d"] button[data-thread-state="waiting"]',
+      ),
+    );
+    expect(row.textContent).toContain("Ship the desktop row?");
+    expect(row.textContent).not.toContain("replies");
+    expect(row.textContent).not.toContain("·");
+    expect(within(row).getByText("Ship the desktop row?").textContent).toBe(
+      "Ship the desktop row?",
+    );
+    expect(
+      [...row.querySelectorAll("span[aria-hidden='true']")].some((span) =>
+        span.getAttribute("class")?.includes("group-thread-root__dot--waiting"),
+      ),
+    ).toBe(true);
+    expect(row.querySelector('use[href="/sprite.svg#i-arrow-right"]')).toBeTruthy();
+    expect(row.querySelector('use[href="/sprite.svg#i-chevron-right"]')).toBeNull();
+    expect(row.classList.contains("is-waiting")).toBe(false);
+    expect(row.getAttribute("aria-label")).toContain("Ship the desktop row?");
+    expect(row.getAttribute("aria-label")).toContain("Open Thread: Waiting root");
+    flush(() => fireEvent.click(row));
+    expect(onOpenThread).toHaveBeenCalledWith("t-wait-d");
+  });
+
+  it("prints zero-reply Working and summary-less Failed once on desktop", async () => {
+    stubMatchMedia({ width: 1200 });
+    const working = userMessage("t-work0-d", "Start investigating", {
+      chat: "g1",
+      seq: "t-work0-d",
+    });
+    const failed = userMessage("t-failed0-d", "Broken topic", {
+      chat: "g1",
+      seq: "t-failed0-d",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [working, failed],
+      threadSummaries: [
+        threadSummary("t-work0-d", { replies: 0, status: "working", latest: false }),
+      ],
+      tasks: [
+        {
+          task: "tk0",
+          group: "g1",
+          root_message: "t-failed0-d",
+          thread: "t-failed0-d",
+          title: "Broken task",
+          owner: "u1",
+          assignee: "b1",
+          tags: [],
+          needs: [],
+          state: "failed",
+          active_run: null,
+          claimed_by: null,
+          created: "2026-01-01T09:00:02.000Z",
+          changed_seq: "2",
+        },
+      ],
+    });
+    const workRow = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-work0-d"] button[data-thread-state="running"]',
+      ),
+    );
+    const work = within(workRow).getByText("Working");
+    expect(work.getAttribute("class")).toContain("group-thread-root__work");
+    expect(within(workRow).queryByText(/×/)).toBeNull();
+    expect(workRow.textContent).not.toContain("Draft");
+    expect(workRow.textContent).not.toContain("replies");
+    expect(workRow.textContent.match(/Working/g)).toHaveLength(1);
+    expect(workRow.getAttribute("aria-label")?.match(/Working/g)).toHaveLength(1);
+    const failedRow = element<HTMLButtonElement>(
+      view.container,
+      'article[data-message="t-failed0-d"] button[data-thread-state="failed"]',
+    );
+    expect(within(failedRow).getByText("Failed")).toBeTruthy();
+    expect(failedRow.textContent).not.toContain("replies");
+    expect(failedRow.textContent).not.toContain("·");
+    expect(failedRow.textContent.match(/Failed/g)).toHaveLength(1);
+    expect(failedRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+  });
+
+  it("labels a zero-reply failed desktop topic once without Draft", async () => {
+    stubMatchMedia({ width: 1200 });
+    const root = userMessage("t-fail0-d", "No reply yet", {
+      chat: "g1",
+      seq: "t-fail0-d",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      threadSummaries: [
+        threadSummary("t-fail0-d", { replies: 0, status: "failed", latest: false }),
+      ],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-fail0-d"] button[data-thread-state="failed"]',
+      ),
+    );
+    expect(row.textContent).toContain("Failed");
+    expect(row.textContent).not.toContain("Draft");
+    expect(row.textContent.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")).not.toContain("Draft");
+  });
+
+  it("labels a zero-reply failed phone topic once in its accessible name", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t-fail0-p", "No reply yet", {
+      chat: "g1",
+      seq: "t-fail0-p",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      threadSummaries: [
+        threadSummary("t-fail0-p", { replies: 0, status: "failed", latest: false }),
+      ],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-fail0-p"] button[data-thread-state="failed"]',
+      ),
+    );
+    expect(row.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")).not.toContain("Draft");
+    expect(row.textContent).not.toContain("Draft");
   });
 
   it("folds Point-and-Chat screen context in user bubbles, copies clean user text, and guards bubble menus", async () => {

@@ -253,32 +253,6 @@
     .group-thread-root:hover {
       background: var(--ink-hover-soft);
     }
-
-    .group-thread-root:hover .group-thread-root__preview {
-      display: inline-block;
-    }
-  }
-
-  .group-thread-root::before {
-    position: absolute;
-    top: -4px;
-    left: 4px;
-    width: 11px;
-    height: 22px;
-    border-bottom: 2px solid var(--line-strong);
-    border-left: 2px solid var(--line-strong);
-    border-bottom-left-radius: var(--r-md);
-    content: "";
-    pointer-events: none;
-  }
-
-  .chat__turn--user .group-thread-root::before {
-    right: 4px;
-    left: auto;
-    border-right: 2px solid var(--line-strong);
-    border-bottom-left-radius: 0;
-    border-bottom-right-radius: var(--r-md);
-    border-left: 0;
   }
 
   .group-thread-root__reply {
@@ -306,37 +280,8 @@
     --bav-size: 20px;
   }
 
-  .group-thread-root__preview {
-    display: none;
-    min-width: 0;
-    max-width: 520px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .group-thread-root__preview::before {
-    padding-inline: 3px 8px;
-    color: var(--ink-4);
-    content: "·";
-  }
-
-  .chat__turn--user .group-thread-root__preview::before {
-    content: none;
-  }
-
-  .chat__turn--user .group-thread-root__preview::after {
-    padding-inline: 8px 3px;
-    color: var(--ink-4);
-    content: "·";
-  }
-
   .group-thread-root.is-unread {
     color: var(--ink);
-  }
-
-  .group-thread-root.is-unread .group-thread-root__preview {
-    display: inline-block;
   }
 
   .group-thread-root__dot {
@@ -358,22 +303,6 @@
   .group-thread-root__failed {
     flex: none;
     color: var(--danger);
-    font-weight: 600;
-  }
-
-  .group-thread-root__new {
-    flex: none;
-    color: var(--ink);
-    font-weight: 600;
-  }
-
-  .group-thread-root:focus-visible .group-thread-root__preview {
-    display: inline-block;
-  }
-
-  .group-thread-root__author {
-    flex: none;
-    color: var(--ink-2);
     font-weight: 600;
   }
 
@@ -1245,6 +1174,7 @@
     gap: 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: clip;
     overscroll-behavior: contain;
     padding: var(--sp-3) var(--chat-gutter) var(--chat-stream-pad-bottom);
   }
@@ -1777,6 +1707,7 @@
     background: var(--raised);
     opacity: 0;
     pointer-events: none;
+    isolation: isolate;
     transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
@@ -1823,6 +1754,8 @@
   /* Reserve the same space while pointing, reading and tabbing. On touch
      only the menu trigger is visible; the bubble keeps its native gestures. */
 
+  /* Keep the opacity-toggled bar in one stacking context so showing or
+     hiding it does not record a layout during pointer or keyboard moves. */
   .chat__bot-actions,
   .chat__user-actions {
     flex: none;
@@ -1832,6 +1765,7 @@
     gap: 4px;
     opacity: 0;
     pointer-events: none;
+    isolation: isolate;
     transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
@@ -2458,28 +2392,206 @@
   }
 
   /* The Thread summary sits directly under its bubble, inset from the
-     bubble's own edge and mirrored for the reader's own Messages. */
+     bubble's own edge and mirrored for the reader's own Messages. On desktop
+     the entry is one fixed-height row that only changes paint on hover or
+     focus; the phone layout keeps its own block below. */
 
-  .chat__stream--group .group-thread-root {
-    max-width: calc(100% - var(--group-edge));
-  }
+  @media (width > 900px) {
+    .chat__stream--group .msg-links--root {
+      display: flex;
+      flex-flow: row nowrap;
+      align-items: center;
+      gap: var(--gap-cluster);
+      min-inline-size: 0;
+      inline-size: calc(100% - var(--group-edge));
+      margin-inline: var(--group-edge) 0;
+      margin-block-start: 0;
+      container: group-foot / inline-size;
+    }
 
-  .chat__stream--group .chat__turn--bot .group-thread-root {
-    margin-inline-start: var(--group-edge);
-    padding-inline-start: 20px;
-  }
+    .chat__stream--group .chat__turn--user .msg-links--root {
+      margin-inline: 0 var(--group-edge);
+      justify-content: flex-end;
+    }
 
-  .chat__stream--group .chat__turn--user .group-thread-root {
-    margin-inline-end: var(--group-edge);
-    padding-inline-end: 20px;
-  }
+    .chat__stream--group .msg-links--root > .group-thread-root {
+      box-sizing: border-box;
+      flex: 0 1 auto;
+      block-size: var(--h-ctl-md);
+      min-block-size: var(--h-ctl-md);
+      min-inline-size: 0;
+      padding: 0 var(--sp-2);
+      border: 0;
+      border-radius: var(--r-sm);
+      white-space: nowrap;
+      font-family: var(--font-sans);
+      font-weight: 500;
+      transition:
+        background-color var(--dur-fast) var(--ease-soft),
+        color var(--dur-fast) var(--ease-soft);
+    }
 
-  .chat__stream--group .msg-links--root {
-    width: 100%;
-  }
+    .chat__stream--group .msg-links--root .group-thread-root__reply {
+      flex: 0 1 auto;
+      min-inline-size: 0;
+    }
 
-  .chat__stream--group .chat__turn--user .msg-links--root {
-    justify-content: flex-end;
+    .chat__stream--group .msg-links--root .group-thread-root__reply:empty {
+      display: none;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__count,
+    .chat__stream--group .msg-links--root .group-thread-root__prompt {
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__prompt {
+      max-inline-size: 26em;
+      color: var(--ink);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__count {
+      color: inherit;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__time {
+      color: var(--ink-4);
+      font-weight: 400;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__count {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__failed {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__live {
+      font-family: var(--font-sans);
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__qty {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__arrow {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      color: var(--ink);
+      stroke-width: 2;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__reply {
+      position: relative;
+    }
+
+    .chat__stream--group
+      .msg-links--root
+      .group-thread-root.is-unread
+      .group-thread-root__reply:has(.group-thread-root__avatar)
+      .group-thread-root__dot--unread {
+      position: absolute;
+      inset: 0 auto auto 14px;
+      box-shadow: 0 0 0 1.5px var(--bg);
+    }
+
+    @media (hover: hover) {
+      .chat__stream--group .msg-links--root > .group-thread-root:hover {
+        background-color: var(--ink-hover-soft);
+        color: var(--ink);
+      }
+
+      .chat__stream--group .msg-links--root > .group-thread-root:hover .group-thread-root__chev {
+        color: inherit;
+      }
+    }
+
+    .chat__stream--group .msg-links--root > .group-thread-root:active {
+      background-color: var(--ink-hover);
+    }
+
+    .chat__stream--group .msg-links--root > .group-thread-root:focus-visible {
+      box-shadow: var(--focus-ring);
+      color: var(--ink);
+    }
+
+    .chat__stream--group
+      .msg-links--root
+      > .group-thread-root:focus-visible
+      .group-thread-root__chev {
+      color: inherit;
+    }
+
+    @container group-foot (width < 430px) {
+      .chat__stream--group .msg-links--root .group-thread-root__time {
+        display: none;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root:has(.group-thread-root__count, .group-thread-root__qty)
+        .group-thread-root__work {
+        display: none;
+      }
+    }
+
+    @container group-foot (width < 350px) {
+      .chat__stream--group .msg-links--root .group-thread-root__avatar {
+        display: none;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root.is-unread
+        .group-thread-root__reply:has(.group-thread-root__avatar)
+        .group-thread-root__dot--unread {
+        position: static;
+        box-shadow: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .chat__stream--group .msg-links--root > .group-thread-root {
+        transition: none;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .chat__stream--group .msg-links--root > .group-thread-root:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+        box-shadow: none;
+      }
+
+      .chat__stream--group .msg-links--root .group-thread-root__dot,
+      .chat__stream--group .msg-links--root .thread-pulse {
+        background: CanvasText;
+        forced-color-adjust: none;
+      }
+
+      .chat__stream--group .msg-links--root .group-thread-root__dot--waiting,
+      .chat__stream--group .msg-links--root .group-thread-root__dot--failed {
+        background: Highlight;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root.is-unread
+        .group-thread-root__reply:has(.group-thread-root__avatar)
+        .group-thread-root__dot--unread {
+        box-shadow: none;
+      }
+    }
   }
 
   /* ------------------------------------------------------------ compact --- */

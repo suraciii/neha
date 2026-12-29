@@ -605,6 +605,12 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
     selector: ".member-pictures--pair > *",
     value: /^0 0 0 2px var\(--mp-ground\)$/,
   },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector:
+      ".chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__reply:has(.group-thread-root__avatar) .group-thread-root__dot--unread",
+    value: /^0 0 0 1\.5px var\(--bg\)$/,
+  },
 ];
 
 // Elevation tokens the token table declares. A shadow may name one of these
@@ -4482,6 +4488,53 @@ describe("design-system convergence invariants", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("keeps Group thread interaction states paint-only", () => {
+    const PAINT_ONLY = new Set([
+      "background",
+      "background-color",
+      "box-shadow",
+      "color",
+      "outline",
+      "outline-color",
+      "outline-offset",
+      "outline-style",
+      "outline-width",
+    ]);
+    const ROOT = /(?:^|[^a-zA-Z0-9_-])\.group-thread-root(?![a-zA-Z0-9_-])/;
+    const STATE = /:(?:hover|focus-visible|active)(?![a-zA-Z0-9_-])/;
+    const findings = (entries: FlatRule[]): string[] => {
+      const violations: string[] = [];
+      for (const entry of entries) {
+        for (const selector of entry.selectors) {
+          if (!ROOT.test(selector) || !STATE.test(selector)) continue;
+          for (const declaration of entry.declarations) {
+            if (PAINT_ONLY.has(declaration.prop)) continue;
+            violations.push(`${entry.path}: ${selector} ${declaration.prop}: ${declaration.value}`);
+          }
+        }
+      }
+      return violations;
+    };
+
+    expect(findings(flat)).toEqual([]);
+
+    const fixture = fixtureEntries(`
+      .group-thread-root:hover { display: inline-block; }
+      .group-thread-root:focus-visible { outline: 2px solid Highlight; color: var(--ink); }
+      .group-thread-root:active { padding: 0 8px; }
+      .group-thread-root:hover .group-thread-root__preview {
+        display: inline-block;
+        border: 1px solid red;
+      }
+    `);
+    expect(findings(fixture)).toEqual([
+      "fixture.css: .group-thread-root:hover display: inline-block",
+      "fixture.css: .group-thread-root:active padding: 0 8px",
+      "fixture.css: .group-thread-root:hover .group-thread-root__preview display: inline-block",
+      "fixture.css: .group-thread-root:hover .group-thread-root__preview border: 1px solid red",
+    ]);
   });
 
   it("clears the Point-and-Chat SVG scrim fill and highlights picker frames under forced-colors", () => {
