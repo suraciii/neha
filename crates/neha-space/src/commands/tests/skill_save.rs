@@ -298,6 +298,7 @@ impl Fixture {
             self.space
                 .plane
                 .store
+                .reader()
                 .events_from(before, 100)
                 .await
                 .unwrap()
@@ -1423,6 +1424,7 @@ async fn a_save_is_staged_with_the_library_lock_until_the_recorder_appends() {
         .space
         .plane
         .store
+        .reader()
         .events_from(before_update, 100)
         .await
         .unwrap()
@@ -1563,6 +1565,7 @@ async fn the_real_recorder_commits_staged_saves_with_action_finished_and_release
         .space
         .plane
         .store
+        .reader()
         .events_from(before, 100)
         .await
         .unwrap()
@@ -1653,6 +1656,7 @@ async fn the_real_recorder_commits_staged_saves_with_action_finished_and_release
         .space
         .plane
         .store
+        .reader()
         .events_from(before_quiet, 100)
         .await
         .unwrap()

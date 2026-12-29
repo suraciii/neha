@@ -308,7 +308,7 @@ pub(crate) async fn stop_granted_computer_background_processes(
     let Some(cleanup) = crate::commands::bots::background_cleanup(context) else {
         return;
     };
-    let Ok(rows) = context.store().background_processes_all().await else {
+    let Ok(rows) = context.store().processes().background_processes_all().await else {
         return;
     };
     let rows: Vec<_> = {
@@ -971,6 +971,7 @@ async fn computer_delete_with_space(
     }
     if let Some(row) = context
         .store()
+        .archives()
         .computer_workspace_archive(computer)
         .await
         .map_err(store_error)?
@@ -1010,6 +1011,7 @@ async fn computer_delete_with_space(
         let lifecycle = worker.lock_lifecycle(computer).await;
         let current = context
             .store()
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .map_err(store_error)?;
@@ -1062,6 +1064,7 @@ async fn computer_delete_with_space(
     if kind == "hosted" && deleted_archive.is_none() {
         deleted_archive = context
             .store()
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .map_err(store_error)?
@@ -1215,10 +1218,11 @@ async fn finish_hosted_delete(
     // consistent for a later purge/retry.
     let ledger_cleared = match context
         .store()
+        .archives()
         .delete_computer_workspace_archive(computer)
         .await
     {
-        Ok(()) => true,
+        Ok(_) => true,
         Err(error) => {
             tracing::warn!(
                 target: "neha::worker",
@@ -1349,14 +1353,17 @@ mod tests {
             .await;
         let store = &space.plane.store;
         store
+            .processes()
             .insert_background_process(row(granted, bot, chat, owner, "granted-process"))
             .await
             .unwrap();
         store
+            .processes()
             .insert_background_process(row(home, bot, chat, owner, "home-process"))
             .await
             .unwrap();
         store
+            .processes()
             .insert_background_process(row(granted, Id::new(), chat, owner, "other-bot-process"))
             .await
             .unwrap();
@@ -1365,6 +1372,7 @@ mod tests {
 
         assert!(
             store
+                .processes()
                 .background_process(granted, "granted-process".to_owned())
                 .await
                 .unwrap()
@@ -1373,6 +1381,7 @@ mod tests {
         );
         assert!(
             store
+                .processes()
                 .background_process(home, "home-process".to_owned())
                 .await
                 .unwrap()
@@ -1381,6 +1390,7 @@ mod tests {
         );
         assert!(
             store
+                .processes()
                 .background_process(granted, "other-bot-process".to_owned())
                 .await
                 .unwrap()

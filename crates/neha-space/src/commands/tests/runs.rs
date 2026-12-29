@@ -6275,6 +6275,7 @@ async fn recorder_deliveries_match_the_hot_pending_subagents() {
     for event in space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -6895,6 +6896,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     for event in space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -11256,6 +11258,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
     space
         .plane
         .store
+        .processes()
         .insert_background_process(mk_proc(
             "sess-live",
             "integration build",
@@ -11267,6 +11270,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
     space
         .plane
         .store
+        .processes()
         .insert_background_process(mk_proc(
             "sess-old",
             "done build",
@@ -11778,6 +11782,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
     space
         .plane
         .store
+        .processes()
         .insert_background_process(mk_proc(
             "sess-after-step1",
             "post-step-1 job",

@@ -304,7 +304,7 @@ pub(super) fn spawn(
                     // deployment with archiving off and rows empty has no
                     // ledger dependency and never turns a read failure into a
                     // Worker outage.
-                    let archive_needed = server.store.workspace_archive_policy().is_active()
+                    let archive_needed = server.store.archives().workspace_archive_policy().is_active()
                         || runtime.has_workspace_archive_transfer_rows()
                         || runtime.archive_ledger_unknown();
                     if archive_needed
@@ -319,7 +319,7 @@ pub(super) fn spawn(
                     let sweep_due = last_orphan_sweep
                         .is_none_or(|last| last.elapsed() >= archive::ORPHAN_SWEEP_INTERVAL);
                     if sweep_due
-                        && (server.store.workspace_archive_policy().is_active()
+                        && (server.store.archives().workspace_archive_policy().is_active()
                             || runtime.has_workspace_archive_transfer_rows())
                         && !sweep_flight.swap(true, Ordering::SeqCst)
                     {

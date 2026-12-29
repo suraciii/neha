@@ -770,6 +770,7 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
         space
             .plane
             .store
+            .backend()
             .secret(&secret_name)
             .await
             .unwrap()
@@ -806,6 +807,7 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
         space
             .plane
             .store
+            .backend()
             .secret(&secret_name)
             .await
             .unwrap()
@@ -832,7 +834,13 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
             .contains_key(&computer)
     );
     assert_eq!(
-        space.plane.store.secret(&secret_name).await.unwrap(),
+        space
+            .plane
+            .store
+            .backend()
+            .secret(&secret_name)
+            .await
+            .unwrap(),
         None,
         "deleting a Hosted Computer deletes its Worker token in the same transaction"
     );

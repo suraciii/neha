@@ -944,6 +944,7 @@ pub(crate) async fn finish_run(
     );
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let channel_plain_text = store
+        .channels()
         .channel_run_origin(pending.run)
         .await
         .ok()
@@ -1386,6 +1387,7 @@ pub(crate) async fn finish_run_with(
     let channel_plain_text = match channel_plain_text {
         Some(value) => value,
         None => store
+            .channels()
             .channel_run_origin(pending.run)
             .await
             .ok()

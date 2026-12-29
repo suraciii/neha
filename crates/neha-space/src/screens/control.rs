@@ -2510,6 +2510,7 @@ mod tests {
         assert_eq!(resumed, Some(vec![bot]));
         let events = server
             .store
+            .reader()
             .events_from(Seq::ZERO, 1_000)
             .await
             .expect("the recorded events");

@@ -71,6 +71,7 @@ pub(crate) async fn background_process_list(
 ) -> Result<Outcome, ApiError> {
     let summaries = context
         .store()
+        .processes()
         .background_processes_all_summaries()
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -308,6 +309,7 @@ async fn inspect_conversation(
             // the reader that arrives after the session is released.
             let _ = context
                 .store()
+                .processes()
                 .set_background_conversation(
                     row.computer_id,
                     row.session_id.clone(),
@@ -339,6 +341,7 @@ async fn inspect_conversation(
     if let Some(session_id) = effective_agent_session_id.as_deref() {
         let rows = context
             .store()
+            .processes()
             .background_processes_for_conversation(
                 row.computer_id,
                 row.acting_user_id,
@@ -728,6 +731,7 @@ pub(crate) async fn background_process_stop(
         .await;
     let row = context
         .store()
+        .processes()
         .background_process(request.computer, request.session_id.clone())
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
@@ -763,6 +767,7 @@ pub(crate) async fn background_process_stop(
                 decode_snapshot(&snapshot).and_then(|stored| stored.agent_session_id);
             if let Err(error) = context
                 .store()
+                .processes()
                 .set_background_conversation(
                     row.computer_id,
                     row.session_id.clone(),
@@ -800,6 +805,7 @@ async fn readable_row(
 ) -> Result<BackgroundProcessRow, ApiError> {
     let row = context
         .store()
+        .processes()
         .background_process(computer, session.to_owned())
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?

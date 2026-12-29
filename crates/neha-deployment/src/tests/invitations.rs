@@ -3757,6 +3757,7 @@ async fn received_direct_invitations_filter_member_state_and_emit_decline_events
     let before = runtime
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 2000)
         .await
         .expect("the Record before decline")
@@ -3776,6 +3777,7 @@ async fn received_direct_invitations_filter_member_state_and_emit_decline_events
     let after = runtime
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 2000)
         .await
         .expect("the Record after decline")

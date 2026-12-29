@@ -237,6 +237,7 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -402,6 +403,7 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()

@@ -4694,6 +4694,7 @@ mod tests {
         let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let archives = projected.archives();
         let day = 86_400_000_000_i64;
         let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
         let computer = Id::new();
@@ -4705,7 +4706,7 @@ mod tests {
         }
 
         // A wake writes the idle deadline without waiting for an event.
-        projected
+        archives
             .record_workspace_awake(computer, now0)
             .await
             .unwrap();
@@ -4716,7 +4717,7 @@ mod tests {
         // Unassignment accelerates the deadline immediately; clearing it
         // returns to the idle window.
         let unassigned = now0 + 5_000_000;
-        projected
+        archives
             .record_computer_unassigned(computer, unassigned)
             .await
             .unwrap();
@@ -4725,7 +4726,7 @@ mod tests {
             Some(Timestamp::from_microseconds(unassigned).unwrap()),
             "unassigned acceleration reaches space_next_wakeups without an event"
         );
-        projected
+        archives
             .clear_computer_unassigned(computer, now0 + 6_000_000)
             .await
             .unwrap();
@@ -4736,7 +4737,7 @@ mod tests {
         // Activity refreshes active due without clearing a concurrent
         // unassign shortcut; the min formula still picks the earlier one.
         let far_unassigned = now0 + 30 * day;
-        projected
+        archives
             .record_computer_unassigned(computer, far_unassigned)
             .await
             .unwrap();
@@ -4746,12 +4747,12 @@ mod tests {
         );
         let active_at = now0 + 6_200_000;
         assert!(
-            projected
+            archives
                 .record_workspace_activity(computer, active_at)
                 .await
                 .unwrap()
         );
-        let active_row = projected
+        let active_row = archives
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -4765,7 +4766,7 @@ mod tests {
         // Deferral advances the persistent idle clock and refreshes wakeups.
         let deferred = now0 + 6_500_000;
         assert!(
-            projected
+            archives
                 .defer_workspace_archive(computer, deferred)
                 .await
                 .unwrap()
@@ -4779,8 +4780,8 @@ mod tests {
         // An archive start publishes the short in-flight resume deadline.
         let begin = now0 + 7_000_000;
         let first_key = "spaces/s/workspaces/c/gen-1-nonce.tar.gz";
-        let generation = projected
-            .begin_workspace_archive(computer, begin, first_key)
+        let generation = archives
+            .begin_workspace_archive(computer, begin, first_key.to_owned())
             .await
             .unwrap()
             .expect("the active row starts archiving");
@@ -4792,7 +4793,7 @@ mod tests {
         // Defer only applies to active rows, so the in-flight resume deadline
         // is unchanged while the transfer runs.
         assert!(
-            !projected
+            !archives
                 .defer_workspace_archive(computer, begin + 1)
                 .await
                 .unwrap()
@@ -4806,12 +4807,12 @@ mod tests {
         // and immediately refreshes the wakeup index to that later deadline.
         let fail = now0 + 8_000_000;
         assert!(
-            projected
+            archives
                 .fail_workspace_archive(computer, generation, fail)
                 .await
                 .unwrap()
         );
-        let failed = projected
+        let failed = archives
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -4828,8 +4829,8 @@ mod tests {
         // publishes a resume deadline and its completion restores the idle one.
         let begin_second = now0 + 9_000_000;
         let second_key = "spaces/s/workspaces/c/gen-2-nonce.tar.gz";
-        let generation = projected
-            .begin_workspace_archive(computer, begin_second, second_key)
+        let generation = archives
+            .begin_workspace_archive(computer, begin_second, second_key.to_owned())
             .await
             .unwrap()
             .unwrap();
@@ -4840,7 +4841,7 @@ mod tests {
         );
         let completed = now0 + 10_000_000;
         assert!(
-            !projected
+            !archives
                 .complete_workspace_archive(
                     computer,
                     generation,
@@ -4854,7 +4855,7 @@ mod tests {
             "a different pending object key cannot complete the archive"
         );
         assert!(
-            projected
+            archives
                 .complete_workspace_archive(
                     computer,
                     generation,
@@ -4874,7 +4875,7 @@ mod tests {
 
         let restore = now0 + 11_000_000;
         assert!(
-            projected
+            archives
                 .begin_workspace_restore(computer, restore)
                 .await
                 .unwrap()
@@ -4885,7 +4886,7 @@ mod tests {
         );
         let restored = now0 + 12_000_000;
         assert!(
-            projected
+            archives
                 .complete_workspace_restore(computer, restored)
                 .await
                 .unwrap()
@@ -4896,34 +4897,39 @@ mod tests {
         );
 
         // Deleting the row returns the Space to its projection-only deadline.
-        projected
-            .delete_computer_workspace_archive(computer)
-            .await
-            .unwrap();
+        assert!(
+            archives
+                .delete_computer_workspace_archive(computer)
+                .await
+                .unwrap()
+        );
         assert_eq!(wakeup(&pool, space).await, None);
+        assert!(
+            !archives
+                .delete_computer_workspace_archive(computer)
+                .await
+                .unwrap()
+        );
 
         // Archiving disabled means tracking writes are no-ops and no wakeup is
         // written; enabling it again lets the next wake create the row.
         record.set_workspace_archive_idle_days(0);
-        projected
+        archives
             .record_workspace_awake(computer, now0 + 13_000_000)
             .await
             .unwrap();
         assert_eq!(
-            projected
-                .computer_workspace_archive(computer)
-                .await
-                .unwrap(),
+            archives.computer_workspace_archive(computer).await.unwrap(),
             None
         );
         assert_eq!(wakeup(&pool, space).await, None);
         record.set_workspace_archive_idle_days(7);
-        projected
+        archives
             .record_workspace_awake(computer, now0 + 14_000_000)
             .await
             .unwrap();
         assert_eq!(
-            projected
+            archives
                 .computer_workspace_archive(computer)
                 .await
                 .unwrap()
@@ -4957,14 +4963,16 @@ mod tests {
         let computer = Id::new();
         let start = Timestamp::now();
         projected
+            .archives()
             .record_workspace_awake(computer, start.as_microseconds())
             .await
             .unwrap();
         projected
+            .archives()
             .begin_workspace_archive(
                 computer,
                 start.as_microseconds() + 1_000_000,
-                "spaces/s/workspaces/c/gen-1-nonce.tar.gz",
+                "spaces/s/workspaces/c/gen-1-nonce.tar.gz".to_owned(),
             )
             .await
             .unwrap()
@@ -5034,6 +5042,7 @@ mod tests {
         let start = Timestamp::now();
         assert!(
             projected
+                .archives()
                 .begin_workspace_restore(computer, start.as_microseconds())
                 .await
                 .unwrap()
@@ -5197,6 +5206,7 @@ mod tests {
                     );
                     assert!(
                         projected
+                            .archives()
                             .begin_workspace_restore(computer, now.as_microseconds())
                             .await
                             .unwrap()
@@ -5223,10 +5233,11 @@ mod tests {
                     );
                     assert!(
                         projected
+                            .archives()
                             .begin_workspace_archive(
                                 computer,
                                 now.as_microseconds(),
-                                "spaces/s/workspaces/c/gen-1-nonce.tar.gz",
+                                "spaces/s/workspaces/c/gen-1-nonce.tar.gz".to_owned(),
                             )
                             .await
                             .unwrap()
@@ -5280,12 +5291,14 @@ mod tests {
                 if restore {
                     assert!(
                         projected
+                            .archives()
                             .complete_workspace_restore(computer, done)
                             .await
                             .unwrap()
                     );
                     assert_eq!(
                         projected
+                            .archives()
                             .computer_workspace_archive(computer)
                             .await
                             .unwrap()
@@ -5295,6 +5308,7 @@ mod tests {
                     );
                 } else {
                     let generation = projected
+                        .archives()
                         .computer_workspace_archive(computer)
                         .await
                         .unwrap()
@@ -5302,6 +5316,7 @@ mod tests {
                         .archive_generation;
                     assert!(
                         projected
+                            .archives()
                             .complete_workspace_archive(
                                 computer,
                                 generation,

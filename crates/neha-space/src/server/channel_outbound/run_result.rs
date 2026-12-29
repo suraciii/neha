@@ -82,6 +82,7 @@ pub(super) async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Even
     };
     let origin = server
         .store
+        .channels()
         .channel_run_origin(data.run)
         .await
         .ok()
@@ -93,7 +94,11 @@ pub(super) async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Even
         deliver_finished_result(server, event, &data, origin).await;
     }
     if origin.is_some()
-        && let Err(error) = server.store.delete_channel_run_origin(data.run).await
+        && let Err(error) = server
+            .store
+            .channels()
+            .delete_channel_run_origin(data.run)
+            .await
     {
         tracing::warn!(
             target: "neha::channel",

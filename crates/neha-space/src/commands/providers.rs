@@ -276,7 +276,12 @@ pub(super) async fn provider_edit(
     } else {
         None
     };
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .map_err(store_error)?;
     let (owner, vendor, provider_view) = {
         let state = context
             .state()
@@ -660,6 +665,7 @@ pub(super) async fn model_default(
             };
             if let Some(record) = context
                 .store()
+                .usage()
                 .set_quota_policy_with_command(
                     write,
                     command_id,
@@ -798,7 +804,12 @@ pub(super) async fn model_list(
         Some((context.identity(), account.id)),
     )
     .await;
-    let policy = context.store().quota_policy().await.unwrap_or_default();
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .unwrap_or_default();
     let (mut models, effective_default) = {
         let state = context
             .state()

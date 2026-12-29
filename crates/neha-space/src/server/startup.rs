@@ -1182,7 +1182,7 @@ impl SpaceServer {
                     ));
                 }
             }
-            let rows = store.computer_workspace_archives().await?;
+            let rows = store.archives().computer_workspace_archives().await?;
             runtime.replace_workspace_archive_rows(rows);
         }
 
@@ -3985,6 +3985,7 @@ mod space_options_tests {
             .await
             .expect("orphan Task with missing container must be skipped cleanly");
         let events = store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 100)
             .await
             .unwrap()

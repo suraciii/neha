@@ -615,6 +615,7 @@ async fn stop_target(
 ) -> Result<(StopTarget, RunStatus), ApiError> {
     let projected = context
         .store()
+        .reader()
         .run_identity(run)
         .await
         .map_err(store_error)?;
@@ -782,6 +783,7 @@ async fn stop_descendants(
         for parent in &frontier {
             let batch = context
                 .store()
+                .reader()
                 .run_children(parent.id, parent.acting, parent.chat, CHILD_LIMIT)
                 .await
                 .map_err(store_error)?;
@@ -891,6 +893,7 @@ pub(crate) async fn run_show(
 ) -> Result<Outcome, ApiError> {
     let mut projected = context
         .store()
+        .reader()
         .run_snapshot(run)
         .await
         .map_err(store_error)?;
@@ -909,6 +912,7 @@ pub(crate) async fn run_show(
     if reread {
         projected = context
             .store()
+            .reader()
             .run_snapshot(run)
             .await
             .map_err(store_error)?;

@@ -772,6 +772,7 @@ async fn context_is_redacted_bounded_and_carries_the_callers_own_view() {
     let rows = space
         .plane
         .store
+        .usage()
         .usage_records(Some(owner.id), None, false)
         .await
         .unwrap();
@@ -855,6 +856,7 @@ async fn repeated_refresh_hits_the_fingerprint_cache_and_changes_with_context() 
     let rows = space
         .plane
         .store
+        .usage()
         .usage_records(Some(owner.id), None, false)
         .await
         .unwrap();
@@ -907,6 +909,7 @@ async fn a_missing_model_or_bad_reply_falls_back_to_the_static_suggestions() {
         space
             .plane
             .store
+            .usage()
             .usage_records(Some(owner.id), None, false)
             .await
             .unwrap()
@@ -1049,6 +1052,7 @@ async fn concurrent_opens_share_one_upstream_call() {
     let rows = space
         .plane
         .store
+        .usage()
         .usage_records(Some(owner.id), None, false)
         .await
         .unwrap();
@@ -1108,6 +1112,7 @@ async fn usage_attribution_uses_the_requested_bot_not_the_primary_bot() {
     let rows = space
         .plane
         .store
+        .usage()
         .usage_records(Some(owner.id), None, false)
         .await
         .unwrap();
@@ -1444,6 +1449,7 @@ async fn a_timed_out_model_reply_falls_back_silently() {
         space
             .plane
             .store
+            .usage()
             .usage_records(Some(owner.id), None, false)
             .await
             .unwrap()

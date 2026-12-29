@@ -387,6 +387,7 @@ impl ClaimSpace {
             .space
             .plane
             .store
+            .reader()
             .events_from(Seq::ZERO, 10_000)
             .await
             .unwrap()
@@ -403,6 +404,7 @@ impl ClaimSpace {
         self.space
             .plane
             .store
+            .reader()
             .events_from(Seq::ZERO, 10_000)
             .await
             .unwrap()
@@ -551,6 +553,7 @@ async fn a_release_that_leaves_a_child_waiting_keeps_the_task_blocked_everywhere
         .space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 10_000)
         .await
         .unwrap()
@@ -965,6 +968,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
         .space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 10_000)
         .await
         .unwrap()
@@ -1067,6 +1071,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
             space
                 .plane
                 .store
+                .reader()
                 .events_from(Seq::ZERO, 10_000)
                 .await
                 .unwrap()
@@ -1155,6 +1160,7 @@ async fn canceling_a_task_ends_each_run_and_action_exactly_once() {
         .space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 10_000)
         .await
         .unwrap()
@@ -1561,6 +1567,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(BackgroundProcessRow {
             computer_id: computer,
             session_id: "bg-slow".to_owned(),
@@ -1620,6 +1627,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .mark_background_process_exited(computer, "bg-slow".to_owned(), Some(0), 2_000)
         .await
         .unwrap();
@@ -1749,6 +1757,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(BackgroundProcessRow {
             computer_id: detached_computer,
             session_id: "bg-dev-server".to_owned(),
@@ -1824,6 +1833,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(BackgroundProcessRow {
             computer_id: ge_computer,
             session_id: "bg-group-real-wake".to_owned(),
@@ -1870,6 +1880,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .mark_background_process_exited(
             ge_computer,
             "bg-group-real-wake".to_owned(),
@@ -1979,6 +1990,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(BackgroundProcessRow {
             computer_id: cascade_computer,
             session_id: "bg-cascade".to_owned(),
@@ -2102,6 +2114,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(BackgroundProcessRow {
             computer_id: granted_local,
             session_id: "bg-granted-revoke".to_owned(),
@@ -2602,6 +2615,7 @@ async fn an_expired_unattended_wait_reclaims_the_blocked_task() {
             .space
             .plane
             .store
+            .reader()
             .events_from(Seq::ZERO, 10_000)
             .await
             .unwrap()

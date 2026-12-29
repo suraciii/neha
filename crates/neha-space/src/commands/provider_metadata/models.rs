@@ -52,7 +52,12 @@ pub(in crate::commands) async fn model_set_enabled(
     let effective_default = if set.enabled {
         None
     } else {
-        let policy = context.store().quota_policy().await.map_err(store_error)?;
+        let policy = context
+            .store()
+            .usage()
+            .quota_policy()
+            .await
+            .map_err(store_error)?;
         let deployment = try_load_deployment_catalog(
             context.delegated_models(),
             Some((context.identity(), account.id)),
@@ -376,7 +381,12 @@ async fn edit_model(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store(), command_id, record).await;
     }
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .map_err(store_error)?;
     // Only pausing a Space Model can move the effective default. A Personal
     // Model or any other edit must not depend on the hosting directory.
     let pausing = matches!(&edit, Edit::Set(patch) if patch.enabled == Some(false));

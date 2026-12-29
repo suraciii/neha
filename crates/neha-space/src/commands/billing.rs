@@ -112,8 +112,8 @@ pub(super) async fn usage_summary(
             arguments.kind.includes_compute() && include_space_compute,
         ),
     };
-    let aggregates = context
-        .store()
+    let ledger = context.store().usage();
+    let aggregates = ledger
         .usage_summary_aggregates(UsageSummaryQuery {
             acting_user: user_filter,
             since_micros: since,
@@ -130,19 +130,17 @@ pub(super) async fn usage_summary(
         Some(meter) => meter.policy().await,
         None => neha::usage::ComputePolicy::free(),
     };
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
-    let member_overrides = context.store().member_quotas().await.map_err(store_error)?;
+    let policy = ledger.quota_policy().await.map_err(store_error)?;
+    let member_overrides = ledger.member_quotas().await.map_err(store_error)?;
     let month_key = now.utc_month_key();
     let month_spend_by_member = if arguments.scope == UsageQueryScope::Space {
-        context
-            .store()
-            .all_members_month_space_spend(&month_key, include_space_compute)
+        ledger
+            .all_members_month_space_spend(month_key, include_space_compute)
             .await
             .map_err(store_error)?
     } else {
-        let spent = context
-            .store()
-            .member_month_space_spend(account.id, &month_key, include_space_compute)
+        let spent = ledger
+            .member_month_space_spend(account.id, month_key, include_space_compute)
             .await
             .map_err(store_error)?;
         HashMap::from([(account.id, spent)])
@@ -213,12 +211,12 @@ pub(super) async fn quota_status(
 ) -> Result<Outcome, ApiError> {
     let now = context.expiry().clock().now();
     let month_key = now.utc_month_key();
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
-    let overrides = context.store().member_quotas().await.map_err(store_error)?;
+    let ledger = context.store().usage();
+    let policy = ledger.quota_policy().await.map_err(store_error)?;
+    let overrides = ledger.member_quotas().await.map_err(store_error)?;
     let include_compute = context.delegated_models().is_none();
-    let spent = context
-        .store()
-        .member_month_space_spend(account.id, &month_key, include_compute)
+    let spent = ledger
+        .member_month_space_spend(account.id, month_key, include_compute)
         .await
         .map_err(store_error)?;
     let my_quota = resolve_member_quota_status(
@@ -254,14 +252,13 @@ async fn build_space_quota_result(
     let now = context.expiry().clock().now();
     let month_key = now.utc_month_key();
     let include_compute = context.delegated_models().is_none();
-    let month_spend = context
-        .store()
-        .all_members_month_space_spend(&month_key, include_compute)
+    let ledger = context.store().usage();
+    let month_spend = ledger
+        .all_members_month_space_spend(month_key.clone(), include_compute)
         .await
         .map_err(store_error)?;
     let compute_by_member = if include_compute {
-        context
-            .store()
+        ledger
             .compute_totals_by_member(Some(now.utc_month_start().as_microseconds()))
             .await
             .map_err(store_error)?
@@ -311,8 +308,9 @@ pub(super) async fn space_quota_get(
             "only the Space Owner or an Admin views Space quota settings",
         ));
     }
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
-    let overrides = context.store().member_quotas().await.map_err(store_error)?;
+    let ledger = context.store().usage();
+    let policy = ledger.quota_policy().await.map_err(store_error)?;
+    let overrides = ledger.member_quotas().await.map_err(store_error)?;
     let result = build_space_quota_result(context, &policy, &overrides).await?;
     Outcome::read(result)
 }
@@ -342,15 +340,15 @@ pub(super) async fn space_quota_default_set(
         ));
     }
     let updated_at = context.expiry().clock().now().as_microseconds();
-    let mut policy = context.store().quota_policy().await.map_err(store_error)?;
+    let ledger = context.store().usage();
+    let mut policy = ledger.quota_policy().await.map_err(store_error)?;
     policy.default_monthly_limit_micro_usd = arguments.monthly_limit_micro_usd;
     policy.updated_at = updated_at;
     policy.updated_by = Some(account.id);
-    let overrides = context.store().member_quotas().await.map_err(store_error)?;
+    let overrides = ledger.member_quotas().await.map_err(store_error)?;
     let quota_result = build_space_quota_result(context, &policy, &overrides).await?;
     let result = serde_json::to_value(quota_result).map_err(json_error)?;
-    if let Some(record) = context
-        .store()
+    if let Some(record) = ledger
         .set_quota_policy_with_command(
             QuotaPolicyWrite::SetDefaultMonthlyLimit {
                 monthly_limit_micro_usd: arguments.monthly_limit_micro_usd,
@@ -441,16 +439,16 @@ pub(super) async fn space_quota_member_set(
             })
         }
     };
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
-    let mut overrides = context.store().member_quotas().await.map_err(store_error)?;
+    let ledger = context.store().usage();
+    let policy = ledger.quota_policy().await.map_err(store_error)?;
+    let mut overrides = ledger.member_quotas().await.map_err(store_error)?;
     overrides.retain(|row| row.user_id != arguments.user);
     if let MemberQuotaWrite::Upsert(ref quota) = write {
         overrides.push(quota.clone());
     }
     let quota_result = build_space_quota_result(context, &policy, &overrides).await?;
     let result = serde_json::to_value(quota_result).map_err(json_error)?;
-    if let Some(record) = context
-        .store()
+    if let Some(record) = ledger
         .set_member_quota_with_command(write, command_id, fingerprint, account.id, result.clone())
         .await
         .map_err(store_error)?

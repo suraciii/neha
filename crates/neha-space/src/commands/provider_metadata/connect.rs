@@ -304,7 +304,12 @@ async fn record_provider(
     // Connecting a Provider never replaces a Space default that already
     // exists: the Admin chooses a new default from the Model list instead.
     // A Deployment default counts even before the first Space Provider.
-    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .map_err(store_error)?;
     let deployment = try_load_deployment_catalog(
         context.delegated_models(),
         Some((context.identity(), account.id)),

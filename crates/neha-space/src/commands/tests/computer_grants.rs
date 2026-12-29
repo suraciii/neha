@@ -220,10 +220,12 @@ async fn revoking_a_grant_stops_the_bots_background_processes_on_that_computer()
     };
     let store = &space.plane.store;
     store
+        .processes()
         .insert_background_process(row(laptop, "granted-process"))
         .await
         .unwrap();
     store
+        .processes()
         .insert_background_process(row(home, "home-process"))
         .await
         .unwrap();
@@ -243,6 +245,7 @@ async fn revoking_a_grant_stops_the_bots_background_processes_on_that_computer()
 
     assert!(
         store
+            .processes()
             .background_process(laptop, "granted-process".to_owned())
             .await
             .unwrap()
@@ -251,6 +254,7 @@ async fn revoking_a_grant_stops_the_bots_background_processes_on_that_computer()
     );
     assert!(
         store
+            .processes()
             .background_process(home, "home-process".to_owned())
             .await
             .unwrap()

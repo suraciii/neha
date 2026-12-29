@@ -480,6 +480,7 @@ async fn a_message_locale_reaches_its_queued_run_and_unknown_tags_are_ignored() 
         .space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 10_000)
         .await
         .unwrap()
@@ -1071,6 +1072,7 @@ async fn a_truncated_reply_keeps_its_text_and_records_the_error_code() {
         .space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -1183,6 +1185,7 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
         .space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -1606,6 +1609,7 @@ async fn a_staged_background_summary_commits_before_the_next_run_started_and_nev
         .space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 2_000)
         .await
         .unwrap()
@@ -1677,6 +1681,7 @@ async fn a_post_run_snapshot_includes_the_reply_and_excludes_later_messages() {
         .space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 2_000)
         .await
         .unwrap()

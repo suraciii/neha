@@ -1017,6 +1017,7 @@ async fn a_legacy_zero_bot_user_restores_one_primary_bot_through_the_restore_com
     let events = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 100_000)
         .await
         .unwrap()
@@ -1675,6 +1676,7 @@ async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(WorkspaceArchiveRow {
             computer_id: computer,
             state: WorkspaceArchiveState::Active,
@@ -1710,6 +1712,7 @@ async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
     let row = space
         .plane
         .store
+        .archives()
         .computer_workspace_archive(computer)
         .await
         .unwrap()
@@ -1731,6 +1734,7 @@ async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
     let row = space
         .plane
         .store
+        .archives()
         .computer_workspace_archive(computer)
         .await
         .unwrap()

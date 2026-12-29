@@ -459,7 +459,12 @@ pub(super) async fn space_settings(
     let actor = acting.map(|user_id| (context.identity(), user_id));
     let deployment =
         super::providers::load_deployment_catalog(context.delegated_models(), actor).await;
-    let policy = context.store().quota_policy().await.unwrap_or_default();
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .unwrap_or_default();
 
     read(context.state(), |state| {
         let effective_default_id =

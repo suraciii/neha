@@ -450,6 +450,7 @@ async fn space_settings_members_invitations_and_authenticator_reset_follow_host_
         .await
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Record");
@@ -1157,6 +1158,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
     let baseline = initial
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the initial Record")
@@ -1178,6 +1180,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
     let create_events = runtime
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Record after create")
@@ -1221,6 +1224,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
     let revoke_events = runtime
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Record after revoke")
@@ -1306,6 +1310,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
     );
     let events = server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Record");
@@ -1339,6 +1344,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
     );
     let events = server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Record");
@@ -1449,6 +1455,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
     assert_eq!(member_row(&rows, owner.id)["is_operator"], json!(true));
     let events = server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Record");
@@ -1767,6 +1774,7 @@ mod remote_refresh_tests {
         let baseline = runtime
             .server
             .store
+            .reader()
             .events_from(Seq::ZERO, 1000)
             .await
             .expect("the initial Record")
@@ -1816,6 +1824,7 @@ mod remote_refresh_tests {
         let refreshed = runtime
             .server
             .store
+            .reader()
             .events_from(Seq::ZERO, 1000)
             .await
             .expect("the refreshed Record")

@@ -281,6 +281,7 @@ async fn record_background_exit(
     }
     plane
         .store
+        .processes()
         .mark_background_process_exited(computer, session.to_owned(), exit_code, now_millis())
         .await
 }
@@ -484,6 +485,7 @@ pub async fn capture_conversation(
         .and_then(|stored| stored.agent_session_id);
     if let Err(error) = plane
         .store
+        .processes()
         .set_background_conversation(
             computer,
             row.session_id.clone(),
@@ -629,6 +631,7 @@ pub async fn on_ended(deps: &crate::run::RunDeps, computer: Id, ended: SessionEn
     }
     let row = match plane
         .store
+        .processes()
         .background_process(computer, session.clone())
         .await
     {
@@ -812,6 +815,7 @@ async fn on_watch_fired(
     let session = fired.session;
     let row = match plane
         .store
+        .processes()
         .background_process(computer, session.clone())
         .await
     {
@@ -861,6 +865,7 @@ async fn on_watch_fired(
     // watch is never silently disarmed.
     if let Err(error) = plane
         .store
+        .processes()
         .clear_background_process_watch(computer, session.clone(), fired.watch_id)
         .await
     {
@@ -901,6 +906,7 @@ pub async fn flush_early_watch(plane: &PlaneHolder, computer: Id, session: &str)
 pub async fn flush_early_watch_if_recorded(plane: &PlaneHolder, computer: Id, session: &str) {
     if let Ok(Some(_)) = plane
         .store
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {
@@ -941,6 +947,7 @@ async fn deliver_early_watch(
     // spent generation is cleared, conditionally so a re-arm survives.
     if let Err(error) = plane
         .store
+        .processes()
         .clear_background_process_watch(computer, session.to_owned(), watch_id)
         .await
     {
@@ -954,6 +961,7 @@ async fn deliver_early_watch(
     }
     if let Ok(Some(row)) = plane
         .store
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {
@@ -1009,6 +1017,7 @@ async fn wake_ended(
     if matches!(outcome, WakeOutcome::Refused)
         && let Ok(Some(row)) = plane
             .store
+            .processes()
             .background_process(computer, session.to_owned())
             .await
         && row.notify_on_exit
@@ -1045,6 +1054,7 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
     for sync in &synced {
         let row = match plane
             .store
+            .processes()
             .background_process(computer, sync.session.clone())
             .await
         {
@@ -1083,6 +1093,7 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
             }
             let current = plane
                 .store
+                .processes()
                 .background_process(computer, sync.session.clone())
                 .await
                 .ok()
@@ -1095,6 +1106,7 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
             };
             let _ = plane
                 .store
+                .processes()
                 .mark_background_process_exited(
                     computer,
                     sync.session.clone(),
@@ -1210,6 +1222,7 @@ pub async fn ended_elsewhere(
     }
     let row = plane
         .store
+        .processes()
         .background_process(computer, session.clone())
         .await
         .ok()
@@ -1258,6 +1271,7 @@ pub async fn wake_unregistered_exit(
     }
     let row = plane
         .store
+        .processes()
         .background_process(computer, session.clone())
         .await
         .ok()
@@ -1269,6 +1283,7 @@ pub async fn wake_unregistered_exit(
     if row.status == BackgroundProcessStatus::Running {
         let _ = plane
             .store
+            .processes()
             .mark_background_process_exited(computer, session.clone(), None, now_millis())
             .await;
     }
@@ -1338,6 +1353,7 @@ pub async fn finish_reconciled_end(
     }
     let row = plane
         .store
+        .processes()
         .background_process(computer, session.clone())
         .await
         .ok()
@@ -1358,6 +1374,7 @@ pub async fn finish_reconciled_end(
     let user_stopped = sessions.peek_user_stopped(computer, &session);
     let _ = plane
         .store
+        .processes()
         .mark_background_process_exited(computer, session.clone(), None, now_millis())
         .await;
     sessions.background_ended(computer, &session);
@@ -1419,6 +1436,7 @@ pub async fn mark_foreground_exit_collected(
     let _gate = sessions.terminal_gate(computer, session).await;
     match plane
         .store
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {
@@ -1464,6 +1482,7 @@ pub async fn stop_background(
     let _gate = sessions.terminal_gate(computer, session).await;
     match plane
         .store
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {
@@ -1473,6 +1492,7 @@ pub async fn stop_background(
                 row.status == BackgroundProcessStatus::Running && row.notify_on_exit;
             let _ = plane
                 .store
+                .processes()
                 .delete_background_process(computer, row.session_id.clone())
                 .await;
             delete_launch_secrets(plane.secrets.as_ref(), computer, &row.session_id).await;
@@ -1516,7 +1536,11 @@ fn stop_orphan(plane: &PlaneHolder, computer: Id, sync: &SyncedProcessSession) {
 pub async fn startup_reconcile(
     plane: &Arc<PlaneHolder>,
 ) -> Result<(), neha_record::store::StoreError> {
-    let summaries = plane.store.background_processes_all_summaries().await?;
+    let summaries = plane
+        .store
+        .processes()
+        .background_processes_all_summaries()
+        .await?;
     let local_hosted = plane.in_process_hosted;
     let sessions = plane.process_sessions();
     let now = now_millis();
@@ -1567,6 +1591,7 @@ pub async fn startup_reconcile(
             // are gone, and no channel will ever report their exit.
             let _ = plane
                 .store
+                .processes()
                 .mark_background_process_exited(
                     row.computer_id,
                     row.session_id.clone(),
@@ -1820,6 +1845,7 @@ pub async fn reap_computer(deps: &crate::run::RunDeps, computer: Id, reason: &st
     let plane = &deps.plane;
     let rows = match plane
         .store
+        .processes()
         .background_processes_for_computer(computer)
         .await
     {
@@ -1850,7 +1876,12 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
         .process_sessions()
         .event_scope()
         .and_then(|scope| scope.upgrade());
-    let summaries = match plane.store.background_processes_all_summaries().await {
+    let summaries = match plane
+        .store
+        .processes()
+        .background_processes_all_summaries()
+        .await
+    {
         Ok(summaries) => summaries,
         Err(error) => {
             log_failure("sweep", error);
@@ -1959,6 +1990,7 @@ async fn stop_and_forget(
         if running {
             let _ = plane
                 .store
+                .processes()
                 .mark_background_process_exited(
                     row.computer_id,
                     row.session_id.clone(),
@@ -1989,6 +2021,7 @@ async fn stop_and_forget(
         let notify_was_running = running && row.notify_on_exit;
         if let Err(error) = plane
             .store
+            .processes()
             .delete_background_process(row.computer_id, row.session_id.clone())
             .await
         {
@@ -2027,6 +2060,7 @@ pub async fn record_watch_request(
     let existing_max = if idle.is_some() && max_secs.is_none() {
         plane
             .store
+            .processes()
             .background_process(computer, session.to_owned())
             .await
             .ok()
@@ -2043,6 +2077,7 @@ pub async fn record_watch_request(
     let watch_id = idle.and(watch_id);
     if let Err(error) = plane
         .store
+        .processes()
         .update_background_process_watch(computer, session.to_owned(), watch_id, idle, max)
         .await
     {
@@ -2056,6 +2091,7 @@ pub async fn record_watch_request(
     }
     if let Ok(Some(row)) = plane
         .store
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {

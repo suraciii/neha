@@ -1099,6 +1099,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
     let events = runtime
         .server
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .expect("the Record");

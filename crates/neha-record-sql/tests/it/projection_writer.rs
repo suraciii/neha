@@ -4045,6 +4045,7 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         .await
         .unwrap();
     projected
+        .usage()
         .record_usage(warmup_cost_usage_row(group.owner, group.bot))
         .await
         .unwrap();
@@ -4572,6 +4573,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
         .await
         .unwrap();
     projected
+        .usage()
         .record_usage(warmup_cost_usage_row(group.owner, group.bot))
         .await
         .unwrap();

@@ -1166,6 +1166,7 @@ async fn a_queued_watch_wake_absorbs_a_second_fired_watch() {
     space
         .plane
         .store
+        .processes()
         .insert_background_process(background)
         .await
         .unwrap();
@@ -1216,6 +1217,7 @@ async fn a_queued_watch_wake_absorbs_a_second_fired_watch() {
     space
         .plane
         .store
+        .processes()
         .insert_background_process(forged)
         .await
         .unwrap();
@@ -1249,6 +1251,7 @@ async fn a_queued_watch_wake_absorbs_a_second_fired_watch() {
     space
         .plane
         .store
+        .processes()
         .insert_background_process(other_actor)
         .await
         .unwrap();
@@ -1487,6 +1490,7 @@ async fn process_wake_enqueue_aligns_external_taint_and_trust_with_origin() {
         space
             .plane
             .store
+            .processes()
             .insert_background_process(row)
             .await
             .unwrap();
@@ -1916,6 +1920,7 @@ async fn chained_process_wakes_propagate_evicted_external_taint_and_keep_clean_c
         space
             .plane
             .store
+            .processes()
             .insert_background_process(row)
             .await
             .unwrap();
@@ -2271,6 +2276,7 @@ async fn origin_run_id_isolates_clean_process_wakes_from_unrelated_anchor_taint(
         space
             .plane
             .store
+            .processes()
             .insert_background_process(row)
             .await
             .unwrap();

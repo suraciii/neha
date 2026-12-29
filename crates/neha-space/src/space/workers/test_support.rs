@@ -134,7 +134,11 @@ pub(crate) async fn run_manager_tick(
     // Mirror the production sync condition so a disabled feature with no
     // archive rows never reads the ledger, while an enabled feature, an
     // in-flight/archived row, or an unknown ledger still converges.
-    let archive_needed = server.store.workspace_archive_policy().is_active()
+    let archive_needed = server
+        .store
+        .archives()
+        .workspace_archive_policy()
+        .is_active()
         || manager.runtime.has_workspace_archive_transfer_rows()
         || manager.runtime.archive_ledger_unknown();
     if archive_needed {

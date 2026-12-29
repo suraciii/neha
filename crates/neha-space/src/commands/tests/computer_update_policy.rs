@@ -164,7 +164,7 @@ async fn only_the_owner_of_a_local_computer_sets_its_update_policy() {
         Some(ComputerUpdatePolicy::Auto),
         "the stored policy hydrates back into a new process's Hot state"
     );
-    reopened.close().await.unwrap();
+    reopened.backend().close().await.unwrap();
 
     // The owner can return to asking before every update.
     let outcome = execute(

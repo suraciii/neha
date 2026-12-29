@@ -2123,6 +2123,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
     assert_eq!(notice.chat, group);
     let events = server
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 2000)
         .await
         .expect("the record")
@@ -2580,6 +2581,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
     let record = runtime
         .server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Space record");
@@ -2829,6 +2831,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         let events = runtime
             .server
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 10_000)
             .await
             .expect("the record");

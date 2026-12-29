@@ -1989,6 +1989,7 @@ mod archive_tests {
         async fn row(&self) -> WorkspaceArchiveRow {
             self.server
                 .store
+                .archives()
                 .computer_workspace_archive(self.computer)
                 .await
                 .unwrap()
@@ -1999,6 +2000,7 @@ mod archive_tests {
             let now = Timestamp::now().as_microseconds();
             self.server
                 .store
+                .archives()
                 .upsert_workspace_archive(WorkspaceArchiveRow {
                     computer_id: self.computer,
                     state: WorkspaceArchiveState::Active,
@@ -2025,6 +2027,7 @@ mod archive_tests {
         ) {
             self.server
                 .store
+                .archives()
                 .upsert_workspace_archive(WorkspaceArchiveRow {
                     computer_id: self.computer,
                     state,
@@ -2286,6 +2289,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(due_row)
             .await
             .unwrap();
@@ -2821,6 +2825,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(stale.clone())
             .await
             .unwrap();
@@ -2828,6 +2833,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .delete_computer_workspace_archive(fixture.computer)
             .await
             .unwrap();
@@ -2847,6 +2853,7 @@ mod archive_tests {
             fixture
                 .server
                 .store
+                .archives()
                 .computer_workspace_archive(fixture.computer)
                 .await
                 .unwrap(),
@@ -2901,6 +2908,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(active.clone())
             .await
             .unwrap();
@@ -2964,6 +2972,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(due)
             .await
             .unwrap();
@@ -3037,6 +3046,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(restoring.clone())
             .await
             .unwrap();
@@ -3112,6 +3122,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(restoring.clone())
             .await
             .unwrap();
@@ -3258,6 +3269,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3296,6 +3308,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(WorkspaceArchiveRow {
                 computer_id: in_flight_computer,
                 state: WorkspaceArchiveState::Archiving,
@@ -3350,6 +3363,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3389,6 +3403,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3432,6 +3447,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3468,6 +3484,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3526,6 +3543,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(WorkspaceArchiveRow {
                 computer_id: fixture.computer,
                 state: WorkspaceArchiveState::Active,
@@ -3584,6 +3602,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(WorkspaceArchiveRow {
                 computer_id: fixture.computer,
                 state: WorkspaceArchiveState::Active,
@@ -3608,6 +3627,7 @@ mod archive_tests {
                 fixture
                     .server
                     .store
+                    .archives()
                     .record_computer_unassigned(fixture.computer, unassigned_at)
                     .await
                     .unwrap();
@@ -3785,6 +3805,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3956,6 +3977,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 gone,
                 WorkspaceArchiveState::Archived,
@@ -3970,6 +3992,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -3989,6 +4012,7 @@ mod archive_tests {
             fixture
                 .server
                 .store
+                .archives()
                 .computer_workspace_archive(gone)
                 .await
                 .unwrap()
@@ -4008,6 +4032,7 @@ mod archive_tests {
             fixture
                 .server
                 .store
+                .archives()
                 .computer_workspace_archive(fixture.computer)
                 .await
                 .unwrap()
@@ -4091,6 +4116,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .delete_computer_workspace_archive(fixture.computer)
             .await
             .unwrap();
@@ -4111,6 +4137,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(new_row)
             .await
             .unwrap();
@@ -4273,6 +4300,7 @@ mod archive_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(row(
                 fixture.computer,
                 WorkspaceArchiveState::Archived,
@@ -4406,6 +4434,7 @@ mod archive_endpoint_tests {
             let now = Timestamp::now().as_microseconds();
             self.server
                 .store
+                .archives()
                 .upsert_workspace_archive(WorkspaceArchiveRow {
                     computer_id: self.computer,
                     state: WorkspaceArchiveState::Active,
@@ -4424,6 +4453,7 @@ mod archive_endpoint_tests {
         async fn row(&self) -> WorkspaceArchiveRow {
             self.server
                 .store
+                .archives()
                 .computer_workspace_archive(self.computer)
                 .await
                 .unwrap()
@@ -4512,6 +4542,7 @@ mod archive_endpoint_tests {
         fixture
             .server
             .store
+            .archives()
             .upsert_workspace_archive(due_row)
             .await
             .unwrap();

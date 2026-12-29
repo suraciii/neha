@@ -124,6 +124,7 @@ pub(crate) async fn bot_sharing(
     if let Some(cleanup) = background_cleanup(context) {
         let rows = context
             .store()
+            .processes()
             .background_processes_for_bot(arguments.bot)
             .await
             .unwrap_or_default();
@@ -413,7 +414,12 @@ async fn bot_update_inner(
         Some((context.identity(), account.id)),
     )
     .await;
-    let policy = context.store().quota_policy().await.unwrap_or_default();
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .unwrap_or_default();
     let plan = {
         let state = context
             .state()

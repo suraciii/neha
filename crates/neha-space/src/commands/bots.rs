@@ -83,9 +83,17 @@ async fn note_bot_assigned(
     non_default_hosted: bool,
 ) {
     let now = neha::time::Timestamp::now().as_microseconds();
-    if hosted && non_default_hosted && context.store().workspace_archive_policy().is_active() {
+    if hosted
+        && non_default_hosted
+        && context
+            .store()
+            .archives()
+            .workspace_archive_policy()
+            .is_active()
+    {
         if let Err(error) = context
             .store()
+            .archives()
             .clear_computer_unassigned(computer, now)
             .await
         {
@@ -118,12 +126,18 @@ async fn note_bot_assigned(
 
 /// Notes that the last Bot was removed from a non-default Hosted Computer.
 async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
-    if !context.store().workspace_archive_policy().is_active() {
+    if !context
+        .store()
+        .archives()
+        .workspace_archive_policy()
+        .is_active()
+    {
         return;
     }
     let now = neha::time::Timestamp::now().as_microseconds();
     if let Err(error) = context
         .store()
+        .archives()
         .record_computer_unassigned(computer, now)
         .await
     {

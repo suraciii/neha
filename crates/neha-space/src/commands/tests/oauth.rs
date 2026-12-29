@@ -129,6 +129,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     let updates: Vec<Value> = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -833,6 +834,7 @@ async fn a_command_line_sign_in_finishes_only_for_its_owner_and_state() {
         !space
             .plane
             .store
+            .reader()
             .events_from(Seq::ZERO, 100)
             .await
             .unwrap()
@@ -957,6 +959,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
         space
             .plane
             .store
+            .reader()
             .events_from(Seq::ZERO, 100)
             .await
             .unwrap()

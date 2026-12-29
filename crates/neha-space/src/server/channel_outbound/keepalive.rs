@@ -309,7 +309,7 @@ pub(super) async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingSta
     for run in running {
         let origin = match state.origins.get(&run) {
             Some(origin) => *origin,
-            None => match server.store.channel_run_origin(run).await {
+            None => match server.store.channels().channel_run_origin(run).await {
                 Ok(origin) => {
                     state.origins.insert(run, origin);
                     origin

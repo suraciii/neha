@@ -726,7 +726,13 @@ async fn resolve_temp_chat_model(
             return Err(());
         }
     } else {
-        let policy = server.plane.store.quota_policy().await.unwrap_or_default();
+        let policy = server
+            .plane
+            .store
+            .usage()
+            .quota_policy()
+            .await
+            .unwrap_or_default();
         let mut resolved_dep = None;
         if let Some(dep_default) = policy.default_deployment_model
             && let Some((space_id, delegated)) = deployment

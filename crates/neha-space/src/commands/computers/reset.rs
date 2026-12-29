@@ -80,6 +80,7 @@ pub(crate) async fn computer_reset(
     }
     if let Some(row) = context
         .store()
+        .archives()
         .computer_workspace_archive(computer)
         .await
         .map_err(store_error)?
@@ -345,6 +346,7 @@ pub(crate) async fn computer_reset(
         let mut stale_active_archive: Option<WorkspaceArchiveRow> = None;
         if let Some(row) = context
             .store()
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .map_err(store_error)?
@@ -387,6 +389,7 @@ pub(crate) async fn computer_reset(
                     }
                     let _ = context
                         .store()
+                        .archives()
                         .settle_archived_reset(computer, command_id, result.clone())
                         .await
                         .map_err(store_error)?;
@@ -470,10 +473,11 @@ pub(crate) async fn computer_reset(
             // leaves an orphan object, never an archived row without bytes.
             let cleared = match context
                 .store()
+                .archives()
                 .delete_computer_workspace_archive(computer)
                 .await
             {
-                Ok(()) => true,
+                Ok(_) => true,
                 Err(error) => {
                     tracing::warn!(
                         target: "neha::worker",

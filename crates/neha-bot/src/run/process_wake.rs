@@ -219,6 +219,7 @@ pub async fn enqueue(
     }
     let row = match plane
         .store
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {
@@ -483,6 +484,7 @@ pub async fn enqueue(
     }
     let _ = plane
         .store
+        .processes()
         .bump_background_process_auto_wakes(computer, session.to_owned())
         .await;
     WakeOutcome::Queued(row.bot_id)

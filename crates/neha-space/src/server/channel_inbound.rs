@@ -2584,6 +2584,7 @@ async fn record_origins(
     for target in &result.targets {
         server
             .store
+            .channels()
             .record_channel_run_origin(target.run(), connection)
             .await?;
     }

@@ -945,7 +945,12 @@ mod departure_tests {
             .unwrap();
         assert!(*cancelled.borrow());
         assert!(!server.screens.controlled(computer, bot));
-        let events = server.store.events_from(Seq::ZERO, 1000).await.unwrap();
+        let events = server
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 1000)
+            .await
+            .unwrap();
         assert!(events.events.iter().any(|event| {
             event.kind == EventKind::ScreenControl
                 && event.data["action"] == json!("released")

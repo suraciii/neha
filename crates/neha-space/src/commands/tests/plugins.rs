@@ -36,7 +36,13 @@ async fn members_list_installed_packages() {
         space.plane.state.read().unwrap().plugins[0].source_identity,
         None
     );
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let replayed =
         neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
     neha_bot::error::BotError::apply(&replayed, &page.events).unwrap();
@@ -1131,7 +1137,13 @@ async fn the_admin_installs_a_package_from_a_directory() {
     assert_eq!(space.plane.blobs.get(&sha256).await.unwrap(), b"printf hi");
 
     // The record holds exactly the events the answer's ids name, in order.
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let kinds: Vec<EventKind> = page.events.iter().map(|event| event.kind).collect();
     assert_eq!(
         kinds,
@@ -1251,6 +1263,7 @@ async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only()
     let added = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -1286,6 +1299,7 @@ async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only()
     let updated = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -1347,7 +1361,13 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
     .await
     .unwrap();
     assert_eq!(installed.result["name"], json!("long-directory"));
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let installation = page
         .events
         .iter()
@@ -1580,7 +1600,13 @@ async fn installing_a_package_again_replaces_it() {
         assert_eq!(state.skills[0].plugin, Some(second_plugin));
     }
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let kinds: Vec<EventKind> = page.events.iter().map(|event| event.kind).collect();
     assert_eq!(
         kinds,
@@ -1761,7 +1787,13 @@ async fn package_removal_serializes_with_rule_removal() {
     removed.unwrap();
     assert_eq!(refused(rule_result).code(), ErrorCode::NotFound);
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     assert_eq!(
         page.events
             .iter()
@@ -1772,7 +1804,13 @@ async fn package_removal_serializes_with_rule_removal() {
         1
     );
     let mut replayed = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replayed).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
     assert!(replayed.rules.is_empty());
     assert!(replayed.plugins.is_empty());
 }
@@ -1824,14 +1862,26 @@ async fn package_removal_serializes_with_rule_addition() {
     removed.unwrap();
     refused(rule_result);
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     assert!(
         page.events
             .iter()
             .all(|event| event.kind != EventKind::RuleAdded)
     );
     let mut replayed = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replayed).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
     assert!(replayed.rules.is_empty());
 }
 
@@ -1894,7 +1944,13 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
     release.notify_one();
     assert_eq!(refused(remove.await).code(), ErrorCode::Forbidden);
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     assert!(
         page.events
             .iter()
@@ -2092,7 +2148,13 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         .get_plugin_archive(&first_digest)
         .await
         .unwrap();
-    let first_page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let first_page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     assert_eq!(
         first_page
             .events
@@ -2271,6 +2333,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     let page = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 1_000)
         .await
         .unwrap();
@@ -2310,7 +2373,13 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         )
     };
     let mut replayed = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replayed).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
     assert_eq!(replayed.plugins, live_plugins);
     assert_eq!(replayed.mcps, live_mcps);
     assert_eq!(replayed.skills, live_skills);
@@ -2602,7 +2671,13 @@ async fn changing_a_package_source_replaces_every_component_identity() {
             .unwrap(),
         None
     );
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let kinds: Vec<EventKind> = page.events.iter().map(|event| event.kind).collect();
     assert!(kinds.contains(&EventKind::McpServerRemoved));
     assert!(kinds.contains(&EventKind::McpServerAdded));
@@ -2733,7 +2808,13 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
             .unwrap(),
         None
     );
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     assert!(page.events.iter().any(|event| {
         event.kind == EventKind::PluginUpdated && event.data["source_identity"] == json!(identity)
     }));
@@ -2987,7 +3068,13 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
         assert_eq!(state.rules.len(), 1);
         assert_eq!(state.rules[0].rule, skill_rule);
     }
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     assert!(page.events.iter().any(|event| {
         event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(server_rule)
     }));
@@ -4039,7 +4126,13 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
     let files = crate::plugins::extract_archive(&server.archive, &mut skipped).unwrap();
     assert_eq!(result["digest"], json!(crate::plugins::digest(&files)));
     let plugin: Id = result["plugin"].as_str().unwrap().parse().unwrap();
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let installation = page
         .events
         .iter()
@@ -4144,7 +4237,13 @@ async fn index_spellings_equivalent_to_the_configured_base_are_allowed() {
     .await
     .unwrap();
     assert_eq!(installed.result["name"], json!("reports"));
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let installation = page
         .events
         .iter()
@@ -5094,7 +5193,13 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         installed.result["servers"][0]["url"],
         json!("https://mcp.context7.com/mcp")
     );
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let installation = page
         .events
         .iter()
@@ -5659,7 +5764,13 @@ async fn the_admin_previews_and_installs_an_inline_mcp_index_entry() {
     assert!(package.icon.is_some());
     assert!(package.skipped.is_empty(), "{:?}", package.skipped);
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let installation = page
         .events
         .iter()
@@ -6246,7 +6357,13 @@ async fn the_admin_previews_and_installs_a_url_as_a_synthesized_plugin() {
 
     // The install wrote the standard PluginInstalled and McpServerAdded pair,
     // with the URL identity and no new event kind.
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let installation = page
         .events
         .iter()
@@ -6642,7 +6759,13 @@ async fn a_url_preview_without_a_server_still_answers_from_the_host() {
     .await
     .unwrap();
     assert_eq!(installed.result["name"], json!("local-mcp"));
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let auth_event = page
         .events
         .iter()
@@ -8449,6 +8572,7 @@ async fn builtin_sync_acts_as_the_smallest_admin_when_no_owner_is_recorded() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()

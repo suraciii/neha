@@ -210,7 +210,12 @@ pub(in crate::commands) async fn plan_bot_create(
         Some((context.identity(), account.id)),
     )
     .await;
-    let policy = context.store().quota_policy().await.unwrap_or_default();
+    let policy = context
+        .store()
+        .usage()
+        .quota_policy()
+        .await
+        .unwrap_or_default();
     let created_model_name = {
         let state = context
             .state()

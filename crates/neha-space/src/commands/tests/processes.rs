@@ -124,6 +124,7 @@ impl Fixture {
         space
             .plane
             .store
+            .processes()
             .insert_background_process(row(
                 computer,
                 bot_owner,
@@ -137,6 +138,7 @@ impl Fixture {
         space
             .plane
             .store
+            .processes()
             .insert_background_process(row(
                 computer,
                 bot_member,
@@ -510,6 +512,7 @@ async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "s-1".to_owned())
         .await
         .unwrap()
@@ -628,6 +631,7 @@ async fn a_silent_computer_still_hears_the_stop() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "s-2".to_owned())
         .await
         .unwrap()
@@ -741,6 +745,7 @@ async fn a_stop_waits_for_the_terminal_gate_before_marking_the_row() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "a-1".to_owned())
         .await
         .unwrap()
@@ -846,6 +851,7 @@ async fn a_stopped_process_exit_wake_reports_a_user_stop() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "w-1".to_owned())
         .await
         .unwrap()
@@ -971,6 +977,7 @@ async fn an_in_process_hosted_process_stop_marks_it_and_uses_its_manager() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process)
         .await
         .unwrap();
@@ -1195,6 +1202,7 @@ async fn wake_row(fixture: &Fixture, session: &str) -> BackgroundProcessRow {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process.clone())
         .await
         .unwrap();
@@ -1221,6 +1229,7 @@ async fn background_row(
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process.clone())
         .await
         .unwrap();
@@ -1621,6 +1630,7 @@ async fn a_screen_inspect_of_a_pipe_session_names_the_stream_view() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(pipe)
         .await
         .unwrap();
@@ -1765,6 +1775,7 @@ async fn group_process(fixture: &GroupFixture, acting: Id, session: &str) -> Bac
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process.clone())
         .await
         .unwrap();
@@ -1807,6 +1818,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, member_process.session_id.clone())
             .await
             .unwrap()
@@ -1828,6 +1840,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, owner_process.session_id.clone())
             .await
             .unwrap()
@@ -1861,6 +1874,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, owner_process.session_id.clone())
             .await
             .unwrap()
@@ -1921,6 +1935,7 @@ async fn removing_an_explicit_member_keeps_a_process_under_everyone_post() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, process.session_id.clone())
             .await
             .unwrap()
@@ -2018,6 +2033,7 @@ async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() 
     space
         .plane
         .store
+        .processes()
         .insert_background_process(process.clone())
         .await
         .unwrap();
@@ -2047,6 +2063,7 @@ async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() 
         space
             .plane
             .store
+            .processes()
             .background_process(computer, "b-bg".to_owned())
             .await
             .unwrap()
@@ -2072,6 +2089,7 @@ async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() 
         space
             .plane
             .store
+            .processes()
             .background_process(computer, "b-bg".to_owned())
             .await
             .unwrap()
@@ -2106,6 +2124,7 @@ async fn lowering_a_group_member_to_read_ends_their_background_process() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, member_process.session_id.clone())
             .await
             .unwrap()
@@ -2127,6 +2146,7 @@ async fn lowering_a_group_member_to_read_ends_their_background_process() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, owner_process.session_id.clone())
             .await
             .unwrap()
@@ -2171,6 +2191,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
             .space
             .plane
             .store
+            .processes()
             .insert_background_process(process.clone())
             .await
             .unwrap();
@@ -2220,6 +2241,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, member_process.session_id.clone())
             .await
             .unwrap()
@@ -2231,6 +2253,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, owner_process.session_id.clone())
             .await
             .unwrap()
@@ -2242,6 +2265,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
             .space
             .plane
             .store
+            .processes()
             .background_process(fixture.computer, other_process.session_id.clone())
             .await
             .unwrap()
@@ -2273,6 +2297,7 @@ async fn an_unmentioned_group_message_resets_the_wake_budget() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process.clone())
         .await
         .unwrap();
@@ -2302,6 +2327,7 @@ async fn an_unmentioned_group_message_resets_the_wake_budget() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, process.session_id)
         .await
         .unwrap()
@@ -2391,6 +2417,7 @@ async fn insert_row(fixture: &Fixture, process: BackgroundProcessRow) -> Backgro
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process.clone())
         .await
         .unwrap();
@@ -2487,6 +2514,7 @@ async fn a_list_row_exposes_the_agent_and_session_only_when_inspectable() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(other)
         .await
         .unwrap();
@@ -2695,6 +2723,7 @@ async fn an_ended_conversation_reads_its_snapshot_after_the_session_is_released(
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(with_snapshot)
         .await
         .unwrap();
@@ -2788,6 +2817,7 @@ async fn a_conversation_read_keeps_the_privacy_and_recognition_gates() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(plain)
         .await
         .unwrap();
@@ -2953,6 +2983,7 @@ async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "r-live".to_owned())
         .await
         .unwrap()
@@ -3138,6 +3169,7 @@ async fn an_unfinished_turn_is_answered_but_never_kept_as_its_snapshot() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "e-half".to_owned())
         .await
         .unwrap()
@@ -3191,6 +3223,7 @@ async fn an_unfinished_turn_is_answered_but_never_kept_as_its_snapshot() {
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "e-half".to_owned())
         .await
         .unwrap()
@@ -3232,6 +3265,7 @@ async fn a_conversation_header_names_its_newest_turn_state() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(first)
         .await
         .unwrap();
@@ -3258,6 +3292,7 @@ async fn a_conversation_header_names_its_newest_turn_state() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(second)
         .await
         .unwrap();
@@ -3319,6 +3354,7 @@ async fn more_than_twenty_turns_keep_the_newest_and_set_truncated() {
             .space
             .plane
             .store
+            .processes()
             .insert_background_process(turn)
             .await
             .unwrap();
@@ -3578,6 +3614,7 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(turn)
         .await
         .unwrap();
@@ -3676,6 +3713,7 @@ async fn a_snapshot_with_an_unreadable_current_key_is_withheld() {
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(turn)
         .await
         .unwrap();
@@ -3926,6 +3964,7 @@ async fn capture_conversation_retries_transient_error_and_reconnect_backfills_ex
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "c-retry".to_owned())
         .await
         .unwrap()
@@ -3995,6 +4034,7 @@ async fn capture_conversation_retries_transient_error_and_reconnect_backfills_ex
                 .space
                 .plane
                 .store
+                .processes()
                 .background_process(fixture.computer, "c-backfill".to_owned())
                 .await
                 .unwrap()
@@ -4042,6 +4082,7 @@ async fn same_group_non_acting_member_cannot_list_or_inspect_another_members_cod
         .space
         .plane
         .store
+        .processes()
         .insert_background_process(process)
         .await
         .unwrap();
@@ -4185,6 +4226,7 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "stop-scrub".to_owned())
         .await
         .unwrap()
@@ -4229,6 +4271,7 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "stop-no-rules".to_owned())
         .await
         .unwrap()
@@ -4283,6 +4326,7 @@ async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop
         .space
         .plane
         .store
+        .processes()
         .background_process(fixture.computer, "stop-fails".to_owned())
         .await
         .unwrap()

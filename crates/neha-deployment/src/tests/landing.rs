@@ -158,6 +158,7 @@ async fn invitation_changed_count(runtime: &Arc<crate::runtime::SpaceRuntime>) -
     runtime
         .server
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .expect("the Space Record")

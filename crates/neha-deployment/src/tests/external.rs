@@ -1797,6 +1797,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
     let notices_before = runtime
         .server
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .expect("the Space Record")
@@ -1821,6 +1822,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
         runtime
             .server
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 1000)
             .await
             .expect("the Space Record")

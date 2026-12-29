@@ -201,6 +201,7 @@ async fn command_events(space: &TestSpace, command: Id) -> Vec<neha::record::Eve
     space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 500)
         .await
         .unwrap()
@@ -260,6 +261,7 @@ async fn creating_a_bot_with_coding_installs_and_binds_it_atomically() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 500)
         .await
         .unwrap()
@@ -560,6 +562,7 @@ async fn updating_a_bot_changes_only_its_own_plugins_and_skills() {
     let events_before = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 500)
         .await
         .unwrap()
@@ -576,6 +579,7 @@ async fn updating_a_bot_changes_only_its_own_plugins_and_skills() {
     let after_events = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 500)
         .await
         .unwrap()
@@ -655,6 +659,7 @@ async fn updating_a_bot_installs_an_official_plugin_atomically() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 500)
         .await
         .unwrap()
@@ -934,6 +939,7 @@ async fn official_install_refuses_collisions_and_same_call_binding_works() {
     let events = fresh
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 500)
         .await
         .unwrap()

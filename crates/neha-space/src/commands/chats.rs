@@ -2550,6 +2550,7 @@ mod tests {
             (fixture.home, "home-process"),
         ] {
             store
+                .processes()
                 .insert_background_process(process_row(
                     computer,
                     fixture.bot,
@@ -2576,6 +2577,7 @@ mod tests {
         .unwrap();
         assert!(
             store
+                .processes()
                 .background_process(fixture.granted, "granted-process".to_owned())
                 .await
                 .unwrap()
@@ -2584,6 +2586,7 @@ mod tests {
         );
         assert!(
             store
+                .processes()
                 .background_process(fixture.home, "home-process".to_owned())
                 .await
                 .unwrap()
@@ -2597,6 +2600,7 @@ mod tests {
         let fixture = shared_transition_fixture().await;
         let store = &fixture.space.plane.store;
         store
+            .processes()
             .insert_background_process(process_row(
                 fixture.granted,
                 fixture.bot,
@@ -2621,6 +2625,7 @@ mod tests {
         .unwrap();
         assert!(
             store
+                .processes()
                 .background_process(fixture.granted, "public-group-process".to_owned())
                 .await
                 .unwrap()
