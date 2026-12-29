@@ -60,8 +60,12 @@ struct LibrarySpace {
 async fn library_space() -> LibrarySpace {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
-    let projected = ProjectedStore::open(Arc::new(store)).await.unwrap();
+    let projected = Store::open(&home)
+        .await
+        .unwrap()
+        .open_projected()
+        .await
+        .unwrap();
     let owner = Id::new();
     let member = Id::new();
     let stranger = Id::new();
@@ -514,7 +518,7 @@ fn search(query: &str, kind: LibraryKind, limit: usize) -> MemoryCall {
 async fn rows(space: &LibrarySpace, scope: &HistoryScope, request: &MemoryCall) -> Vec<Value> {
     let mcp = McpCatalog::build(Vec::new());
     let answer = answer(
-        &space.projected.record(),
+        space.projected.backend(),
         &space.state,
         scope,
         &mcp,
@@ -687,7 +691,7 @@ async fn library_search_filters_by_query_kind_and_limit_and_fails_closed() {
     let mut closed = scope(&space, true);
     closed.chat = space.doomed;
     let answer = answer(
-        &space.projected.record(),
+        space.projected.backend(),
         &space.state,
         &closed,
         &mcp,

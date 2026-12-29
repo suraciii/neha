@@ -1178,7 +1178,7 @@ async fn steered_continuation(
         ));
     }
     let mut resume = resume;
-    load_resume_continuation(&store.record(), pending.run, &mut resume).await?;
+    load_resume_continuation(store.backend(), pending.run, &mut resume).await?;
     Ok(Some(SteeredContinuation {
         history,
         history_cursors,
@@ -2320,8 +2320,12 @@ pub async fn execute_run<R: RunActionRuntime>(
                                 // The target step's state is authoritative; never
                                 // fall back to the previous completed step here.
                                 continuation = None;
-                                load_resume_continuation(store, pending.run, &mut replay_resume)
-                                    .await?;
+                                load_resume_continuation(
+                                    store.backend(),
+                                    pending.run,
+                                    &mut replay_resume,
+                                )
+                                .await?;
                                 start_step = Some(next_step);
                                 history = replay;
                                 history_cursors = replay_cursors;

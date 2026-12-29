@@ -75,7 +75,7 @@ async fn a_resumed_step_loads_only_its_own_continuation() {
         web_activities: Vec::new(),
     });
 
-    load_resume_continuation(&store, run, &mut resume)
+    load_resume_continuation(&*store, run, &mut resume)
         .await
         .unwrap();
 
@@ -100,7 +100,7 @@ async fn a_resumed_step_loads_only_its_own_continuation() {
         }),
         web_activities: Vec::new(),
     });
-    load_resume_continuation(&store, run, &mut missing)
+    load_resume_continuation(&*store, run, &mut missing)
         .await
         .unwrap();
     assert_eq!(missing.unwrap().continuation, None);

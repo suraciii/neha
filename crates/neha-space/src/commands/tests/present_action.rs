@@ -884,7 +884,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
     .unwrap();
     drop(guard);
     assert_eq!(
-        neha_bot::run::load_task_context(space.plane.store.as_ref(), &chat_snapshot).await,
+        neha_bot::run::load_task_context(space.plane.store.backend(), &chat_snapshot).await,
         None
     );
 
@@ -1000,7 +1000,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
     .await
     .unwrap();
     drop(guard);
-    let draft_ctx = neha_bot::run::load_task_context(space.plane.store.as_ref(), &draft_snapshot)
+    let draft_ctx = neha_bot::run::load_task_context(space.plane.store.backend(), &draft_snapshot)
         .await
         .expect("Draft alignment Run gets Task context");
     assert!(draft_ctx.contains("\"Mobile run details redesign\""));
@@ -1082,7 +1082,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
     let mut sub_snapshot = draft_snapshot.clone();
     sub_snapshot.runs.get_mut(&draft_run_id).unwrap().subagent = Some(Id::new());
     assert_eq!(
-        neha_bot::run::load_task_context(space.plane.store.as_ref(), &sub_snapshot).await,
+        neha_bot::run::load_task_context(space.plane.store.backend(), &sub_snapshot).await,
         None
     );
 
@@ -1129,7 +1129,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
     .unwrap();
     drop(guard);
     let claimed_ctx =
-        neha_bot::run::load_task_context(space.plane.store.as_ref(), &claimed_snapshot)
+        neha_bot::run::load_task_context(space.plane.store.backend(), &claimed_snapshot)
             .await
             .expect("Claimed delivery Run gets Task context");
     assert!(claimed_ctx.contains("\"Remember to audit dark mode contrast\""));
@@ -1263,7 +1263,7 @@ async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_ca
     .await
     .unwrap();
     drop(guard);
-    let ctx = neha_bot::run::load_task_context(space.plane.store.as_ref(), &snapshot)
+    let ctx = neha_bot::run::load_task_context(space.plane.store.backend(), &snapshot)
         .await
         .expect("Primary Bot Group Draft Run gets Task context");
     assert!(ctx.contains("\"Design billing export feature\""));

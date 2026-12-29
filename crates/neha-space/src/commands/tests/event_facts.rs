@@ -20,7 +20,6 @@ use neha::role::Role;
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_record::state::RunView;
-use neha_record::store::RecordBackend as _;
 use serde_json::json;
 
 use crate::commands::fixtures::TestSpace;

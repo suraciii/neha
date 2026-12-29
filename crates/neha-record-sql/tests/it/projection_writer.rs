@@ -112,7 +112,7 @@ fn sqlite_db_path(directory: &tempfile::TempDir) -> std::path::PathBuf {
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
     let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     (directory, record, projected)
 }
 
@@ -3382,7 +3382,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_a_cold_reopen() {
     drop(record);
 
     let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let reloaded = ProjectedStore::open(record).await.unwrap();
+    let reloaded = record.open_projected().await.unwrap();
     {
         let shared = reloaded.shared_state();
         let state = shared.read().unwrap();
@@ -4135,7 +4135,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (setup, recreate, ids) = recreated_run_corpus(true);
     projected
         .append(AppendRequest::new(
@@ -4214,7 +4214,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (private_setup, private) = private_corpus();
     let (mut group_setup, group) = group_setup();
     for draft in &mut group_setup {
@@ -4572,7 +4572,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     let space = Id::new();
     let wrong_space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (drafts, ids) = private_corpus();
     projected
         .append(AppendRequest::new(
@@ -5381,7 +5381,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
             .await
             .unwrap(),
     );
-    let pg_projected = ProjectedStore::open(pg_record.clone()).await.unwrap();
+    let pg_projected = pg_record.open_projected().await.unwrap();
     let (directory, sqlite_record, sqlite_projected) = sqlite_store().await;
     let owner = Id::new();
     let bot = Id::new();
@@ -5552,7 +5552,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
 async fn bot_deleted_removes_group_compactions_from_compactions() {
     let dir = tempfile::tempdir().unwrap();
     let record = Arc::new(Store::open(sqlite_db_path(&dir)).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let owner = Id::new();
     let computer_a = Id::new();

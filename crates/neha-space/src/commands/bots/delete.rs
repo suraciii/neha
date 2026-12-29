@@ -798,7 +798,7 @@ pub(crate) fn background_cleanup<'a>(
     let sessions = std::sync::Arc::clone(context.processes());
     Some(
         neha_bot::process_events::Cleanup::from_parts(
-            context.store(),
+            context.store().backend(),
             context.secrets(),
             context.links(),
             sessions,

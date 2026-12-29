@@ -2929,7 +2929,7 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
 /// Hot `State` from the canonical tables at `last_seq` without replaying events.
 #[tokio::test]
 async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
-    use crate::store::{AppendRequest, ProjectedStore, Store};
+    use crate::store::{AppendRequest, Store};
     use neha_record::state::State;
 
     let joined = |owner: Id| {
@@ -2943,7 +2943,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -3029,7 +3029,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         drop(connection);
 
         let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         let hydrated = projected.shared_state().read().unwrap().clone();
         neha_record::entities::verify_hot_state_parity(&hydrated, &expected).unwrap();
         assert_eq!(projected.seq().as_i64(), 7);

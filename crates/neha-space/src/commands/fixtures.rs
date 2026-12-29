@@ -26,7 +26,7 @@ use neha_bot::expiry::Expiry;
 use neha_bot::run::{RunDeps, RunQueue};
 use neha_model_client::ModelClient;
 use neha_record::state::{AccessView, BotView, RuleView, State};
-use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
+use neha_record_sql::store::{AppendRequest, Store};
 
 /// A Space's connections, opened in one temporary home.
 ///
@@ -35,6 +35,8 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 /// dependencies rather than a hand-built `CommandContext`.
 pub(crate) struct TestSpace {
     pub(crate) home: Home,
+    /// The raw Space record, for test hooks that act on the backend itself.
+    pub(crate) record: Store,
     /// The same command authority the server and every Run pump hold.
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
     /// The plane's Hot state, for tests that inspect projections directly.
@@ -191,9 +193,8 @@ impl TestSpaceBuilder {
             security,
         } = self;
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
-        let store = ProjectedStore::open(Arc::new(Store::open_fast_for_test(&home).await.unwrap()))
-            .await
-            .unwrap();
+        let record = Store::open_fast_for_test(&home).await.unwrap();
+        let store = record.open_projected().await.unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
         let bot_runtime = neha_bot::runtime::SharedRuntime::default();
@@ -216,7 +217,7 @@ impl TestSpaceBuilder {
         });
         let blobs = Blobs::open(&home.blobs_dir(), &Storage::Local).unwrap();
         let secrets = Arc::new(
-            Secrets::load_fast_for_test(&home, store.record(), store.space_scope().to_owned())
+            Secrets::load_fast_for_test(&home, record.backend(), store.space_scope().to_owned())
                 .await
                 .unwrap(),
         );
@@ -317,6 +318,7 @@ impl TestSpaceBuilder {
         );
         TestSpace {
             home,
+            record,
             state: plane.state.clone(),
             plane,
             deps: Some(deps),

@@ -4152,9 +4152,7 @@ mod tests {
         let home = crate::Home::open(dir.path()).unwrap();
         let store = std::sync::Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
         let space_id: Id = store.space_scope().parse().unwrap();
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         projected
             .append(neha_record_sql::store::AppendRequest::new(

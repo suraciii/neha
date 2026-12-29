@@ -1301,7 +1301,7 @@ mod tests {
             None,
             Vec::new(),
             &space.plane.state,
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             Some(&space.plane.secrets),
             computer,
             bot,
@@ -1608,7 +1608,7 @@ mod tests {
 
         let selection = super::selected_vault_values(
             &space.plane.state,
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             Some(&space.plane.secrets),
             &[],
             owner,
@@ -1647,7 +1647,7 @@ mod tests {
             None,
             Vec::new(),
             &space.plane.state,
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             Some(&space.plane.secrets),
             computer,
             bot,

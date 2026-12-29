@@ -2019,7 +2019,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     yielded_run: Option<Id>,
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
-        super::prompt::load_prerequisite_evidence(store, state, run.id).await;
+        super::prompt::load_prerequisite_evidence(store.backend(), state, run.id).await;
     let run_approvals = store
         .reader()
         .approvals_for_run(run.id)
@@ -2095,7 +2095,9 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         // processes started/exited during Steps 1..N anachronistically.
         if !has_recorded_steps {
             let background_processes = Box::pin(super::prompt::load_background_processes(
-                store, state, &snapshot,
+                store.backend(),
+                state,
+                &snapshot,
             ))
             .await;
             super::prompt::append_background_processes(
@@ -2104,7 +2106,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             );
         }
         let interrupted_context = Box::pin(super::prompt::load_interrupted_context(
-            store,
+            store.backend(),
             &snapshot,
             yielded_run,
         ))
@@ -2115,7 +2117,8 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             memory_window,
             &interrupted_context,
         );
-        let task_context = Box::pin(super::prompt::load_task_context(store, &snapshot)).await;
+        let task_context =
+            Box::pin(super::prompt::load_task_context(store.backend(), &snapshot)).await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
     }
     let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;

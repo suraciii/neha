@@ -90,7 +90,7 @@ async fn invalidate_restored_credentials_inner(
     } else {
         Secrets::load_with_kek(
             &home,
-            store.clone(),
+            store.backend(),
             store.space_scope().to_owned(),
             deployment,
             kek,

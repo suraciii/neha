@@ -312,7 +312,7 @@ pub(crate) async fn run_item_detail(
 
 /// Adds the optional Run entry to Bot replies the caller may inspect.
 pub(crate) async fn fill_run_summaries(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &neha_record_sql::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     account: Id,
     messages: &mut [MessageView],

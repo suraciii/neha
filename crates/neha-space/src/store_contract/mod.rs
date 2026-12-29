@@ -101,7 +101,7 @@ async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
     let fixture = F::open().await;
     let key = [42_u8; 32];
     let secrets = Secrets::with_key_for_test(
-        fixture.store.clone(),
+        fixture.store.backend(),
         fixture.store.space_scope().to_owned(),
         key,
     )
@@ -133,7 +133,7 @@ async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
     let other = F::open().await;
     assert_ne!(fixture.store.space_scope(), other.store.space_scope());
     let other_secrets = Secrets::with_key_for_test(
-        other.store.clone(),
+        other.store.backend(),
         other.store.space_scope().to_owned(),
         key,
     )

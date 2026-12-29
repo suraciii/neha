@@ -998,7 +998,6 @@ async fn a_clean_task_stays_clean_after_event_pruning() {
 #[tokio::test]
 async fn a_clean_task_stays_clean_after_export_import() {
     use neha::role::Role;
-    use neha_record::store::RecordBackend as _;
 
     let space = TestSpace::open().await;
     let owner = space
@@ -1140,7 +1139,6 @@ async fn a_pruned_task_origin_still_taints_the_claiming_run() {
 #[tokio::test]
 async fn a_transferred_task_origin_still_taints_the_claiming_run() {
     use neha::role::Role;
-    use neha_record::store::RecordBackend as _;
 
     let space = TestSpace::open().await;
     let owner = space

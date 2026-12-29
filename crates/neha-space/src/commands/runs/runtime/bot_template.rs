@@ -651,7 +651,7 @@ mod tests {
                 system_env: Vec::new(),
                 computer: self.computer,
                 state: &self.space.plane.state,
-                store: self.space.plane.store.as_ref(),
+                store: self.space.plane.store.backend(),
                 blobs: &self.space.plane.blobs,
                 bot: self.bot,
                 run: self.run,
@@ -1709,7 +1709,7 @@ mod tests {
         let deployment = Vec::new();
         crate::commands::runs::offered_tools(
             &harness.space.plane.state,
-            harness.space.plane.store.as_ref(),
+            harness.space.plane.store.backend(),
             crate::config::SecurityPolicy::default(),
             &oauth,
             &deployment,

@@ -200,7 +200,7 @@ mod tests {
     use std::sync::Arc;
 
     use neha::record::{Author, EventDraft, EventKind};
-    use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
+    use neha_record_sql::store::{AppendRequest, Store};
     use serde_json::json;
 
     async fn seed_home(root: &Path) {
@@ -208,7 +208,7 @@ mod tests {
         std::fs::create_dir_all(&db_dir).unwrap();
         let db_path = db_dir.join("neha.sqlite3");
         let store = Arc::new(Store::open(&db_path).await.unwrap());
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let bob = Id::new();
         let cara = Id::new();

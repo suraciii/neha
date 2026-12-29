@@ -1167,9 +1167,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let identity = Identity::open(&home).await.unwrap();
         let account = identity
             .create_delegated_account(
@@ -1212,9 +1210,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -1293,9 +1289,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let board = Id::new();
         let archived_board = Id::new();
@@ -1514,9 +1508,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let identity = Identity::open(&home).await.unwrap();
         let owner = identity
             .create_delegated_account(
@@ -1652,9 +1644,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let identity = Identity::open(&home).await.unwrap();
         let owner = identity
             .create_delegated_account(
@@ -1802,9 +1792,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
-            .await
-            .unwrap();
+        let projected = store.open_projected().await.unwrap();
         let identity = Identity::open(&home).await.unwrap();
         let owner = identity
             .create_delegated_account(

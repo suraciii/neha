@@ -2495,7 +2495,7 @@ mod tests {
         // and the capped backoff before recording the wait's one resume.
         for _ in 0..super::RESUME_FREE_ATTEMPTS - 1 {
             server
-                .store
+                .record
                 .refuse_next_append_matching_for_test("run.resume:");
         }
         let resumed = resume_if_free(

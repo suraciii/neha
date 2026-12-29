@@ -26,7 +26,7 @@ fn sqlite_db_path(directory: &tempfile::TempDir) -> std::path::PathBuf {
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
     let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     (directory, record, projected)
 }
 

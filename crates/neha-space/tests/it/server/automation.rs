@@ -4125,8 +4125,12 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
     assert!(replayed.terminal_run(check).is_some());
     assert_eq!(replayed.run_record(run).unwrap().tainted, None);
     assert!(
-        neha_space::test_support::run_tainted(fixture.running.test_fields().store, &replayed, run,)
-            .await,
+        neha_space::test_support::run_tainted(
+            fixture.running.test_fields().store.backend().as_ref(),
+            &replayed,
+            run,
+        )
+        .await,
         "the Run's own command proves the Watcher taint without the check row"
     );
     fixture.shutdown().await;
