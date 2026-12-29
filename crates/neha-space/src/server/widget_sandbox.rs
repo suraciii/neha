@@ -1092,4 +1092,94 @@ mod tests {
         assert!(truncated.len() <= MAX_PAGE_TITLE_BYTES);
         assert!(check_page_title(&truncated).is_ok());
     }
+
+    #[test]
+    fn widget_base_css_keeps_light_dark_and_media_token_parity_and_primitives() {
+        let dark_idx = NEHA_WIDGET_BASE_CSS
+            .find(r#":root[data-neha-theme="dark"]"#)
+            .expect("explicit dark theme block");
+        let media_idx = NEHA_WIDGET_BASE_CSS
+            .find("@media (prefers-color-scheme: dark)")
+            .expect("prefers-color-scheme dark block");
+        let media_end = media_idx
+            + NEHA_WIDGET_BASE_CSS[media_idx..]
+                .find("\n  }\n}")
+                .expect("closing braces of prefers-color-scheme dark block")
+            + "\n  }\n}".len();
+        let forced_idx = NEHA_WIDGET_BASE_CSS
+            .find("@media (forced-colors: active)")
+            .expect("forced-colors block");
+        assert!(dark_idx < media_idx && media_end < forced_idx);
+
+        let light_block = &NEHA_WIDGET_BASE_CSS[..dark_idx];
+        let dark_block = &NEHA_WIDGET_BASE_CSS[dark_idx..media_idx];
+        let media_block = &NEHA_WIDGET_BASE_CSS[media_idx..media_end];
+        let forced_block = &NEHA_WIDGET_BASE_CSS[forced_idx..];
+
+        // Every custom property declared in the explicit dark theme block must
+        // appear verbatim (same name and value) inside `@media (prefers-color-scheme: dark)`
+        // so promoted standalone HTML Pages match inline dark mode without drift.
+        let mut dark_decl_count = 0usize;
+        for line in dark_block.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("--") && trimmed.ends_with(';') {
+                dark_decl_count += 1;
+                assert!(
+                    media_block.contains(trimmed),
+                    "prefers-color-scheme dark block drifts on `{trimmed}`"
+                );
+            }
+        }
+        assert!(dark_decl_count >= 50, "expected dark theme tokens");
+
+        for token in [
+            "--surface:",
+            "--surface-hover:",
+            "--shadow-sm:",
+            "--tint-blue-bg:",
+            "--tint-blue-line:",
+            "--tint-blue-ink:",
+            "--tint-teal-bg:",
+            "--tint-teal-line:",
+            "--tint-teal-ink:",
+            "--tint-green-bg:",
+            "--tint-green-line:",
+            "--tint-green-ink:",
+            "--tint-amber-bg:",
+            "--tint-amber-line:",
+            "--tint-amber-ink:",
+            "--tint-rose-bg:",
+            "--tint-rose-line:",
+            "--tint-rose-ink:",
+            "--tint-purple-bg:",
+            "--tint-purple-line:",
+            "--tint-purple-ink:",
+        ] {
+            assert!(light_block.contains(token), "light block missing {token}");
+            assert!(dark_block.contains(token), "dark block missing {token}");
+        }
+
+        for selector in [
+            ".seg {",
+            ".callout {",
+            ".callout--warning {",
+            ".badge {",
+            ".bench {",
+            ".timeline {",
+            ":not(pre) > code {",
+        ] {
+            assert!(
+                NEHA_WIDGET_BASE_CSS.contains(selector),
+                "base CSS missing primitive {selector}"
+            );
+        }
+
+        for selector in [".panel", ".seg", ".callout", ".badge", ".bench-track"] {
+            assert!(
+                forced_block.contains(selector),
+                "forced-colors block missing {selector}"
+            );
+        }
+        assert!(forced_block.contains("forced-color-adjust: none;"));
+    }
 }

@@ -1,9 +1,10 @@
 @layer pages {
   .widget-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
     grid-auto-rows: auto;
-    width: min(100%, 640px);
+    width: min(100%, var(--measure-read));
     max-width: 100%;
     min-width: 0;
     overflow: hidden;
@@ -39,6 +40,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
+    min-width: 0;
     min-height: 36px;
     padding: var(--sp-2) var(--sp-3);
     border-bottom: 1px solid var(--line);
