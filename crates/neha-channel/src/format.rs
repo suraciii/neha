@@ -10,10 +10,13 @@
 //! boundaries so one `sendmessage` request never exceeds the channel's
 //! character limit.
 
+use std::collections::HashSet;
+
 use neha::entity_ref::{
     EntityRefKind, MAX_BARE_ENTITY_REFS_PER_MESSAGE, extract_bare_uuidv7s, parse_entity_uri,
 };
 use neha::id::Id;
+use neha::surface::MAX_ENTITY_RESOLVE_ITEMS;
 
 /// The largest number of Unicode characters one outbound message may carry.
 pub const MESSAGE_CHAR_LIMIT: usize = 3500;
@@ -112,14 +115,19 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
     let chars: Vec<char> = line.chars().collect();
     let mut prose = String::new();
     let mut index = 0;
+    let mut link_scan = LinkScanState::default();
+    let mut unmatched_code_runs = HashSet::<usize>::new();
     while index < chars.len() {
         match chars[index] {
             '`' => {
                 let run = count_run(&chars, index, '`');
-                if let Some(end) = find_code_span_end(&chars, index + run, run) {
+                if !unmatched_code_runs.contains(&run)
+                    && let Some(end) = find_code_span_end(&chars, index + run, run)
+                {
                     prose.push(' ');
                     index = end + run;
                 } else {
+                    unmatched_code_runs.insert(run);
                     prose.extend(chars[index..index + run].iter());
                     index += run;
                 }
@@ -129,7 +137,7 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
                 index += 2;
             }
             '!' if chars.get(index + 1) == Some(&'[') => {
-                if let Some((label, target, end)) = parse_link(&chars, index + 1) {
+                if let Some((label, target, end)) = parse_link(&chars, index + 1, &mut link_scan) {
                     collect_link_entity_refs(&label, &target, tokens, &mut prose);
                     index = end;
                 } else {
@@ -138,7 +146,7 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
                 }
             }
             '[' => {
-                if let Some((label, target, end)) = parse_link(&chars, index) {
+                if let Some((label, target, end)) = parse_link(&chars, index, &mut link_scan) {
                     collect_link_entity_refs(&label, &target, tokens, &mut prose);
                     index = end;
                 } else {
@@ -169,7 +177,9 @@ fn collect_link_entity_refs(
     prose: &mut String,
 ) {
     if let Some((kind, id)) = parse_entity_uri(target) {
-        if !tokens.explicit.contains(&(kind, id)) {
+        if tokens.explicit.len() < MAX_ENTITY_RESOLVE_ITEMS
+            && !tokens.explicit.contains(&(kind, id))
+        {
             tokens.explicit.push((kind, id));
         }
         // The written label is not scanned as prose for an entity link; a
@@ -595,6 +605,7 @@ fn unescaped_pipe_offsets(line: &str) -> Vec<usize> {
     let plain_chars: Vec<char> = chars.iter().map(|(_, ch)| *ch).collect();
     let mut offsets = Vec::new();
     let mut index = 0;
+    let mut unmatched_code_runs = HashSet::<usize>::new();
     while index < chars.len() {
         let (byte_offset, ch) = chars[index];
         if ch == '\\' && index + 1 < chars.len() {
@@ -603,10 +614,13 @@ fn unescaped_pipe_offsets(line: &str) -> Vec<usize> {
         }
         if ch == '`' {
             let run = count_run(&plain_chars, index, '`');
-            if let Some(close) = find_code_span_end(&plain_chars, index + run, run) {
+            if !unmatched_code_runs.contains(&run)
+                && let Some(close) = find_code_span_end(&plain_chars, index + run, run)
+            {
                 index = close + run;
                 continue;
             }
+            unmatched_code_runs.insert(run);
             index += run;
             continue;
         }
@@ -683,6 +697,9 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
     let mut out = String::with_capacity(chars.len());
     let mut text = String::new();
     let mut index = 0;
+    let mut link_scan = LinkScanState::default();
+    let mut unmatched_code_runs = HashSet::<usize>::new();
+    let mut unmatched_emphasis = HashSet::<(char, usize)>::new();
     while index < chars.len() {
         match chars[index] {
             '\\' if escape_target(chars, index).is_some() => {
@@ -691,18 +708,21 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
             }
             '`' if links => {
                 let run = count_run(chars, index, '`');
-                if let Some(end) = find_code_span_end(chars, index + run, run) {
+                if !unmatched_code_runs.contains(&run)
+                    && let Some(end) = find_code_span_end(chars, index + run, run)
+                {
                     flush_plain_text(&mut out, &mut text, titles);
                     let inner = chars[index + run..end].iter().collect::<String>();
                     out.push_str(strip_code_padding(&inner));
                     index = end + run;
                 } else {
+                    unmatched_code_runs.insert(run);
                     text.extend(chars[index..index + run].iter());
                     index += run;
                 }
             }
             '!' if links && chars.get(index + 1) == Some(&'[') => {
-                if let Some((label, url, end)) = parse_link(chars, index + 1) {
+                if let Some((label, url, end)) = parse_link(chars, index + 1, &mut link_scan) {
                     flush_plain_text(&mut out, &mut text, titles);
                     push_link(&mut out, &label, &url, titles);
                     index = end;
@@ -712,7 +732,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
                 }
             }
             '[' if links => {
-                if let Some((label, url, end)) = parse_link(chars, index) {
+                if let Some((label, url, end)) = parse_link(chars, index, &mut link_scan) {
                     flush_plain_text(&mut out, &mut text, titles);
                     push_link(&mut out, &label, &url, titles);
                     index = end;
@@ -723,7 +743,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
             }
             marker @ ('*' | '_' | '~') => {
                 let run = count_run(chars, index, marker);
-                match emphasis_close(chars, index, marker, run) {
+                match emphasis_close(chars, index, marker, run, &mut unmatched_emphasis) {
                     Some(close) if !is_code_identifier(chars, index, marker, run, close) => {
                         flush_plain_text(&mut out, &mut text, titles);
                         out.push_str(&strip_markers(&chars[index + run..close], links, titles));
@@ -806,7 +826,13 @@ fn escape_target(chars: &[char], index: usize) -> Option<char> {
 /// A run opens only at a word boundary and closes only at one; this keeps
 /// identifiers (`foo_bar`), globs (`*.rs`), and arithmetic (`5*10`) literal
 /// instead of swallowing their markers.
-fn emphasis_close(chars: &[char], open: usize, marker: char, run: usize) -> Option<usize> {
+fn emphasis_close(
+    chars: &[char],
+    open: usize,
+    marker: char,
+    run: usize,
+    unmatched: &mut HashSet<(char, usize)>,
+) -> Option<usize> {
     if run == 0 || open + run >= chars.len() {
         return None;
     }
@@ -817,6 +843,9 @@ fn emphasis_close(chars: &[char], open: usize, marker: char, run: usize) -> Opti
         return None;
     }
     if open > 0 && is_ascii_word(chars[open - 1]) {
+        return None;
+    }
+    if unmatched.contains(&(marker, run)) {
         return None;
     }
     let mut index = open + run;
@@ -839,6 +868,7 @@ fn emphasis_close(chars: &[char], open: usize, marker: char, run: usize) -> Opti
             index += 1;
         }
     }
+    unmatched.insert((marker, run));
     None
 }
 
@@ -938,23 +968,67 @@ fn strip_code_padding(inner: &str) -> &str {
     }
 }
 
+#[derive(Default)]
+struct LinkScanState {
+    skip_brackets_until: usize,
+    next_paren: Option<usize>,
+}
+
 /// Parses `[label](target)` starting at the opening bracket.
-fn parse_link(chars: &[char], open: usize) -> Option<(String, String, usize)> {
-    if chars.get(open) != Some(&'[') {
+fn parse_link(
+    chars: &[char],
+    open: usize,
+    state: &mut LinkScanState,
+) -> Option<(String, String, usize)> {
+    if open < state.skip_brackets_until || chars.get(open) != Some(&'[') {
         return None;
     }
-    let close = find_unescaped(chars, open + 1, ']')?;
+    let Some(close) = find_unescaped(chars, open + 1, ']') else {
+        state.skip_brackets_until = chars.len();
+        return None;
+    };
     if chars.get(close + 1) != Some(&'(') {
+        state.skip_brackets_until = close + 1;
         return None;
     }
-    let target_close = find_unescaped(chars, close + 2, ')')?;
+    let target_close = match state.next_paren {
+        Some(paren) if paren >= close + 2 => paren,
+        _ => {
+            let Some(paren) = find_unescaped(chars, close + 2, ')') else {
+                state.skip_brackets_until = chars.len();
+                return None;
+            };
+            state.next_paren = Some(paren);
+            paren
+        }
+    };
+    let raw = &chars[close + 2..target_close];
+    let start = raw
+        .iter()
+        .position(|character| !character.is_whitespace())
+        .unwrap_or(raw.len());
+    let rest = &raw[start..];
+    let end = rest
+        .iter()
+        .position(|character| character.is_whitespace())
+        .unwrap_or(rest.len());
+    let mut token = &rest[..end];
+    while let Some(&first) = token.first()
+        && (first == '<' || first == '>')
+    {
+        token = &token[1..];
+    }
+    while let Some(&last) = token.last()
+        && (last == '<' || last == '>')
+    {
+        token = &token[..token.len() - 1];
+    }
+    if token.is_empty() {
+        state.skip_brackets_until = close + 1;
+        return None;
+    }
     let label = chars[open + 1..close].iter().collect::<String>();
-    let raw_target = chars[close + 2..target_close].iter().collect::<String>();
-    let target = raw_target
-        .split_whitespace()
-        .next()?
-        .trim_matches(|character| character == '<' || character == '>')
-        .to_owned();
+    let target = token.iter().collect::<String>();
     Some((label, target, target_close + 1))
 }
 
@@ -1543,5 +1617,68 @@ mod tests {
                 .len()
                 <= 16
         );
+    }
+
+    #[test]
+    fn collect_entity_ref_tokens_caps_explicit_candidates_at_limit() {
+        let ids: Vec<String> = (0..(MAX_ENTITY_RESOLVE_ITEMS + 10))
+            .map(|index| format!("01890a5d-ac96-774b-bcce-{:012x}", 0xa000 + index))
+            .collect();
+        let text = ids
+            .iter()
+            .map(|id| format!("[item](neha:thread/{id})"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let tokens = collect_entity_ref_tokens(&text);
+        let expected: Vec<(EntityRefKind, Id)> = ids[..MAX_ENTITY_RESOLVE_ITEMS]
+            .iter()
+            .map(|id| (EntityRefKind::Thread, id.parse().unwrap()))
+            .collect();
+        assert_eq!(tokens.explicit, expected);
+    }
+
+    #[test]
+    fn markdown_downgrade_and_token_scan_stay_linear_on_pathological_inputs() {
+        let unclosed_brackets = "[".repeat(30_000);
+        assert_eq!(markdown_to_plain(&unclosed_brackets), unclosed_brackets);
+        assert!(collect_entity_ref_tokens(&unclosed_brackets).is_empty());
+
+        let nested_before_link = format!("{}a] [ok](https://example.com)", "[".repeat(30_000));
+        assert_eq!(
+            markdown_to_plain(&nested_before_link),
+            format!("{}a] ok (https://example.com)", "[".repeat(30_000))
+        );
+
+        let unmatched_stars = "*a ".repeat(20_000);
+        assert_eq!(
+            markdown_to_plain(&unmatched_stars),
+            unmatched_stars.trim_end()
+        );
+
+        // An opening-boundary guard failure must not suppress later valid emphasis.
+        assert_eq!(
+            markdown_to_plain("2 * 3 *italic* and foo_bar _slanted_"),
+            "2 * 3 italic and foo_bar slanted"
+        );
+
+        let unmatched_ticks: String = (1..=200)
+            .map(|run| format!("{} ", "`".repeat(run)))
+            .collect();
+        assert_eq!(
+            markdown_to_plain(&unmatched_ticks),
+            unmatched_ticks.trim_end()
+        );
+        assert!(collect_entity_ref_tokens(&unmatched_ticks).is_empty());
+        assert_eq!(
+            markdown_to_plain(&format!("| {unmatched_ticks}| b |")),
+            format!("{} | b", unmatched_ticks.trim())
+        );
+
+        let repeated_empty_angle_targets = format!("{})", "[a](<> ".repeat(10_000));
+        assert_eq!(
+            markdown_to_plain(&repeated_empty_angle_targets),
+            repeated_empty_angle_targets
+        );
+        assert!(collect_entity_ref_tokens(&repeated_empty_angle_targets).is_empty());
     }
 }

@@ -139,6 +139,9 @@ export function createRunRuntime(deps: RunDeps) {
   // Queued Hosted Computer Runs being quietly yielded by a foreground Chat
   // send: their record end (`cancelled`) must not flash a "Stopped" row.
   const yieldedRuns = new Set<string>();
+  // Per-part refresh tickets so an older overlapping refresh cannot overwrite
+  // a newer full or scoped read for the same Conversation.
+  const refreshSeq = { messages: 0, approvals: 0, files: 0, vault: 0, run: 0 };
 
   function readRun(key: string, run: string, owner: "restore" | "reconcile") {
     const existing = runReads.get(key);
@@ -948,6 +951,11 @@ export function createRunRuntime(deps: RunDeps) {
   async function refreshActive(chat: Conversation, generation: number, scope?: RefreshScope) {
     if (!isCurrentChat(chat, generation)) return;
     const wants = (part: keyof RefreshScope) => scope === undefined || scope[part] === true;
+    const messageSeq = wants("messages") ? ++refreshSeq.messages : 0;
+    const approvalSeq = wants("approvals") ? ++refreshSeq.approvals : 0;
+    const fileSeq = wants("files") ? ++refreshSeq.files : 0;
+    const vaultSeq = wants("vault") ? ++refreshSeq.vault : 0;
+    const runSeq = wants("run") ? ++refreshSeq.run : 0;
     try {
       const [raw, cards, listed, requests] = await Promise.all([
         wants("messages")
@@ -964,15 +972,19 @@ export function createRunRuntime(deps: RunDeps) {
         wants("vault") ? deps.readChatVault(chat.id) : null,
       ]);
       if (!isCurrentChat(chat, generation)) return;
-      if (requests) {
-        adoptChatCredentials(deps.setChatState, requests.requests);
+      const freshRaw = raw !== null && messageSeq === refreshSeq.messages ? raw : null;
+      const freshCards = cards !== null && approvalSeq === refreshSeq.approvals ? cards : null;
+      const freshListed = listed !== null && fileSeq === refreshSeq.files ? listed : null;
+      const freshRequests = requests !== null && vaultSeq === refreshSeq.vault ? requests : null;
+      if (freshRequests) {
+        adoptChatCredentials(deps.setChatState, freshRequests.requests);
         deps.applyRequestEvents();
       }
       let shown: Message[] | null = null;
       let hasMore = false;
       let messagePatch: Partial<ChatState> = {};
-      if (raw !== null) {
-        const page = unpackMessagePage(raw);
+      if (freshRaw !== null) {
+        const page = unpackMessagePage(freshRaw);
         const messages = page.messages;
         hasMore = page.has_more;
         const olderCursor = page.older_cursor ?? null;
@@ -985,11 +997,11 @@ export function createRunRuntime(deps: RunDeps) {
         };
       }
       let approvalPatch: Partial<ChatState> = {};
-      if (cards !== null) {
+      if (freshCards !== null) {
         approvalPatch = {
           approvals: !isGroup(chat)
             ? mergeApprovals(
-                cards.filter((card): card is Approval => !isAudienceApproval(card)),
+                freshCards.filter((card): card is Approval => !isAudienceApproval(card)),
                 deps.chat.approvals,
               )
             : [],
@@ -997,24 +1009,24 @@ export function createRunRuntime(deps: RunDeps) {
       }
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
-      if (raw !== null || cards !== null) {
+      if (freshRaw !== null || freshCards !== null) {
         deps.updateChat({ ...messagePatch, ...approvalPatch });
       }
-      if (cards !== null) {
+      if (freshCards !== null) {
         rememberApprovalSeqs(
           deps.setChatState,
-          cards.filter((card): card is Approval => !isAudienceApproval(card)),
+          freshCards.filter((card): card is Approval => !isAudienceApproval(card)),
         );
         if (isGroup(chat)) {
           deps.setChatState((draft) => {
             draft.groupApprovals[chat.id] = mergeGroupApprovals(
-              cards,
+              freshCards,
               draft.groupApprovals[chat.id] ?? [],
             );
           });
         }
       }
-      if (listed !== null) mergeFiles(deps.setChatState, listed);
+      if (freshListed !== null) mergeFiles(deps.setChatState, freshListed);
       // A `skill_save` Card never names a Chat's preview, exactly as the
       // record's cold read skips it: the refresh names the last Message before
       // it, and a Chat that holds only such Cards has no preview.
@@ -1039,9 +1051,19 @@ export function createRunRuntime(deps: RunDeps) {
           setPreview(deps.setChatState, chat.id, null);
         }
       }
-      if (wants("run")) await reconcileRun(chat, shown ?? deps.chat.messages, generation);
+      if (runSeq !== 0 && runSeq === refreshSeq.run) {
+        await reconcileRun(chat, shown ?? deps.chat.messages, generation);
+      }
     } catch (reason) {
-      if (isCurrentChat(chat, generation)) deps.updateShell({ error: reason });
+      const stillLatest =
+        (messageSeq !== 0 && messageSeq === refreshSeq.messages) ||
+        (approvalSeq !== 0 && approvalSeq === refreshSeq.approvals) ||
+        (fileSeq !== 0 && fileSeq === refreshSeq.files) ||
+        (vaultSeq !== 0 && vaultSeq === refreshSeq.vault) ||
+        (runSeq !== 0 && runSeq === refreshSeq.run);
+      if (isCurrentChat(chat, generation) && stillLatest) {
+        deps.updateShell({ error: reason });
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import type {
   Approval,
   Chat,
   Commands,
+  FileSummary,
   Group,
   GroupApproval,
   Message,
@@ -33,6 +34,7 @@ function runtime(
     groupFails?: boolean;
     runShow?: RunView;
     messages?: Message[];
+    files?: FileSummary[];
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -47,7 +49,7 @@ function runtime(
     if (name === "conversation_read" || name === "chat_read") {
       return { messages: options.messages ?? [], has_more: false };
     }
-    if (name === "file_list") return [];
+    if (name === "file_list") return options.files ?? [];
     if (name === "bot_show") return { bot: null, computer: null };
     if (name === "question_list") return [];
     if (name === "vault_list") return { entries: [], requests: [] };
@@ -2041,5 +2043,113 @@ describe("read-state hardening", () => {
     expect(fixture.chatState.mainUnread["g-board"]).toBeUndefined();
     expect(fixture.chatState.manualUnread["g-board"]).toBeUndefined();
     expect(fixture.readMarks).toEqual([{ conversation: "g-board", seq: "15" }]);
+  });
+});
+
+describe("the runtime's overlapping refresh ordering", () => {
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Project",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+
+  function msg(id: string, seq: string, text: string): Message {
+    return {
+      id,
+      chat: "g1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text,
+      at: `2026-01-01T00:00:0${seq}.000Z`,
+      seq,
+      run: null,
+      file: null,
+    } as Message;
+  }
+
+  function file(id: string, name: string): FileSummary {
+    return {
+      id,
+      chat: "g1",
+      name,
+      media_type: "text/plain",
+      size: 4,
+      at: "2026-01-01T00:00:01.000Z",
+    } as FileSummary;
+  }
+
+  it("drops stale parts when an older full refresh resolves after newer full and scoped refreshes", async () => {
+    vi.useFakeTimers();
+    const fixture = runtime({
+      state: { groups: [group], activeGroup: group },
+    });
+
+    let resolveOlderMessages!: (value: { messages: Message[]; has_more: boolean }) => void;
+    let resolveOlderFiles!: (value: FileSummary[]) => void;
+    let readCall = 0;
+    let fileCall = 0;
+
+    const baseImpl = fixture.command.getMockImplementation();
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "conversation_read") {
+        readCall += 1;
+        if (readCall === 1) {
+          return new Promise<{ messages: Message[]; has_more: boolean }>((resolve) => {
+            resolveOlderMessages = resolve;
+          });
+        }
+        return {
+          messages: [msg("m1", "1", "first"), msg("m2", "2", "newest")],
+          has_more: false,
+        };
+      }
+      if (name === "file_list") {
+        fileCall += 1;
+        if (fileCall === 1) {
+          return new Promise<FileSummary[]>((resolve) => {
+            resolveOlderFiles = resolve;
+          });
+        }
+        if (fileCall === 2) return [file("f1", "v1.txt")];
+        return [file("f1", "v1.txt"), file("f2", "v2.txt")];
+      }
+      return baseImpl ? baseImpl(name) : {};
+    });
+
+    const olderFull = fixture.value.refreshConversation();
+    // Newer full refresh completes while the older full refresh is still pending.
+    await fixture.value.refreshConversation();
+    flush();
+    expect(fixture.chatState.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+    expect(Object.keys(fixture.chatState.files).sort()).toEqual(["f1"]);
+
+    // A scoped `{ files: true }` refresh (Group Thread reply carrying a File)
+    // advances only the files ticket and lands f2.
+    fixture.record().handleRecordEvent(
+      event("neha.message.added", {
+        chat: "g1",
+        message: "r1",
+        thread_id: "m1",
+        reply_to: "m1",
+        text: "",
+        file: "f2",
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(60);
+    flush();
+    expect(Object.keys(fixture.chatState.files).sort()).toEqual(["f1", "f2"]);
+
+    // Now the older full refresh resolves with stale messages and files.
+    resolveOlderMessages({ messages: [msg("m1", "1", "first")], has_more: false });
+    resolveOlderFiles([file("f0", "stale.txt")]);
+    await olderFull;
+    flush();
+
+    expect(fixture.chatState.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+    expect(Object.keys(fixture.chatState.files).sort()).toEqual(["f1", "f2"]);
   });
 });

@@ -58,6 +58,7 @@ export function createDevicePushSetting(
   // keeps two presses in one tick from both prompting or clearing each other.
   let activeOperation: number | null = null;
   let operationSeq = 0;
+  let readSeq = 0;
 
   function beginOperation(): number | null {
     if (activeOperation !== null) return null;
@@ -76,8 +77,11 @@ export function createDevicePushSetting(
     return typeof Notification === "undefined" ? null : Notification.permission;
   }
 
-  async function initialise(initOptions: { force?: boolean } = {}) {
+  async function readState(initOptions: { force?: boolean }, owner: number | null) {
     const generation = sync.generation();
+    const readTicket = ++readSeq;
+    const isStale = () =>
+      generation !== sync.generation() || activeOperation !== owner || readTicket !== readSeq;
     const capability = support();
     if (capability === "desktop-shell") {
       setState("desktop-shell");
@@ -105,7 +109,7 @@ export function createDevicePushSetting(
     }
     try {
       await api.pushStatus();
-      if (generation !== sync.generation()) return;
+      if (isStale()) return;
       if (Notification.permission === "denied") {
         setState("denied");
         return;
@@ -114,17 +118,22 @@ export function createDevicePushSetting(
         // A server restart keeps its state file, but re-posting makes the
         // device and the Space agree after either one lost the other.
         const active = await sync.repostExisting(initOptions);
-        if (generation !== sync.generation()) return;
+        if (isStale()) return;
         if (active) {
           setState("on");
           return;
         }
       }
-      if (generation !== sync.generation()) return;
+      if (isStale()) return;
       setState("off");
     } catch {
-      if (generation === sync.generation()) setState("unavailable");
+      if (!isStale()) setState("unavailable");
     }
+  }
+
+  async function initialise(initOptions: { force?: boolean } = {}) {
+    if (activeOperation !== null) return;
+    await readState(initOptions, null);
   }
 
   // Re-reads the browser capability and permission without ever asking the
@@ -136,7 +145,7 @@ export function createDevicePushSetting(
     setBusy(true);
     setError(null);
     try {
-      await initialise({ force: true });
+      await readState({ force: true }, token);
       return state();
     } finally {
       finishOperation(token);
@@ -210,6 +219,7 @@ export function createDevicePushSetting(
   }
 
   function retry() {
+    if (activeOperation !== null) return;
     setError(null);
     setState("loading");
     void initialise({ force: true });

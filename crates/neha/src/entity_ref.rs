@@ -5,6 +5,7 @@
 //! physically distinct from the OS deep-link scheme `neha://`, and it names
 //! only the closed set of seven entities that have a direct in-product view.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -305,6 +306,8 @@ pub fn plain_text_entity_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut index = 0;
     let mut fence: Option<(char, usize)> = None;
+    let mut link_scan = LinkScanState::default();
+    let mut unmatched_code_runs = HashSet::<usize>::new();
     while index < chars.len() {
         if index == 0 || chars[index - 1] == '\n' {
             let line_end = chars[index..]
@@ -334,10 +337,13 @@ pub fn plain_text_entity_links(text: &str) -> String {
         match chars[index] {
             '`' => {
                 let run = count_run(&chars, index, '`');
-                if let Some(end) = find_code_span_end(&chars, index + run, run) {
+                if !unmatched_code_runs.contains(&run)
+                    && let Some(end) = find_code_span_end(&chars, index + run, run)
+                {
                     out.extend(&chars[index..end + run]);
                     index = end + run;
                 } else {
+                    unmatched_code_runs.insert(run);
                     out.extend(&chars[index..index + run]);
                     index += run;
                 }
@@ -350,10 +356,9 @@ pub fn plain_text_entity_links(text: &str) -> String {
                 index += 2;
             }
             '!' if chars.get(index + 1) == Some(&'[') => {
-                if let Some((label, target, end)) = parse_markdown_link(&chars, index + 1)
-                    && let Some((kind, id)) = parse_entity_uri(&target)
+                if let Some(end) =
+                    consume_entity_markdown_link(&chars, index + 1, &mut link_scan, &mut out)
                 {
-                    push_entity_plain_label(&mut out, &label, &target, kind, id);
                     index = end;
                 } else {
                     out.push('!');
@@ -361,16 +366,12 @@ pub fn plain_text_entity_links(text: &str) -> String {
                 }
             }
             '[' => {
-                if let Some((label, target, end)) = parse_markdown_link(&chars, index) {
-                    if let Some((kind, id)) = parse_entity_uri(&target) {
-                        push_entity_plain_label(&mut out, &label, &target, kind, id);
-                        index = end;
-                    } else {
-                        out.push(chars[index]);
-                        index += 1;
-                    }
+                if let Some(end) =
+                    consume_entity_markdown_link(&chars, index, &mut link_scan, &mut out)
+                {
+                    index = end;
                 } else {
-                    out.push(chars[index]);
+                    out.push('[');
                     index += 1;
                 }
             }
@@ -381,6 +382,48 @@ pub fn plain_text_entity_links(text: &str) -> String {
         }
     }
     out
+}
+
+#[derive(Default)]
+struct LinkScanState {
+    skip_brackets_until: usize,
+    next_paren: Option<usize>,
+}
+
+fn has_neha_scheme(value: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"neha:"))
+}
+
+fn has_neha_scheme_chars(chars: &[char]) -> bool {
+    chars.len() >= 5
+        && chars[0].eq_ignore_ascii_case(&'n')
+        && chars[1].eq_ignore_ascii_case(&'e')
+        && chars[2].eq_ignore_ascii_case(&'h')
+        && chars[3].eq_ignore_ascii_case(&'a')
+        && chars[4] == ':'
+}
+
+fn consume_entity_markdown_link(
+    chars: &[char],
+    open: usize,
+    link_scan: &mut LinkScanState,
+    out: &mut String,
+) -> Option<usize> {
+    let (close, target, end) = parse_markdown_link(chars, open, link_scan)?;
+    if let Some((kind, id)) = parse_entity_uri(&target) {
+        let label: String = chars[open + 1..close].iter().collect();
+        push_entity_plain_label(out, &label, &target, kind, id);
+        return Some(end);
+    }
+    let label: String = chars[open + 1..close].iter().collect();
+    let trimmed = label.trim();
+    if !trimmed.is_empty() && trimmed != target && !has_neha_scheme(trimmed) {
+        out.push_str(trimmed);
+    }
+    Some(end)
 }
 
 fn push_entity_plain_label(
@@ -395,10 +438,7 @@ fn push_entity_plain_label(
         || label == target
         || label == id.to_string()
         || extract_bare_uuidv7s(label, 1).len() == 1
-        || label
-            .as_bytes()
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"neha:"))
+        || has_neha_scheme(label)
     {
         out.push_str(kind.english_label());
     } else {
@@ -472,23 +512,59 @@ fn find_code_span_end(chars: &[char], start: usize, run: usize) -> Option<usize>
     None
 }
 
-fn parse_markdown_link(chars: &[char], open: usize) -> Option<(String, String, usize)> {
-    if chars.get(open) != Some(&'[') {
+fn parse_markdown_link(
+    chars: &[char],
+    open: usize,
+    state: &mut LinkScanState,
+) -> Option<(usize, String, usize)> {
+    if open < state.skip_brackets_until || chars.get(open) != Some(&'[') {
         return None;
     }
-    let close = find_unescaped(chars, open + 1, ']')?;
+    let Some(close) = find_unescaped(chars, open + 1, ']') else {
+        state.skip_brackets_until = chars.len();
+        return None;
+    };
     if chars.get(close + 1) != Some(&'(') {
+        state.skip_brackets_until = close + 1;
         return None;
     }
-    let target_close = find_unescaped(chars, close + 2, ')')?;
-    let label = chars[open + 1..close].iter().collect::<String>();
-    let raw_target = chars[close + 2..target_close].iter().collect::<String>();
-    let target = raw_target
-        .split_whitespace()
-        .next()?
-        .trim_matches(|character| character == '<' || character == '>')
-        .to_owned();
-    Some((label, target, target_close + 1))
+    let target_close = match state.next_paren {
+        Some(paren) if paren >= close + 2 => paren,
+        _ => {
+            let Some(paren) = find_unescaped(chars, close + 2, ')') else {
+                state.skip_brackets_until = chars.len();
+                return None;
+            };
+            state.next_paren = Some(paren);
+            paren
+        }
+    };
+    let raw = &chars[close + 2..target_close];
+    let start = raw
+        .iter()
+        .position(|character| !character.is_whitespace())
+        .unwrap_or(raw.len());
+    let rest = &raw[start..];
+    let trim_start = rest
+        .iter()
+        .position(|character| *character != '<' && *character != '>')
+        .unwrap_or(rest.len());
+    let after_trim = &rest[trim_start..];
+    if !has_neha_scheme_chars(after_trim) {
+        state.skip_brackets_until = close + 1;
+        return None;
+    }
+    let end = after_trim
+        .iter()
+        .position(|character| character.is_whitespace())
+        .unwrap_or(after_trim.len());
+    let mut token = &after_trim[..end];
+    while let Some(&last) = token.last()
+        && (last == '<' || last == '>')
+    {
+        token = &token[..token.len() - 1];
+    }
+    Some((close, token.iter().collect(), target_close + 1))
 }
 
 fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
@@ -605,6 +681,63 @@ mod tests {
         let without_code = plain.replace(&format!("`[x](neha:thread/{ID})`"), "");
         let without_fence = without_code.replace(&format!("~~~md\n[](neha:page/{ID})\n~~~"), "");
         assert!(!without_fence.contains("neha:"), "{plain}");
+    }
+
+    #[test]
+    fn plain_text_links_strip_non_canonical_neha_uris() {
+        let cases = [
+            (format!("[Deep](neha://thread/{ID})"), "Deep"),
+            (format!("[](neha://thread/{ID})"), ""),
+            (format!("![diagram](neha://file/{ID})"), "diagram"),
+            (format!("![](neha://file/{ID})"), ""),
+            (format!("[Upper](NEHA:thread/{ID})"), "Upper"),
+            (format!("[Bad](neha:user/{ID})"), "Bad"),
+            (format!("[neha://thread/{ID}](neha://thread/{ID})"), ""),
+            (format!("[NEHA:user/{ID}](neha:user/{ID})"), ""),
+        ];
+        for (input, expected) in cases {
+            let plain = plain_text_entity_links(&input);
+            assert_eq!(plain, expected, "{input}");
+            assert!(!plain.to_ascii_lowercase().contains("neha:"), "{plain}");
+        }
+    }
+
+    #[test]
+    fn plain_text_links_stay_linear_on_pathological_inputs() {
+        let unclosed_brackets = "[".repeat(40_000);
+        assert_eq!(
+            plain_text_entity_links(&unclosed_brackets),
+            unclosed_brackets
+        );
+
+        let nested_before_external = format!("{}label](https://example.com)", "[".repeat(30_000));
+        assert_eq!(
+            plain_text_entity_links(&nested_before_external),
+            nested_before_external
+        );
+
+        let nested_before_entity = format!("{}a] [Design](neha:thread/{ID})", "[".repeat(30_000));
+        assert_eq!(
+            plain_text_entity_links(&nested_before_entity),
+            format!("{}a] Design", "[".repeat(30_000))
+        );
+
+        let unmatched_ticks: String = (1..=200)
+            .map(|run| format!("{} ", "`".repeat(run)))
+            .collect();
+        assert_eq!(plain_text_entity_links(&unmatched_ticks), unmatched_ticks);
+
+        let repeated_spaced_open = format!("{})", "[a](x ".repeat(10_000));
+        assert_eq!(
+            plain_text_entity_links(&repeated_spaced_open),
+            repeated_spaced_open
+        );
+
+        let repeated_unspaced_open = format!("{})", "[a](x".repeat(10_000));
+        assert_eq!(
+            plain_text_entity_links(&repeated_unspaced_open),
+            repeated_unspaced_open
+        );
     }
 
     #[test]

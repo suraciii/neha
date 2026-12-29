@@ -140,6 +140,36 @@ describe("markdownToClipboard", () => {
     expect(plain).toBe("Thread Page");
     expect(plain.toLowerCase()).not.toContain("neha:");
   });
+
+  it("scrubs internal neha and unsafe URIs from images while keeping safe image URLs", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+
+    const bareFile = markdownToClipboard(`![](neha:file/${id})`);
+    expect(bareFile.html).toBe("<p>File</p>");
+    expect(bareFile.plain).toBe("File");
+
+    const resolvedFile = markdownToClipboard(`![](neha:file/${id})`, (kind, target) =>
+      kind === "file" && target === id ? "architecture.png" : undefined,
+    );
+    expect(resolvedFile.html).toBe("<p>architecture.png</p>");
+    expect(resolvedFile.plain).toBe("architecture.png");
+
+    const labeledFile = markdownToClipboard(`![diagram](neha:file/${id})`);
+    expect(labeledFile.html).toBe("<p>diagram</p>");
+    expect(labeledFile.plain).toBe("diagram");
+
+    const deepLink = markdownToClipboard(`![](neha://file/${id})`);
+    expect(deepLink.html).toBe("<p></p>");
+    expect(deepLink.plain).toBe("");
+
+    const unsafeJs = markdownToClipboard("![](javascript:alert(1))");
+    expect(unsafeJs.html).toBe("<p></p>");
+    expect(unsafeJs.plain).toBe("");
+
+    const safeHttps = markdownToClipboard("![](https://example.com/chart.png)");
+    expect(safeHttps.html).toBe("<p>https://example.com/chart.png</p>");
+    expect(safeHttps.plain).toBe("https://example.com/chart.png");
+  });
 });
 
 describe("markdownToClipboard bare entity resolution", () => {
