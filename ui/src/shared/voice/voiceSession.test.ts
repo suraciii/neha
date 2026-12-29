@@ -704,6 +704,20 @@ describe("reactive voice call summary", () => {
     });
   });
 
+  it("keeps a fatal close visible as failed for surfaces outside the Chat", async () => {
+    const env = setup({ useSingleton: true });
+    await open(env);
+    expect(voiceCallSummary().active).toBe(true);
+    env.transport.serverClose();
+    await flush();
+    expect(voiceCallSummary()).toEqual({
+      active: false,
+      phase: "failed",
+      muted: false,
+      chatId: null,
+    });
+  });
+
   it("tracks phase, mute, and replacement sessions until the current call closes", async () => {
     const first = setup({ useSingleton: true });
     await open(first);

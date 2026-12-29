@@ -46,6 +46,18 @@ const PENDING_LABEL_KEYS: Record<CompanionPendingKind, MessageKey> = {
   control_request: "companion.bar.openNeedsControl",
 };
 
+const VOICE_PHASE_KEYS: Record<string, MessageKey> = {
+  idle: "companion.bar.voicePhase.idle",
+  connecting: "companion.bar.voicePhase.connecting",
+  listening: "companion.bar.voicePhase.listening",
+  thinking: "companion.bar.voicePhase.thinking",
+  speaking: "companion.bar.voicePhase.speaking",
+  working: "companion.bar.voicePhase.working",
+  waiting: "companion.bar.voicePhase.waiting",
+  failed: "companion.bar.voicePhase.failed",
+  closed: "companion.bar.voicePhase.closed",
+};
+
 const ALLOWED_RASTER_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_DICTATION_AUDIO_BYTES = 8 * 1024 * 1024;
@@ -690,6 +702,29 @@ export default function CompanionBar() {
     const id = state()?.activeBotId;
     return list.find((bot) => bot.id === id) ?? list[0] ?? null;
   });
+
+  const voice = createMemo(() => state()?.voice ?? null);
+  // A failed or closed call is not a live call: its controls retire and the
+  // start button returns for a retry. Keep the failure phase visible only for
+  // the calm ended notice.
+  const voiceActive = createMemo(() => {
+    const current = voice();
+    return current?.active === true && current.phase !== "failed" && current.phase !== "closed";
+  });
+  const voiceEnded = createMemo(() => {
+    const current = voice();
+    return current !== null && (current.phase === "failed" || current.phase === "closed");
+  });
+  const voiceBot = createMemo(() => {
+    const id = voice()?.botId;
+    if (!id) return activeBot();
+    return bots().find((bot) => bot.id === id) ?? activeBot();
+  });
+  const voiceBotName = () => voiceBot()?.name ?? activeBot()?.name ?? "Neha";
+  const voicePhaseLabel = () => {
+    const phase = voice()?.phase ?? "";
+    return t(VOICE_PHASE_KEYS[phase] ?? "companion.bar.voicePhase.active");
+  };
 
   const visibleReply = createMemo(() => {
     const reply = state()?.reply ?? null;
@@ -1543,6 +1578,56 @@ export default function CompanionBar() {
           </div>
         </Show>
 
+        <Show when={voiceActive()}>
+          <section class="companion-bar__call" aria-label={t("companion.bar.voiceCall")}>
+            <div class="companion-bar__call-status">
+              <span class="companion-bar__call-bot">{voiceBotName()}</span>
+              <span class="companion-bar__call-phase" role="status" aria-live="polite">
+                {voicePhaseLabel()}
+              </span>
+            </div>
+            <div class="companion-bar__call-actions">
+              <IconButton
+                icon={voice()?.muted === true ? "mic-off" : "mic"}
+                label={
+                  voice()?.muted === true
+                    ? t("companion.bar.voiceUnmute")
+                    : t("companion.bar.voiceMute")
+                }
+                variant="ghost"
+                ariaPressed={voice()?.muted === true}
+                onClick={() =>
+                  void bridge?.act({
+                    type: "setVoiceMuted",
+                    muted: !(voice()?.muted === true),
+                  })
+                }
+              />
+              <IconButton
+                icon="phone-off"
+                label={t("companion.bar.voiceHangUp")}
+                variant="ghost"
+                tone="danger"
+                onClick={() => void bridge?.act({ type: "stopVoice" })}
+              />
+            </div>
+          </section>
+        </Show>
+
+        <Show when={voiceEnded()}>
+          <Banner
+            tone="warning"
+            class="companion-bar__notice"
+            action={
+              <Button size="sm" onClick={() => void bridge?.act({ type: "openMain" })}>
+                {t("companion.bar.openInNeha")}
+              </Button>
+            }
+          >
+            {t("companion.bar.voiceEnded")}
+          </Banner>
+        </Show>
+
         <div class={`companion-bar__pill${dropActive() ? " is-drop-target" : ""}`}>
           <button
             ref={botBtnRef}
@@ -1629,7 +1714,7 @@ export default function CompanionBar() {
                 onClick={() => void submit()}
               />
             </Show>
-            <Show when={!canSend()}>
+            <Show when={!canSend() && !voiceActive()}>
               <IconButton
                 icon="voice"
                 label={t("companion.bar.voice")}

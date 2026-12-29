@@ -11,7 +11,7 @@ const ACTIONS = {
     "cancelDictation closeBar endBarDrag moveBar openChat openExternal openMain openSettings",
     "pickerCancel pickerOpenSettings pickerRemoveContext pickerToggle resetBarPosition resizeBar",
     "selectBot sendMessage setBarDictating setBarDrafting setBarPinned startBarDrag startVoice",
-    "stopReply stopVoice switchSpace transcribeDictation",
+    "setVoiceMuted stopReply stopVoice switchSpace transcribeDictation",
   ]
     .join(" ")
     .split(" "),

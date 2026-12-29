@@ -86,6 +86,10 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
       this.webContents.close = () => {};
       this.webContents.getURL = () => "";
       this.webContents.send = () => {};
+      this.webContents.backgroundThrottling = [];
+      this.webContents.setBackgroundThrottling = (allowed) => {
+        this.webContents.backgroundThrottling.push(allowed);
+      };
       this.webContents.scripts = [];
       this.webContents.executeJavaScript = async (script) => {
         this.webContents.scripts.push(script);
@@ -1119,6 +1123,52 @@ test("createView passes --neha-local-space only for the bundled Local Space", ()
 
   const trustedView = windows.createView("neha://ui/desktop.html");
   assert.deepEqual(trustedView.options.webPreferences.additionalArguments, []);
+});
+
+test("Space views allow hidden-window voice autoplay and relax throttling only for a live call", () => {
+  const { windows, ctx } = makeWindows();
+  windows.createWindow();
+  const entry = spaceEntry("https://voice.example");
+  entry.view = windows.createView(entry.url, entry, "space", null);
+  ctx.spaces.set(entry.key, entry);
+  const other = spaceEntry("https://other.example");
+  other.view = windows.createView(other.url, other, "space", null);
+  ctx.spaces.set(other.key, other);
+  const rootView = windows.createView("https://root.example/", null, "root");
+  const trustedView = windows.createView("neha://ui/desktop.html");
+  const foreignView = windows.createView("https://foreign.example/", null, "foreign");
+
+  // Only a Space page may start a voice call without a user gesture on that
+  // page; every other page kind keeps Electron's default.
+  for (const spaceView of [entry.view, other.view]) {
+    assert.equal(spaceView.options.webPreferences.autoplayPolicy, "no-user-gesture-required");
+  }
+  for (const nonSpaceView of [rootView, trustedView, foreignView]) {
+    assert.equal("autoplayPolicy" in nonSpaceView.options.webPreferences, false);
+  }
+
+  // Only the Space holding the call stops being throttled; the other Space,
+  // root, trusted, and foreign views stay untouched.
+  assert.equal(windows.setSpaceVoiceActive(entry.key, true), true);
+  assert.deepEqual(entry.view.webContents.backgroundThrottling, [false]);
+  assert.deepEqual(other.view.webContents.backgroundThrottling, []);
+  assert.deepEqual(rootView.webContents.backgroundThrottling, []);
+  assert.deepEqual(trustedView.webContents.backgroundThrottling, []);
+  assert.deepEqual(foreignView.webContents.backgroundThrottling, []);
+
+  // Repeated snapshots are no-ops; ending the call restores Electron's default
+  // exactly once.
+  assert.equal(windows.setSpaceVoiceActive(entry.key, true), true);
+  assert.deepEqual(entry.view.webContents.backgroundThrottling, [false]);
+  assert.equal(windows.setSpaceVoiceActive(entry.key, false), true);
+  assert.deepEqual(entry.view.webContents.backgroundThrottling, [false, true]);
+  assert.equal(windows.setSpaceVoiceActive(entry.key, false), true);
+  assert.deepEqual(entry.view.webContents.backgroundThrottling, [false, true]);
+
+  // A missing or destroyed view is a safe no-op.
+  assert.equal(windows.setSpaceVoiceActive("https://missing.example", true), false);
+  entry.view.webContents.isDestroyed = () => true;
+  assert.equal(windows.setSpaceVoiceActive(entry.key, true), false);
 });
 
 test("createView forgets companion snapshots on Space navigation, load failure, crash, and destroy with ownership guard", () => {

@@ -7,6 +7,7 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages, normalizeLocale } = require("./i18n");
+const { createSleepBlocker } = require("./power");
 const { createPointAndChatController, sanitizeContextChips } = require("./point-and-chat");
 
 const ORB_WINDOW_SIZE = 80;
@@ -507,6 +508,17 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @type {{ spaceKey: string, requestId: string, priorReplyRequestId: string | null, timer: ReturnType<typeof setTimeout> | null } | null} */
   let barSubmitting = null;
   let displayListenersInstalled = false;
+  // A live voice call keeps the machine awake. This holder is deliberately
+  // separate from Remote Access's ctx.sleepBlocker so either ending never
+  // releases the other, and snapshots can apply the same state repeatedly.
+  const voiceSleepBlocker = createSleepBlocker({
+    powerSaveBlocker: electron.powerSaveBlocker,
+    label: "Voice call",
+    log: (message) => ctx.log?.(message),
+  });
+  ctx.voiceSleepBlocker = voiceSleepBlocker;
+  /** Spaces whose hidden view this shell keeps unthrottled for a live call. */
+  const voiceKeepAliveSpaces = new Set();
 
   function clearBarSubmitting() {
     if (barSubmitting === null) return false;
@@ -575,7 +587,14 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function shouldAutoDismissOnBlur() {
-    return !barPinned && !picker.isActive() && !hasActiveContextOrWork();
+    // A live call keeps its mute and hang-up controls reachable when the user
+    // clicks another window; an explicit close still hides the Bar.
+    return (
+      !barPinned &&
+      !picker.isActive() &&
+      activeSnapshot().voice?.active !== true &&
+      !hasActiveContextOrWork()
+    );
   }
 
   const picker = createPointAndChatController({
@@ -699,6 +718,59 @@ function createCompanionShell({ ctx, electron, lib }) {
     tray.update({ voiceCall: call.active ? { active: true, botName: call.botName } : null });
   }
 
+  /**
+   * The Spaces whose live views are currently running a voice call.
+   * @returns {string[]}
+   */
+  function liveVoiceSpaceKeys() {
+    const keys = [];
+    for (const [key, snapshot] of snapshots) {
+      if (snapshot.voice?.active !== true) continue;
+      const entry = ctx.spaces.get(key);
+      if (!entry?.view || entry.view.webContents?.isDestroyed?.()) continue;
+      keys.push(key);
+    }
+    return keys;
+  }
+
+  /**
+   * @param {string} spaceKey
+   * @param {boolean} active
+   */
+  function notifySpaceVoiceActive(spaceKey, active) {
+    ctx.setSpaceVoiceActive?.(spaceKey, active);
+  }
+
+  /**
+   * Applies the aggregate call state to the shell: a Space view holding a
+   * live call stops being background-throttled, and one sleep blocker covers
+   * every live call. Sign-out, destroyed views, and repeated snapshots are
+   * idempotent.
+   */
+  function syncVoiceKeepAlive() {
+    const activeKeys = new Set(liveVoiceSpaceKeys());
+    for (const key of [...voiceKeepAliveSpaces]) {
+      if (activeKeys.has(key)) continue;
+      voiceKeepAliveSpaces.delete(key);
+      notifySpaceVoiceActive(key, false);
+    }
+    for (const key of activeKeys) {
+      if (voiceKeepAliveSpaces.has(key)) continue;
+      voiceKeepAliveSpaces.add(key);
+      notifySpaceVoiceActive(key, true);
+    }
+    voiceSleepBlocker.applyActive(activeKeys.size > 0);
+  }
+
+  /** Releases every call keep-alive this shell holds (call end and shutdown). */
+  function releaseVoiceKeepAlive() {
+    for (const key of [...voiceKeepAliveSpaces]) {
+      voiceKeepAliveSpaces.delete(key);
+      notifySpaceVoiceActive(key, false);
+    }
+    voiceSleepBlocker.release();
+  }
+
   function companionStateView() {
     const key = activeSpaceKey();
     if (barSubmitting !== null && barSubmitting.spaceKey !== key) {
@@ -799,6 +871,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       broadcastCompanionState();
     }
     syncTrayVoiceCall();
+    syncVoiceKeepAlive();
   }
 
   /**
@@ -1502,6 +1575,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       picker.stop({ keepContexts: false });
     }
     syncTrayVoiceCall();
+    syncVoiceKeepAlive();
     if (spaceKey === activeSpaceKey()) {
       broadcastCompanionState();
     }
@@ -1541,8 +1615,8 @@ function createCompanionShell({ ctx, electron, lib }) {
       onPointAndChat: () => openCompanionBar({ startPicker: true }),
       onStartVoice: () => {
         if (!state.activeBotId) return;
-        dispatchToActiveSpace({ type: "startVoice", botId: state.activeBotId });
-        ctx.showMainWindow();
+        const sent = dispatchToActiveSpace({ type: "startVoice", botId: state.activeBotId });
+        if (!sent) ctx.showMainWindow();
       },
       onSelectBot: (botId) => {
         if (state.activeSpaceKey) {
@@ -1618,6 +1692,16 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (!sent) dispatchToActiveSpace({ type: "stopVoice" });
       syncTrayVoiceCall();
       return { ok: true };
+    }
+    if (type === "setVoiceMuted") {
+      if (typeof action.muted !== "boolean") return { ok: false };
+      const call = activeVoiceCallState();
+      if (!call.active || !call.spaceKey) return { ok: false };
+      const sent = dispatchToSpace(call.spaceKey, {
+        type: "setVoiceMuted",
+        muted: action.muted,
+      });
+      return sent ? { ok: true, muted: action.muted } : { ok: false };
     }
     if (!isEnabled()) {
       return { ok: false };
@@ -2005,9 +2089,13 @@ function createCompanionShell({ ctx, electron, lib }) {
       const state = companionStateView();
       const botId = boundedId(action.botId) || state.activeBotId;
       if (!botId) return { ok: false };
-      closeCompanionBar();
-      ctx.showMainWindow();
-      dispatchToActiveSpace({ type: "startVoice", botId });
+      const sent = dispatchToActiveSpace({ type: "startVoice", botId });
+      if (!sent) {
+        // Keep the Bar open; without a live Space view Neha is the only place
+        // the User can see why the call did not start.
+        ctx.showMainWindow();
+        return { ok: false };
+      }
       return { ok: true };
     }
     if (type === "startDictation") {
@@ -2090,6 +2178,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @param {{ force?: boolean }} [options] */
   function destroyCompanion({ force = false } = {}) {
     removeDisplayListeners();
+    releaseVoiceKeepAlive();
     setBarDodging(false);
     barDragGrab = null;
     orbDragGrab = null;

@@ -219,6 +219,7 @@ export type CompanionAction =
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
   | { type: "startVoice"; botId?: string }
   | { type: "startDictation"; botId?: string }
+  | { type: "setVoiceMuted"; muted: boolean }
   | { type: "stopVoice" }
   | { type: "openMain" }
   | { type: "openSettings" }
@@ -258,6 +259,7 @@ export type CompanionCommand =
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
   | { type: "startVoice"; botId: string }
   | { type: "startDictation"; botId: string }
+  | { type: "setVoiceMuted"; muted: boolean }
   | { type: "stopVoice" }
   | { type: "openSettings" };
 

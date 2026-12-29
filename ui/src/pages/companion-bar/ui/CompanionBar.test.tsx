@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/desktop";
+import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import CompanionBar from "./CompanionBar";
@@ -58,6 +59,31 @@ function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
     locale: "en-US",
     ...overrides,
   };
+}
+
+function installBridge(initial: CompanionState, actions: CompanionAction[] = []) {
+  const listeners = new Set<(next: CompanionState) => void>();
+  const push = (next: CompanionState) => {
+    for (const listener of [...listeners]) listener(next);
+  };
+  const bridge: CompanionBridge = {
+    getState: vi.fn(async () => initial),
+    onState: (callback) => {
+      listeners.add(callback);
+      return () => {
+        listeners.delete(callback);
+      };
+    },
+    act: vi.fn(async (action) => {
+      actions.push(action);
+      return { ok: true };
+    }),
+    getPreferences: async () => null,
+    onPreferencesChanged: () => () => {},
+    platform: "darwin",
+  };
+  window.nehaCompanion = bridge;
+  return { bridge, actions, push };
 }
 
 describe("CompanionBar", () => {
@@ -1098,5 +1124,161 @@ describe("CompanionBar", () => {
         resizeCountBefore,
       ),
     );
+  });
+
+  it("offers Start voice chat while idle and starts the active Bot", async () => {
+    const actions: CompanionAction[] = [];
+    installBridge(sampleState(), actions);
+    const view = render(() => <CompanionBar />);
+    const start = await view.findByRole("button", { name: "Start voice chat" });
+    await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+    expect(view.queryByRole("button", { name: "Mute" })).toBeNull();
+    fireEvent.click(start);
+    await waitFor(() => expect(actions).toContainEqual({ type: "startVoice", botId: "b1" }));
+  });
+
+  it("shows active call controls with Bot name, phase, mute toggle, and hang up while keeping the composer usable", async () => {
+    const actions: CompanionAction[] = [];
+    const { push } = installBridge(
+      sampleState({
+        voice: {
+          active: true,
+          botId: "b2",
+          phase: "listening",
+          muted: false,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+      actions,
+    );
+    const view = render(() => <CompanionBar />);
+    await waitFor(() => expect(view.getByText("Dev")).toBeTruthy());
+    expect(view.getByText("Listening")).toBeTruthy();
+    expect(view.getByRole("region", { name: "Voice call" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Start voice chat" })).toBeNull();
+
+    const mute = view.getByRole("button", { name: "Mute" });
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    const hangUp = view.getByRole("button", { name: "Hang up" });
+    const input = view.getByRole("textbox") as HTMLTextAreaElement;
+    expect(view.getByRole("button", { name: "Voice input" })).toBeTruthy();
+
+    // Text, send, and dictation remain usable during a live call; the start
+    // voice button stays hidden even when the draft makes Send available.
+    fireEvent.input(input, { target: { value: "side question" } });
+    await waitFor(() => expect(view.getByRole("button", { name: "Send" })).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Start voice chat" })).toBeNull();
+
+    fireEvent.click(mute);
+    expect(actions).toContainEqual({ type: "setVoiceMuted", muted: true });
+
+    push(
+      sampleState({
+        voice: {
+          active: true,
+          botId: "b2",
+          phase: "speaking",
+          muted: true,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+    );
+    await waitFor(() => expect(view.getByRole("button", { name: "Unmute" })).toBeTruthy());
+    expect(view.getByRole("button", { name: "Unmute" }).getAttribute("aria-pressed")).toBe("true");
+    expect(view.getByText("Speaking")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Unmute" }));
+    expect(actions).toContainEqual({ type: "setVoiceMuted", muted: false });
+    fireEvent.click(hangUp);
+    expect(actions).toContainEqual({ type: "stopVoice" });
+    expect(view.getByRole("textbox")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Voice input" })).toBeTruthy();
+  });
+
+  it("retires call controls on failure and offers retry plus Open in Neha", async () => {
+    const actions: CompanionAction[] = [];
+    installBridge(
+      sampleState({
+        voice: {
+          active: true,
+          botId: "b2",
+          phase: "failed",
+          muted: false,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+      actions,
+    );
+    const view = render(() => <CompanionBar />);
+    await waitFor(() =>
+      expect(view.getByText("The voice call ended. Start again or open Neha.")).toBeTruthy(),
+    );
+    expect(view.queryByRole("button", { name: "Mute" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Unmute" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Hang up" })).toBeNull();
+    const start = view.getByRole("button", { name: "Start voice chat" });
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(start);
+    expect(actions).toContainEqual({ type: "startVoice", botId: "b1" });
+    fireEvent.click(view.getByRole("button", { name: "Open in Neha" }));
+    expect(actions).toContainEqual({ type: "openMain" });
+  });
+
+  it("localizes the live call status and controls", async () => {
+    flush(() => setLocale("zh-CN"));
+    try {
+      installBridge(
+        sampleState({
+          voice: {
+            active: true,
+            botId: "b2",
+            phase: "speaking",
+            muted: true,
+            canVoice: true,
+            canDictate: true,
+          },
+        }),
+      );
+      const view = render(() => <CompanionBar />);
+      await waitFor(() => expect(view.getByText("正在说")).toBeTruthy());
+      expect(view.getByText("Dev")).toBeTruthy();
+      expect(view.getByRole("region", { name: "语音通话" })).toBeTruthy();
+      expect(view.getByRole("button", { name: "取消静音" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      expect(view.getByRole("button", { name: "挂断" })).toBeTruthy();
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
+  });
+
+  it("keeps active call controls available at 320 and 390 widths and under reduced motion", async () => {
+    const device = stubMatchMedia({
+      width: 320,
+      queries: { "(prefers-reduced-motion: reduce)": true },
+    });
+    installBridge(
+      sampleState({
+        voice: {
+          active: true,
+          botId: "b2",
+          phase: "working",
+          muted: false,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+    );
+    for (const width of [320, 390]) {
+      device.setWidth(width);
+      const view = render(() => <CompanionBar />);
+      await waitFor(() => expect(view.getByText("Working")).toBeTruthy());
+      expect(view.getByText("Dev")).toBeTruthy();
+      expect(view.getByRole("button", { name: "Mute" })).toBeTruthy();
+      expect(view.getByRole("button", { name: "Hang up" })).toBeTruthy();
+      view.unmount();
+    }
   });
 });
