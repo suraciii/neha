@@ -3366,6 +3366,20 @@
     white-space: nowrap;
   }
 
+  /* Live dictation text stays visibly provisional: weaker ink than the draft,
+     no box of its own, so the growing draft remains the primary surface. */
+  .composer__dictation-partial {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   @media (max-width: 360px) {
     .composer__dictation-body {
       gap: var(--gap-detail);

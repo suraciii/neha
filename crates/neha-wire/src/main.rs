@@ -653,6 +653,8 @@ fn main() {
         // The voice endpoints and the live conversation socket.
         neha_space_api::voice::VoiceClientFrame,
         neha_space_api::voice::VoiceConfig,
+        neha_space_api::voice::VoiceDictateClientFrame,
+        neha_space_api::voice::VoiceDictateServerFrame,
         neha_space_api::voice::VoiceModelOption,
         neha_space_api::voice::VoiceRoleConfig,
         neha_space_api::voice::VoiceServerFrame,

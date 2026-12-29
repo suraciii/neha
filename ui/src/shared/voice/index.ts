@@ -9,4 +9,5 @@ export * from "./microphones";
 export * from "./pcmPlayer";
 export * from "./resample";
 export * from "./speech";
+export * from "./streamingDictation";
 export * from "./voiceSession";

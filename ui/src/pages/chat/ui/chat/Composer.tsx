@@ -570,6 +570,7 @@ export default function Composer(props: ComposerProps) {
     voiceSupported,
     polishEnabled: () => dictationPolishEnabled(),
     chatId: () => props.chat?.id ?? props.bot?.chat ?? undefined,
+    language: () => locale(),
     onInsert: insertDictated,
   });
 
@@ -577,6 +578,7 @@ export default function Composer(props: ComposerProps) {
     const current = dictation.phase();
     return current === "starting" || current === "recording" || current === "transcribing";
   };
+  const dictationPartial = () => (dictation.phase() === "recording" ? dictation.partial() : "");
   const quoting = () => !dictating() && !voiceOpen() && composer.quote() !== null;
   const dictationNotice = (): DictationFailure | null => {
     const current = dictation.failure();
@@ -1610,9 +1612,22 @@ export default function Composer(props: ComposerProps) {
                       fallback={
                         <>
                           <Show when={dictation.phase() === "recording"}>
-                            <span class="composer__dictation-label">
-                              {t("chatActions.dictation.recording")}
-                            </span>
+                            <Show
+                              when={dictationPartial().trim() !== ""}
+                              fallback={
+                                <span class="composer__dictation-label">
+                                  {t("chatActions.dictation.recording")}
+                                </span>
+                              }
+                            >
+                              <p
+                                class="composer__dictation-partial"
+                                role="status"
+                                aria-live="polite"
+                              >
+                                {dictationPartial()}
+                              </p>
+                            </Show>
                           </Show>
                           <span class="composer__dictation-level" aria-hidden="true">
                             <For each={DICTATION_WAVE_BAR_FACTORS}>
