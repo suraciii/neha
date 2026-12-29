@@ -276,6 +276,27 @@ so no existing working directory is lost and no running Worker is replaced under
 Bot. Stop a long-lived `always_on` Worker once after the upgrade if it must
 pick up the new limits.
 
+### Sandbox runtime sizing
+
+Worker Pods and cleanup, archive, and restore Jobs use `fsGroupChangePolicy:
+OnRootMismatch`. On volumes where kubelet manages group ownership, it skips
+the recursive permission change when the volume root already has the expected
+group and permissions. A CSI driver that manages ownership sets its own policy.
+
+Set `NEHA_WORKER_RUNTIME_CLASS` to the installed sandbox class. Budget the
+workload in the Worker requests and the extra host CPU and memory per sandbox
+in the RuntimeClass `overhead.podFixed`. Do not count the workload twice.
+
+- For Kata Containers with Cloud Hypervisor, try `512Mi` to `1536Mi` as a
+  test range for `overhead.podFixed.memory`, not a measured Neha default.
+  Check node memory use under representative load. Evaluate guest memory
+  reclamation (`reclaim_guest_freed_memory = true`) and, for runtime-rs with
+  static sizing, `overhead_vcpus = 0` against the runtime defaults. Neither
+  setting changes what the Kubernetes scheduler reserves.
+- On nodes without `/dev/kvm`, consider gVisor with its `systrap` platform.
+  Check browser startup, wake, and a small-file archive and restore on the
+  target pool before sizing its overhead.
+
 ## Deploy
 
 1. Build the Server image. The Cluster Dockerfile includes the PostgreSQL and
@@ -732,6 +753,12 @@ keep the prepull image equal to `NEHA_WORKER_IMAGE` in
 rejects a mismatched Worker image, a missing `restricted` field, a missing
 explicit resource, an over-limit placeholder, and any add-on Pod that a Worker
 allow policy would select.
+
+On a Kata Containers or gVisor node pool, add the same `runtimeClassName` to the
+overprovision Pod template. The scheduler then adds the RuntimeClass `overhead`
+to the placeholder and to a real Worker alike, so a placeholder reserves one
+complete Worker slot. Size that `overhead` as described in
+[Sandbox runtime sizing](#sandbox-runtime-sizing).
 
 Cold-start latency also depends on the Worker image size, the StorageClass, the
 sandbox RuntimeClass, and the Model provider. Measure wake latency in the

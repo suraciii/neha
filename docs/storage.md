@@ -249,6 +249,15 @@ one `tar.gz` object under the Space's derived prefix:
 
 The generation increments for each archive of that Computer and the 12-hex-digit nonce makes every attempt's object key unique, so an orphan deletion can never remove a newer generation or a re-created Computer. The Space tracks the archive object key, SHA-256 digest, and byte size in the Space database, so back up and restore the database and object store together. Archive objects use the same bucket, region, endpoint, prefix, credentials, and SSE-KMS key as File objects. Moving the store or changing the prefix moves or invalidates archive objects with the Files. [Cluster operations](cluster.md#archive-silent-working-directories) covers idle thresholds, failure backoff, and restore retries.
 
+Keep durable files outside cache directories. Archiving skips directories named
+`.cache`, `.pnpm-store`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
+`.ruff_cache`, or `.uv-cache`, and paths ending in `.npm/_cacache`, `.yarn/cache`,
+`.cargo/registry/cache`, `.cargo/registry/src`, `.rustup/tmp`, or `.pip/cache`.
+This applies even to checked-in caches. Other subdirectories with a regular
+`CACHEDIR.TAG` file bearing the standard signature retain only the directory
+and tag. A tag at the working directory root never excludes the whole volume.
+Neha does not exclude `node_modules`, `target`, or `.venv` by name.
+
 An archive attempt records its pending `object_key` (a nonce key) in the ledger
 before any transfer Job starts, clearing the previous generation's SHA-256 and
 byte size. Completion must match the recorded generation and key; a failed

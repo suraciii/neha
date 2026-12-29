@@ -48,6 +48,10 @@ resources:
   on every node.
 - **Pause image**: `registry.k8s.io/pause:3.10`; replace it with a mirrored
   image in an air-gapped cluster.
+- **Sandbox overhead**: for Kata Containers or gVisor, set the placeholder's
+  `runtimeClassName` to the value of `NEHA_WORKER_RUNTIME_CLASS` so the scheduler
+  reserves the same overhead for both. See
+  [Sandbox runtime sizing](../../../../../docs/cluster.md#sandbox-runtime-sizing).
 
 `deploy/k8s/tests/audit.py` verifies the add-ons against the Cluster Manager's
 Worker image, LimitRange, Pod Security `restricted`, and no-`neha.worker` label.

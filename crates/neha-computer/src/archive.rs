@@ -16,7 +16,7 @@
 //! Required`), then checks that both passes produced identical bytes. The
 //! archive entry rules skip what a Workspace can hold ephemerally: Unix
 //! sockets, FIFOs, Chromium's `SingletonLock`/`SingletonSocket`/
-//! `SingletonCookie`, and symlinks whose target leaves the Workspace. Hard
+//! `SingletonCookie`, tool caches, and symlinks whose target leaves the Workspace. Hard
 //! links are stored as ordinary regular files, so hard-link identity is not
 //! preserved and unpacking refuses hard-link entries outright. Device files
 //! fail the whole Job, and a sparse file fails the pack with
@@ -598,14 +598,19 @@ fn append_tree<W: Write>(
                 directory.display()
             )
         })?;
+    // A tag marks a subdirectory, never the volume containing all Bot folders.
+    if !relative.as_os_str().is_empty()
+        && let Some(tag) = children
+            .iter()
+            .find(|entry| entry.file_name() == CACHEDIR_TAG_NAME)
+        && has_valid_cachedir_tag(&tag.path())?
+    {
+        children.retain(|entry| entry.file_name() == CACHEDIR_TAG_NAME);
+    }
     children.sort_by_key(std::fs::DirEntry::file_name);
     for child in children {
         let name = child.file_name();
-        let relative = if relative.as_os_str().is_empty() {
-            PathBuf::from(&name)
-        } else {
-            relative.join(&name)
-        };
+        let relative = relative.join(&name);
         if is_chromium_singleton(&name) {
             continue;
         }
@@ -628,7 +633,9 @@ fn append_tree<W: Write>(
         if file_type.is_symlink() {
             let target = std::fs::read_link(&path)
                 .with_context(|| format!("cannot read the symlink {}", relative.display()))?;
-            if symlink_target_resolves_inside(root, &relative, &target) {
+            if symlink_target_resolves_inside(root, &relative, &target, |link| {
+                link_is_archivable(root, link)
+            }) {
                 let mut header = archive_header(EntryType::Symlink, entry_mode(&metadata), 0)?;
                 builder
                     .append_link(&mut header, &relative, &target)
@@ -639,6 +646,9 @@ fn append_tree<W: Write>(
             continue;
         }
         if file_type.is_dir() {
+            if is_excluded_cache_dir(&relative) {
+                continue;
+            }
             let mut header = archive_header(EntryType::Directory, entry_mode(&metadata), 0)?;
             builder
                 .append_data(&mut header, &relative, io::empty())
@@ -652,7 +662,9 @@ fn append_tree<W: Write>(
             let file_metadata = file
                 .metadata()
                 .with_context(|| format!("cannot inspect {}", relative.display()))?;
-            if is_sparse(&file_metadata) {
+            if is_sparse(&file, &file_metadata)
+                .with_context(|| format!("cannot check for holes in {}", relative.display()))?
+            {
                 return Err(SparseFileError {
                     path: relative.clone(),
                 }
@@ -671,6 +683,63 @@ fn append_tree<W: Write>(
         );
     }
     Ok(())
+}
+
+const CACHEDIR_TAG_NAME: &str = "CACHEDIR.TAG";
+const CACHEDIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+fn has_valid_cachedir_tag(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(metadata) if !metadata.is_file() => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    let mut prefix = Vec::new();
+    std::fs::File::open(path)?
+        .take(CACHEDIR_TAG_SIGNATURE.len() as u64)
+        .read_to_end(&mut prefix)?;
+    Ok(prefix == CACHEDIR_TAG_SIGNATURE)
+}
+
+fn is_excluded_cache_dir(relative: &Path) -> bool {
+    [
+        ".cache",
+        ".pnpm-store",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".uv-cache",
+        ".npm/_cacache",
+        ".yarn/cache",
+        ".cargo/registry/cache",
+        ".cargo/registry/src",
+        ".rustup/tmp",
+        ".pip/cache",
+    ]
+    .iter()
+    .any(|suffix| relative.ends_with(suffix))
+}
+
+/// A `..` after an omitted symlink can escape on restore even when it stayed
+/// inside the source volume. Don't rely on such links to validate a chain.
+fn link_is_archivable(root: &Path, link: &Path) -> bool {
+    let Ok(relative) = link.strip_prefix(root) else {
+        return false;
+    };
+    relative
+        .ancestors()
+        .skip(1)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .all(|dir| {
+            !is_excluded_cache_dir(dir)
+                && matches!(
+                    has_valid_cachedir_tag(&root.join(dir).join(CACHEDIR_TAG_NAME)),
+                    Ok(false)
+                )
+        })
+        && !relative.iter().any(is_chromium_singleton)
 }
 
 /// Whether a name is one of Chromium's per-profile singleton files.
@@ -794,7 +863,12 @@ fn target_steps(target: &Path) -> Option<(Option<PathBuf>, Vec<PathStep>)> {
 /// may never step outside `root`, and a chain or cycle past
 /// [`MAX_SYMLINK_EXPANSIONS`] expansions is refused. Every inspection error
 /// fails closed.
-fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Path) -> bool {
+fn symlink_target_resolves_inside(
+    root: &Path,
+    link_relative: &Path,
+    target: &Path,
+    can_follow: impl Fn(&Path) -> bool,
+) -> bool {
     if target.as_os_str().is_empty() || target.as_os_str().as_encoded_bytes().contains(&0) {
         return false;
     }
@@ -834,7 +908,7 @@ fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Pa
                 match std::fs::symlink_metadata(&candidate) {
                     Ok(metadata) if metadata.file_type().is_symlink() => {
                         expansions += 1;
-                        if expansions > MAX_SYMLINK_EXPANSIONS {
+                        if expansions > MAX_SYMLINK_EXPANSIONS || !can_follow(&candidate) {
                             return false;
                         }
                         let Ok(link_target) = std::fs::read_link(&candidate) else {
@@ -875,20 +949,42 @@ fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Pa
 
 /// Reports whether a regular file has holes that reading would fill.
 ///
-/// `st_blocks` counts allocated 512-byte blocks, so fewer allocated bytes than
-/// the logical size means a sparse file. Archiving its logical bytes would
-/// allocate every hole in the archive and again on restore, so packing refuses
-/// instead of silently densifying the Workspace.
+/// `st_blocks` can undercount dense data during delayed allocation. Only pay
+/// for a hole probe on suspect files; on unsupported filesystems keep refusing
+/// to turn potential holes into allocated bytes on restore.
 #[cfg(unix)]
-fn is_sparse(metadata: &std::fs::Metadata) -> bool {
+fn is_sparse(file: &std::fs::File, metadata: &std::fs::Metadata) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
     let size = metadata.len();
-    size > 0 && metadata.blocks().saturating_mul(512) < size
+    if metadata.blocks().saturating_mul(512) >= size {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    return has_hole(file, size);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        Ok(true)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_hole(file: &std::fs::File, size: u64) -> io::Result<bool> {
+    use rustix::fs::{SeekFrom, seek};
+    use rustix::io::Errno;
+
+    let hole = seek(file, SeekFrom::Hole(0));
+    seek(file, SeekFrom::Start(0))?;
+    match hole {
+        Ok(offset) => Ok(offset < size),
+        Err(Errno::INVAL | Errno::OPNOTSUPP | Errno::NOSYS) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(not(unix))]
-fn is_sparse(_metadata: &std::fs::Metadata) -> bool {
-    false
+fn is_sparse(_file: &std::fs::File, _metadata: &std::fs::Metadata) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// Reads a file for exactly the archived size, refusing a file that shrank.
@@ -1313,7 +1409,7 @@ fn validate_workspace_symlinks(root: &Path) -> Result<()> {
     for relative in links {
         let target = std::fs::read_link(root.join(&relative))
             .with_context(|| format!("cannot read the restored symlink {}", relative.display()))?;
-        if !symlink_target_resolves_inside(root, &relative, &target) {
+        if !symlink_target_resolves_inside(root, &relative, &target, |_| true) {
             bail!(
                 "the restored symlink {} points outside the workspace or cannot be resolved",
                 relative.display()
@@ -1873,6 +1969,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_regular_cache_tag_in_a_subdirectory_can_exclude_its_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(root, "CACHEDIR.TAG", CACHEDIR_TAG_SIGNATURE, 0o644);
+        write_file(root, "short/CACHEDIR.TAG", b"Signature: 8a477f", 0o644);
+        write_file(root, "wrong/CACHEDIR.TAG", &[b'x'; 43], 0o644);
+        let durable = [
+            "short/data",
+            "wrong/data",
+            "linked/data",
+            "file/.cache",
+            "not.npm/_cacache/data",
+        ];
+        for path in durable {
+            write_file(root, path, b"keep", 0o644);
+        }
+        std::os::unix::fs::symlink("../CACHEDIR.TAG", root.join("linked/CACHEDIR.TAG")).unwrap();
+        let entries = read_archive(&write_archive(root, Vec::new()).unwrap());
+        for path in durable {
+            assert_eq!(entry(&entries, path).data, b"keep");
+        }
+    }
+
+    #[test]
     fn packed_archives_are_byte_deterministic_and_normalize_headers() {
         let first = tempfile::tempdir().unwrap();
         let long = format!("deep/{}/file.txt", "a".repeat(120));
@@ -2371,6 +2491,11 @@ mod tests {
         std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
         std::os::unix::fs::symlink("sub/deeper", root.join("alias")).unwrap();
         std::os::unix::fs::symlink("alias/../../keep.txt", root.join("weird_inside")).unwrap();
+        std::fs::create_dir(root.join(".cache")).unwrap();
+        std::fs::create_dir(root.join("sub/deeper/child")).unwrap();
+        std::os::unix::fs::symlink("../sub/deeper/child", root.join(".cache/deep")).unwrap();
+        std::os::unix::fs::symlink(".cache/deep/../../../keep.txt", root.join("cache_escape"))
+            .unwrap();
         std::os::unix::fs::symlink("missing/../keep.txt", root.join("dangling_inside")).unwrap();
         std::os::unix::fs::symlink("missing/../../outside", root.join("dangling_outside")).unwrap();
         std::os::unix::fs::symlink("missing_file", root.join("sub/a")).unwrap();
@@ -2391,6 +2516,7 @@ mod tests {
         let entries = read_archive(&archived);
         for skipped in [
             "escape_chain",
+            "cache_escape",
             "dangling_outside",
             "sub/missing_escape",
             "sub/nested_missing_escape",
@@ -2579,6 +2705,19 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hole_probe_rewinds_dense_data_and_detects_a_trailing_hole() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"data").unwrap();
+        assert!(!has_hole(&file, 4).unwrap());
+        let mut head = [0; 4];
+        file.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"data");
+        file.set_len(16 * 1024 * 1024).unwrap();
+        assert!(is_sparse(&file, &file.metadata().unwrap()).unwrap());
+    }
+
     #[tokio::test]
     async fn packing_refuses_a_sparse_file_without_network_or_metadata() {
         let workspace = tempfile::tempdir().unwrap();
@@ -2586,11 +2725,11 @@ mod tests {
         let sparse = workspace.path().join("sparse.bin");
         let file = std::fs::File::create(&sparse).unwrap();
         file.set_len(16 * 1024 * 1024).unwrap();
-        drop(file);
         assert!(
-            is_sparse(&std::fs::metadata(&sparse).unwrap()),
+            is_sparse(&file, &file.metadata().unwrap()).unwrap(),
             "the test filesystem did not create a sparse file"
         );
+        drop(file);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let xfer = tempfile::tempdir().unwrap();

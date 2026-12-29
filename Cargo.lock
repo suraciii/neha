@@ -3842,6 +3842,7 @@ dependencies = [
  "opentelemetry_sdk",
  "rand 0.10.5",
  "reqwest",
+ "rustix",
  "rustls",
  "scopeguard",
  "screencapturekit",
