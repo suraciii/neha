@@ -514,7 +514,7 @@ async fn board_grant_inner(
     drafts.push(draft);
     let mut outcome = append_board_change(command, drafts, board_result(board)?, None).await?;
     if !outcome.events.is_empty() {
-        crate::commands::runs::release_ended_executions(context, &outcome.events);
+        crate::commands::cleanup::release_ended_executions(context, &outcome.events);
     }
     // A solo Board that just became shared ends the background processes its
     // Bots kept on Granted Computers; Home Computer processes keep running.
@@ -532,59 +532,12 @@ async fn board_grant_inner(
             .get(&board)
             .is_some_and(|view| view.grants().is_shared())
     {
-        crate::commands::computers::stop_granted_computer_background_processes(context, board)
-            .await;
+        crate::commands::cleanup::stop_granted_computer_background_processes(context, board).await;
     }
-    // A revoked Board Grant must not leave the affected background processes
-    // running in a Conversation their User (or Bot) can no longer act in.
-    if role.is_none()
-        && let Some(cleanup) = crate::commands::bots::background_cleanup(context)
-    {
-        // A User whose explicit Grant is revoked still posts through a
-        // Board-wide Post Grant; only a User who reaches Post solely through
-        // the removed Grant loses their background processes.
-        let everyone_post = context
-            .state()
-            .read()
-            .ok()
-            .and_then(|state| state.boards.get(&board).cloned())
-            .is_some_and(|view| {
-                view.everyone
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-            });
-        match principal {
-            GroupPrincipal::User { id } if !everyone_post => cleanup.chat_acting(board, id).await,
-            GroupPrincipal::User { .. } => {}
-            GroupPrincipal::Bot { id } => cleanup.chat_bot(board, id).await,
-            GroupPrincipal::Everyone => {
-                let keep = context.state().read().ok().and_then(|state| {
-                    let view = state.boards.get(&board)?;
-                    let mut keep: HashSet<Id> = view
-                        .members
-                        .iter()
-                        .filter_map(|grant| match grant.member {
-                            GroupMemberRef::User { id } if grant.role.includes(GroupRole::Post) => {
-                                Some(id)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    keep.insert(view.owner);
-                    Some(keep)
-                });
-                if let Some(keep) = keep {
-                    cleanup.chat_except(board, &keep).await;
-                }
-            }
-        }
-    }
-    // Lowering a Grant to Read also lowers the authority its holder had to
-    // start work here. End their background processes and sealed launch rules,
-    // while keeping a User who still posts through Everyone and explicit Post
-    // holders / the Owner.
-    if role.is_some_and(|role| !role.includes(GroupRole::Post))
-        && let Some(cleanup) = crate::commands::bots::background_cleanup(context)
-    {
+    // Revocation and a downgrade to Read both end background work. A User
+    // who can still post through Everyone or an explicit Grant keeps theirs.
+    if role.is_none_or(|role| !role.includes(GroupRole::Post)) {
+        let cleanup = crate::commands::cleanup::background_cleanup(context);
         match principal {
             GroupPrincipal::User { id } => {
                 let everyone_post = context.state().read().ok().is_some_and(|state| {
@@ -789,12 +742,12 @@ pub(crate) async fn stop_container_and_append(
             Vec::new(),
         ));
     }
-    crate::commands::runs::release_ended_executions(context, &appended.events);
+    crate::commands::cleanup::release_ended_executions(context, &appended.events);
     // An archived or deleted container keeps no background process: its Thread is
     // no longer addressable, so a surviving process could never wake anyone.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.chat(container).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .chat(container)
+        .await;
     if let Some(worker) = context.worker() {
         worker.clear_deferred_wakes_for_chat(container);
     }

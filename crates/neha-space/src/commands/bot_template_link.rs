@@ -106,7 +106,7 @@ async fn active_link_token(
     let raw = URL_SAFE_NO_PAD
         .decode(token.as_bytes())
         .map_err(|_| ApiError::internal("the Bot template link could not be read"))?;
-    if raw.len() != 32 || super::page::public_link_token_hash(&raw) != token_hash {
+    if raw.len() != 32 || super::public_links::public_link_token_hash(&raw) != token_hash {
         return Err(ApiError::internal(
             "the Bot template link could not be read",
         ));
@@ -207,7 +207,7 @@ pub(super) async fn bot_template_publish(
     } else {
         let mut raw = [0_u8; 32];
         rand::rng().fill_bytes(&mut raw);
-        let token_hash = super::page::public_link_token_hash(&raw);
+        let token_hash = super::public_links::public_link_token_hash(&raw);
         let token = URL_SAFE_NO_PAD.encode(raw);
         let ciphertext = context
             .secrets()

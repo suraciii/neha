@@ -1853,6 +1853,38 @@ async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_kee
 }
 
 #[tokio::test]
+async fn replaying_bot_deletion_retries_cleanup_of_the_original_folder() {
+    let (space, account, computer, workspace, _) = primary_space(true).await;
+    let computer = computer.unwrap();
+    let context = space.context();
+    ensure_primary_bot(&context, &account).await.unwrap();
+    let created = create_named_bot(&space, &account, computer, "Scout", "cleanup-create").await;
+    let bot = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+    let folder = workspace.join("Scout");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("keep.txt");
+    std::fs::write(&file, "keep").unwrap();
+    let command = Id::new();
+    let delete = || {
+        bot_delete(
+            &context,
+            &account,
+            command,
+            "cleanup-delete".to_owned(),
+            bot,
+        )
+    };
+    delete().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+    std::fs::remove_file(file).unwrap();
+    delete().await.unwrap();
+    assert!(
+        !folder.exists(),
+        "replay cleans the now empty folder after the Bot is gone"
+    );
+}
+
+#[tokio::test]
 async fn a_deleted_bots_folder_stays_taken_for_a_new_bot() {
     let (space, account, computer, _, _) = primary_space(true).await;
     let computer = computer.expect("the existing Space Computer");

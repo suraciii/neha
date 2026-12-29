@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use super::super::fixtures::{TestSpace, account};
 use super::*;
+use crate::commands::computer_views::viewed_computer_for;
+use crate::workers::WorkerPhase;
 mod lifecycle;
 mod mcp;
 mod workspace;

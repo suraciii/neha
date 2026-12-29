@@ -1,6 +1,6 @@
 //! Adds and removes the lasting rules an approval answer can create.
 
-use neha_space_api::responses::RuleRemoveResult;
+use neha_space_api::responses::{Rule, RuleAddResult, RuleRemoveResult};
 
 use super::*;
 
@@ -157,15 +157,10 @@ pub(crate) async fn rule_add(
         // The same rule made twice is the rule that already exists. Record the
         // answer, so deleting the rule later cannot turn a retry into a new
         // rule with a new identifier.
-        let mut result = serde_json::to_value(existing).map_err(json_error)?;
         // The record keeps identities; a reader that shows the rule after
         // adding it gets the names the listing shows too.
-        if let Some(name) = &resolved.skill_name {
-            result["skill_name"] = json!(name);
-        }
-        if let Some(name) = &resolved.server_name {
-            result["server_name"] = json!(name);
-        }
+        let answer = replayed_rule(existing, resolved.skill_name, resolved.server_name);
+        let result = serde_json::to_value(&answer).map_err(json_error)?;
         context
             .store()
             .record_command_result(
@@ -190,7 +185,8 @@ pub(crate) async fn rule_add(
     }
 
     let added = Id::new();
-    let (draft, result) = rule_draft(added, bot, account.id, effect, &resolved, &rule, target);
+    let (draft, answer) = rule_draft(added, bot, account.id, effect, &resolved, &rule, target);
+    let result = serde_json::to_value(&answer).map_err(json_error)?;
     let appended = append(
         context.store(),
         envelope.account.id,
@@ -404,9 +400,10 @@ async fn discover_unnamed_tool(
     if !owned {
         return Ok(());
     }
-    let solo_local = context.state().read().is_ok_and(|state| {
-        crate::commands::space_info::is_solo_local(context.deployment(), &state)
-    });
+    let solo_local = context
+        .state()
+        .read()
+        .is_ok_and(|state| crate::commands::authority::is_solo_local(context.deployment(), &state));
     let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state(),
@@ -488,9 +485,10 @@ async fn discover_server_tool(
             "the Bot cannot call this server, so a rule about it would never match",
         ));
     }
-    let solo_local = context.state().read().is_ok_and(|state| {
-        crate::commands::space_info::is_solo_local(context.deployment(), &state)
-    });
+    let solo_local = context
+        .state()
+        .read()
+        .is_ok_and(|state| crate::commands::authority::is_solo_local(context.deployment(), &state));
     let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state(),
@@ -678,7 +676,7 @@ fn rule_draft(
     resolved: &ResolvedRule,
     input: &NormalizedRule,
     computer: Id,
-) -> (EventDraft, Value) {
+) -> (EventDraft, RuleAddResult) {
     let draft = EventDraft::new(
         EventKind::RuleAdded,
         Author::User(account),
@@ -697,22 +695,39 @@ fn rule_draft(
         }),
     )
     .acting(account);
-    let result = json!({
-        "rule": rule,
-        "bot": bot,
-        "computer": computer,
-        "user": account,
-        "effect": effect,
-        "tool": input.tool,
-        "command_prefix": input.command_prefix,
-        "path_prefix": input.path_prefix,
-        "skill": resolved.skill,
-        "skill_name": resolved.skill_name,
-        "script": resolved.script,
-        "server": resolved.server,
-        "server_name": resolved.server_name,
-    });
-    (draft, result)
+    let answer = RuleAddResult {
+        rule,
+        bot,
+        user: account,
+        effect,
+        tool: Some(input.tool.clone()),
+        command_prefix: input.command_prefix.clone(),
+        path_prefix: input.path_prefix.clone(),
+        skill: resolved.skill,
+        skill_name: resolved.skill_name.clone(),
+        script: resolved.script.clone(),
+        server: resolved.server,
+        server_name: resolved.server_name.clone(),
+        screen: None,
+        app_computer: None,
+        computer: Some(computer),
+        seq: None,
+    };
+    (draft, answer)
+}
+
+/// The answer a repeated `rule_add` replays: the recorded rule with the Skill
+/// and MCP server names the listing shows.
+///
+/// A fresh answer states every optional field explicitly; a replay keeps the
+/// recorded rule's shape, where an absent Skill or server name is omitted and
+/// the replay-only marker and cursor stay as recorded.
+fn replayed_rule(rule: RuleView, skill_name: Option<String>, server_name: Option<String>) -> Rule {
+    Rule {
+        rule,
+        skill_name,
+        server_name,
+    }
 }
 
 /// Removes a lasting rule its maker or the Bot's owner no longer wants.
@@ -751,11 +766,11 @@ pub(crate) async fn rule_remove(
         json!({"rule": rule, "bot": view.bot, "user": account.id}),
     )
     .acting(account.id);
-    let result = serde_json::to_value(RuleRemoveResult {
+    let answer = RuleRemoveResult {
         rule,
         user: account.id,
-    })
-    .map_err(json_error)?;
+    };
+    let result = serde_json::to_value(&answer).map_err(json_error)?;
     let appended = append(
         context.store(),
         account.id,
@@ -785,7 +800,7 @@ pub(crate) fn rule_list_command(
     account: &Account,
     bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    read(context.state(), |state| {
+    crate::commands::read_json(context.state(), |state| {
         let rules: Vec<&RuleView> = state
             .rules
             .iter()
@@ -796,14 +811,13 @@ pub(crate) fn rule_list_command(
             .collect();
         let mut shown = Vec::with_capacity(rules.len());
         for rule in rules {
-            let mut value = serde_json::to_value(rule).map_err(json_error)?;
             // A script rule names its skill by identifier in the record;
             // a reader shows the name it can check against the library.
-            if let Some(skill) = rule.skill {
-                value["skill_name"] = json!(state.skill(skill).map(|view| view.name.clone()));
-            }
-            if let Some(server) = rule.server {
-                let name = state.mcp(server).map(|view| view.name.clone()).or_else(|| {
+            let skill_name = rule
+                .skill
+                .and_then(|skill| state.skill(skill).map(|view| view.name.clone()));
+            let server_name = rule.server.and_then(|server| {
+                state.mcp(server).map(|view| view.name.clone()).or_else(|| {
                     // A Computer MCP server has no Space record; its
                     // synthetic id is shown by the name the Computer still
                     // reports, exactly as the model sees it.
@@ -816,12 +830,15 @@ pub(crate) fn rule_list_command(
                             neha::computer::computer_mcp_server_id(computer, &known.name) == server
                         })
                         .map(|known| format!("computer:{}", known.name))
-                });
-                value["server_name"] = json!(name);
-            }
-            shown.push(value);
+                })
+            });
+            shown.push(Rule {
+                rule: rule.clone(),
+                skill_name,
+                server_name,
+            });
         }
-        Ok(Value::Array(shown))
+        Ok(shown)
     })
 }
 
@@ -830,7 +847,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::RuleEffect;
 
-    use super::{NormalizedRule, RuleInput, normalize_rule, resolve_rule};
+    use super::{NormalizedRule, RuleInput, normalize_rule, replayed_rule, resolve_rule};
     use neha_record::state::State;
 
     /// The rule a command asks to add, as normalization would hand it over.
@@ -945,5 +962,38 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_replayed_rule_add_keeps_the_computer_and_replay_only_fields() {
+        let (target, app) = (Id::new(), Id::new());
+        let mut rule = crate::commands::fixtures::ask("screen_act", None, None);
+        rule.effect = RuleEffect::Allow;
+        rule.screen = true;
+        rule.app_computer = Some(app);
+        rule.computer = Some(target);
+        let answer = replayed_rule(
+            rule.clone(),
+            Some("notes".to_owned()),
+            Some("github".to_owned()),
+        );
+        let wire = serde_json::to_value(&answer).unwrap();
+        assert_eq!(wire["computer"], serde_json::json!(target));
+        assert_eq!(wire["screen"], serde_json::json!(true));
+        assert_eq!(wire["app_computer"], serde_json::json!(app));
+        assert_eq!(wire["seq"], serde_json::json!(rule.seq));
+        assert_eq!(wire["skill_name"], serde_json::json!("notes"));
+        assert_eq!(wire["server_name"], serde_json::json!("github"));
+
+        // A rule recorded before rules named their Computer keeps the field
+        // absent while the replay-only marker stays as recorded.
+        let mut legacy = crate::commands::fixtures::ask("shell", Some("git"), None);
+        legacy.computer = None;
+        let answer = replayed_rule(legacy, None, None);
+        let wire = serde_json::to_value(&answer).unwrap();
+        assert!(wire.get("computer").is_none());
+        assert!(wire.get("skill_name").is_none());
+        assert!(wire.get("server_name").is_none());
+        assert_eq!(wire["screen"], serde_json::json!(false));
     }
 }

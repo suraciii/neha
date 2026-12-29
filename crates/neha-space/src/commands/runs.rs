@@ -18,17 +18,11 @@ mod summary;
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
 pub(crate) use self::execution::offered_tools;
-pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
-#[cfg(test)]
-pub(crate) use self::mcp::discover_computer_mcp;
+pub(crate) use self::execution::{finish_quiet_run, finish_run};
+pub(crate) use self::mcp::discover_tools;
 #[cfg(test)]
 pub(crate) use self::mcp::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, append_recorded_space_management,
-    declaration_carries, mcp_declaration_fits, run_may_manage_space,
-};
-pub(crate) use self::mcp::{
-    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, discover_server_tools,
-    discover_tools, mcp_tool_fits_run, server_secret_set,
+    append_recorded_space_management, discover_computer_mcp, run_may_manage_space,
 };
 pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
 #[cfg(not(test))]
@@ -100,8 +94,11 @@ pub(crate) use neha_bot::run::{
     screens_offered_in, system_prompt, system_prompt_with_memories, unrecoverable_action_reply,
 };
 
+use super::cleanup::release_ended_executions;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDraft, EventKind};
+#[cfg(test)]
+use neha::record::Event;
+use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::RunUsageResult;
 use neha_space_api::responses::{RunStopResult, RunStopStatus};
@@ -412,44 +409,6 @@ pub(crate) async fn run_stop(
                 events: appended.events,
             })
         }
-    }
-}
-
-/// Signals the end to every execution one stop batch finished, and lets any
-/// first-use claim those Runs owned move on.
-///
-/// The record already holds each end, so the Model request or Action an
-/// execution waits on stops instead of holding its lane until the work ends
-/// on its own. Besides the Run the User named, a stop ends its live
-/// descendants and every claim participant the Board reactor finishes in the
-/// same batch, so every `RunFinished` the batch wrote is read.
-pub(crate) fn release_ended_executions(context: &CommandContext<'_>, events: &[Event]) {
-    release_ended_runs(context.runs(), events);
-    release_ended_screen_leases(context.screens(), events);
-}
-
-/// Releases Run-level screen leases for every `RunFinished` event written in a
-/// committed batch.
-pub(crate) fn release_ended_screen_leases(screens: &crate::screens::Screens, events: &[Event]) {
-    for ended in events
-        .iter()
-        .filter(|event| event.kind == EventKind::RunFinished)
-        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
-    {
-        screens.release_run_lease(ended);
-    }
-}
-
-/// Cancels and releases first-use claims for every `RunFinished` event written
-/// in a committed batch directly against a [`neha_bot::run::RunQueue`].
-pub(crate) fn release_ended_runs(runs: &neha_bot::run::RunQueue, events: &[Event]) {
-    for ended in events
-        .iter()
-        .filter(|event| event.kind == EventKind::RunFinished)
-        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
-    {
-        runs.cancel_run(ended);
-        runs.release_first_use_for_run(ended);
     }
 }
 

@@ -1005,15 +1005,17 @@ pub(super) async fn vault_submit(
             )
             .acting(account.id),
         );
-        result = json!({
-            "request": request.request,
-            "entry": entry.entry,
-            "run": request.run,
-            "user": account.id,
-            "granted": true,
-            "ephemeral": false,
-            "persistent": grant.persistent,
-        });
+        result = serde_json::to_value(VaultSubmitResult::Saved {
+            request: request.request,
+            entry: entry.entry,
+            run: request.run,
+            user: account.id,
+            granted: true,
+            ephemeral: false,
+            persistent: Some(grant.persistent),
+            status: None,
+        })
+        .map_err(json_error)?;
     } else if let Some(replaced) = request.replace {
         // The entry the card names is read again under the answer lock: an
         // entry removed while the card waited is a conflict, not a save.
@@ -1106,14 +1108,17 @@ pub(super) async fn vault_submit(
             sealed,
             ciphertext,
         });
-        result = json!({
-            "request": request.request,
-            "entry": existing.entry,
-            "run": request.run,
-            "user": account.id,
-            "granted": false,
-            "ephemeral": false,
-        });
+        result = serde_json::to_value(VaultSubmitResult::Saved {
+            request: request.request,
+            entry: existing.entry,
+            run: request.run,
+            user: account.id,
+            granted: false,
+            ephemeral: false,
+            persistent: None,
+            status: None,
+        })
+        .map_err(json_error)?;
     } else {
         // A persistent save takes a name and a slot the owner's Vault must
         // have free: the card can wait while the Vault fills. A one-off entry
@@ -1185,14 +1190,17 @@ pub(super) async fn vault_submit(
             sealed,
             ciphertext,
         });
-        result = json!({
-            "request": request.request,
-            "entry": entry,
-            "run": request.run,
-            "user": account.id,
-            "granted": false,
-            "ephemeral": ephemeral,
-        });
+        result = serde_json::to_value(VaultSubmitResult::Saved {
+            request: request.request,
+            entry,
+            run: request.run,
+            user: account.id,
+            granted: false,
+            ephemeral,
+            persistent: None,
+            status: None,
+        })
+        .map_err(json_error)?;
     }
     let appended = append_with_vault(
         context.store(),

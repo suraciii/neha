@@ -4,7 +4,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
-use super::authority::{owns_space, require_still_administers};
+use super::authority::{members, owns_space, require_still_administers};
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
 use neha_record::state::{State, UserView};
@@ -12,19 +12,9 @@ use neha_space_api::responses::{SpaceQuotasUpdateResult, SpaceSettings, SpaceUpd
 
 use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
-/// Returns the Space's Users in the order they joined.
-pub(super) fn members(state: &State) -> Vec<&UserView> {
-    state
-        .user_order
-        .iter()
-        .filter_map(|user| state.users.get(user))
-        .collect()
-}
-
 /// Returns the User list as it will read once `user` takes `role`.
 fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value {
     let users: Vec<UserView> = members(state)
-        .into_iter()
         .cloned()
         .map(|mut view| {
             if view.id == user {
@@ -40,7 +30,6 @@ fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value 
 /// Returns the User list as it will read once the Space transfers.
 fn members_after_transfer(state: &State, from: Id, to: Id) -> Value {
     let users: Vec<UserView> = members(state)
-        .into_iter()
         .cloned()
         .map(|mut view| {
             if view.id == from {
@@ -458,7 +447,7 @@ pub(super) async fn space_settings(
 
     let actor = acting.map(|user_id| (context.identity(), user_id));
     let deployment =
-        super::providers::load_deployment_catalog(context.delegated_models(), actor).await;
+        crate::model::deployment::load_deployment_catalog(context.delegated_models(), actor).await;
     let policy = context
         .store()
         .usage()
@@ -467,8 +456,11 @@ pub(super) async fn space_settings(
         .unwrap_or_default();
 
     read(context.state(), |state| {
-        let effective_default_id =
-            super::providers::effective_space_default_model_id(state, &policy, deployment.as_ref());
+        let effective_default_id = crate::model::deployment::effective_space_default_model_id(
+            state,
+            &policy,
+            deployment.as_ref(),
+        );
         let default_model = effective_default_id.and_then(|id| {
             state.models.get(&id).or_else(|| {
                 deployment
@@ -491,10 +483,7 @@ pub(super) async fn space_settings(
             your_spaces_url,
             space_name,
             space_id: None,
-            solo_local: Some(super::space_info::is_solo_local(
-                context.deployment(),
-                state,
-            )),
+            solo_local: Some(super::authority::is_solo_local(context.deployment(), state)),
         })
         .map_err(json_error)
     })
@@ -505,7 +494,7 @@ pub(super) async fn space_settings(
 /// Account-security metadata belongs to the Control Plane's `/api/space/members`.
 pub(super) async fn user_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
     read(context.state(), |state| {
-        let users: Vec<UserView> = members(state).into_iter().cloned().collect();
+        let users: Vec<UserView> = members(state).cloned().collect();
         serde_json::to_value(users).map_err(json_error)
     })
 }

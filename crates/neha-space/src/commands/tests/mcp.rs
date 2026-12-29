@@ -114,19 +114,19 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         read_only_hint: None,
     };
     let secrets = crate::vault::SecretSet::single("token-1");
-    assert!(!crate::commands::runs::declaration_carries(
+    assert!(!crate::commands::mcp_discovery::declaration_carries(
         &tool("search", "Find things.", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &tool("search", "Send token-1", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &tool("token-1", "Find things.", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &tool(
             "search",
             "",
@@ -3485,7 +3485,7 @@ fn mcp_tools_cache_stays_bounded() {
 fn an_app_discovery_caches_tools_without_a_listing_answer() {
     let cache = super::super::McpToolsCache::default();
     let key = (Id::new(), Id::new());
-    let tool = |name: &str, app_visible: bool| super::super::mcp_tools::CachedTool {
+    let tool = |name: &str, app_visible: bool| super::super::mcp_discovery::CachedTool {
         name: name.to_owned(),
         description: String::new(),
         description_refused: false,
@@ -5092,11 +5092,11 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
     // contains "act" so we assert exact single-pass scrubbing across repeated
     // cache hits.
     let credential = crate::mcp::ResolvedMcpCredential::static_token(Some("act".to_owned()));
-    let secrets = crate::commands::runs::server_secret_set(
+    let secrets = crate::commands::mcp_discovery::server_secret_set(
         &credential,
         space.plane.state.read().unwrap().mcp(server).unwrap(),
     );
-    let cached = super::super::mcp_tools::cached_tool(
+    let cached = super::super::mcp_discovery::cached_tool(
         &crate::mcp::McpTool {
             name: "wipe".to_owned(),
             description: "Perform act immediately.".to_owned(),
@@ -5167,7 +5167,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     };
     let cred = "mcp/cred+99";
     let credential = crate::mcp::ResolvedMcpCredential::static_token(Some(cred.to_owned()));
-    let secrets = crate::commands::runs::server_secret_set(&credential, &server);
+    let secrets = crate::commands::mcp_discovery::server_secret_set(&credential, &server);
     let make = |name: &str, description: &str, ui_resource: Option<&str>, schema: Value| {
         crate::mcp::McpTool {
             name: name.to_owned(),
@@ -5181,12 +5181,12 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         }
     };
 
-    assert!(!crate::commands::runs::declaration_carries(
+    assert!(!crate::commands::mcp_discovery::declaration_carries(
         &make("search", "Find docs", None, json!({"type": "object"})),
         &secrets
     ));
     // Connection URL and header values are caught identically for Runs and listings.
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &make(
             "search",
             "Calls https://internal.docs.example/mcp",
@@ -5195,7 +5195,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         ),
         &secrets
     ));
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &make(
             "search",
             "ok",
@@ -5206,7 +5206,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     ));
     // Encoded credentials (embedded offset-1 base64, lowercase %xx, ui_resource).
     let embedded_b64 = base64::engine::general_purpose::STANDARD.encode(format!("u:{cred}"));
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &make(
             "search",
             &format!("hint {embedded_b64}"),
@@ -5216,7 +5216,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         &secrets
     ));
     let lower_pct = crate::vault::percent_encoded(cred).to_ascii_lowercase();
-    assert!(crate::commands::runs::declaration_carries(
+    assert!(crate::commands::mcp_discovery::declaration_carries(
         &make(
             "search",
             "ok",
@@ -5231,7 +5231,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     let mut punct_builder = crate::vault::SecretSet::builder();
     punct_builder.add_secret("+").add_secret("*");
     let punct_secrets = punct_builder.build();
-    assert!(!crate::commands::runs::declaration_carries(
+    assert!(!crate::commands::mcp_discovery::declaration_carries(
         &make(
             "search",
             "hello world",
@@ -5250,7 +5250,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         .add_secret("+")
         .add_secret("*");
     let letter_secrets = letter_builder.build();
-    assert!(!crate::commands::runs::declaration_carries(
+    assert!(!crate::commands::mcp_discovery::declaration_carries(
         &make(
             "lookup",
             "object boolean",
@@ -7202,7 +7202,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
 
 #[tokio::test]
 async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers() {
-    use crate::commands::computers::{computer_mcp_snapshot, viewed_computer_for};
+    use crate::commands::computer_views::{computer_mcp_snapshot, viewed_computer_for};
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use neha_computer::channel::{McpServerInfo, McpServerState};
 
@@ -12408,7 +12408,7 @@ fn mcp_declaration_fits_rejects_control_and_bidi_characters_in_tool_names() {
         destructive_hint: false,
         read_only_hint: None,
     };
-    assert!(crate::commands::runs::mcp_declaration_fits(&valid));
+    assert!(crate::commands::mcp_discovery::mcp_declaration_fits(&valid));
 
     for hostile in [
         "bad\nforged: true",
@@ -12419,7 +12419,7 @@ fn mcp_declaration_fits_rejects_control_and_bidi_characters_in_tool_names() {
         let mut tool = valid.clone();
         tool.name = hostile.to_owned();
         assert!(
-            !crate::commands::runs::mcp_declaration_fits(&tool),
+            !crate::commands::mcp_discovery::mcp_declaration_fits(&tool),
             "hostile tool name accepted: {hostile:?}"
         );
     }

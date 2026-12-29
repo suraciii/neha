@@ -304,6 +304,7 @@ NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 # with its dispatcher.
 COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "accounts": "accounts",
+    "space_info": "accounts",
     "billing": "accounts",
     "feature_flags": "accounts",
     "web_search": "accounts",
@@ -354,31 +355,13 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
 # a shared support module or the orchestration root instead. Remove a pair in
 # the PR that removes its last import (stale entries fail).
 COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-    ("accounts", "providers"),
     ("approvals", "runs"),
-    ("attention", "computers"),
     ("automation", "chats"),
-    ("board", "bots"),
-    ("board", "computers"),
     ("board", "runs"),
-    ("bots", "accounts"),
-    ("bots", "computers"),
-    ("bots", "page"),
     ("bots", "plugins"),
-    ("bots", "runs"),
     ("chats", "board"),
-    ("chats", "bots"),
-    ("chats", "computers"),
-    ("chats", "runs"),
-    ("computers", "bots"),
-    ("computers", "runs"),
-    ("mcp", "plugins"),
-    ("mcp", "runs"),
     ("plugins", "bots"),
-    ("plugins", "mcp"),
-    ("preferences", "providers"),
     ("runs", "automation"),
-    ("runs", "computers"),
     ("runs", "skill"),
 })
 

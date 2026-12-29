@@ -56,7 +56,6 @@ use neha_bot::runtime::SharedRuntime as BotRuntime;
 use neha_record::conversation::drafts::MessageDraft;
 
 use crate::error::ApiError;
-use crate::workers::WorkerRuntime;
 use neha_record::state::{BotView, ComputerView, State};
 use neha_record_sql::store::{CommandRecord, ProjectedStore};
 
@@ -96,6 +95,8 @@ mod dispatch;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
 mod chats;
+pub(crate) mod cleanup;
+pub(crate) mod computer_views;
 pub(crate) mod computers;
 mod context;
 pub(crate) mod entity_resolve;
@@ -106,6 +107,7 @@ pub(crate) mod landing;
 pub(crate) mod management;
 mod mcp;
 mod mcp_app;
+mod mcp_discovery;
 mod mcp_tools;
 pub(crate) mod member_leave;
 pub(crate) mod memory;
@@ -113,6 +115,7 @@ mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
 pub mod plane;
+mod remote_mcp_url;
 pub use context::CommandContext;
 pub(crate) use context::CommandContextBuilder;
 pub(crate) mod process_sessions_loop;
@@ -127,7 +130,8 @@ use crate::commands::runs::offered_tools;
 pub(crate) use admission::admit_write_gate;
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub(crate) use mcp::selected_mcp_credential;
+#[cfg(test)]
+use mcp_discovery::selected_mcp_credential;
 pub(crate) use neha_record::locks::GroupLocks;
 pub(crate) use neha_record::locks::Locks;
 pub use neha_record::locks::OwnedLockGuard;
@@ -139,14 +143,15 @@ pub use plane::CommandPlane;
 pub(crate) use plugins::sync_builtin_plugins;
 // The Bot command handlers use these Group and Computer helpers too; each
 // name stays owned by its private module.
+pub(crate) use crate::computer::roster::computer_users;
 pub(crate) use chats::{
     group_archive, group_bot_subscribe, group_canvas_save, group_create, group_grant_revoke,
     group_grant_set, group_member_add, group_member_remove, group_update,
 };
+pub(crate) use computer_views::{viewed_computer, viewed_computer_for};
 pub(crate) use computers::{
-    computer_grant_add, computer_grant_remove, computer_reset, computer_users,
-    discard_hosted_workspace, fresh_hosted, hosted_computer_available, hosted_workspace,
-    local_computer, offer_computer, viewed_computer, viewed_computer_for,
+    computer_grant_add, computer_grant_remove, computer_reset, discard_hosted_workspace,
+    fresh_hosted, hosted_workspace, local_computer, offer_computer,
 };
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
@@ -157,8 +162,11 @@ mod plugins;
 mod preferences;
 mod provider_metadata;
 mod providers;
+mod public_links;
 pub(crate) mod questions;
-pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
+pub(crate) use crate::model::deployment::{
+    effective_space_default_model_id, load_deployment_catalog,
+};
 pub(crate) mod automation;
 pub(crate) mod automation_loop;
 mod control;
@@ -210,11 +218,6 @@ pub(crate) use crate::commands::runs::stop_end_events;
 use crate::commands::runs::verify_recovered_action;
 #[cfg(test)]
 use crate::commands::runs::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, browsers_offered_in, mcp_declaration_fits,
-    screens_offered_in,
-};
-#[cfg(test)]
-use crate::commands::runs::{
     MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
     path_matches, path_matches_at, path_parent, plan_memory, resolve_action_path, rule_matches,
     rule_matches_at, under_root,
@@ -229,6 +232,8 @@ use crate::commands::runs::{UnreadableSecret, VaultValueRef, secret_environment}
 use crate::commands::runs::{
     VaultRead, read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
 };
+#[cfg(test)]
+use crate::commands::runs::{browsers_offered_in, screens_offered_in};
 #[cfg(test)]
 use crate::commands::runs::{compaction_span, history_messages_for_run, model_message};
 #[cfg(test)]
@@ -269,7 +274,9 @@ use mcp::mcp_view;
 use mcp::{
     bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_preview_url, mcp_reader_reachable, mcp_remove,
 };
-pub(crate) use mcp_tools::McpToolsCache;
+pub(crate) use mcp_discovery::McpToolsCache;
+#[cfg(test)]
+use mcp_discovery::{MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits};
 use mcp_tools::mcp_tools;
 #[cfg(test)]
 use neha_bot::run::ExposedMcpTool;
@@ -310,7 +317,6 @@ pub(crate) use oauth_sign_in::{
     exchange_and_commit, sweep_sign_ins,
 };
 use oauth_sign_in::{mcp_sign_in_finish, mcp_sign_in_start, mcp_sign_in_status};
-pub(crate) use page::public_link_token_hash;
 use page::{
     library_pin_set, page_delete, page_library, page_public_link_enable, page_public_link_revoke,
     page_rename, page_sharing, page_show,
@@ -333,6 +339,7 @@ use providers::{
     catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
     provider_list, provider_remove,
 };
+pub(crate) use public_links::public_link_token_hash;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
 #[cfg(test)]
@@ -1485,29 +1492,19 @@ async fn computer_capabilities(
     let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
         .worker()
         .map_or((None, None), |worker| worker.limit_ceilings());
-    let mut result = json!({
-        "hosted_computers": context.hosted().is_worker(),
-        "limit": limit,
-        "used": used,
-        "space_limit": space_limit,
-        "space_used": space_used,
-        "always_on": context.worker().is_some_and(|worker| worker.always_on()),
-        "compute_rate_micro_usd_per_hour": compute_rate_micro_usd_per_hour,
-        "compute_billed_in_credits": context.delegated_models().is_some(),
-        "compute_paused": compute_paused,
-        "compute_supported": compute_supported,
-    });
-    if let Some(max) = max_hosted_computers_per_user {
-        result["max_hosted_computers_per_user"] = json!(max);
-    }
-    if let Some(max) = max_hosted_computers_per_space {
-        result["max_hosted_computers_per_space"] = json!(max);
-    }
-    Ok(Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(neha_space_api::responses::ComputerCapability {
+        hosted_computers: context.hosted().is_worker(),
+        limit,
+        used,
+        space_limit,
+        space_used,
+        max_hosted_computers_per_user,
+        max_hosted_computers_per_space,
+        always_on: context.worker().is_some_and(|worker| worker.always_on()),
+        compute_rate_micro_usd_per_hour: Some(compute_rate_micro_usd_per_hour),
+        compute_billed_in_credits: Some(context.delegated_models().is_some()),
+        compute_paused: Some(compute_paused),
+        compute_supported: Some(compute_supported),
     })
 }
 

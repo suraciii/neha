@@ -12,13 +12,13 @@ use neha::surface::{
     ProviderEdit, ProviderProtocol, Thinking, ThinkingOverride,
 };
 
-use super::super::providers::try_load_deployment_catalog;
 use super::super::{
     effective_space_default_model_id, model_default, model_list, model_reset, model_set,
     model_set_enabled, provider_add, provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
 use crate::identity::Account;
+use crate::model::deployment::try_load_deployment_catalog;
 use crate::server::{ApiError, DeploymentModelCatalog};
 use neha_record::billing::StoredQuotaPolicy;
 use neha_record::state::{ModelView, ProviderView, State};

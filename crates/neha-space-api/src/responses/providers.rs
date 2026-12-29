@@ -310,7 +310,7 @@ pub struct ProviderWriteResult {
     /// The Models it offers.
     pub models: Vec<RecordedModel>,
     /// The default Model it names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub default_model: Option<String>,
     /// Who owns and pays for it.

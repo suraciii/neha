@@ -55,11 +55,12 @@ pub(super) use self::create::{BotCreateEffects, BotCreateFields};
 pub(super) use self::create::{
     BotCreatePlan, BotCreatePlanInput, check_bot_create_fields, plan_bot_create,
 };
-pub(crate) use self::delete::{background_cleanup, bot_delete, bot_delete_inner};
+pub(crate) use self::delete::{bot_delete, bot_delete_inner};
 pub(crate) use self::move_bot::bot_move;
 pub(super) use self::update::bot_update_with_capabilities;
 pub(crate) use self::update::{bot_grant_landing, bot_sharing, bot_update};
 pub(crate) use self::view::{bot_list, bot_show};
+use super::cleanup::background_cleanup;
 
 // The parts the submodules share with each other.
 #[cfg(test)]

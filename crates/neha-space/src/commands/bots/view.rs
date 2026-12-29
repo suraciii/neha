@@ -229,7 +229,7 @@ pub(crate) async fn bot_show(
             bot.owner,
             account.id,
         );
-        crate::commands::computers::fill_computer_roster(state, &mut computer, account.id);
+        crate::computer::roster::fill_computer_roster(state, &mut computer, account.id);
         Ok(json!({
             "bot": viewed_bot(
                 state,

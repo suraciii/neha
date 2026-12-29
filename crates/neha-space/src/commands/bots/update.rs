@@ -121,7 +121,8 @@ pub(crate) async fn bot_sharing(
     // A narrowed sharing answer can take away the access one owner's
     // background process depends on. Processes whose owner can no longer act
     // in their Conversation end now; a still-shared owner keeps theirs.
-    if let Some(cleanup) = background_cleanup(context) {
+    {
+        let cleanup = background_cleanup(context);
         let rows = context
             .store()
             .processes()
@@ -544,9 +545,8 @@ async fn bot_update_inner(
     // A narrowed access ends the Bot's background processes on the Computer
     // whose rights changed. Other Computers keep theirs: their access is a
     // different list in the same record.
-    if let Some(target) = narrowed
-        && let Some(cleanup) = background_cleanup(context)
-    {
+    if let Some(target) = narrowed {
+        let cleanup = background_cleanup(context);
         cleanup.bot_on_computer(update.bot, target).await;
     }
 

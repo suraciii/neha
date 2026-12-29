@@ -1672,7 +1672,7 @@ pub(in crate::commands) async fn task_cancel(
         if appended.existing {
             return recorded_outcome(context.store(), command_id).await;
         }
-        crate::commands::runs::release_ended_executions(context, &appended.events);
+        crate::commands::cleanup::release_ended_executions(context, &appended.events);
         if let Some(worker) = context.worker() {
             worker.clear_deferred_wakes_for_thread(binding_task.group, binding_task.thread);
         }
@@ -2038,7 +2038,7 @@ pub(in crate::commands) async fn task_set_state(
         if appended.existing {
             return recorded_outcome(context.store(), command_id).await;
         }
-        crate::commands::runs::release_ended_executions(context, &appended.events);
+        crate::commands::cleanup::release_ended_executions(context, &appended.events);
         if let Some(worker) = context.worker() {
             worker.clear_deferred_wakes_for_thread(binding_task.group, binding_task.thread);
         }

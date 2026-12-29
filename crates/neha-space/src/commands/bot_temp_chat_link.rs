@@ -33,8 +33,8 @@ use crate::identity::Account;
 use crate::secrets::Secrets;
 use neha_space_api::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 
+use super::authority::{evaluate_flag, require_flag};
 use super::bot_template::refuse_hard_blocks;
-use super::feature_flags::{evaluate_flag, require_flag};
 use super::{CommandContext, Outcome, json_error, store_error};
 
 /// Fixed 24-hour lifetime of one temporary chat link, in microseconds.
@@ -195,7 +195,9 @@ impl TempChatGuard {
 fn parse_sealed_link(raw: &str) -> Option<SealedTempChatLink> {
     let parsed = serde_json::from_str::<SealedTempChatLink>(raw).ok()?;
     let decoded = URL_SAFE_NO_PAD.decode(parsed.token.as_bytes()).ok()?;
-    if decoded.len() != 32 || super::page::public_link_token_hash(&decoded) != parsed.token_hash {
+    if decoded.len() != 32
+        || super::public_links::public_link_token_hash(&decoded) != parsed.token_hash
+    {
         return None;
     }
     Some(parsed)
@@ -508,7 +510,7 @@ pub(super) async fn bot_temp_chat_create(
 
     let mut raw = [0_u8; 32];
     rand::rng().fill_bytes(&mut raw);
-    let token_hash = super::page::public_link_token_hash(&raw);
+    let token_hash = super::public_links::public_link_token_hash(&raw);
     let token = URL_SAFE_NO_PAD.encode(raw);
     let created_at = now;
     let expires_at = Timestamp::from_microseconds(

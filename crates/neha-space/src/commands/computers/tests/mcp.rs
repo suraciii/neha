@@ -1,4 +1,5 @@
 use super::*;
+use crate::computer_link::AccessCapabilities;
 use neha::computer::ComputerMcpServerConfig;
 use neha_computer::channel::{CHANNEL_VERSION, HostFrame};
 

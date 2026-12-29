@@ -169,6 +169,14 @@ pub struct ComputerAdminRow {
     pub asleep: bool,
     /// Whether a worker-backed Desktop is starting.
     pub starting: bool,
+    /// Whether a worker-backed Desktop is restoring its archived Workspace.
+    ///
+    /// `Some(true)` only while the Workspace restore is in flight; every other
+    /// state omits the field so an older reader keeps showing the ordinary
+    /// starting state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restoring: Option<bool>,
     /// Whether the most recent Worker start attempt for this Hosted Computer
     /// failed; cleared when a new start begins or the Worker comes online.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -743,15 +751,22 @@ pub enum VaultSubmitResult {
         /// The User who saved it.
         user: Id,
         /// Whether the answer reused an entry the User already held.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
+        #[ts(optional = nullable)]
         granted: bool,
         /// Whether the saved entry lives only for the request's Run.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
+        #[ts(optional = nullable)]
         ephemeral: bool,
         /// The expiry marker, absent when the value was saved.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         status: Option<VaultExpiredStatus>,
+        /// Whether the granted entry's sharing became permanent, when a reuse
+        /// answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        persistent: Option<bool>,
     },
     /// The request expired before the value arrived.
     Expired {

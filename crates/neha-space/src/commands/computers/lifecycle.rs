@@ -48,9 +48,9 @@ pub(crate) async fn computer_revoke(
     // Flush the stop scope before the channel is forgotten: a background
     // process outliving the credential revocation is exactly the orphan the
     // cascade exists to prevent.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.computer(computer).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .computer(computer)
+        .await;
     context
         .identity()
         .revoke_computer(computer)
@@ -281,7 +281,8 @@ async fn computer_grant(
     .await?;
     // A revoked Grant withdraws the Bot's standing on that Computer, so every
     // background process it started there ends before the command answers.
-    if !granted && let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
+    if !granted {
+        let cleanup = crate::commands::cleanup::background_cleanup(context);
         cleanup.bot_on_computer(bot, computer).await;
     }
     if appended.existing {
@@ -293,40 +294,6 @@ async fn computer_grant(
         queued: Vec::new(),
         events: appended.events,
     })
-}
-
-/// Ends the background processes a Conversation keeps on Granted Computers.
-///
-/// A Computer Grant applies only inside the owner's solo container. When a
-/// Group or Board gains a second human member or Everyone access, processes
-/// that outlived their Run on a granted machine must end at that transition;
-/// processes on a Bot's own Home Computer keep running.
-pub(crate) async fn stop_granted_computer_background_processes(
-    context: &CommandContext<'_>,
-    conversation: Id,
-) {
-    let Some(cleanup) = crate::commands::bots::background_cleanup(context) else {
-        return;
-    };
-    let Ok(rows) = context.store().processes().background_processes_all().await else {
-        return;
-    };
-    let rows: Vec<_> = {
-        let Ok(state) = context.state().read() else {
-            return;
-        };
-        rows.into_iter()
-            .filter(|row| {
-                row.chat_id == conversation
-                    && state
-                        .bots
-                        .get(&row.bot_id)
-                        .is_some_and(|bot| bot.computer != row.computer_id)
-                    && state.has_computer_grant(row.computer_id, row.bot_id)
-            })
-            .collect()
-    };
-    cleanup.cascade(rows).await;
 }
 
 /// Returns one of the caller's Hosted Computers, or the refusal every Desktop
@@ -446,9 +413,9 @@ pub(crate) async fn computer_stop(
     // A sleeping Desktop takes its background processes with it. Ending them
     // through the cascade keeps the durable rows in step with what the
     // Computer will no longer hold once its channel closes.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.computer(computer).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .computer(computer)
+        .await;
     worker
         .stop(computer)
         .await
@@ -476,17 +443,15 @@ pub(crate) fn computer_admin_inventory(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
+    use neha_space_api::responses::{ComputerAdminBot, ComputerAdminInventory, ComputerAdminRow};
     if !account.administers() {
         return Err(ApiError::forbidden(
             "only the Space Owner or an Admin lists managed Computers",
         ));
     }
     let Some(_worker) = context.worker() else {
-        return Ok(Outcome {
-            committed: None,
-            result: json!({"computers": []}),
-            queued: Vec::new(),
-            events: Vec::new(),
+        return Outcome::read(ComputerAdminInventory {
+            computers: Vec::new(),
         });
     };
     let state = context
@@ -531,37 +496,29 @@ pub(crate) fn computer_admin_inventory(
                     .cmp(&right.name)
                     .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
             });
-            let mut row = json!({
-                "id": computer.id,
-                "owner": computer.owner,
-                "owner_name": owner_name(computer.owner),
-                "name": computer.name,
-                "space": computer.space,
-                "online": viewed.online,
-                "screen": viewed.screen,
-                "asleep": viewed.asleep,
-                "starting": viewed.starting,
-                "bots": bots
+            ComputerAdminRow {
+                id: computer.id,
+                owner: computer.owner,
+                owner_name: owner_name(computer.owner),
+                name: computer.name.clone(),
+                space: computer.space,
+                online: viewed.online,
+                screen: viewed.screen,
+                asleep: viewed.asleep,
+                starting: viewed.starting,
+                start_failed: viewed.start_failed,
+                restoring: viewed.restoring,
+                bots: bots
                     .into_iter()
-                    .map(|bot| json!({"id": bot.id, "name": bot.name}))
-                    .collect::<Vec<Value>>(),
-            });
-            if let Some(start_failed) = viewed.start_failed {
-                row["start_failed"] = json!(start_failed);
+                    .map(|bot| ComputerAdminBot {
+                        id: bot.id,
+                        name: bot.name.clone(),
+                    })
+                    .collect(),
             }
-            if let Some(restoring) = viewed.restoring {
-                row["restoring"] = json!(restoring);
-            }
-            row
         })
-        .collect::<Vec<Value>>();
-
-    Ok(Outcome {
-        committed: None,
-        result: json!({"computers": rows}),
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+        .collect();
+    Outcome::read(ComputerAdminInventory { computers: rows })
 }
 
 /// Whether a forced stop of one Computer ends this Run.
@@ -723,7 +680,7 @@ async fn stop_computer_runs(
     let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();
     bots.sort_unstable();
     bots.dedup();
-    super::super::runs::release_ended_executions(context, &appended.events);
+    super::super::cleanup::release_ended_executions(context, &appended.events);
     Ok(bots)
 }
 
@@ -783,9 +740,9 @@ pub(crate) async fn computer_admin_stop(
     // demand the manager would read as work; the desktop is going away, so the
     // screen goes with it. No Run waits on it: they ended above.
     context.screens().release_computer(computer);
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.computer(computer).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .computer(computer)
+        .await;
     worker
         .stop(computer)
         .await
@@ -998,9 +955,9 @@ async fn computer_delete_with_space(
     // The Computer's Workspace is about to disappear, so its background
     // processes end first. The cascade stops them while the channel still
     // exists, then removes the rows and the sealed launch rules.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.computer(computer).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .computer(computer)
+        .await;
     // The manager may have queued a reconcile for this Computer behind this
     // lock. Keep it until the deletion is committed: a task that acquires it
     // afterwards must read the record, find no Computer, and create nothing.
@@ -1253,7 +1210,7 @@ mod tests {
     use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
     use serde_json::json;
 
-    use super::stop_granted_computer_background_processes;
+    use crate::commands::cleanup::stop_granted_computer_background_processes;
     use crate::commands::fixtures::TestSpace;
     use crate::commands::*;
 

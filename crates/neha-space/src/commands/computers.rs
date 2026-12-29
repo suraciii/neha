@@ -1,10 +1,11 @@
 //! The commands that pair, create, configure, and retire Computers.
 //!
-//! This family owns the Computer views clients read, the Workspace and
-//! Desktop lifecycle, pairing and device admission, and the quota that
-//! keeps a worker-backed Space within its Desktop limits. Bot creation and
-//! movement call the same helpers so a Computer is never assembled under
-//! two different rule sets.
+//! This family owns the Workspace and Desktop lifecycle, pairing and device
+//! admission, and the quota that keeps a worker-backed Space within its
+//! Desktop limits. The client-facing Computer views and the roster queries
+//! Bot and Run commands share live in `commands::computer_views` and
+//! `computer::roster`, so a Computer is never assembled under two different
+//! rule sets.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,13 +14,12 @@ use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
 use neha::record::{ComputerSharing, ScreenGeometry, SshAuthKind, SshComputerConfig};
 
-use crate::computer_link::{AccessCapabilities, Answer, ComputerLink};
+use crate::computer_link::{Answer, ComputerLink};
 use crate::error::identity_error;
 use crate::identity::PairingRequest;
 use crate::secrets::SshSecret;
-use crate::workers::WorkerPhase;
 use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
-use neha_ssh::{SshPool, SshProbeInput, SshStatus};
+use neha_ssh::SshProbeInput;
 
 use super::*;
 
@@ -34,22 +34,20 @@ mod ssh;
 mod tests;
 mod update;
 mod update_apply;
-mod view;
 
 pub(crate) use self::auto_update::spawn as spawn_auto_update;
 pub(crate) use self::hosted::{
     DesktopUsage, computer_create, desktop_usage, discard_hosted_workspace, fresh_hosted,
-    hosted_computer_available, hosted_workspace, offer_computer,
+    hosted_workspace, offer_computer,
 };
 pub(crate) use self::lifecycle::{
     computer_admin_inventory, computer_admin_stop, computer_delete,
     computer_delete_for_member_leave, computer_grant_add, computer_grant_remove, computer_revoke,
-    computer_stop, computer_wake, stop_granted_computer_background_processes,
+    computer_stop, computer_wake,
 };
 pub(crate) use self::mcp::{computer_mcp_config_get, computer_mcp_config_set, computer_mcp_test};
 pub(crate) use self::pairing::{
-    computer_add, computer_users, fill_computer_roster, list_computers, local_computer,
-    normalize_pairing_workspace,
+    computer_add, list_computers, local_computer, normalize_pairing_workspace,
 };
 pub(crate) use self::reset::computer_reset;
 #[cfg(test)]
@@ -69,15 +67,13 @@ pub(crate) use self::update::{
 pub(crate) use self::update_apply::{
     UpdateOutcome, computer_apply_update, computer_set_update_policy, watch_update,
 };
-#[cfg(test)]
-pub(crate) use self::view::computer_mcp_snapshot;
-pub(crate) use self::view::computer_update_notices;
-pub(crate) use self::view::{viewed_computer, viewed_computer_for};
 
 use self::hosted::derived_hosted_workspace;
-use self::pairing::{bots_on, replay_owned_computer};
+use self::pairing::replay_owned_computer;
 #[cfg(test)]
 use self::ssh::SshPause;
+use crate::commands::computer_views::viewed_computer;
+use crate::computer::roster::{bots_on, computer_users, fill_computer_roster};
 
 /// Normalizes one SSH Computer's default remote directory.
 ///

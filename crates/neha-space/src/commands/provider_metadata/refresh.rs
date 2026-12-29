@@ -197,7 +197,7 @@ pub(in crate::commands) async fn provider_refresh(
         None
     };
     let scope = view.scope;
-    let entries: Vec<(ModelView, Value)> = models
+    let entries: Vec<(ModelView, RecordedModel)> = models
         .iter()
         .map(|model| {
             let id = old_by_name
@@ -210,14 +210,14 @@ pub(in crate::commands) async fn provider_refresh(
                 default_name.as_deref() == Some(model.name.as_str()),
                 scope,
             );
-            (view.clone(), recorded_model_view(&view))
+            (view.clone(), recorded_model(&view))
         })
         .collect();
-    let default_id = default_name.as_deref().and_then(|name| {
+    let default_id: Option<Id> = default_name.as_deref().and_then(|name| {
         entries
             .iter()
             .find(|(view, _)| view.name == name)
-            .map(|(view, _)| json!(view.id))
+            .map(|(view, _)| view.id)
     });
     let default_view = default_name.as_deref().and_then(|name| {
         entries
@@ -238,7 +238,7 @@ pub(in crate::commands) async fn provider_refresh(
             ));
         }
     }
-    let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
+    let models: Vec<RecordedModel> = entries.into_iter().map(|(_, data)| data).collect();
     // A refresh names where its data came from: `Discover` asked the endpoint;
     // `Catalog` and `Named` re-read local metadata only. The source is part of
     // the recorded answer, so a replayed refresh states it too rather than

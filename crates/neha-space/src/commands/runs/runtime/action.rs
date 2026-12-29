@@ -1,6 +1,7 @@
 //! Computer action dispatch, transfer, and Skill body access.
 
 use super::*;
+use crate::computer::roster::computer_users;
 
 /// Returns why one end of an answered action no longer matches the runtime
 /// dispatch bound for it.
@@ -784,7 +785,7 @@ impl RedactingRuntime<'_> {
             && self
                 .state
                 .read()
-                .map(|state| crate::commands::computers::computer_users(&state, computer).len() > 1)
+                .map(|state| computer_users(&state, computer).len() > 1)
                 .unwrap_or(false);
         let runtime = Arc::new(RunRuntime::Remote(
             crate::remote::RemoteRuntime::lazy(

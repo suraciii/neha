@@ -1287,12 +1287,14 @@ fn a_replayed_rule_add_keeps_the_recorded_rules_extra_fields() {
         "path_prefix": null,
         "screen": true,
         "app_computer": computer,
+        "computer": computer,
         "seq": "12",
     }))
     .expect("the replayed rule reads");
     let value = serde_json::to_value(&answer).unwrap();
     assert_eq!(value["screen"], json!(true));
     assert_eq!(value["app_computer"], json!(computer));
+    assert_eq!(value["computer"], json!(computer));
     assert_eq!(value["seq"], json!("12"));
 
     // A freshly added rule does not state those replay-only fields, and
@@ -1314,30 +1316,76 @@ fn a_replayed_rule_add_keeps_the_recorded_rules_extra_fields() {
     .expect("a fresh rule add reads");
     assert_eq!(fresh.screen, None);
     assert_eq!(fresh.app_computer, None);
+    assert_eq!(fresh.computer, None);
     assert_eq!(fresh.seq, None);
     let value = serde_json::to_value(&fresh).unwrap();
     assert!(value.get("screen").is_none());
     assert!(value.get("app_computer").is_none());
+    assert!(value.get("computer").is_none());
     assert!(value.get("seq").is_none());
+    assert_eq!(value["skill_name"], json!(null));
+    assert_eq!(value["server_name"], json!(null));
 }
 
 #[test]
 fn a_bot_delete_result_declares_the_boards_it_replayed() {
-    let (bot, user, board) = (Id::new(), Id::new(), Id::new());
+    let (bot, user, board, computer) = (Id::new(), Id::new(), Id::new(), Id::new());
     let wire = json!({
         "bot": bot,
         "deleted": true,
         "user": user,
         "boards": [board],
+        "workspace_computer": computer,
+        "workspace_dir": "scout",
     });
     let answer: BotDeleteResult =
         serde_json::from_value(wire.clone()).expect("the recorded Boards read");
     assert_eq!(answer.boards, Some(vec![board]));
+    assert_eq!(answer.workspace_computer, Some(computer));
+    assert_eq!(answer.workspace_dir.as_deref(), Some("scout"));
     validate_declared("bot_delete", &wire);
     // A record from before the field existed still replays.
     let old = json!({"bot": bot, "deleted": true, "user": user});
     let answer: BotDeleteResult = serde_json::from_value(old).expect("an older answer reads");
     assert_eq!(answer.boards, None);
+    assert_eq!(answer.workspace_computer, None);
+    assert_eq!(answer.workspace_dir, None);
+}
+
+#[test]
+fn a_computer_admin_row_keeps_the_restoring_state_it_recorded() {
+    let (computer, owner) = (Id::new(), Id::new());
+    let mut row = json!({
+        "id": computer, "owner": owner, "owner_name": "Ada", "name": "MacBook",
+        "space": false, "online": true, "screen": false, "asleep": false,
+        "starting": true, "bots": [],
+    });
+    let old: ComputerAdminRow = serde_json::from_value(row.clone()).expect("an old row reads");
+    assert_eq!(old.restoring, None);
+    row["restoring"] = json!(true);
+    let inventory: ComputerAdminInventory =
+        serde_json::from_value(json!({"computers": [row]})).expect("restoring reads");
+    assert_eq!(inventory.computers[0].restoring, Some(true));
+}
+
+#[test]
+fn a_vault_submit_answer_keeps_the_recorded_persistence() {
+    let (request, entry, run, user) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let base = json!({"request": request, "entry": entry, "run": run, "user": user});
+    let mut reuse = base.clone();
+    reuse["granted"] = json!(true);
+    reuse["persistent"] = json!(true);
+    let reuse: VaultSubmitResult = serde_json::from_value(reuse).expect("a reuse reads");
+    let reuse = serde_json::to_value(&reuse).unwrap();
+    assert_eq!(reuse["granted"], json!(true));
+    assert_eq!(reuse["ephemeral"], json!(false));
+    assert_eq!(reuse["persistent"], json!(true));
+    // A fresh or older save states the false flags and omits persistence.
+    let saved: VaultSubmitResult = serde_json::from_value(base).expect("a save reads");
+    let value = serde_json::to_value(saved).unwrap();
+    assert_eq!(value["granted"], json!(false));
+    assert_eq!(value["ephemeral"], json!(false));
+    assert!(value.get("persistent").is_none(), "{value}");
 }
 
 #[test]

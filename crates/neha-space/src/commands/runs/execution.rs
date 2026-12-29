@@ -2,9 +2,8 @@
 //!
 //! The pump starts a Run here through [`finish_run`] or resumes one through
 //! [`super::recovery::resume_run`], and a quiet Watcher check finishes through
-//! [`finish_quiet_run`]. The completion write, the command surface's MCP
-//! capabilities, and the tool offer live here; resume and recovery planning
-//! live in [`super::recovery`].
+//! [`finish_quiet_run`]. The completion write and the tool offer live here;
+//! resume and recovery planning live in [`super::recovery`].
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -17,11 +16,11 @@ use neha_computer::{ComputerRuntime, LocalRuntime};
 use neha_loop::{LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome};
 use serde_json::json;
 
+use crate::commands::mcp_discovery::CommandMcp;
 use crate::commands::plane::CommandPlane;
-use crate::commands::runs::{
-    McpCredentialFuture, RunMcpCapabilities, RunRuntime, discover_tools, ssh_runtime,
-};
-use crate::commands::{selected_mcp_credential, store_error};
+use crate::commands::runs::{RunRuntime, discover_tools, ssh_runtime};
+use crate::commands::store_error;
+use crate::computer::roster::computer_users;
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::LocalSandboxRoot;
@@ -243,9 +242,7 @@ pub(crate) async fn finish_quiet_run(
     let ensure_shared = kind.as_deref() == Some("local")
         && state
             .read()
-            .map(|state| {
-                crate::commands::computers::computer_users(&state, pending.computer).len() > 1
-            })
+            .map(|state| computer_users(&state, pending.computer).len() > 1)
             .unwrap_or(false);
     let hosted_worker = kind.as_deref() == Some("hosted") && links.hosted_workers();
     let inner = match (kind.as_deref(), links.hosted_workers()) {
@@ -1179,7 +1176,7 @@ pub(crate) async fn finish_run_with(
     let ensure_shared = kind.as_deref() == Some("local")
         && state
             .read()
-            .map(|state| crate::commands::computers::computer_users(&state, computer).len() > 1)
+            .map(|state| computer_users(&state, computer).len() > 1)
             .unwrap_or(false);
     let runtime = match (kind.as_deref(), links.hosted_workers()) {
         (Some("ssh"), _) => {
@@ -1536,7 +1533,7 @@ pub(crate) async fn offered_tools(
     security: crate::config::SecurityPolicy,
     oauth: &crate::oauth::OAuthClient,
     deployment: &[crate::config::OAuthClientConfig],
-    mcp_tools: Option<&crate::commands::McpToolsCache>,
+    mcp_tools: Option<&crate::commands::mcp_discovery::McpToolsCache>,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -1856,50 +1853,6 @@ pub(crate) fn offer_multi_computer_tools(
     offered
         .tools
         .extend(neha_loop::tools::multi_computer_specs());
-}
-
-pub(crate) struct CommandMcp<'a> {
-    pub(crate) security: crate::config::SecurityPolicy,
-    /// The OAuth client that refreshes a sign-in's credential.
-    pub(crate) oauth: &'a crate::oauth::OAuthClient,
-    /// The Deployment Operator's preconfigured OAuth clients.
-    pub(crate) deployment: &'a [crate::config::OAuthClientConfig],
-    /// Process-local 30-second cache of successful MCP tool listings.
-    pub(crate) mcp_tools: Option<&'a crate::commands::McpToolsCache>,
-}
-
-impl RunMcpCapabilities for CommandMcp<'_> {
-    fn security(&self) -> crate::config::SecurityPolicy {
-        self.security.clone()
-    }
-
-    fn oauth(&self) -> &crate::oauth::OAuthClient {
-        self.oauth
-    }
-
-    fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig] {
-        self.deployment
-    }
-
-    fn selected_mcp_credential<'a>(
-        &'a self,
-        secrets: &'a Secrets,
-        server: Id,
-        acting: Id,
-    ) -> McpCredentialFuture<'a> {
-        Box::pin(selected_mcp_credential(
-            secrets,
-            self.oauth,
-            self.deployment,
-            self.security.clone(),
-            server,
-            acting,
-        ))
-    }
-
-    fn mcp_tools_cache(&self) -> Option<&crate::commands::McpToolsCache> {
-        self.mcp_tools
-    }
 }
 
 #[cfg(test)]

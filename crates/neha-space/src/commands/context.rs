@@ -32,7 +32,7 @@ use crate::commands::attention::DigestCache;
 use crate::commands::bot_ports::{ReviewSource, SpaceProcessManagers};
 use crate::commands::bot_temp_chat_link::TempChatGuard;
 use crate::commands::file_quota::FileQuota;
-use crate::commands::mcp_tools::McpToolsCache;
+use crate::commands::mcp_discovery::McpToolsCache;
 use crate::commands::plane::{CommandPlane, member_active};
 use crate::commands::suggestions::SuggestionCache;
 use crate::compute_meter::ComputeMeter;

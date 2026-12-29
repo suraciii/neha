@@ -1,19 +1,9 @@
 //! The Space summary read shared by the `space_info` tool and `neha space info`.
 
-use crate::commands::computers::hosted_computer_available;
+use super::authority::is_solo_local;
 use crate::commands::{CommandContext, Outcome};
-use crate::config::DeploymentMode;
 use crate::error::ApiError;
 use neha_space_api::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
-
-/// Returns whether a Space is a personal Local deployment.
-///
-/// Only a Local deployment with at most one User is personal: a second Member
-/// turns the Space back into a collaborative one. The member count reads the
-/// same projection as the User list.
-pub(crate) fn is_solo_local(deployment: DeploymentMode, state: &neha_record::state::State) -> bool {
-    deployment == DeploymentMode::Local && super::accounts::members(state).len() <= 1
-}
 
 /// Reads the Space's name, authoritative origin, and Computer support.
 ///
@@ -54,7 +44,7 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
         name,
         origin,
         computers: SpaceInfoComputers {
-            hosted: hosted_computer_available(context),
+            hosted: context.hosted().can_create(context.local_hosted()),
             // Pairing routes are registered on every deployment, so a Local
             // Computer can always pair; only a Hosted or SSH Computer depends
             // on a backend or egress policy.
@@ -72,12 +62,5 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
 
 /// Reads the Space info as a command result.
 pub(super) async fn space_info_command(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    let result =
-        serde_json::to_value(space_info(context).await?).map_err(crate::commands::json_error)?;
-    Ok(Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(space_info(context).await?)
 }

@@ -322,12 +322,13 @@ async fn record_provider(
             effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
         })
         .unwrap_or(false);
-    let entries: Vec<(ModelView, Value)> = plan
+    let entries: Vec<(ModelView, RecordedModel)> = plan
         .models
         .iter()
         .map(|model| {
             let view = resolved_view(Id::new(), provider, model, false, scope);
-            (view.clone(), recorded_model_view(&view))
+            let model = recorded_model(&view);
+            (view, model)
         })
         .collect();
     if let Some(default_name) = &plan.default_model
@@ -340,7 +341,7 @@ async fn record_provider(
         ));
     }
     let (default_model, default_model_name, thinking) = if owner.is_some() || has_default {
-        (Value::Null, None, None)
+        (None, None, None)
     } else if let Some(default_name) = &plan.default_model {
         let default_view = entries
             .iter()
@@ -368,47 +369,44 @@ async fn record_provider(
             ));
         }
         (
-            json!(default_view.id),
+            Some(default_view.id),
             Some(default_name.clone()),
             thinking.or(Some(ThinkingLevel::Medium)),
         )
     } else {
         // Every enabled Model is a speech Model: the Provider may connect
         // without a chat/default Model, and the Space default stays untouched.
-        (Value::Null, None, None)
+        (None, None, None)
     };
-    let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
+    let models: Vec<RecordedModel> = entries.into_iter().map(|(_, data)| data).collect();
     let _decisions = context.locks().approvals().await;
     let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
     let mut data = json!({
         "provider": provider,
         "protocol": protocol,
-        "base_url": plan.base_url,
-        "models": models,
+        "base_url": &plan.base_url,
+        "models": &models,
         "default_model": default_model,
         "thinking": thinking,
-        "vendor": plan.vendor,
-        "metadata_vendor": plan.metadata_vendor,
+        "vendor": &plan.vendor,
+        "metadata_vendor": &plan.metadata_vendor,
         "discovery_mode": plan.discovery_mode,
     });
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
     }
     ensure_event_fits(&data)?;
-    let mut result = json!({
-        "provider": provider,
-        "protocol": plan.protocol,
-        "base_url": plan.base_url,
-        "models": models,
-        "default_model": default_model_name,
-        "scope": scope,
-    });
-    if let Some(owner) = owner {
-        result["owner"] = json!(owner);
-    }
-    if let Some(name) = &name {
-        result["name"] = json!(name);
-    }
+    let result = serde_json::to_value(ProviderWriteResult {
+        provider,
+        protocol: plan.protocol,
+        base_url: plan.base_url,
+        models,
+        default_model: default_model_name,
+        scope,
+        owner,
+        name: name.clone(),
+    })
+    .map_err(json_error)?;
     let secret_write = context
         .secrets()
         .seal_provider_key_write(provider, &api_key)
@@ -439,7 +437,7 @@ async fn record_provider(
     // If a Space Provider sets an explicit Space default Model, clear any
     // previous Space Deployment default override in the same transaction so
     // the new Space default wins atomically.
-    if owner.is_none() && !default_model.is_null() {
+    if owner.is_none() && default_model.is_some() {
         request = request.with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
             updated_at: context.expiry().clock().now().as_microseconds(),
             updated_by: Some(account.id),

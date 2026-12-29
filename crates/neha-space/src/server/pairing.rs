@@ -414,7 +414,7 @@ pub(super) async fn computer_pair(
                     // A Hosted Computer is the default whenever this Space can
                     // make one; a local ticket only becomes the default when
                     // it cannot.
-                    && !crate::commands::hosted_computer_available(&context),
+                    && !context.hosted().can_create(context.local_hosted()),
             )
         }
     };

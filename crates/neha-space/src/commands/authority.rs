@@ -6,12 +6,31 @@
 //! leaves, so a role another Admin changed while the read was in flight does
 //! not keep the answer.
 
+use neha::flags::{FeatureFlag, FlagEvaluation, FlagStage, LabsOverride};
 use neha::id::Id;
 
 use crate::commands::CommandContext;
+use crate::config::DeploymentMode;
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_record::state::StateRef;
+use neha_record::state::{State, StateRef, UserView};
+
+/// Returns the Space's Users in the order they joined.
+pub(super) fn members(state: &State) -> impl Iterator<Item = &UserView> {
+    state
+        .user_order
+        .iter()
+        .filter_map(|user| state.users.get(user))
+}
+
+/// Returns whether a Space is a personal Local deployment.
+///
+/// Only a Local deployment with at most one User is personal: a second Member
+/// turns the Space back into a collaborative one. The member count reads the
+/// same projection as the User list.
+pub(crate) fn is_solo_local(deployment: DeploymentMode, state: &State) -> bool {
+    deployment == DeploymentMode::Local && members(state).nth(1).is_none()
+}
 
 /// Returns whether the account still administers the Space now.
 pub(crate) fn still_administers(
@@ -52,6 +71,57 @@ pub(crate) fn owns_space(state: StateRef<'_>, account: Id) -> Result<bool, ApiEr
         .users
         .get(&account)
         .is_some_and(|user| user.role.owns()))
+}
+
+/// Evaluates one [`FeatureFlag`] for `account` against one captured ruleset
+/// and optional Space state snapshot.
+pub(super) fn evaluate_flag_with(
+    ruleset: &neha::flags::FlagRuleSet,
+    state: Option<&State>,
+    flag: FeatureFlag,
+    account: &Account,
+) -> FlagEvaluation {
+    let labs = state.map_or_else(LabsOverride::default, |s| {
+        s.labs_override_for(account.id, flag.meta().key)
+    });
+    ruleset.evaluate(flag, labs)
+}
+
+/// Evaluates one [`FeatureFlag`] for `account` inside this Space.
+pub(crate) fn evaluate_flag(
+    context: &CommandContext<'_>,
+    flag: FeatureFlag,
+    account: &Account,
+) -> FlagEvaluation {
+    let ruleset = context.deployment_flags();
+    let state = context.state().read().ok();
+    evaluate_flag_with(&ruleset, state.as_deref(), flag, account)
+}
+
+/// Authoritative backend gate enforcing that `flag` is enabled for `account`.
+///
+/// - Disabled `Wip` flags return `NotFound` so unfinished work stays invisible.
+/// - Disabled `Labs` or `Ops` flags return `Forbidden` (with HTTP wire code
+///   `"feature_disabled"`).
+pub(crate) fn require_flag(
+    context: &CommandContext<'_>,
+    flag: FeatureFlag,
+    account: &Account,
+) -> Result<(), ApiError> {
+    let eval = evaluate_flag(context, flag, account);
+    if eval.enabled {
+        return Ok(());
+    }
+    match flag.meta().stage {
+        FlagStage::Wip => Err(ApiError::not_found("not found")),
+        FlagStage::Labs { .. } => Err(ApiError::forbidden(
+            "this experimental feature is not enabled",
+        )
+        .with_wire_code("feature_disabled")),
+        FlagStage::Ops => {
+            Err(ApiError::forbidden("this feature is disabled").with_wire_code("feature_disabled"))
+        }
+    }
 }
 
 #[cfg(test)]

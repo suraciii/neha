@@ -9,6 +9,9 @@ use super::*;
 use crate::commands::CommandContext;
 use crate::commands::bot_capabilities::{AppliedCapabilities, mcp_connected};
 use crate::commands::plane::CommandPlane;
+use crate::commands::remote_mcp_url::{
+    check_mcp_allowed_domain, check_url_policy, clean_preview_text, discovery_error,
+};
 use crate::seam::DeploymentPluginSnapshot;
 
 fn is_local_name(host: &str) -> bool {
@@ -42,7 +45,7 @@ pub(in crate::commands) async fn policy(
     }
     let deployment = context.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, false)?;
-    crate::commands::mcp::check_mcp_allowed_domain(&deployment.allowed_mcp_domains, url)?;
+    check_mcp_allowed_domain(&deployment.allowed_mcp_domains, url)?;
     Ok(deployment)
 }
 

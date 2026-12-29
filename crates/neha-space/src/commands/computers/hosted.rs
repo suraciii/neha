@@ -272,28 +272,6 @@ pub(crate) fn ensure_space_computer(
     Ok((view, Some(draft)))
 }
 
-/// Returns whether this Space can create a Hosted Computer right now.
-///
-/// A Worker-backed Space can. A process-local backend must pass the same
-/// sandbox probe a create would; the probe uses a throwaway directory and
-/// records nothing.
-pub(crate) fn hosted_computer_available(context: &CommandContext<'_>) -> bool {
-    if context.hosted().is_worker() {
-        return true;
-    }
-    if !context.hosted().is_local() {
-        return false;
-    }
-    let Some(local) = context.local_hosted() else {
-        return false;
-    };
-    let probe = local.root().join(format!(".hosted-probe-{}", Id::new()));
-    let available = std::fs::create_dir_all(&probe).is_ok()
-        && LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()]).is_ok();
-    let _ = std::fs::remove_dir_all(&probe);
-    available
-}
-
 /// Returns the Computer the initial Bot offer places Neha on.
 ///
 /// A Space that can provide a Hosted Computer creates one. Otherwise the
