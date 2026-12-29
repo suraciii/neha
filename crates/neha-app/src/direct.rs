@@ -21,6 +21,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha_computer::daemon::config_directory;
 use neha_host_api::HostAccount;
+use neha_host_api::endpoints as host_api;
 use neha_host_api::routes::DirectRenewGrantResponse;
 use neha_p2p::codec::{ConnectCodeV1, PEER_GRANT_PREFIX, PeerGrant};
 use neha_p2p::proxy::ProxyEnv;
@@ -514,7 +515,7 @@ async fn request_grant_renewal(
     gate_cookie: &str,
     bearer_token: &str,
 ) -> Result<Option<DirectRenewGrantResponse>> {
-    let url = format!("{bridge_url}/api/host/direct/renew-grant");
+    let url = format!("{bridge_url}{}", host_api::DIRECT_RENEW_GRANT);
     let cookie =
         HeaderValue::from_str(gate_cookie).context("the bridge gate cookie is unusable")?;
     let mut headers = HeaderMap::new();

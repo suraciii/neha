@@ -1,4 +1,5 @@
 import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { DigestCardView } from "@/pages/chat/model/surface";
 import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -247,7 +248,7 @@ export default function DigestCard(props: DigestCardProps) {
                                 size="sm"
                                 icon="file"
                                 class="digest-card__entry"
-                                href={`/api/files/${encodeURIComponent(entry.id)}`}
+                                href={spaceEndpoints.filesById(entry.id)}
                                 download={label()}
                                 data-digest-file={entry.id}
                               >

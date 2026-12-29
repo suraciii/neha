@@ -3,6 +3,7 @@
 // record is the Space's, and so is a pin: the Space keeps it for the reader
 // across every device, and the Library only asks for it to change.
 
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { FileSummary, LibraryPinKey, PageSummary } from "@/shared/api";
 import { effectiveTimeZone, zonedDayNumber } from "@/shared/lib/format";
 
@@ -147,5 +148,5 @@ export function groupLibrary(
 // Where one File downloads from. The row links to this same-origin route; the
 // Library never reads a File's bytes into the page.
 export function fileDownloadUrl(file: string): string {
-  return `/api/files/${encodeURIComponent(file)}`;
+  return spaceEndpoints.filesById(file);
 }

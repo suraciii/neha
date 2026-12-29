@@ -1,3 +1,4 @@
+import { spaceEndpoints } from "@/generated/endpoints";
 import { saveChatExportAsInDesktop, spacePageBridge } from "@/shared/desktop";
 
 export interface ConversationExportResult {
@@ -29,7 +30,7 @@ export async function exportConversation(
     };
   }
   const link = document.createElement("a");
-  link.href = `/api/chats/${encodeURIComponent(chatId)}/export`;
+  link.href = spaceEndpoints.chatsByChatExport(chatId);
   link.download = fileName;
   document.body.appendChild(link);
   link.click();

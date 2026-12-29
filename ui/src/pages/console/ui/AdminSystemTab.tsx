@@ -1,6 +1,7 @@
 //! Operator System tab: server runtime status, mail test, and Standalone Hosted Compute.
 
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
@@ -146,7 +147,8 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
   const oauthCallbacks = (sys: AdminSystemView) => {
     const base = sys.origin.replace(/\/+$/, "");
     return sys.external_providers.map(
-      (provider) => `${provider.display_name}: ${base}/api/host/oauth/${provider.id}/callback`,
+      (provider) =>
+        `${provider.display_name}: ${base}${hostEndpoints.oauthByProviderCallback(provider.id)}`,
     );
   };
 

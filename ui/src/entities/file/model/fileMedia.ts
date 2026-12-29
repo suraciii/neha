@@ -2,6 +2,7 @@
 // the client (and keeps the browser's own menu on an image), and the kinds
 // that open the isolated reader: a PDF paints the File's own inline response,
 // while an Office document paints the PDF the Space converts it into.
+import { spaceEndpoints } from "@/generated/endpoints";
 import { documentPreviewEnabled } from "@/shared/api";
 
 const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -33,7 +34,7 @@ function recordedExtension(name: string): string | undefined {
 export type FileThumbTier = "sm" | "md";
 
 export function fileDownloadUrl(id: string): string {
-  return `/api/files/${encodeURIComponent(id)}`;
+  return spaceEndpoints.filesById(id);
 }
 
 export function fileInlineUrl(id: string): string {

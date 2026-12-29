@@ -5,6 +5,8 @@
 // response sets the ordinary HttpOnly Host Session cookie. A failed redemption
 // leaves the normal signed-out page instead of keeping the code in the URL.
 
+import { hostEndpoints } from "@/generated/endpoints";
+
 import { browserLocation } from "../../navigation/navigation";
 import { clearPwaShellCache } from "../pwa/shellCache";
 
@@ -36,7 +38,7 @@ export async function redeemBrowserHandoff(fetcher: typeof fetch = fetch): Promi
   if (code === null) return false;
   clearHandoffFragment();
   try {
-    const response = await fetcher("/api/host/session/browser-handoff/redeem", {
+    const response = await fetcher(hostEndpoints.sessionBrowserHandoffRedeem, {
       method: "POST",
       credentials: "same-origin",
       headers: { accept: "application/json", "content-type": "application/json" },

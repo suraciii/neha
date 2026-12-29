@@ -3,6 +3,7 @@
 // an accelerator over the visible controls, so every handler, permission, and
 // busy state comes from the surface that already owns the control; this module
 // only decides which actions the menu holds and in what order.
+import { spaceEndpoints } from "@/generated/endpoints";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import type { IconName } from "@/shared/ui/Icon";
@@ -188,7 +189,7 @@ export function fileMenuAvailable(input: {
 // download control names. The link lives only for the click.
 export function downloadFileInBrowser(fileId: string, name: string): void {
   const link = document.createElement("a");
-  link.href = `/api/files/${encodeURIComponent(fileId)}`;
+  link.href = spaceEndpoints.filesById(fileId);
   link.download = name;
   link.hidden = true;
   document.body.append(link);

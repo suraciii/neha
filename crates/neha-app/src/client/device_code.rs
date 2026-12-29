@@ -6,6 +6,8 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
+use neha_host_api::endpoints as host_api;
+use neha_space_api::endpoints as space_api;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -170,8 +172,9 @@ pub async fn start_pairing(
 ) -> Result<StartedPairing> {
     let response = pairing_client(space_url)?
         .post(format!(
-            "{}/api/computers/pair",
-            space_url.trim_end_matches('/')
+            "{}{}",
+            space_url.trim_end_matches('/'),
+            space_api::COMPUTERS_PAIR
         ))
         .json(&serde_json::json!({
             "machine": machine,
@@ -205,8 +208,9 @@ pub async fn start_pairing(
 pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> Result<PairingPoll> {
     let response = pairing_client(space_url)?
         .post(format!(
-            "{}/api/computers/pair/{device}",
-            space_url.trim_end_matches('/')
+            "{}{}",
+            space_url.trim_end_matches('/'),
+            space_api::computers_pair_by_device(device)
         ))
         .json(&serde_json::json!({"secret": poll_secret}))
         .send()
@@ -238,8 +242,9 @@ pub async fn start_device_login(
 ) -> Result<StartedDeviceLogin> {
     let response = remote_pairing_client(space_url)?
         .post(format!(
-            "{}/api/host/devices/login",
-            space_url.trim_end_matches('/')
+            "{}{}",
+            space_url.trim_end_matches('/'),
+            host_api::DEVICES_LOGIN
         ))
         .json(&serde_json::json!({
             "client": client,
@@ -274,8 +279,9 @@ pub async fn poll_device_login(
 ) -> Result<DeviceLoginPoll> {
     let response = remote_pairing_client(space_url)?
         .post(format!(
-            "{}/api/host/devices/login/{device}",
-            space_url.trim_end_matches('/')
+            "{}{}",
+            space_url.trim_end_matches('/'),
+            host_api::devices_login_by_device(device)
         ))
         .json(&serde_json::json!({"secret": poll_secret}))
         .send()

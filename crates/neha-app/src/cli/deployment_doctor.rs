@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use neha_host_api::endpoints as host_api;
+use neha_space_api::endpoints as space_api;
 use reqwest::header::{CONTENT_SECURITY_POLICY, HOST};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -408,7 +410,7 @@ async fn probe_host_config(
     base: &str,
     host_header: Option<&str>,
 ) -> (DoctorCheck, Option<HostConfigProbe>) {
-    let url = format!("{base}/api/host/config");
+    let url = format!("{base}{}", host_api::CONFIG);
     let response = match get_with_host(client, &url, host_header).await {
         Ok(response) => response,
         Err(error) => {
@@ -482,7 +484,7 @@ async fn probe_single_origin_space_api(
     initialized: bool,
     name: &'static str,
 ) -> DoctorCheck {
-    let url = format!("{base}/api/space/bootstrap");
+    let url = format!("{base}{}", space_api::SPACE_BOOTSTRAP);
     let response = match get_with_host(client, &url, host_header).await {
         Ok(response) => response,
         Err(error) => {
@@ -676,7 +678,7 @@ async fn probe_public_endpoint(
     }
 
     let public_config = match client
-        .get(format!("{public_base}/api/host/config"))
+        .get(format!("{public_base}{}", host_api::CONFIG))
         .send()
         .await
     {

@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, patch, post, put};
 use neha::deployment::DeploymentMode;
 use neha::id::Id;
+use neha_host_api::endpoints as ep;
 use neha_host_api::routes::{DirectRenewGrantResponse, EnterSpaceRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,38 +37,29 @@ impl HostState for DeploymentRuntime {
 
 pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
     let router = Router::new()
-        .route("/api/host/setup", post(setup))
-        .route("/api/host/setup/desktop", post(setup_desktop))
-        .route("/api/host/session/desktop", post(redeem_desktop_session))
+        .route(ep::SETUP, post(setup))
+        .route(ep::SETUP_DESKTOP, post(setup_desktop))
+        .route(ep::SESSION_DESKTOP, post(redeem_desktop_session))
+        .route(ep::SESSION_BROWSER_HANDOFF, post(create_browser_handoff))
         .route(
-            "/api/host/session/browser-handoff",
-            post(create_browser_handoff),
-        )
-        .route(
-            "/api/host/session/browser-handoff/redeem",
+            ep::SESSION_BROWSER_HANDOFF_REDEEM,
             post(redeem_browser_handoff),
         )
-        .route("/api/host/direct/renew-grant", post(renew_direct_grant))
-        .route("/api/host/spaces", get(spaces).post(create_space))
-        .route("/api/host/spaces/{id}", patch(rename_space))
-        .route("/api/host/spaces/{id}/enter", post(enter))
-        .route("/api/host/spaces/{id}/leave", post(leave))
-        .route("/api/host/spaces/{id}/leave-impact", get(leave_impact))
-        .route("/api/host/spaces/{id}/delete", post(delete_space))
-        .route("/api/host/admin/spaces/{id}", patch(set_space_disabled))
+        .route(ep::DIRECT_RENEW_GRANT, post(renew_direct_grant))
+        .route(ep::SPACES, get(spaces).post(create_space))
+        .route(ep::SPACES_BY_ID, patch(rename_space))
+        .route(ep::SPACES_BY_ID_ENTER, post(enter))
+        .route(ep::SPACES_BY_ID_LEAVE, post(leave))
+        .route(ep::SPACES_BY_ID_LEAVE_IMPACT, get(leave_impact))
+        .route(ep::SPACES_BY_ID_DELETE, post(delete_space))
+        .route(ep::ADMIN_SPACES_BY_ID, patch(set_space_disabled))
+        .route(ep::ADMIN_SPACES_BY_ID_DOMAIN, put(set_space_custom_domain))
+        .route(ep::ADMIN_SPACES_BY_ID_RESTORE, post(restore_space))
         .route(
-            "/api/host/admin/spaces/{id}/domain",
-            put(set_space_custom_domain),
-        )
-        .route("/api/host/admin/spaces/{id}/restore", post(restore_space))
-        .route(
-            "/api/host/admin/spaces/import",
+            ep::ADMIN_SPACES_IMPORT,
             post(super::space_import::import_space),
         )
-        .route(
-            "/api/host/admin/spaces/release-address",
-            post(release_address),
-        )
+        .route(ep::ADMIN_SPACES_RELEASE_ADDRESS, post(release_address))
         .fallback(get(static_file));
     router.with_state(hosting)
 }

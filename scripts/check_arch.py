@@ -2737,6 +2737,44 @@ def check_command_domain_fences(
     return problems
 
 
+def check_endpoint_paths(root: Path) -> list[str]:
+    """Keep public API routes on the same declarations as their clients."""
+    problems: list[str] = []
+    for router in (
+        "crates/neha-host/src/control_plane/routes/mod.rs",
+        "crates/neha-deployment/src/runtime/space_routes.rs",
+        "crates/neha-space/src/server/startup.rs",
+    ):
+        path = root / router
+        if not path.is_file():
+            continue
+        source = strip_comments_and_strings(path.read_text(encoding="utf-8"), preserve_strings=True)
+        for match in re.finditer(r"\.route\(\s*([^,]+),", source):
+            arg = match[1].strip()
+            if re.fullmatch(r"ep::[A-Z0-9_]+", arg):
+                continue
+            if arg in ('"/api/"', '"/api/{*rest}"') or (
+                arg.startswith('"/') and not arg.startswith('"/api/')
+            ):
+                continue
+            line = source.count("\n", 0, match.start()) + 1
+            problems.append(f"{router}:{line}: register API paths with ep:: constants")
+
+    ui = root / "ui/src"
+    for path in sorted(ui.rglob("*.ts*")):
+        if path.suffix not in (".ts", ".tsx"):
+            continue
+        rel = path.relative_to(ui)
+        if rel.parts[0] in ("generated", "test") or re.search(r"\.(test|testkit)\.", path.name):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith(("//", "/*", "*")):
+                continue
+            if re.search(r'''["'`]/api/''', line):
+                problems.append(f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints")
+    return problems
+
+
 def run_checks(
     root: Path,
     allowlist: frozenset[tuple[str, str]] = NEHA_SPACE_UPWARD_ALLOWLIST,
@@ -2764,6 +2802,7 @@ def run_checks(
     problems.extend(check_crate_deps(root, manifests, workspace_renames))
     problems.extend(check_control_plane_isolation(root, _cache=cache))
     problems.extend(check_control_plane_store_boundary(root, _cache=cache))
+    problems.extend(check_endpoint_paths(root))
     problems.extend(check_neha_space_layering(root, allowlist, _cache=cache))
     problems.extend(
         check_command_domain_fences(root, command_domain_allowlist, _cache=cache)

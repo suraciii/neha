@@ -1,4 +1,5 @@
 import RFB from "@novnc/novnc";
+import { spaceEndpoints } from "@/generated/endpoints";
 
 import type { ControlEvent } from "./input";
 
@@ -198,7 +199,7 @@ export interface Screen {
 // carries it.
 export function screenUrl(bot: string, origin = location): string {
   const scheme = origin.protocol === "https:" ? "wss" : "ws";
-  return `${scheme}://${origin.host}/api/screens/${bot}`;
+  return `${scheme}://${origin.host}${spaceEndpoints.screensByBot(bot)}`;
 }
 
 // How long the client waits for a WebSocket handshake to reach OPEN. Only

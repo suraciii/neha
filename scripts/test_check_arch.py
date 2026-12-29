@@ -2604,6 +2604,26 @@ def test_command_domain_fence_rejects_cross_domain_imports() -> None:
         assert run_checks(root) == []
 
 
+def test_endpoint_paths_use_the_shared_contract() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        router = "crates/neha-space/src/server/startup.rs"
+        write(root, router, '''Router::new()
+            .route(ep::ME, get(me))
+            .route("/healthz", get(health))
+            .route("/api/{*rest}", any(fallback))
+            .route(
+                "/api/screens/{bot}", get(screen))
+        ''')
+        write(root, "ui/src/test/fixture.ts", 'const fake = "/api/me";')
+        write(root, "ui/src/generated/endpoints.ts", 'const me = "/api/me";')
+        write(root, "ui/src/client.tsx", 'fetch(spaceEndpoints.me);\nfetch(`/api/screens/${bot}`);')
+        errors = check_arch.check_endpoint_paths(root)
+        assert len(errors) == 2, errors
+        assert errors[0].startswith(f"{router}:5:"), errors
+        assert errors[1].startswith("ui/src/client.tsx:2:"), errors
+
+
 def test_command_domain_fence_allowlist_only_shrinks() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2678,6 +2698,7 @@ def main() -> int:
         test_normal_sqlx_boundary_gate,
         test_command_domain_fence_rejects_cross_domain_imports,
         test_command_domain_fence_allowlist_only_shrinks,
+        test_endpoint_paths_use_the_shared_contract,
     )
     for test in tests:
         test()

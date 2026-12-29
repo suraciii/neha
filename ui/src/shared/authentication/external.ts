@@ -4,6 +4,7 @@
 // or the link it made below from its own address. These helpers keep every
 // sign-in surface building that URL and explaining that answer the same way.
 
+import { hostEndpoints } from "@/generated/endpoints";
 import type { ExternalSignInRequest } from "@/shared/api";
 import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
@@ -29,7 +30,7 @@ export interface ExternalStartOptions {
  */
 export function externalStartUrl(providerId: string, options: ExternalStartOptions = {}): string {
   const query = options.returnTo ? `?return_to=${encodeURIComponent(options.returnTo)}` : "";
-  return `${window.location.origin}/api/host/oauth/${encodeURIComponent(providerId)}/start${query}`;
+  return `${window.location.origin}${hostEndpoints.oauthByProviderStart(providerId)}${query}`;
 }
 
 /**

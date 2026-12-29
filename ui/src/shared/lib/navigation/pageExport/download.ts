@@ -1,3 +1,4 @@
+import { spaceEndpoints } from "@/generated/endpoints";
 import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
 import { saveBlob, saveLink } from "../download";
 import { pageContentUrl } from "../pageUrl";
@@ -6,7 +7,7 @@ import { pageContentUrl } from "../pageUrl";
 // The route checks the reader's access on every request, like the content
 // route; the client only names it.
 export function pageDownloadUrl(page: string): string {
-  return `/api/pages/${encodeURIComponent(page)}/download`;
+  return spaceEndpoints.pagesByPageDownload(page);
 }
 
 // The longest title an offline copy's name keeps; the rest of a long title

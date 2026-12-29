@@ -8,6 +8,7 @@
 // uses for silent-take detection confirms speech. A quiet take therefore never
 // sends raw PCM to the Space (or its speech Provider).
 
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { VoiceDictateClientFrame, VoiceDictateServerFrame } from "@/generated/voice";
 import { SILENCE_PEAK_THRESHOLD } from "@/shared/dictation";
 import type { VoiceLocation } from "./voiceSession";
@@ -67,7 +68,7 @@ export function voiceDictateUrl(location?: VoiceLocation | null): string {
   const protocol = loc?.protocol ?? "http:";
   const host = loc?.host ?? "localhost";
   const secure = protocol === "https:" || protocol === "wss:";
-  return `${secure ? "wss:" : "ws:"}//${host}/api/voice/dictate`;
+  return `${secure ? "wss:" : "ws:"}//${host}${spaceEndpoints.voiceDictate}`;
 }
 
 function browserDictateSocket(url: string): StreamingDictationSocket {

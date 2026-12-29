@@ -10,6 +10,25 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::id::Id;
 
+/// Define the router pattern and, for a parameterized path, a client builder.
+/// The same `{name}` is an Axum capture and a checked `format!` argument.
+/// Callers supply raw path segments; origins and queries belong to the transport.
+#[macro_export]
+macro_rules! define_api_endpoints {
+    ($($name:ident $(, $build:ident($($arg:ident),+))? => $path:literal;)*) => {
+        $(
+            #[doc = concat!("Route pattern for `", $path, "`.")]
+            pub const $name: &str = $path;
+            $(
+                #[doc = concat!("Build `", $path, "` from unencoded path segments.")]
+                pub fn $build($($arg: impl ::std::fmt::Display),+) -> String {
+                    format!($path, $($arg = $crate::redact::percent_encoded(&$arg.to_string())),+)
+                }
+            )?
+        )*
+    };
+}
+
 /// The deployment addressing topology used to classify incoming HTTP requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutingTopology<'a> {

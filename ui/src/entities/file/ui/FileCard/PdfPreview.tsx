@@ -1,4 +1,5 @@
 import { createEffect, createSignal, Show } from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
 import { openSpaceFileInDesktop, saveSpaceFileAsInDesktop } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
@@ -45,7 +46,7 @@ async function loadConvertedPreview(
   id: string,
   signal: AbortSignal,
 ): Promise<{ blob: Blob; fonts: string[] }> {
-  const response = await fetch(`/api/files/${encodeURIComponent(id)}/preview`, {
+  const response = await fetch(spaceEndpoints.filesByIdPreview(id), {
     signal,
     credentials: "same-origin",
     headers: { accept: "application/pdf" },
@@ -77,9 +78,7 @@ export default function PdfPreview(props: PdfPreviewProps) {
   // The frame's address: a PDF's own inline response, or the converted Blob
   // once it exists. Null means the conversion is still on its way.
   const frameSrc = () =>
-    props.document === true
-      ? convertedUrl()
-      : `/api/files/${encodeURIComponent(props.id)}?inline=1`;
+    props.document === true ? convertedUrl() : `${spaceEndpoints.filesById(props.id)}?inline=1`;
   // Bumped by a retry, so the Space is asked again for a new Blob.
   const [attempt, setAttempt] = createSignal(0);
   // A late shell answer from the previous PDF can neither unlock nor speak
@@ -211,7 +210,7 @@ export default function PdfPreview(props: PdfPreviewProps) {
                 class="pdf-preview__download"
                 variant="quiet"
                 icon="download"
-                href={`/api/files/${encodeURIComponent(props.id)}`}
+                href={spaceEndpoints.filesById(props.id)}
                 download={props.name}
                 label={t("chat.file.download", { name: props.name })}
                 title={t("chat.file.downloadShort")}

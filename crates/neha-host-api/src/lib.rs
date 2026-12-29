@@ -5,6 +5,7 @@
 //! Plane, CLI/clients, and the TypeScript wire generator (`neha-wire`).
 
 pub mod credits;
+pub mod endpoints;
 pub mod plugins;
 pub mod providers;
 pub mod routes;

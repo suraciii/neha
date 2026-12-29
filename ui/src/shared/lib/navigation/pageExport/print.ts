@@ -5,8 +5,10 @@
 // document has loaded. The route checks the reader's access on every request;
 // the version rides in the query only so a new version never answers from a
 // stale cache.
+import { spaceEndpoints } from "@/generated/endpoints";
+
 export function pagePrintUrl(page: string, version: number): string {
-  return `/api/pages/${encodeURIComponent(page)}/print?v=${version}`;
+  return `${spaceEndpoints.pagesByPagePrint(page)}?v=${version}`;
 }
 
 // The Page a print layer shows, fixed when the reader asked: a refresh during

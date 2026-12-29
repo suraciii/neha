@@ -17,6 +17,7 @@ use neha_computer::daemon::bot::open_upload_body;
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
+use neha_space_api::endpoints as space_api;
 use neha_space_api::responses::RunShowResult;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -55,9 +56,6 @@ pub(crate) const SPACE_UNREACHABLE: &str = "the Space could not be reached";
 const CHANNEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one channel QR poll may wait for iLink to report a scan.
 const CHANNEL_POLL_TIMEOUT: Duration = Duration::from_secs(45);
-/// The channel kind the HTTP surface serves.
-const CHANNEL_WEIXIN: &str = "weixin";
-
 /// A command the Space read and refused.
 ///
 /// A refusal is the Space's answer, not a failure of the client or the
@@ -357,7 +355,7 @@ fn space_http_client(url: &str) -> Result<reqwest::Client> {
 pub async fn me(credential: &Credential) -> Result<SignedIn> {
     let url = credential.url.trim_end_matches('/');
     let response = space_http_client(url)?
-        .get(format!("{url}/api/me"))
+        .get(format!("{url}{}", space_api::ME))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -426,7 +424,7 @@ fn channel_client(url: &str, timeout: Duration) -> Result<reqwest::Client> {
 pub async fn channels(credential: &Credential) -> Result<ChannelsResponse> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .get(format!("{url}/api/channels"))
+        .get(format!("{url}{}", space_api::CHANNELS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -445,7 +443,7 @@ pub async fn channel_auth_start(
 ) -> Result<ChannelAuthStarted> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .post(format!("{url}/api/channels/{CHANNEL_WEIXIN}/auth/start"))
+        .post(format!("{url}{}", space_api::CHANNELS_WEIXIN_AUTH_START))
         .bearer_auth(&credential.token)
         .json(&ChannelAuthStartBody {
             target_bot_id: target_bot,
@@ -467,7 +465,10 @@ pub async fn channel_auth_start(
 pub async fn channel_auth_poll(credential: &Credential, auth: Id) -> Result<ChannelAuthPoll> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_POLL_TIMEOUT)?
-        .get(format!("{url}/api/channels/{CHANNEL_WEIXIN}/auth/{auth}"))
+        .get(format!(
+            "{url}{}",
+            space_api::channels_weixin_auth_by_auth(auth)
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -494,7 +495,7 @@ pub async fn channel_telegram_auth_start(
 ) -> Result<TelegramAuthStarted> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .post(format!("{url}/api/channels/telegram/auth/start"))
+        .post(format!("{url}{}", space_api::CHANNELS_TELEGRAM_AUTH_START))
         .bearer_auth(&credential.token)
         .json(&TelegramAuthStartBody {
             bot_token,
@@ -517,7 +518,10 @@ pub async fn channel_telegram_auth_poll(
 ) -> Result<ChannelAuthPoll> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_POLL_TIMEOUT)?
-        .get(format!("{url}/api/channels/telegram/auth/{auth}"))
+        .get(format!(
+            "{url}{}",
+            space_api::channels_telegram_auth_by_auth(auth)
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -539,7 +543,7 @@ pub async fn channel_patch(
 ) -> Result<ChannelSummary> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .patch(format!("{url}/api/channels/{kind}"))
+        .patch(format!("{url}{}", space_api::channels_by_kind(kind)))
         .bearer_auth(&credential.token)
         .json(&ChannelPatchBody {
             target_bot_id: target_bot,
@@ -560,7 +564,7 @@ pub async fn channel_patch(
 pub async fn channel_disconnect(credential: &Credential, kind: &str) -> Result<()> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .delete(format!("{url}/api/channels/{kind}"))
+        .delete(format!("{url}{}", space_api::channels_by_kind(kind)))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -576,7 +580,7 @@ pub async fn channel_disconnect(credential: &Credential, kind: &str) -> Result<(
 pub async fn upload_bot_template(credential: &Credential, bytes: &[u8]) -> Result<String> {
     let url = credential.url.trim_end_matches('/');
     let response = space_http_client(url)?
-        .post(format!("{url}/api/bot-template/files"))
+        .post(format!("{url}{}", space_api::BOT_TEMPLATE_FILES))
         .bearer_auth(&credential.token)
         .header(
             reqwest::header::CONTENT_TYPE,
@@ -605,7 +609,10 @@ pub async fn download_bot_template(credential: &Credential, digest: &str) -> Res
     }
     let url = credential.url.trim_end_matches('/');
     let response = space_http_client(url)?
-        .get(format!("{url}/api/bot-template/files/{digest}"))
+        .get(format!(
+            "{url}{}",
+            space_api::bot_template_files_by_digest(digest)
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -799,7 +806,7 @@ pub struct DiagnosticsReport {
 /// Fetches the Admin's local diagnostics report.
 pub async fn diagnostics(credential: &Credential) -> Result<DiagnosticsReport> {
     let response = space_http_client(&credential.url)?
-        .get(format!("{}/api/diagnostics", credential.url))
+        .get(format!("{}{}", credential.url, space_api::DIAGNOSTICS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -873,12 +880,20 @@ pub async fn pair_with_ticket(
 
 /// The URL a local ticket is issued at.
 fn ticket_url(space_url: &str) -> String {
-    format!("{}/api/computer/ticket", space_url.trim_end_matches('/'))
+    format!(
+        "{}{}",
+        space_url.trim_end_matches('/'),
+        space_api::COMPUTER_TICKET
+    )
 }
 
 /// The URL a local ticket is exchanged at.
 fn pair_url(space_url: &str) -> String {
-    format!("{}/api/computer/pair", space_url.trim_end_matches('/'))
+    format!(
+        "{}{}",
+        space_url.trim_end_matches('/'),
+        space_api::COMPUTER_PAIR
+    )
 }
 
 /// The body a machine pairs with: the one-use ticket, the machine's name, and
@@ -934,8 +949,9 @@ impl std::error::Error for PairTokenRefused {}
 pub async fn create_pair_token(credential: &Credential, name: Option<&str>) -> Result<PairToken> {
     let response = device_code::pairing_client(&credential.url)?
         .post(format!(
-            "{}/api/computers/pair-token",
-            credential.url.trim_end_matches('/')
+            "{}{}",
+            credential.url.trim_end_matches('/'),
+            space_api::COMPUTERS_PAIR_TOKEN
         ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"name": name}))
@@ -990,8 +1006,9 @@ pub async fn redeem_pair_token(
 ) -> Result<PairedComputer> {
     let response = device_code::pairing_client(space_url)?
         .post(format!(
-            "{}/api/computer/pair-token",
-            space_url.trim_end_matches('/')
+            "{}{}",
+            space_url.trim_end_matches('/'),
+            space_api::COMPUTER_PAIR_TOKEN
         ))
         .json(&serde_json::json!({
             "token": token,
@@ -1240,7 +1257,10 @@ impl BotSession {
             .and_then(std::ffi::OsStr::to_str)
             .with_context(|| format!("{} has no usable file name", path.display()))?;
         let response = self
-            .request(reqwest::Method::POST, format!("{}/api/bot/files", self.url))
+            .request(
+                reqwest::Method::POST,
+                format!("{}{}", self.url, space_api::BOT_FILES),
+            )
             .query(&[
                 ("name", name),
                 (
@@ -1274,7 +1294,7 @@ impl BotSession {
         let response = self
             .request(
                 reqwest::Method::POST,
-                format!("{}/api/bot/audio/transcribe", self.url),
+                format!("{}{}", self.url, space_api::BOT_AUDIO_TRANSCRIBE),
             )
             .query(&query)
             .header(reqwest::header::CONTENT_TYPE, media_type)
@@ -1294,7 +1314,10 @@ impl BotSession {
     /// Exports the Conversation bound to the Bot's run token as Markdown.
     pub async fn export_chat(&self) -> Result<Vec<u8>> {
         let response = self
-            .request(reqwest::Method::GET, format!("{}/api/bot/export", self.url))
+            .request(
+                reqwest::Method::GET,
+                format!("{}{}", self.url, space_api::BOT_EXPORT),
+            )
             .bearer_auth(&self.token)
             .send()
             .await
@@ -1317,8 +1340,8 @@ impl BotSession {
         let bytes = read_page_for_upload(path)?;
         let command = Id::new();
         let url = page.map_or_else(
-            || format!("{}/api/bot/pages", self.url),
-            |page| format!("{}/api/bot/pages/{page}", self.url),
+            || format!("{}{}", self.url, space_api::BOT_PAGES),
+            |page| format!("{}{}", self.url, space_api::bot_pages_by_page(page)),
         );
         let mut request = self
             .request(reqwest::Method::POST, url)
@@ -1367,7 +1390,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::POST,
-                format!("{}/api/bot/messages", self.url),
+                format!("{}{}", self.url, space_api::BOT_MESSAGES),
             )
             .bearer_auth(&self.token)
             .json(&body)
@@ -1396,7 +1419,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/files/{file}", self.url),
+                format!("{}{}", self.url, space_api::bot_files_by_id(file)),
             )
             .bearer_auth(&self.token)
             .send()
@@ -1418,7 +1441,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/library", self.url),
+                format!("{}{}", self.url, space_api::BOT_LIBRARY),
             )
             .bearer_auth(&self.token)
             .send()
@@ -1438,12 +1461,15 @@ impl BotSession {
         include_canvas: bool,
     ) -> Result<neha_space_api::responses::BotBoardReadResult> {
         let response = accepted(
-            self.request(reqwest::Method::GET, format!("{}/api/bot/board", self.url))
-                .query(&[("include_canvas", include_canvas)])
-                .bearer_auth(&self.token)
-                .send()
-                .await
-                .context(SPACE_UNREACHABLE)?,
+            self.request(
+                reqwest::Method::GET,
+                format!("{}{}", self.url, space_api::BOT_BOARD),
+            )
+            .query(&[("include_canvas", include_canvas)])
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
         )
         .await?;
         response
@@ -1455,11 +1481,14 @@ impl BotSession {
     /// Lists the Tasks in the Container this Bot's shell is bound to.
     pub async fn task_list(&self) -> Result<neha_space_api::responses::BotTaskListResult> {
         let response = accepted(
-            self.request(reqwest::Method::GET, format!("{}/api/bot/tasks", self.url))
-                .bearer_auth(&self.token)
-                .send()
-                .await
-                .context(SPACE_UNREACHABLE)?,
+            self.request(
+                reqwest::Method::GET,
+                format!("{}{}", self.url, space_api::BOT_TASKS),
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
         )
         .await?;
         response
@@ -1477,7 +1506,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/tasks/{task}", self.url),
+                format!("{}{}", self.url, space_api::bot_tasks_by_task(task)),
             )
             .query(&[("tail", tail)])
             .bearer_auth(&self.token)
@@ -1506,7 +1535,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/threads/{thread}", self.url),
+                format!("{}{}", self.url, space_api::bot_threads_by_thread(thread)),
             )
             .query(&query)
             .bearer_auth(&self.token)
@@ -1526,7 +1555,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/pages/{page}", self.url),
+                format!("{}{}", self.url, space_api::bot_pages_by_page(page)),
             )
             .bearer_auth(&self.token)
             .send()
@@ -1560,7 +1589,11 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
         .and_then(std::ffi::OsStr::to_str)
         .with_context(|| format!("{} has no usable file name", path.display()))?;
     let response = space_http_client(&credential.url)?
-        .post(format!("{}/api/chats/{chat}/files", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            space_api::chats_by_chat_files(chat)
+        ))
         .query(&[
             ("name", name),
             (
@@ -1591,7 +1624,7 @@ pub async fn transcribe_audio(
     let (bytes, media_type) = read_audio_for_transcribe(path)?;
     let query = transcribe_query_params(options);
     let response = space_http_client(&credential.url)?
-        .post(format!("{}/api/voice/transcribe", credential.url))
+        .post(format!("{}{}", credential.url, space_api::VOICE_TRANSCRIBE))
         .query(&query)
         .header(reqwest::header::CONTENT_TYPE, media_type)
         .bearer_auth(&credential.token)
@@ -1681,7 +1714,11 @@ fn transcribe_query_params(options: AudioTranscribeOptions<'_>) -> Vec<(&'static
 /// Downloads a readable Chat's or Group's Markdown export.
 pub async fn export_chat(credential: &Credential, chat: Id) -> Result<Vec<u8>> {
     let response = space_http_client(&credential.url)?
-        .get(format!("{}/api/chats/{chat}/export", credential.url))
+        .get(format!(
+            "{}{}",
+            credential.url,
+            space_api::chats_by_chat_export(chat)
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1706,7 +1743,11 @@ pub async fn download_file(
 ) -> Result<(Option<String>, reqwest::Response)> {
     let response = accepted_session(
         space_http_client(&credential.url)?
-            .get(format!("{}/api/files/{file}", credential.url))
+            .get(format!(
+                "{}{}",
+                credential.url,
+                space_api::files_by_id(file)
+            ))
             .bearer_auth(&credential.token)
             .send()
             .await
@@ -1727,7 +1768,11 @@ pub async fn download_file(
 pub async fn download_page(credential: &Credential, page: Id) -> Result<(Option<String>, Vec<u8>)> {
     let response = accepted_session(
         space_http_client(&credential.url)?
-            .get(format!("{}/api/pages/{page}/download", credential.url))
+            .get(format!(
+                "{}{}",
+                credential.url,
+                space_api::pages_by_page_download(page)
+            ))
             .bearer_auth(&credential.token)
             .send()
             .await
@@ -1754,7 +1799,7 @@ pub async fn export_space(credential: &Credential, to: &Path) -> Result<()> {
     use std::io::Write as _;
 
     let response = space_http_client(&credential.url)?
-        .get(format!("{}/api/space/export", credential.url))
+        .get(format!("{}{}", credential.url, space_api::SPACE_EXPORT))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -2087,7 +2132,7 @@ fn session_refused(error: &anyhow::Error) -> Option<anyhow::Error> {
 
 pub(crate) async fn connect(credential: &Credential) -> Result<Socket> {
     let url = socket_url(&credential.url);
-    let mut request = format!("{url}/api/socket")
+    let mut request = format!("{url}{}", space_api::SOCKET)
         .into_client_request()
         .context("the Space URL is not usable")?;
     request.headers_mut().insert(

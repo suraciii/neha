@@ -13,6 +13,7 @@ mod external;
 mod invitations;
 mod push_relay;
 
+use neha_host_api::endpoints as ep;
 use std::sync::Arc;
 
 use axum::Router;
@@ -103,226 +104,196 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/readyz", get(ready))
         .merge(downloads::router())
         .merge(push_relay::router(Arc::clone(&hosting)))
-        .route("/api/host/config", get(config))
-        .route("/api/host/space-domain", get(verify_space_domain))
-        .route("/api/host/login", post(login))
-        .route("/api/host/login/authenticator", post(login_authenticator))
-        .route("/api/host/login/totp", post(login_authenticator))
-        .route("/api/host/login/code/request", post(request_email_otp))
-        .route("/api/host/login/code/verify", post(verify_email_otp))
-        .route("/api/host/register", post(register_open))
+        .route(ep::CONFIG, get(config))
+        .route(ep::SPACE_DOMAIN, get(verify_space_domain))
+        .route(ep::LOGIN, post(login))
+        .route(ep::LOGIN_AUTHENTICATOR, post(login_authenticator))
+        .route(ep::LOGIN_TOTP, post(login_authenticator))
+        .route(ep::LOGIN_CODE_REQUEST, post(request_email_otp))
+        .route(ep::LOGIN_CODE_VERIFY, post(verify_email_otp))
+        .route(ep::REGISTER, post(register_open))
         .route(
-            "/api/host/oauth/{provider}/start",
+            ep::OAUTH_BY_PROVIDER_START,
             get(start_external_sign_in).post(start_external_sign_in_json),
         )
         .route(
-            "/api/host/oauth/{provider}/callback",
+            ep::OAUTH_BY_PROVIDER_CALLBACK,
             get(external_sign_in_callback),
         )
-        .route("/api/host/identities", get(list_identities))
-        .route("/api/host/identities/{id}", delete(remove_linked_identity))
-        .route("/api/host/oauth/{provider}/link", post(start_identity_link))
+        .route(ep::IDENTITIES, get(list_identities))
+        .route(ep::IDENTITIES_BY_ID, delete(remove_linked_identity))
+        .route(ep::OAUTH_BY_PROVIDER_LINK, post(start_identity_link))
+        .route(ep::IDENTITIES_LINK_COMPLETE, post(complete_identity_link))
+        .route(ep::PASSKEYS, get(list_passkeys))
         .route(
-            "/api/host/identities/link/complete",
-            post(complete_identity_link),
-        )
-        .route("/api/host/passkeys", get(list_passkeys))
-        .route(
-            "/api/host/passkeys/register/start",
+            ep::PASSKEYS_REGISTER_START,
             post(start_passkey_registration),
         )
         .route(
-            "/api/host/passkeys/register/finish",
+            ep::PASSKEYS_REGISTER_FINISH,
             post(finish_passkey_registration),
         )
-        .route("/api/host/passkeys/login/start", post(start_passkey_login))
+        .route(ep::PASSKEYS_LOGIN_START, post(start_passkey_login))
+        .route(ep::PASSKEYS_LOGIN_FINISH, post(finish_passkey_login))
         .route(
-            "/api/host/passkeys/login/finish",
-            post(finish_passkey_login),
-        )
-        .route(
-            "/api/host/passkeys/{id}",
+            ep::PASSKEYS_BY_ID,
             patch(rename_passkey).delete(remove_passkey),
         )
-        .route("/api/host/authenticator/start", post(start_authenticator))
+        .route(ep::AUTHENTICATOR_START, post(start_authenticator))
+        .route(ep::AUTHENTICATOR_CONFIRM, post(confirm_authenticator))
+        .route(ep::AUTHENTICATOR_REMOVE, post(remove_authenticator))
         .route(
-            "/api/host/authenticator/confirm",
-            post(confirm_authenticator),
-        )
-        .route("/api/host/authenticator/remove", post(remove_authenticator))
-        .route(
-            "/api/host/admin/accounts/{id}/reset-authenticator",
+            ep::ADMIN_ACCOUNTS_BY_ID_RESET_AUTHENTICATOR,
             post(reset_authenticator),
         )
-        .route("/api/host/connect/pair", post(create_connect_pair))
-        .route("/api/host/direct/pair", post(create_direct_pair))
-        .route("/api/host/direct/pair/{pair_id}", get(direct_pair_state))
-        .route("/api/host/connect/pair/{nonce}", get(connect_pair_state))
-        .route("/api/host/connect/start", post(start_browser_connect))
+        .route(ep::CONNECT_PAIR, post(create_connect_pair))
+        .route(ep::DIRECT_PAIR, post(create_direct_pair))
+        .route(ep::DIRECT_PAIR_BY_PAIR_ID, get(direct_pair_state))
+        .route(ep::CONNECT_PAIR_BY_NONCE, get(connect_pair_state))
+        .route(ep::CONNECT_START, post(start_browser_connect))
+        .route(ep::CONNECT_BY_DEVICE_POLL, post(poll_browser_connect))
+        .route(ep::DEVICES_LOGIN, post(start_device_login))
+        .route(ep::DEVICES_LOGIN_BY_DEVICE, post(poll_device_login))
+        .route(ep::DEVICES_PREVIEW, post(preview_device_login))
+        .route(ep::DEVICES_APPROVE, post(approve_device_login))
+        .route(ep::DEVICES_DENY, post(deny_device_login))
+        .route(ep::PASSWORD_REQUEST, post(request_password_reset))
+        .route(ep::PASSWORD_RESET, post(reset_password))
+        .route(ep::PASSWORD_CHANGE, post(change_password))
         .route(
-            "/api/host/connect/{device}/poll",
-            post(poll_browser_connect),
-        )
-        .route("/api/host/devices/login", post(start_device_login))
-        .route("/api/host/devices/login/{device}", post(poll_device_login))
-        .route("/api/host/devices/preview", post(preview_device_login))
-        .route("/api/host/devices/approve", post(approve_device_login))
-        .route("/api/host/devices/deny", post(deny_device_login))
-        .route("/api/host/password/request", post(request_password_reset))
-        .route("/api/host/password/reset", post(reset_password))
-        .route("/api/host/password/change", post(change_password))
-        .route(
-            "/api/host/email/verify/request",
+            ep::EMAIL_VERIFY_REQUEST,
             post(request_account_email_verification),
         )
-        .route("/api/host/email/verify", post(verify_account_email))
-        .route("/api/host/email/change/request", post(request_email_change))
-        .route("/api/host/email/change/confirm", post(confirm_email_change))
-        .route("/api/host/logout", post(logout))
-        .route("/api/host/sessions", get(list_sessions))
+        .route(ep::EMAIL_VERIFY, post(verify_account_email))
+        .route(ep::EMAIL_CHANGE_REQUEST, post(request_email_change))
+        .route(ep::EMAIL_CHANGE_CONFIRM, post(confirm_email_change))
+        .route(ep::LOGOUT, post(logout))
+        .route(ep::SESSIONS, get(list_sessions))
+        .route(ep::SESSIONS_REVOKE_OTHERS, post(revoke_other_sessions))
+        .route(ep::SESSIONS_BY_ID, delete(revoke_session))
+        .route(ep::ME, get(me))
+        .route(ep::BILLING, get(account_billing))
         .route(
-            "/api/host/sessions/revoke-others",
-            post(revoke_other_sessions),
-        )
-        .route("/api/host/sessions/{id}", delete(revoke_session))
-        .route("/api/host/me", get(me))
-        .route("/api/host/billing", get(account_billing))
-        .route(
-            "/api/host/invitations",
+            ep::INVITATIONS,
             get(list_invitations).post(create_invitation),
         )
-        .route("/api/host/invitations/accept", post(accept_invitation))
-        .route("/api/host/invitations/lookup", post(lookup_invitation))
-        .route("/api/host/invitations/verify", post(verify_invitation))
-        .route("/api/host/invitations/redeem", post(redeem_invitation))
-        .route("/api/host/invitations/{id}", delete(revoke_invitation))
+        .route(ep::INVITATIONS_ACCEPT, post(accept_invitation))
+        .route(ep::INVITATIONS_LOOKUP, post(lookup_invitation))
+        .route(ep::INVITATIONS_VERIFY, post(verify_invitation))
+        .route(ep::INVITATIONS_REDEEM, post(redeem_invitation))
+        .route(ep::INVITATIONS_BY_ID, delete(revoke_invitation))
+        .route(ep::SPACE_INVITATIONS_LOOKUP, post(lookup_space_invitation))
+        .route(ep::SPACE_INVITATIONS_VERIFY, post(verify_space_invitation))
         .route(
-            "/api/host/space-invitations/lookup",
-            post(lookup_space_invitation),
-        )
-        .route(
-            "/api/host/space-invitations/verify",
-            post(verify_space_invitation),
-        )
-        .route(
-            "/api/host/space-invitations/register",
+            ep::SPACE_INVITATIONS_REGISTER,
             post(register_space_invitation),
         )
+        .route(ep::SPACE_INVITATIONS_ACCEPT, post(accept_space_invitation))
         .route(
-            "/api/host/space-invitations/accept",
-            post(accept_space_invitation),
-        )
-        .route(
-            "/api/host/space-invitations/received",
+            ep::SPACE_INVITATIONS_RECEIVED,
             get(received_space_invitations),
         )
         .route(
-            "/api/host/space-invitations/received/{id}/accept",
+            ep::SPACE_INVITATIONS_RECEIVED_BY_ID_ACCEPT,
             post(accept_received_space_invitation),
         )
         .route(
-            "/api/host/space-invitations/received/{id}/decline",
+            ep::SPACE_INVITATIONS_RECEIVED_BY_ID_DECLINE,
             post(decline_received_space_invitation),
         )
         .route(
-            "/api/host/space-invitations/desktop-handoff",
+            ep::SPACE_INVITATIONS_DESKTOP_HANDOFF,
             post(create_desktop_handoff),
         )
         .route(
-            "/api/host/space-invitations/desktop-redeem",
+            ep::SPACE_INVITATIONS_DESKTOP_REDEEM,
             post(redeem_desktop_handoff),
         )
-        .route("/api/host/admin/accounts", get(admin_accounts))
-        .route("/api/host/admin/accounts/{id}", patch(update_account))
-        .route("/api/host/admin/spaces", get(admin_spaces))
+        .route(ep::ADMIN_ACCOUNTS, get(admin_accounts))
+        .route(ep::ADMIN_ACCOUNTS_BY_ID, patch(update_account))
+        .route(ep::ADMIN_SPACES, get(admin_spaces))
         .route(
-            "/api/host/admin/admission",
+            ep::ADMIN_ADMISSION,
             get(admin_get_admission).patch(admin_update_admission),
         )
-        .route("/api/host/admin/mail/test", post(admin_test_mail))
-        .route("/api/host/admin/system", get(admin_system))
-        .route("/api/host/admin/catalog", get(admin_billing_catalog))
+        .route(ep::ADMIN_MAIL_TEST, post(admin_test_mail))
+        .route(ep::ADMIN_SYSTEM, get(admin_system))
+        .route(ep::ADMIN_CATALOG, get(admin_billing_catalog))
         .route(
-            "/api/host/admin/providers",
+            ep::ADMIN_PROVIDERS,
             get(admin_list_deployment_providers).post(admin_add_deployment_provider),
         )
         .route(
-            "/api/host/admin/providers/preview",
+            ep::ADMIN_PROVIDERS_PREVIEW,
             post(admin_preview_deployment_provider_models),
         )
         .route(
-            "/api/host/admin/providers/test",
+            ep::ADMIN_PROVIDERS_TEST,
             post(admin_test_deployment_provider_draft),
         )
         .route(
-            "/api/host/admin/providers/{id}",
+            ep::ADMIN_PROVIDERS_BY_ID,
             patch(admin_update_deployment_provider).delete(admin_delete_deployment_provider),
         )
         .route(
-            "/api/host/admin/providers/{id}/test",
+            ep::ADMIN_PROVIDERS_BY_ID_TEST,
             post(admin_test_deployment_provider),
         )
         .route(
-            "/api/host/admin/providers/{id}/refresh",
+            ep::ADMIN_PROVIDERS_BY_ID_REFRESH,
             post(admin_refresh_deployment_provider),
         )
         .route(
-            "/api/host/admin/providers/{id}/models",
+            ep::ADMIN_PROVIDERS_BY_ID_MODELS,
             post(admin_add_deployment_model),
         )
-        .route("/api/host/admin/models", get(admin_list_deployment_models))
+        .route(ep::ADMIN_MODELS, get(admin_list_deployment_models))
         .route(
-            "/api/host/admin/web-search",
+            ep::ADMIN_WEB_SEARCH,
             get(admin_get_web_search).put(admin_update_web_search),
         )
         .route(
-            "/api/host/admin/web-search/key",
+            ep::ADMIN_WEB_SEARCH_KEY,
             put(admin_set_web_search_key).delete(admin_clear_web_search_key),
         )
+        .route(ep::ADMIN_WEB_SEARCH_TEST, post(admin_test_web_search))
         .route(
-            "/api/host/admin/web-search/test",
-            post(admin_test_web_search),
-        )
-        .route(
-            "/api/host/admin/models/{id}",
+            ep::ADMIN_MODELS_BY_ID,
             patch(admin_update_deployment_model).delete(admin_delete_deployment_model),
         )
         .route(
-            "/api/host/admin/billing/config",
+            ep::ADMIN_BILLING_CONFIG,
             get(admin_get_billing_config).patch(admin_update_billing_config),
         )
-        .route("/api/host/admin/credits", get(admin_list_account_credits))
+        .route(ep::ADMIN_CREDITS, get(admin_list_account_credits))
         .route(
-            "/api/host/admin/credits/{id}",
+            ep::ADMIN_CREDITS_BY_ID,
             get(admin_account_credit_detail).patch(admin_set_account_credit_suspended),
         )
         .route(
-            "/api/host/admin/credits/{id}/grant",
+            ep::ADMIN_CREDITS_BY_ID_GRANT,
             post(admin_grant_account_credit),
         )
         .route(
-            "/api/host/admin/credits/{id}/revoke",
+            ep::ADMIN_CREDITS_BY_ID_REVOKE,
             post(admin_revoke_account_credit),
         )
-        .route("/api/host/admin/usage", get(admin_deployment_usage))
+        .route(ep::ADMIN_USAGE, get(admin_deployment_usage))
         .route(
-            "/api/host/admin/plugins",
+            ep::ADMIN_PLUGINS,
             get(admin_get_plugin_settings).patch(admin_update_plugin_settings),
         )
+        .route(ep::ADMIN_PLUGINS_RESET, post(admin_reset_plugin_settings))
         .route(
-            "/api/host/admin/plugins/reset",
-            post(admin_reset_plugin_settings),
-        )
-        .route(
-            "/api/host/admin/oauth-clients",
+            ep::ADMIN_OAUTH_CLIENTS,
             get(admin_list_oauth_clients).post(admin_add_oauth_client),
         )
         .route(
-            "/api/host/admin/oauth-clients/reset",
+            ep::ADMIN_OAUTH_CLIENTS_RESET,
             post(admin_reset_oauth_clients),
         )
         .route(
-            "/api/host/admin/oauth-clients/{id}",
+            ep::ADMIN_OAUTH_CLIENTS_BY_ID,
             patch(admin_update_oauth_client).delete(admin_delete_oauth_client),
         )
         .route("/api", any(api_not_found))

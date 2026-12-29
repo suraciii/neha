@@ -1,6 +1,7 @@
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { PromoteWidgetResult, WidgetCardInput, WidgetLib } from "@/shared/api";
 
-export const WIDGET_SANDBOX_URL = "/api/widgets/sandbox";
+export const WIDGET_SANDBOX_URL = spaceEndpoints.widgetsSandbox;
 
 const MAX_HTML_CACHE_ENTRIES = 24;
 let assetCache = new Map<string, Promise<string>>();
@@ -10,7 +11,7 @@ async function fetchWidgetAsset(name: string): Promise<string> {
   const cache = assetCache;
   const cached = cache.get(name);
   if (cached) return cached;
-  const promise = fetch(`/api/widgets/assets/${encodeURIComponent(name)}`, {
+  const promise = fetch(spaceEndpoints.widgetsAssetsByName(name), {
     credentials: "same-origin",
   })
     .then(async (response) => {
@@ -90,7 +91,7 @@ export async function loadWidgetHtml(fileId: string, signal?: AbortSignal): Prom
     cache.set(fileId, cached);
     return cached;
   }
-  const response = await fetch(`/api/widgets/${encodeURIComponent(fileId)}/content`, {
+  const response = await fetch(spaceEndpoints.widgetsByFileIdContent(fileId), {
     credentials: "same-origin",
     signal,
   });
@@ -111,7 +112,7 @@ export async function loadStandaloneShim(): Promise<string> {
 }
 
 export async function promoteWidgetToPage(messageId: string): Promise<PromoteWidgetResult> {
-  const response = await fetch(`/api/widgets/${encodeURIComponent(messageId)}/promote`, {
+  const response = await fetch(spaceEndpoints.widgetsByMessageIdPromote(messageId), {
     method: "POST",
     credentials: "same-origin",
   });

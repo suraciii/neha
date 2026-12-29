@@ -13,6 +13,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type {
   ActionDetail,
   ApprovalCard,
@@ -1391,12 +1392,18 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   onClick={() => {
                     const current = actionTarget?.action;
                     if (!current) return;
-                    const src = `/api/runs/${encodeURIComponent(props.run)}/actions/${encodeURIComponent(current.action)}/image`;
+                    const src = spaceEndpoints.runsByRunActionsByActionImage(
+                      props.run,
+                      current.action,
+                    );
                     props.onImage(src, t("runDetails.image"));
                   }}
                 >
                   <img
-                    src={`/api/runs/${encodeURIComponent(props.run)}/actions/${encodeURIComponent(actionTarget?.action.action ?? "")}/image`}
+                    src={spaceEndpoints.runsByRunActionsByActionImage(
+                      props.run,
+                      actionTarget?.action.action ?? "",
+                    )}
                     alt={t("runDetails.image")}
                     loading="lazy"
                     decoding="async"

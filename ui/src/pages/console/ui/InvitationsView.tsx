@@ -5,6 +5,7 @@
 //! Account accepts one into its Space or declines it; a Deployment that also
 //! lets an Account join by link keeps that one path beside the inbox.
 import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -113,7 +114,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
     try {
       const answer = await call<ReceivedSpaceInvitationsResponse>(
         "GET",
-        "/api/host/space-invitations/received",
+        hostEndpoints.spaceInvitationsReceived,
       );
       if (disposed || generation !== loadGeneration) return;
       const list = answer?.invitations ?? [];
@@ -165,13 +166,12 @@ export default function InvitationsView(props: InvitationsViewProps) {
     const isCurrent = () => !disposed && generation === actionGeneration;
     setActing({ id: invitation.id, kind });
     setActionError(null);
-    const base = `/api/host/space-invitations/received/${encodeURIComponent(invitation.id)}`;
     let askForName = false;
     try {
       if (kind === "accept") {
         const answer = await call<AcceptedSpaceInvitationResponse>(
           "POST",
-          `${base}/accept`,
+          hostEndpoints.spaceInvitationsReceivedByIdAccept(invitation.id),
           displayName === undefined ? undefined : { display_name: displayName },
         );
         if (!isCurrent()) return;
@@ -184,7 +184,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
         // after the list and count already reflect the acceptance.
         if (answer?.url) browserLocation.assign(answer.url);
       } else {
-        await call("POST", `${base}/decline`);
+        await call("POST", hostEndpoints.spaceInvitationsReceivedByIdDecline(invitation.id));
         if (!isCurrent()) return;
         const next = invitations().filter((entry) => entry.id !== invitation.id);
         setInvitations(next);

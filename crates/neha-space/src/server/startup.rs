@@ -4,6 +4,7 @@
 //! owns the shared types, and `space::start` owns listener binding and the
 //! public start entry points.
 
+use neha_space_api::endpoints as ep;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -55,7 +56,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store, StoreError};
 
 /// Outbound Worker Computer channel routes that must always use the direct TCP
 /// peer and never trust `X-Forwarded-For` or internal Gateway control signatures.
-const WORKER_PROXY_EXEMPT_PATHS: &[&str] = &["/api/computer/socket", "/api/computer/screen"];
+const WORKER_PROXY_EXEMPT_PATHS: &[&str] = &[ep::COMPUTER_SOCKET, ep::COMPUTER_SCREEN];
 
 use super::client::shell_recovery;
 use super::sessions::logout_space;
@@ -1904,145 +1905,136 @@ impl SpaceServer {
             .route("/readyz", get(ready))
             .route("/internal/spaces/{id}/wake", post(wake_space))
             .route("/metrics", any(metrics))
-            .route("/api/me", get(me))
+            .route(ep::ME, get(me))
             .route(
-                "/api/me/locale",
+                ep::ME_LOCALE,
                 axum::routing::put(crate::server::channel_api::set_my_locale),
             )
-            .route("/api/diagnostics", get(diagnostics))
-            .route("/api/logout", post(logout))
-            .route("/api/push", get(push_status))
-            .route("/api/channels", get(crate::server::channel_api::list))
+            .route(ep::DIAGNOSTICS, get(diagnostics))
+            .route(ep::LOGOUT, post(logout))
+            .route(ep::PUSH, get(push_status))
+            .route(ep::CHANNELS, get(crate::server::channel_api::list))
             .route(
-                "/api/channels/weixin/auth/start",
+                ep::CHANNELS_WEIXIN_AUTH_START,
                 post(crate::server::channel_api::auth_start),
             )
             .route(
-                "/api/channels/weixin/auth/{auth}",
+                ep::CHANNELS_WEIXIN_AUTH_BY_AUTH,
                 get(crate::server::channel_api::auth_poll),
             )
             .route(
-                "/api/channels/telegram/auth/start",
+                ep::CHANNELS_TELEGRAM_AUTH_START,
                 post(crate::server::channel_api::telegram_auth_start),
             )
             .route(
-                "/api/channels/telegram/auth/{auth}",
+                ep::CHANNELS_TELEGRAM_AUTH_BY_AUTH,
                 get(crate::server::channel_api::telegram_auth_poll),
             )
             .route(
-                "/api/channels/{kind}",
+                ep::CHANNELS_BY_KIND,
                 patch(crate::server::channel_api::patch)
                     .delete(crate::server::channel_api::disconnect),
             )
             .route(
-                "/api/push/subscriptions",
+                ep::PUSH_SUBSCRIPTIONS,
                 post(push_subscribe).delete(push_unsubscribe),
             )
-            .route("/api/shell", get(shell_recovery))
-            .route("/api/socket", get(socket))
-            .route(WORKER_PROXY_EXEMPT_PATHS[0], get(computer_socket))
-            .route(WORKER_PROXY_EXEMPT_PATHS[1], get(computer_screen))
-            .route("/api/screens/{bot}", get(screen))
-            .route("/api/computer/ticket", post(computer_ticket))
-            .route("/api/computer/pair", post(computer_pair))
-            .route("/api/computers/pair", post(computer_pair_start))
-            .route("/api/computers/pair/{device}", post(computer_pair_poll))
+            .route(ep::SHELL, get(shell_recovery))
+            .route(ep::SOCKET, get(socket))
+            .route(ep::COMPUTER_SOCKET, get(computer_socket))
+            .route(ep::COMPUTER_SCREEN, get(computer_screen))
+            .route(ep::SCREENS_BY_BOT, get(screen))
+            .route(ep::COMPUTER_TICKET, post(computer_ticket))
+            .route(ep::COMPUTER_PAIR, post(computer_pair))
+            .route(ep::COMPUTERS_PAIR, post(computer_pair_start))
+            .route(ep::COMPUTERS_PAIR_BY_DEVICE, post(computer_pair_poll))
+            .route(ep::COMPUTERS_PAIR_TOKEN, post(computer_pair_token_create))
+            .route(ep::COMPUTER_PAIR_TOKEN, post(computer_pair_token_redeem))
             .route(
-                "/api/computers/pair-token",
-                post(computer_pair_token_create),
-            )
-            .route("/api/computer/pair-token", post(computer_pair_token_redeem))
-            .route(
-                "/api/computers/{computer}/ssh-upgrade",
+                ep::COMPUTERS_BY_COMPUTER_SSH_UPGRADE,
                 post(computer_ssh_upgrade),
             )
             .route(
-                "/api/computers/{computer}/ssh-upgrade/{job}",
+                ep::COMPUTERS_BY_COMPUTER_SSH_UPGRADE_BY_JOB,
                 get(computer_ssh_upgrade_status),
             )
+            .route(ep::COMPUTER_UPDATE_MANIFEST, get(computer_update_manifest))
             .route(
-                crate::computer_updates::MANIFEST_PATH,
-                get(computer_update_manifest),
-            )
-            .route(
-                "/api/computer/update/artifact/{target}/{kind}",
+                ep::COMPUTER_UPDATE_ARTIFACT_BY_TARGET_BY_KIND,
                 get(computer_update_artifact),
             )
             .route(
-                "/api/computer/update/desktop/{filename}",
+                ep::COMPUTER_UPDATE_DESKTOP_BY_FILENAME,
                 get(computer_update_desktop),
             )
             .route(
-                "/api/chats/{chat}/files",
+                ep::CHATS_BY_CHAT_FILES,
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
-            .route("/api/chats/{chat}/export", get(super::export::export_chat))
-            .route("/api/files/{id}", get(file_download))
-            .route("/api/files/{id}/preview", get(file_preview))
+            .route(ep::CHATS_BY_CHAT_EXPORT, get(super::export::export_chat))
+            .route(ep::FILES_BY_ID, get(file_download))
+            .route(ep::FILES_BY_ID_PREVIEW, get(file_preview))
             .route(
-                "/api/bot-template/files",
+                ep::BOT_TEMPLATE_FILES,
                 post(upload_bot_template).layer(DefaultBodyLimit::max(MAX_BOT_TEMPLATE_BYTES)),
             )
+            .route(ep::BOT_TEMPLATE_FILES_BY_DIGEST, get(download_bot_template))
+            .route(ep::VOICE_CONFIG, get(crate::server::voice::config))
             .route(
-                "/api/bot-template/files/{digest}",
-                get(download_bot_template),
-            )
-            .route("/api/voice/config", get(crate::server::voice::config))
-            .route(
-                "/api/voice/dictate",
+                ep::VOICE_DICTATE,
                 get(crate::server::voice_dictate::dictate),
             )
             .route(
-                "/api/voice/session",
+                ep::VOICE_SESSION,
                 get(crate::server::voice_session::session),
             )
             .route(
-                "/api/voice/speech",
+                ep::VOICE_SPEECH,
                 post(crate::server::voice::speech).layer(DefaultBodyLimit::max(
                     crate::server::voice::MAX_VOICE_SPEECH_BYTES,
                 )),
             )
             .route(
-                "/api/voice/transcribe",
+                ep::VOICE_TRANSCRIBE,
                 post(crate::server::voice::transcribe).layer(DefaultBodyLimit::max(
                     crate::server::voice::MAX_VOICE_AUDIO_BYTES,
                 )),
             )
             .route(
-                "/api/runs/{run}/actions/{action}/image",
+                ep::RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE,
                 get(run_action_image),
             )
-            .route("/api/bot/messages", post(bot_message))
+            .route(ep::BOT_MESSAGES, post(bot_message))
             .route(
-                "/api/bot/audio/transcribe",
+                ep::BOT_AUDIO_TRANSCRIBE,
                 post(crate::server::voice::bot_transcribe).layer(DefaultBodyLimit::max(
                     crate::server::voice::MAX_VOICE_AUDIO_BYTES,
                 )),
             )
-            .route("/api/bot/library", get(bot_library))
-            .route("/api/bot/export", get(super::export::bot_export_chat))
-            .route("/api/bot/board", get(bot_board_read))
-            .route("/api/bot/tasks", get(bot_task_list))
-            .route("/api/bot/tasks/{task}", get(bot_task_get))
-            .route("/api/bot/threads/{thread}", get(bot_thread_read))
+            .route(ep::BOT_LIBRARY, get(bot_library))
+            .route(ep::BOT_EXPORT, get(super::export::bot_export_chat))
+            .route(ep::BOT_BOARD, get(bot_board_read))
+            .route(ep::BOT_TASKS, get(bot_task_list))
+            .route(ep::BOT_TASKS_BY_TASK, get(bot_task_get))
+            .route(ep::BOT_THREADS_BY_THREAD, get(bot_thread_read))
             .route(
-                "/api/bot/files",
+                ep::BOT_FILES,
                 post(bot_file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
-            .route("/api/bot/files/{id}", get(bot_file_download))
+            .route(ep::BOT_FILES_BY_ID, get(bot_file_download))
             .route(
-                "/api/bot/pages",
+                ep::BOT_PAGES,
                 post(bot_page_create).layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
             )
             .route(
-                "/api/bot/pages/{page}",
+                ep::BOT_PAGES_BY_PAGE,
                 get(bot_page_download)
                     .post(bot_page_save)
                     .layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
             )
-            .route("/api/pages/{page}/content", get(page_content))
-            .route("/api/pages/{page}/print", get(page_print))
-            .route("/api/pages/{page}/download", get(page_download))
+            .route(ep::PAGES_BY_PAGE_CONTENT, get(page_content))
+            .route(ep::PAGES_BY_PAGE_PRINT, get(page_print))
+            .route(ep::PAGES_BY_PAGE_DOWNLOAD, get(page_download))
             .route("/p/{token}", get(public_pages::public_page))
             .route(
                 "/p/{space_id}/{token}",
@@ -2076,76 +2068,73 @@ impl SpaceServer {
                 post(public_chat::temp_chat_messages_scoped)
                     .layer(DefaultBodyLimit::max(public_chat::MAX_TEMP_CHAT_BODY_BYTES)),
             )
+            .route(ep::PAGE_PREVIEWS_PENDING, get(crate::page_preview::pending))
             .route(
-                "/api/page-previews/pending",
-                get(crate::page_preview::pending),
-            )
-            .route(
-                "/api/page-previews/{page}",
+                ep::PAGE_PREVIEWS_BY_PAGE,
                 post(crate::page_preview::upload).layer(DefaultBodyLimit::max(
                     crate::page_preview::MAX_PREVIEW_BYTES,
                 )),
             )
-            .route("/api/mcp/signin/bind", get(mcp_sign_in_bind))
-            .route("/api/mcp/signin/{key}/callback", get(mcp_sign_in_callback))
+            .route(ep::MCP_SIGNIN_BIND, get(mcp_sign_in_bind))
+            .route(ep::MCP_SIGNIN_BY_KEY_CALLBACK, get(mcp_sign_in_callback))
             .route(
                 "/.well-known/neha-oauth-client/{document}",
                 get(oauth_client_metadata),
             )
-            .route("/api/mcp/card/sandbox", get(mcp_card_sandbox))
-            .route("/api/widgets/sandbox", get(widget_sandbox))
-            .route("/api/widgets/assets/{name}", get(widget_asset))
-            .route("/api/widgets/{file_id}/content", get(widget_content))
-            .route("/api/widgets/{message_id}/promote", post(widget_promote))
+            .route(ep::MCP_CARD_SANDBOX, get(mcp_card_sandbox))
+            .route(ep::WIDGETS_SANDBOX, get(widget_sandbox))
+            .route(ep::WIDGETS_ASSETS_BY_NAME, get(widget_asset))
+            .route(ep::WIDGETS_BY_FILE_ID_CONTENT, get(widget_content))
+            .route(ep::WIDGETS_BY_MESSAGE_ID_PROMOTE, post(widget_promote))
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
         {
             use super::directory;
             router = router
-                .route("/api/space/bootstrap", get(space_bootstrap))
-                .route("/api/space/attention", get(super::attention::get))
-                .route("/api/space/name", patch(directory::rename_space))
-                .route("/api/space/members", get(directory::members))
+                .route(ep::SPACE_BOOTSTRAP, get(space_bootstrap))
+                .route(ep::SPACE_ATTENTION, get(super::attention::get))
+                .route(ep::SPACE_NAME, patch(directory::rename_space))
+                .route(ep::SPACE_MEMBERS, get(directory::members))
                 .route(
-                    "/api/space/members/{local_user_id}/remove-impact",
+                    ep::SPACE_MEMBERS_BY_LOCAL_USER_ID_REMOVE_IMPACT,
                     get(directory::remove_impact).post(directory::remove_impact),
                 )
                 .route(
-                    "/api/space/members/{local_user_id}/remove",
+                    ep::SPACE_MEMBERS_BY_LOCAL_USER_ID_REMOVE,
                     post(directory::remove_member),
                 )
                 .route(
-                    "/api/space/leave-impact",
+                    ep::SPACE_LEAVE_IMPACT,
                     get(directory::leave_impact).post(directory::leave_impact),
                 )
-                .route("/api/space/leave", post(directory::leave_space))
+                .route(ep::SPACE_LEAVE, post(directory::leave_space))
                 .route(
-                    "/api/space/invitations",
+                    ep::SPACE_INVITATIONS,
                     get(directory::invitations).post(directory::create_invitation),
                 )
                 .route(
-                    "/api/space/invitations/received-count",
+                    ep::SPACE_INVITATIONS_RECEIVED_COUNT,
                     get(directory::received_invitation_count),
                 )
                 .route(
-                    "/api/space/invitations/{invitation_id}",
+                    ep::SPACE_INVITATIONS_BY_INVITATION_ID,
                     get(directory::invitation_status),
                 )
                 .route(
-                    "/api/space/invitations/{invitation_id}/url",
+                    ep::SPACE_INVITATIONS_BY_INVITATION_ID_URL,
                     get(directory::invitation_url),
                 )
                 .route(
-                    "/api/space/invitations/{invitation_id}/revoke",
+                    ep::SPACE_INVITATIONS_BY_INVITATION_ID_REVOKE,
                     post(directory::revoke_invitation),
                 )
-                .route("/api/space/export", get(super::export::export_space));
+                .route(ep::SPACE_EXPORT, get(super::export::export_space));
         }
         if !self.single_origin() {
             router = router
                 .route("/__auth", get(super::delegated::host_auth))
-                .route("/api/logout/space", post(logout_space))
+                .route(ep::LOGOUT_SPACE, post(logout_space))
                 .fallback(get(super::delegated::space_page));
         } else if self.ui.is_some() {
             router = router.fallback(get(client_file));

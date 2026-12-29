@@ -3,6 +3,8 @@
 // client never builds the document itself. The version rides in the query so a
 // save the viewer hears about reloads the frame, while the route itself ignores
 // it and always serves the current version.
+import { spaceEndpoints } from "@/generated/endpoints";
+
 export function pageContentUrl(page: string, version: number): string {
-  return `/api/pages/${encodeURIComponent(page)}/content?v=${version}`;
+  return `${spaceEndpoints.pagesByPageContent(page)}?v=${version}`;
 }

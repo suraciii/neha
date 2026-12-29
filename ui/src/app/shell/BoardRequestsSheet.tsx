@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type {
   Account,
   Approval,
@@ -1229,7 +1230,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                           variant="quiet"
                                           size="sm"
                                           icon="download"
-                                          href={`/api/files/${encodeURIComponent(file.id)}`}
+                                          href={spaceEndpoints.filesById(file.id)}
                                           download={name()}
                                           ariaLabel={t("chat.file.download", { name: name() })}
                                           data-outcome-file={file.id}

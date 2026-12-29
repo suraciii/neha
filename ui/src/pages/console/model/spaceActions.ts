@@ -1,6 +1,7 @@
 //! Creating, opening, and removing Spaces, and the dialogs that do it.
 
 import { type Accessor, createSignal, getOwner, onCleanup, type Setter } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { call, HostError } from "./hostApi";
@@ -154,7 +155,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   ) {
     const value = await call<UrlResponse>(
       "POST",
-      `/api/host/spaces/${encodeURIComponent(spaceId)}/enter`,
+      hostEndpoints.spacesByIdEnter(spaceId),
       destination === undefined ? undefined : { destination },
     );
     holdNavigation(destination === undefined ? spaceId : null, onRelease);
@@ -181,7 +182,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     const ok = await deps.withBusy(async () => {
       let spaceId: string;
       const postCreate = (address?: string) =>
-        call<CreatedSpaceResponse>("POST", "/api/host/spaces", {
+        call<CreatedSpaceResponse>("POST", hostEndpoints.spaces, {
           name: spaceName().trim(),
           ...(address ? { address } : {}),
           ...(customHost ? { custom_host: customHost } : {}),
