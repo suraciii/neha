@@ -1175,6 +1175,27 @@ impl RunQueue {
             .await;
     }
 
+    /// Test seam: waits for every in-flight background compaction task to
+    /// settle and exit naturally without aborting it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn join_background_compactions_for_test(&self) {
+        let _all = self
+            .bg_compactions
+            .permit
+            .acquire_many(MAX_CONCURRENT_BG_COMPACTIONS as u32)
+            .await;
+        let tasks: Vec<JoinHandle<()>> = self
+            .bg_compactions
+            .tasks
+            .lock()
+            .expect("background compactions lock")
+            .drain(..)
+            .collect();
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+
     /// Ends one Run execution and wakes a drain waiter when it was the last.
     fn end_work(&self) {
         let last = {

@@ -3136,7 +3136,13 @@ pub fn compaction_span(
         .iter()
         .find(|view| view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < cutoff)
         .is_none_or(|prior| {
-            snapshot_bot_replied_since(&snapshot, snapshot.chat, thread, prior.seq, cutoff)
+            snapshot_bot_replied_since(
+                &snapshot,
+                snapshot.chat,
+                thread,
+                crate::run::journal::compaction_reply_anchor(prior, cutoff),
+                cutoff,
+            )
         });
     compaction_span_from_snapshot(
         &snapshot,

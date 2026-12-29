@@ -2405,11 +2405,18 @@ async fn a_frozen_delegated_account_drops_staged_and_skips_background_compaction
     // `ChatCompacted` writes.
     let observed = inactive_observed.notified();
     tokio::pin!(observed);
+    observed.as_mut().enable();
     let second = fixture.send(&format!("second turn {filler}")).await;
     wait_run_terminal(&fixture.space, second).await;
     tokio::time::timeout(Duration::from_secs(10), observed.as_mut())
         .await
         .expect("background pre-compaction checked frozen account activity");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        runs.join_background_compactions_for_test(),
+    )
+    .await
+    .expect("background pre-compaction exited cleanly");
     assert_eq!(
         fixture.provider_requests.load(Ordering::SeqCst),
         2,
