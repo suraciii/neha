@@ -479,6 +479,130 @@ pub fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -
         .collect()
 }
 
+/// The eligible granted Local Computers that currently offer application-control
+/// tools (`app_windows`, `app_observe`, `app_act`) to this Run.
+///
+/// Subagents never receive interactive desktop tools.
+#[must_use]
+pub fn eligible_granted_app_computers(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    links: &dyn BotLinksPort,
+) -> Vec<Id> {
+    if run.subagent.is_some() {
+        return Vec::new();
+    }
+    eligible_granted_computers(state, run, bot)
+        .into_iter()
+        .filter(|computer| {
+            state.computers.get(computer).is_some_and(|view| {
+                view.kind == "local" && links.offers_apps(state, view, run.acting)
+            })
+        })
+        .collect()
+}
+
+/// Returns whether this Run is offered Local application-control tools
+/// (`app_windows`, `app_observe`, `app_act`), either on a Local Home Computer
+/// or on an eligible granted Local Computer.
+///
+/// This is the single authority read by `screens_offered` (tool offering) and
+/// `screen_tools_visible` (`neha:doc` `computer-use` guide visibility).
+#[must_use]
+pub fn run_offers_app_tools(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    acting: Id,
+    links: &dyn BotLinksPort,
+) -> bool {
+    if run.subagent.is_some() {
+        return false;
+    }
+    let home = home_computer(run, bot);
+    if state
+        .computers
+        .get(&home)
+        .is_some_and(|view| view.kind == "local" && links.offers_apps(state, view, acting))
+    {
+        return true;
+    }
+    !eligible_granted_app_computers(state, run, bot, links).is_empty()
+}
+
+/// Resolves the target Computer for one tool call.
+///
+/// For non-app tools this delegates directly to [`resolve_tool_target`]. For
+/// Local application tools (`app_windows`, `app_observe`, `app_act`, and
+/// retired `app_*` calls), an explicit `computer` argument always resolves by
+/// name or ID; when omitted on a non-Local Home Computer (Hosted or SSH), it
+/// defaults to the sole eligible granted Local Computer with app control, or
+/// returns a self-correcting error naming candidates when more than one is
+/// available.
+pub fn resolve_call_target(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    tool: &str,
+    arguments: &serde_json::Value,
+    links: &dyn BotLinksPort,
+) -> Result<Id, String> {
+    if !neha::tool::is_app_tool(tool) {
+        return resolve_tool_target(state, run, bot, arguments);
+    }
+    let named = arguments
+        .get("computer")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if named.is_some() {
+        return resolve_named_computer(state, run, bot, named);
+    }
+    let home = home_computer(run, bot);
+    if state
+        .computers
+        .get(&home)
+        .is_some_and(|view| view.kind == "local")
+    {
+        return Ok(home);
+    }
+    let app_ready = eligible_granted_app_computers(state, run, bot, links);
+    match app_ready.as_slice() {
+        [only] => Ok(*only),
+        [] => {
+            // If exactly one granted Local Computer exists (e.g. currently
+            // offline or lacking app-control permission), target it so Phase 1
+            // and Phase 2 preflight report the specific refusal for that machine.
+            let granted_locals: Vec<Id> = eligible_granted_computers(state, run, bot)
+                .into_iter()
+                .filter(|computer| {
+                    state
+                        .computers
+                        .get(computer)
+                        .is_some_and(|view| view.kind == "local")
+                })
+                .collect();
+            if granted_locals.len() == 1 {
+                Ok(granted_locals[0])
+            } else {
+                Ok(home)
+            }
+        }
+        many => {
+            let names: Vec<&str> = many
+                .iter()
+                .filter_map(|id| state.computers.get(id).map(|view| view.name.as_str()))
+                .collect();
+            Err(format!(
+                "more than one Local Computer supports app control ({}); pass `computer` with \
+                 the target Computer name or ID",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 /// Resolves the `computer` argument one tool call carries.
 ///
 /// Absent names the Home Computer. A value may be an exact identifier or a

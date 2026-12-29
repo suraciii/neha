@@ -1522,9 +1522,15 @@ impl Recorder for RunRecorder<'_, '_> {
                 let bot = state.bots.get(&run.bot)?;
                 // The card that consumes this claim must be the one for the
                 // Computer the call names, not merely the Run's home.
-                let computer =
-                    crate::computer_access::resolve_tool_target(&state, run, bot, &call.arguments)
-                        .ok()?;
+                let computer = crate::computer_access::resolve_call_target(
+                    &state,
+                    run,
+                    bot,
+                    &call.tool,
+                    &call.arguments,
+                    self.log.links(),
+                )
+                .ok()?;
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
                     && self.log.links().online(computer)
@@ -1657,9 +1663,21 @@ impl Recorder for RunRecorder<'_, '_> {
                             .get(&self.log.run)
                             .zip(state.bots.get(&self.log.bot))
                             .is_some_and(|(run, bot)| {
-                                !approval::explicit_ask_rule_matches(
-                                    &state, &self.log, run, bot, call,
+                                crate::computer_access::resolve_run_computer_use(
+                                    &state,
+                                    run,
+                                    bot,
+                                    card.computer,
                                 )
+                                .is_ok()
+                                    && !approval::explicit_ask_rule_matches_on(
+                                        &state,
+                                        &self.log,
+                                        run,
+                                        bot,
+                                        card.computer,
+                                        call,
+                                    )
                             });
                         local_owner_holds && mode_holds && ask_rule_holds
                     });

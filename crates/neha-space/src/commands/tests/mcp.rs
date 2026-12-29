@@ -1712,7 +1712,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         owner,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -1950,7 +1950,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         owner,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -2072,7 +2072,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         owner,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -3287,7 +3287,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
         owner,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -5919,7 +5919,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         admin.id,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -9904,7 +9904,7 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
             reason: "computer_timeout",
             detail: None,
         }],
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
     let run_view = fixture
@@ -10151,7 +10151,7 @@ async fn a_pending_computer_mcp_approval_starts_its_server_on_resume() {
             server_name: "computer:slow".to_owned(),
         }]),
         unavailable_mcps: Vec::new(),
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
     let run_view = fixture
@@ -10309,7 +10309,7 @@ async fn a_resume_starts_every_possible_normalized_pending_server() {
             },
         ]),
         unavailable_mcps: Vec::new(),
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
     let run_view = fixture
@@ -10566,7 +10566,7 @@ async fn a_resume_authorizes_the_exact_normalized_pending_server() {
             },
         ]),
         unavailable_mcps: Vec::new(),
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
     let run_view = fixture
@@ -10733,7 +10733,7 @@ async fn a_resume_recovers_a_long_server_name_by_its_hashed_prefix() {
             server_name,
         }]),
         unavailable_mcps: Vec::new(),
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
     let run_view = fixture
@@ -10957,7 +10957,7 @@ async fn a_resume_preserves_multi_server_loaded_tool_order() {
             },
         ]),
         unavailable_mcps: Vec::new(),
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
     let run_view = fixture
@@ -11988,7 +11988,7 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
         admin.id,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         Some(chat),
         Some(run),
         None,
@@ -12109,7 +12109,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
         admin.id,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -12135,7 +12135,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
         admin.id,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,
@@ -12174,7 +12174,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
         admin.id,
         false,
         space.plane.solo_local(),
-        neha_bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::NONE,
         None,
         None,
         None,

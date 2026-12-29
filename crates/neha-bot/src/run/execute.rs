@@ -1332,36 +1332,46 @@ pub fn browsers_offered_in(computer: &ComputerView, links: &dyn BotLinksPort) ->
     links.offers_screen(computer.id, &computer.kind)
 }
 
-/// The model tool family permitted on the run's Computer.
+/// The model tool families permitted on this Run's reachable Computers.
+///
+/// Hosted screen/browser capabilities and `takeover` (`request_control`) come
+/// from the Run's Home Computer; `app_tools` (`app_windows`, `app_observe`,
+/// `app_act`) is orthogonal and is offered whenever either a Local Home
+/// Computer or an eligible granted Local Computer supports app control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ScreenOffer {
-    #[default]
-    None,
-    Hosted {
-        takeover: bool,
-        /// Whether the Model reads images and receives `screenshot`/`screen_act`.
-        images: bool,
-        /// Whether the Hosted browser semantic tools are offered.
-        browser: bool,
-    },
-    Local {
-        /// Whether the Local Computer's application-control tools are offered.
-        app_tools: bool,
-        takeover: bool,
-    },
+pub struct ScreenOffer {
+    /// Whether the Model reads images and receives Hosted `screenshot`/`screen_act`.
+    pub hosted_images: bool,
+    /// Whether the Hosted browser semantic tools are offered.
+    pub hosted_browser: bool,
+    /// Whether Local application-control tools (`app_windows`, `app_observe`, `app_act`)
+    /// are offered.
+    pub app_tools: bool,
+    /// Whether `request_control` (User takeover on the Home Computer's screen) is offered.
+    pub takeover: bool,
 }
 
 impl ScreenOffer {
+    /// No screen, browser, desktop app, or takeover tools offered.
+    pub const NONE: Self = Self {
+        hosted_images: false,
+        hosted_browser: false,
+        app_tools: false,
+        takeover: false,
+    };
+
     /// Whether this offer exposes any Hosted browser or screen surface
     /// (`hosted-browser` guide scope).
     #[must_use]
     pub const fn has_hosted_surface(self) -> bool {
-        matches!(
-            self,
-            Self::Hosted {
-                images, browser, ..
-            } if images || browser
-        )
+        self.hosted_images || self.hosted_browser
+    }
+
+    /// Whether this offer exposes Local application-control tools
+    /// (`computer-use` guide scope).
+    #[must_use]
+    pub const fn has_app_tools(self) -> bool {
+        self.app_tools
     }
 }
 
@@ -1370,36 +1380,52 @@ pub fn screens_offered(
     pending: &crate::run::PendingRun,
     links: &dyn BotLinksPort,
 ) -> ScreenOffer {
-    let Ok(state) = state.read() else {
-        return ScreenOffer::None;
-    };
-    match state.computers.get(&pending.computer) {
-        Some(view) if view.kind == "local" => {
-            let app_tools = links.offers_apps(&state, view, pending.acting);
-            ScreenOffer::Local {
-                app_tools,
-                takeover: pending.bot.owner == pending.acting
-                    && pending.acting == view.owner
-                    && neha_record::state::StateAccess::is_solo_owner_container(
-                        &*state,
-                        pending.chat.id(),
-                        pending.acting,
-                    )
-                    && links.supports_local_control(view.id),
-            }
-        }
-        Some(view)
-            if screens_offered_in(&pending.model, view, links)
-                || browsers_offered_in(view, links) =>
-        {
-            ScreenOffer::Hosted {
-                takeover: pending.bot.owner == pending.acting,
-                images: screens_offered_in(&pending.model, view, links),
-                browser: browsers_offered_in(view, links),
-            }
-        }
-        _ => ScreenOffer::None,
+    if pending.subagent.is_some() {
+        return ScreenOffer::NONE;
     }
+    let Ok(state) = state.read() else {
+        return ScreenOffer::NONE;
+    };
+    let mut offer = match state.computers.get(&pending.computer) {
+        Some(view) if view.kind == "local" => ScreenOffer {
+            hosted_images: false,
+            hosted_browser: false,
+            app_tools: links.offers_apps(&state, view, pending.acting),
+            takeover: pending.bot.owner == pending.acting
+                && pending.acting == view.owner
+                && neha_record::state::StateAccess::is_solo_owner_container(
+                    &*state,
+                    pending.chat.id(),
+                    pending.acting,
+                )
+                && links.supports_local_control(view.id),
+        },
+        Some(view) => {
+            let hosted_images = screens_offered_in(&pending.model, view, links);
+            let hosted_browser = browsers_offered_in(view, links);
+            ScreenOffer {
+                hosted_images,
+                hosted_browser,
+                app_tools: false,
+                takeover: pending.bot.owner == pending.acting && (hosted_images || hosted_browser),
+            }
+        }
+        None => ScreenOffer::NONE,
+    };
+    // When the RunView is projected (every live Run), the single authority in
+    // `computer_access::run_offers_app_tools` covers both Home Local and
+    // eligible granted Local Computers; the Local branch above serves as a
+    // fallback for minimal unit fixtures without a RunView in `state.runs`.
+    if let Some(run) = state.runs.get(&pending.run) {
+        offer.app_tools = crate::computer_access::run_offers_app_tools(
+            &state,
+            run,
+            &pending.bot,
+            pending.acting,
+            links,
+        );
+    }
+    offer
 }
 
 /// The tools a run offers: the built-in ones, a skill's, and a server's.
@@ -3563,17 +3589,11 @@ mod tests {
         let links = NoLinks {
             local_control: true,
         };
-        assert!(matches!(
-            super::screens_offered(&shared, &chat_request, &links),
-            super::ScreenOffer::Local { takeover: true, .. }
-        ));
+        assert!(super::screens_offered(&shared, &chat_request, &links).takeover);
         let mut board_request = pending_run(&bot_view, &run, computer);
         board_request.chat = ConversationView::Board(board_view);
         assert!(
-            matches!(
-                super::screens_offered(&shared, &board_request, &links),
-                super::ScreenOffer::Local { takeover: true, .. }
-            ),
+            super::screens_offered(&shared, &board_request, &links).takeover,
             "a solo Board offers Local takeover"
         );
         shared
@@ -3591,14 +3611,169 @@ mod tests {
                 .unwrap(),
             );
         assert!(
-            matches!(
-                super::screens_offered(&shared, &board_request, &links),
-                super::ScreenOffer::Local {
-                    takeover: false,
-                    ..
-                }
-            ),
+            !super::screens_offered(&shared, &board_request, &links).takeover,
             "a shared Board keeps Local takeover read-only"
+        );
+
+        // A headless Hosted Home Computer with an eligible granted Local
+        // Computer offering apps receives `app_tools` without leaking
+        // `request_control` (`takeover` stays false).
+        let hosted = Id::new();
+        let granted_local = Id::new();
+        let hosted_bot = Id::new();
+        let hosted_chat = Id::new();
+        let hosted_bot_view: BotView = serde_json::from_value(json!({
+            "id": hosted_bot,
+            "owner": owner,
+            "name": "Neha",
+            "computer": hosted,
+            "chat": hosted_chat,
+        }))
+        .unwrap();
+        let mut hosted_run = run_view(Id::new());
+        hosted_run.bot = hosted_bot;
+        hosted_run.chat = hosted_chat;
+        hosted_run.acting = owner;
+        hosted_run.computer = Some(hosted);
+        let hosted_request = pending_run(&hosted_bot_view, &hosted_run, hosted);
+        {
+            let mut guard = shared.write().unwrap();
+            guard.computers.insert(
+                hosted,
+                neha_record::entities::recorded_computer(
+                    hosted,
+                    owner,
+                    "hosted".to_owned(),
+                    "/workspace".to_owned(),
+                    "Space Computer".to_owned(),
+                    neha::record::ComputerSharing::Shared,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            );
+            guard.computers.insert(
+                granted_local,
+                neha_record::entities::recorded_computer(
+                    granted_local,
+                    owner,
+                    "local".to_owned(),
+                    "C:\\work".to_owned(),
+                    "szf-work".to_owned(),
+                    neha::record::ComputerSharing::Shared,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            );
+            guard.bots.insert(hosted_bot, hosted_bot_view.clone());
+            guard.chats.insert(
+                hosted_chat,
+                ChatView {
+                    id: hosted_chat,
+                    owner,
+                    bot: hosted_bot,
+                    status: ChatStatus::Idle,
+                    active_run: None,
+                    plan: None,
+                    waiting: None,
+                    background: None,
+                    last_message_preview: None,
+                },
+            );
+            guard.runs.insert(hosted_run.id, hosted_run);
+            guard.computer_order.push(hosted);
+            guard.computer_order.push(granted_local);
+            guard.computer_grants.insert((granted_local, hosted_bot));
+        }
+        struct GrantedAppLinks;
+        impl crate::ports::BotLinksPort for GrantedAppLinks {
+            fn online(&self, _computer: Id) -> bool {
+                true
+            }
+            fn hosted_workers(&self) -> bool {
+                false
+            }
+            fn path_style(&self, _computer: Id) -> neha::folder::PathStyle {
+                neha::folder::PathStyle::Posix
+            }
+            fn declared_path_style(&self, _computer: Id) -> Option<neha::folder::PathStyle> {
+                None
+            }
+            fn reported_workspace(&self, _computer: Id) -> Option<String> {
+                None
+            }
+            fn run_workspace(&self, _run: Id, _computer: Id) -> Option<String> {
+                None
+            }
+            fn channel_version(&self, _computer: Id) -> Option<u32> {
+                None
+            }
+            fn computer_update_status(
+                &self,
+                _computer: Id,
+            ) -> Option<neha::computer::ComputerUpdateStatus> {
+                None
+            }
+            fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
+                crate::ports::BotComputerAccess::default()
+            }
+            fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+                None
+            }
+            fn lock_revocations(
+                &self,
+            ) -> futures_util::future::BoxFuture<'_, neha_record::locks::LockGuard<'_>>
+            {
+                unreachable!("not used")
+            }
+            fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+            fn stop_background_scope(
+                &self,
+                _computer: Id,
+                _bot: &str,
+                _owner_key: Option<&str>,
+                _session: Option<&str>,
+            ) {
+            }
+            fn origin(&self, _computer: Id) -> Option<String> {
+                None
+            }
+            fn public_host(&self) -> Option<String> {
+                None
+            }
+            fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
+                false
+            }
+            fn offers_apps(
+                &self,
+                _state: &State,
+                computer: &neha_record::state::ComputerView,
+                _acting: Id,
+            ) -> bool {
+                computer.kind == "local"
+            }
+            fn supports_local_control(&self, _computer: Id) -> bool {
+                true
+            }
+            fn computer_resetting(&self, _computer: Id) -> bool {
+                false
+            }
+        }
+        let offer = super::screens_offered(&shared, &hosted_request, &GrantedAppLinks);
+        assert_eq!(
+            offer,
+            super::ScreenOffer {
+                hosted_images: false,
+                hosted_browser: false,
+                app_tools: true,
+                takeover: false,
+            },
+            "headless Hosted Home with granted Local app control gets app_tools without takeover"
         );
     }
 

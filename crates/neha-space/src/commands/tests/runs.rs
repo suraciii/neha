@@ -12212,7 +12212,7 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.log.parts.capabilities = neha_bot::run::PromptCapabilities {
         reads_images: true,
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         offers_web_fetch: true,
         web_search_unavailable: Some(neha_bot::run::WebSearchUnavailable {
             missing_provider: Some(WebSearchProviderKind::Tavily),
@@ -13690,7 +13690,7 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         skills: String::new(),
         mcp: McpCatalog::default(),
         unavailable_mcps: Vec::new(),
-        screens: neha_bot::run::ScreenOffer::None,
+        screens: neha_bot::run::ScreenOffer::NONE,
         interactive_widgets: false,
     };
 

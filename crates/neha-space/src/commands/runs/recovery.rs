@@ -676,7 +676,7 @@ async fn resume_run_inner(
     let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
     let screens_for_run = pending
         .as_ref()
-        .map_or(neha_bot::run::ScreenOffer::None, |pending| {
+        .map_or(neha_bot::run::ScreenOffer::NONE, |pending| {
             screens_offered(state, pending, bot_links)
         });
     let interactive_widgets = deps

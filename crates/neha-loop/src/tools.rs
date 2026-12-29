@@ -873,7 +873,15 @@ pub fn multi_computer_specs() -> Vec<ToolSpec> {
 pub fn offers_computer_parameter(name: &str) -> bool {
     matches!(
         name,
-        SHELL | READ_FILE | WRITE_FILE | EDIT_FILE | LIST_FILES | RUN_SKILL_SCRIPT
+        SHELL
+            | READ_FILE
+            | WRITE_FILE
+            | EDIT_FILE
+            | LIST_FILES
+            | RUN_SKILL_SCRIPT
+            | APP_WINDOWS
+            | APP_OBSERVE
+            | APP_ACT
     ) || is_process(name)
         || is_document(name)
 }
@@ -913,11 +921,17 @@ pub fn with_computer_parameter(spec: &mut ToolSpec) {
     else {
         return;
     };
+    let description = if APP_NAMES.contains(&spec.name.as_str()) {
+        "Optional target Local Computer name or ID. Omit to use your Home Local Computer or the \
+         sole granted Local Computer with app control."
+    } else {
+        "Optional target Computer name or ID. Omit to use your Home Computer."
+    };
     properties.insert(
         "computer".to_owned(),
         json!({
             "type": "string",
-            "description": "Optional target Computer name or ID. Omit to use your Home Computer."
+            "description": description
         }),
     );
 }

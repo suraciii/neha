@@ -172,7 +172,11 @@ pub(super) fn check_app_and_secret_screen(
     run_vault_requests: Option<&[VaultRequestView]>,
 ) -> Result<AppSecretPreflight, String> {
     let app_tool = neha::tool::is_app_tool(&call.tool);
-    if app_tool && !links.offers_apps(state, computer_view, acting) {
+    let subagent = state
+        .runs
+        .get(&run)
+        .is_some_and(|view| view.subagent.is_some());
+    if app_tool && (subagent || !links.offers_apps(state, computer_view, acting)) {
         return Err(neha::computer::LOCAL_APP_CONTROL_REFUSAL.to_owned());
     }
     // Blind typing a secret into a screen or desktop app resolves every named

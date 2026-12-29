@@ -899,6 +899,7 @@ where
     // An action a record wrote before a Run could reach more than one
     // Computer has no target of its own; the Run's Computer answers for it.
     let target = data.computer.or(run.computer);
+    let targets_home = data.computer.is_none() || data.computer == run.computer;
     let pair = target.map(|computer| (computer, bot));
     // Only a Local Computer gates a skill's first script run. A Hosted
     // Computer's scripts run without a consent, so their actions must not
@@ -920,7 +921,8 @@ where
     {
         state.insert_script_run((bot, acting, skill, script));
     }
-    let screenshot = data.server.is_none()
+    let screenshot = targets_home
+        && data.server.is_none()
         && neha::tool::observes_screen_result(&data.tool, &data.arguments, false);
     state.insert_run_decision(data.run, data.decision);
     if screenshot && let Some(pair) = pair {
@@ -993,15 +995,17 @@ where
     let observed =
         neha::tool::observes_screen_result(&data.tool, &action.arguments, recorded_image);
     action.image = data.image;
-    // A fresh screenshot of the built-in tool, with the picture
-    // the record keeps, is the observation a handoff resume asked
-    // for: after it the run may act on what it sees. A failed
-    // screenshot, and a server's tool that merely shares the name,
-    // leave the guard on.
+    // A fresh screenshot of the built-in tool on the Run's Home Computer, with
+    // the picture the record keeps, is the observation a handoff resume asked
+    // for: after it the run may act on what it sees. A failed screenshot, a
+    // server's tool that merely shares the name, and an observation on a
+    // granted Computer leave the Home screen guard on.
     // A semantic `browser_snapshot` reads page text, not pixels: it must not
     // clear the screen's pixel/resolution re-observation lock after a handoff
     // or a resize.
-    let screenshot = data.server.is_none()
+    let targets_home = action.computer.is_none() || action.computer == run.computer;
+    let screenshot = targets_home
+        && data.server.is_none()
         && observed
         && data.tool != neha::tool::BROWSER_SNAPSHOT
         && data.status == neha::record::ActionStatus::Succeeded;

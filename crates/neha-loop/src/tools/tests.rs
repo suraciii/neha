@@ -3918,6 +3918,7 @@ fn the_target_computer_is_not_part_of_the_action() {
             r#"{"computer":"cmp_1","path":"/tmp/a","content":"x"}"#,
         ),
         (LIST_FILES, r#"{"computer":"cmp_1","path":"/tmp"}"#),
+        (APP_NAMES[0], r#"{"computer":"cmp_1"}"#),
     ] {
         assert!(action(name, arguments).is_ok(), "{name}");
     }
@@ -3927,8 +3928,14 @@ fn the_target_computer_is_not_part_of_the_action() {
     );
     assert!(script.is_ok(), "{script:?}");
     // A tool that does not take a target keeps refusing the extra key.
-    assert!(action(APP_NAMES[0], r#"{"computer":"cmp_1"}"#).is_err());
     assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
+    assert!(
+        action(
+            super::BROWSER_NAVIGATE,
+            r#"{"computer":"cmp_1","url":"https://example.com"}"#
+        )
+        .is_err()
+    );
     assert!(action(REQUEST_CONTROL, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
 }
 
@@ -4117,4 +4124,46 @@ fn edit_file_parses_valid_calls_and_rejects_invalid_ones() {
     assert!(!props.contains_key("limit"));
     let write = tools.iter().find(|tool| tool.name == WRITE_FILE).unwrap();
     assert!(!write.description.contains("edit_file"));
+}
+
+#[test]
+fn app_tools_accept_and_strip_optional_computer_parameter() {
+    for name in [super::APP_WINDOWS, super::APP_OBSERVE, super::APP_ACT] {
+        assert!(
+            super::offers_computer_parameter(name),
+            "{name} takes optional computer"
+        );
+    }
+    let mut specs = super::app_specs();
+    for spec in &mut specs {
+        super::with_computer_parameter(spec);
+        assert!(
+            spec.parameters["properties"]["computer"].is_object(),
+            "{} schema carries computer",
+            spec.name
+        );
+    }
+    assert!(matches!(
+        parse(super::APP_WINDOWS, r#"{"computer":"szf-work","query":"WeChat"}"#),
+        Ok(Call::Computer(Action::Screen {
+            command: ScreenCommand::AppWindows { query: Some(q) }
+        })) if q == "WeChat"
+    ));
+    assert!(matches!(
+        parse(
+            super::APP_OBSERVE,
+            r#"{"computer":"szf-work","app":"WeChat","screenshot":true}"#,
+        ),
+        Ok(Call::Computer(Action::Screen {
+            command: ScreenCommand::AppObserve { app: Some(app), screenshot: true, .. }
+        })) if app == "WeChat"
+    ));
+    assert!(matches!(
+        parse(
+            super::APP_ACT,
+            r#"{"computer":"szf-work","app":"WeChat","actions":[{"kind":"activate"}]}"#,
+        ),
+        Ok(Call::Space(SpaceCall::AppAct(batch)))
+            if batch.app.as_deref() == Some("WeChat") && batch.steps.len() == 1
+    ));
 }

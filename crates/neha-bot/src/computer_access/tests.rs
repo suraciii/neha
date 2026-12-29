@@ -630,6 +630,172 @@ fn a_tool_target_accepts_an_id_and_a_unique_name() {
 }
 
 #[test]
+fn hosted_home_app_tools_resolve_sole_granted_local_and_refuse_ambiguous_or_shared() {
+    use neha_record::locks::{LockGuard, Rank};
+
+    struct AppLinks {
+        app_ready: std::collections::HashSet<Id>,
+        revocations: std::sync::Arc<tokio::sync::Mutex<()>>,
+    }
+    impl crate::ports::BotLinksPort for AppLinks {
+        fn online(&self, computer: Id) -> bool {
+            self.app_ready.contains(&computer)
+        }
+        fn hosted_workers(&self) -> bool {
+            true
+        }
+        fn path_style(&self, _computer: Id) -> neha::folder::PathStyle {
+            neha::folder::PathStyle::Posix
+        }
+        fn declared_path_style(&self, _computer: Id) -> Option<neha::folder::PathStyle> {
+            None
+        }
+        fn reported_workspace(&self, _computer: Id) -> Option<String> {
+            None
+        }
+        fn run_workspace(&self, _run: Id, _computer: Id) -> Option<String> {
+            None
+        }
+        fn channel_version(&self, computer: Id) -> Option<u32> {
+            self.app_ready
+                .contains(&computer)
+                .then_some(neha::computer::COMPUTER_MCP_CHANNEL_VERSION)
+        }
+        fn computer_update_status(
+            &self,
+            _computer: Id,
+        ) -> Option<neha::computer::ComputerUpdateStatus> {
+            None
+        }
+        fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
+            crate::ports::BotComputerAccess::default()
+        }
+        fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+            None
+        }
+        fn lock_revocations(&self) -> futures_util::future::BoxFuture<'_, LockGuard<'_>> {
+            Box::pin(async move { LockGuard::single(&self.revocations, Rank::Revocations).await })
+        }
+        fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+        fn stop_background_scope(
+            &self,
+            _computer: Id,
+            _bot: &str,
+            _owner_key: Option<&str>,
+            _session: Option<&str>,
+        ) {
+        }
+        fn origin(&self, _computer: Id) -> Option<String> {
+            None
+        }
+        fn public_host(&self) -> Option<String> {
+            None
+        }
+        fn offers_screen(&self, _computer: Id, kind: &str) -> bool {
+            kind == "hosted"
+        }
+        fn offers_apps(&self, _state: &State, computer: &ComputerView, acting: Id) -> bool {
+            computer.kind == "local"
+                && computer.owner == acting
+                && self.app_ready.contains(&computer.id)
+        }
+        fn supports_local_control(&self, _computer: Id) -> bool {
+            false
+        }
+        fn computer_resetting(&self, _computer: Id) -> bool {
+            false
+        }
+    }
+
+    let mut state = State::default();
+    let owner = Id::new();
+    let hosted = computer(&mut state, owner, "Space Computer");
+    state.computers.get_mut(&hosted).unwrap().kind = "hosted".to_owned();
+    let win = computer(&mut state, owner, "szf-work");
+    let mac = computer(&mut state, owner, "mac-studio");
+    let bot = bot(&mut state, owner, hosted);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((win, bot.id));
+
+    let one_ready = AppLinks {
+        app_ready: [win].into_iter().collect(),
+        revocations: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+    };
+    assert!(run_offers_app_tools(&state, &run, &bot, owner, &one_ready));
+    // Omitting `computer` on an app tool defaults to the sole ready granted Local Computer.
+    assert_eq!(
+        resolve_call_target(&state, &run, &bot, "app_windows", &json!({}), &one_ready),
+        Ok(win)
+    );
+    // Non-app tools still default to the Hosted Home Computer.
+    assert_eq!(
+        resolve_call_target(
+            &state,
+            &run,
+            &bot,
+            "read_file",
+            &json!({"path": "a.txt"}),
+            &one_ready
+        ),
+        Ok(hosted)
+    );
+
+    // Subagent never receives app tools even if the Local grant is ready.
+    let mut subagent_run = run.clone();
+    subagent_run.origin = RunOrigin::Subagent;
+    subagent_run.subagent = Some(Id::new());
+    subagent_run.origin_attended = true;
+    state.first_use_allowed.insert((bot.id, owner, win));
+    assert!(!run_offers_app_tools(
+        &state,
+        &subagent_run,
+        &bot,
+        owner,
+        &one_ready
+    ));
+
+    // Shared Group hides granted Local app tools.
+    let mut group_run = run.clone();
+    group_run.chat = self::group(&mut state, owner);
+    assert!(run_offers_app_tools(
+        &state, &group_run, &bot, owner, &one_ready
+    ));
+    share_group(&mut state, group_run.chat, Id::new());
+    assert!(!run_offers_app_tools(
+        &state, &group_run, &bot, owner, &one_ready
+    ));
+
+    // Two ready granted Local Computers require explicit `computer` name/ID.
+    state.computer_grants.insert((mac, bot.id));
+    let two_ready = AppLinks {
+        app_ready: [win, mac].into_iter().collect(),
+        revocations: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+    };
+    let ambiguous = resolve_call_target(&state, &run, &bot, "app_observe", &json!({}), &two_ready)
+        .expect_err("ambiguous default must fail");
+    assert!(
+        ambiguous.contains("szf-work") && ambiguous.contains("mac-studio"),
+        "error names both candidates: {ambiguous}"
+    );
+    assert_eq!(
+        resolve_call_target(
+            &state,
+            &run,
+            &bot,
+            "app_observe",
+            &json!({"computer": "mac-studio"}),
+            &two_ready
+        ),
+        Ok(mac)
+    );
+
+    // Revoking the grant removes app tools immediately.
+    state.computer_grants.remove(&(win, bot.id));
+    state.computer_grants.remove(&(mac, bot.id));
+    assert!(!run_offers_app_tools(&state, &run, &bot, owner, &two_ready));
+}
+
+#[test]
 fn external_taint_tracks_ssh_mcp_web_and_transfer_sources() {
     let mut state = State::default();
     let owner = Id::new();

@@ -1183,7 +1183,7 @@ mod tests {
             skills: String::new(),
             mcp: catalog,
             unavailable_mcps: unavailable,
-            screens: ScreenOffer::None,
+            screens: ScreenOffer::NONE,
             interactive_widgets: false,
         }
     }
