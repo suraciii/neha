@@ -6458,6 +6458,93 @@ async fn an_overflow_retry_drops_the_continuation_and_the_anchor() {
 }
 
 #[tokio::test]
+async fn overflow_slim_after_appended_one_shot_note_does_not_panic() {
+    // Regression: appending a long `one_shot_note` / hint to a projection
+    // ending on a non-User turn must keep `Projection`'s unit arrays aligned
+    // so Stage 3/5 overflow slimming on that trailing User turn never panics.
+    let model = FakeModel::with(vec![too_large(), reply("recovered")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        one_shot_notes: VecDeque::from([Some("note ".repeat(2_500))]),
+        ..TestRecorder::default()
+    };
+    let history = vec![
+        Message::user("go"),
+        Message::assistant_with_calls(None, vec![call("call-1", "read_file", json!({}))]),
+        Message::tool_result("call-1", "ok"),
+    ];
+    let request = RunRequest::new("system", history, 100).with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "recovered");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let sent_note = requests[1]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .as_deref()
+        .unwrap();
+    assert!(
+        sent_note.len() < "note ".repeat(2_500).len(),
+        "Stage 3/5 clipped the appended one-shot note cleanly"
+    );
+}
+
+#[tokio::test]
+async fn anchored_picture_only_overflow_slim_accepts_picture_drop() {
+    // Regression: when Step 1's Provider anchor counted far fewer tokens than
+    // the local heuristic, Step 2's picture-only overflow drop (which removes
+    // picture bytes while adding a short 36-char omission marker on short text
+    // below the Stage 5 floor) must compare in the same unanchored unit space
+    // so the drop is accepted.
+    let model = FakeModel::with(vec![
+        Ok(ModelReply {
+            content: None,
+            reasoning: None,
+            tool_calls: vec![call("call-1", "shell", json!({"command": "true"}))],
+            usage: Usage {
+                uncached_input: 5,
+                ..Usage::default()
+            },
+            continuation: None,
+            web_activities: Vec::new(),
+        }),
+        too_large(),
+        reply("recovered without picture"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let history = vec![Message::user("a".repeat(500)).with_pictures(vec![
+        neha::computer::Picture {
+            media_type: "image/jpeg",
+            bytes: vec![0u8; 4096],
+            width: 1920,
+            height: 1080,
+            display_width: 1920,
+            display_height: 1080,
+        },
+    ])];
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(1_000_000)
+        .with_reads_images(true);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "recovered without picture");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2].messages.iter().all(|m| m.pictures.is_empty()),
+        "the slimmed retry stripped the screenshot and succeeded"
+    );
+}
+
+#[tokio::test]
 async fn an_overflow_retry_never_loses_the_active_plan() {
     // The last-resort slim keeps one raw tool result; the Model's own checklist
     // is older than that, and losing it would leave the Run without the plan it
