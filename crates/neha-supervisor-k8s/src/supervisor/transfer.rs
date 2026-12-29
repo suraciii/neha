@@ -6,7 +6,7 @@
 
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Secret};
-use kube::api::{ListParams, Patch, PatchParams, PostParams};
+use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::{Resource, ResourceExt};
 use neha::cluster::ResetState;
 use serde_json::{Value, json};
@@ -31,6 +31,10 @@ use super::observed::{
     validate_pvc_owner, validate_secret_owner, validate_worker_metadata,
 };
 use super::{EPOCH_ATTEMPTS, ManagedRole, REQUEST_BUDGET, Supervisor};
+
+// A missing Job is normally repairable. A delayed POST must not recreate one
+// after a wake has cancelled it. Only the latest cancellation matters.
+const CANCELLED_ARCHIVE: &str = "neha.cancelled-archive-generation";
 
 impl Supervisor {
     /// Starts an asynchronous archive Job for one stopped Worker.
@@ -72,6 +76,11 @@ impl Supervisor {
             transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
         let mut repair = false;
         if recorded > 0 && generation == recorded {
+            if pvc.annotations().get(CANCELLED_ARCHIVE) == Some(&generation.to_string()) {
+                return Err(Error::Conflict(
+                    "this archive generation was cancelled".into(),
+                ));
+            }
             let pvc = self.ensure_pvc_transfer_label(computer, &pvc).await?;
             if let Some(job) = self
                 .current_transfer_job(
@@ -282,6 +291,88 @@ impl Supervisor {
             "Supervisor started a Workspace archive Job"
         );
         Ok(generation)
+    }
+
+    /// Stop an uncommitted upload, never the PVC holding its source data.
+    pub async fn cancel_archive_worker(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        generation: u64,
+    ) -> Result<(), Error> {
+        self.run_live(Box::pin(async {
+            let started = tokio::time::Instant::now();
+            self.assert_live()?;
+            let _guard = self.lock_space(space_id).await;
+            self.reject_purged_worker(computer, space_id).await?;
+            let pvc = self.prepare_worker(computer, space_id, epoch).await?;
+            let owner = pvc_space(&pvc);
+            let space_id = owner.as_deref();
+            if generation == 0
+                || pvc_transfer_generation(&pvc, TransferKind::Archive)? != generation
+            {
+                return Err(Error::Conflict("the archive generation changed".into()));
+            }
+            let job = self
+                .current_transfer_job(computer, space_id, &pvc, TransferKind::Archive)
+                .await?;
+            if job.as_ref().is_some_and(job_is_complete) {
+                return Err(Error::Conflict("the archive Job completed".into()));
+            }
+            // Fence repairs before removing the Job, including across a restart.
+            if pvc.annotations().get(CANCELLED_ARCHIVE) != Some(&generation.to_string()) {
+                let patch = json!({ "metadata": {
+                    "resourceVersion": resource_version(pvc.meta())?,
+                    "annotations": { CANCELLED_ARCHIVE: generation.to_string() },
+                }});
+                self.assert_live()?;
+                self.pvcs
+                    .patch(
+                        &pvc_name(computer),
+                        &PatchParams::default(),
+                        &Patch::Merge(&patch),
+                    )
+                    .await
+                    .map_err(backend_error)?;
+            }
+            if let Some(job) = job {
+                // Never retry a version conflict with a fresh Job: completion
+                // could have won the race and its evidence must survive.
+                let params = DeleteParams {
+                    preconditions: Some(Preconditions {
+                        uid: Some(
+                            job.uid()
+                                .ok_or_else(|| Error::Internal("archive Job has no uid".into()))?,
+                        ),
+                        resource_version: Some(resource_version(job.meta())?),
+                    }),
+                    ..DeleteParams::foreground()
+                };
+                self.verify_worker_epoch(computer, space_id, epoch, &pvc)
+                    .await?;
+                self.assert_live()?;
+                match self.jobs.delete(&job.name_any(), &params).await {
+                    Ok(_) => self.wait_for_jobs_gone(&[job], started).await?,
+                    Err(error) if is_not_found(&error) => (),
+                    Err(error) if is_conflict(&error) => {
+                        return Err(Error::Conflict("the archive Job changed".into()));
+                    }
+                    Err(error) => return Err(backend_error(error)),
+                }
+            }
+            self.verify_worker_epoch(computer, space_id, epoch, &pvc)
+                .await?;
+            self.reconcile_delete_transfer_secret(computer, space_id, generation)
+                .await?;
+            if pvc_has_intent(&pvc, TransferKind::Archive) {
+                self.clear_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION)
+                    .await?;
+            }
+            self.clear_transfer_label_when_idle(computer, space_id)
+                .await
+        }))
+        .await
     }
 
     /// Returns the archive state for one Worker without requiring an epoch.

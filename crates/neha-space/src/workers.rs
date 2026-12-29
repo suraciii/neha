@@ -16,9 +16,9 @@ use neha_supervisor_client::ResetPoll;
 #[cfg(test)]
 pub(crate) use neha_supervisor_client::WorkspaceArchiveTimings;
 pub(crate) use neha_supervisor_client::{
-    ArchiveStatus, ERROR_BACKOFF_MAX, RestoreStart, RestoreStatus, START_RETRY_BACKOFF,
-    SupervisorClient, TransferPostOutcome, TransferState, TransferStatusOutcome,
-    WARN_REPEAT_INTERVAL, build_http_client,
+    ArchiveStatus, CancelArchiveOutcome, ERROR_BACKOFF_MAX, RestoreStart, RestoreStatus,
+    START_RETRY_BACKOFF, SupervisorClient, TransferPostOutcome, TransferState,
+    TransferStatusOutcome, WARN_REPEAT_INTERVAL, build_http_client,
 };
 pub use neha_supervisor_client::{
     CreateOutcome, ResetError, StartError, StartOutcome, WorkerConfig, stop_space_workers,
@@ -427,6 +427,11 @@ pub(crate) struct TransferRun {
     pub(crate) restore_unsupported: bool,
     /// The archive generation this run belongs to.
     pub(crate) archive_generation: Option<i64>,
+    /// The archive generation for which the manager already asked the
+    /// Supervisor to cancel. A generation is asked at most once, so an
+    /// unsupported, refused, or failed answer keeps the original wait path
+    /// without reissuing the request on every tick.
+    pub(crate) cancel_attempted_generation: Option<i64>,
     /// Whether an archived Worker's residual PVC still needs a Supervisor
     /// delete after a failed release.
     pub(crate) pending_cleanup: bool,
@@ -1678,6 +1683,17 @@ impl WorkerRuntime {
         computer: Id,
     ) -> TransferStatusOutcome<ArchiveStatus> {
         self.client.archive_status(computer).await
+    }
+
+    /// Sends one `DELETE /v1/workers/{computer}/archive`.
+    pub(crate) async fn workspace_archive_cancel(
+        &self,
+        computer: Id,
+        generation: i64,
+    ) -> CancelArchiveOutcome {
+        self.client
+            .cancel_archive(computer, self.epoch(), generation)
+            .await
     }
 
     /// Sends one `POST /v1/workers/{computer}/restore`.

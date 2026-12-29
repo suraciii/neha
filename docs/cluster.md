@@ -297,6 +297,27 @@ in the RuntimeClass `overhead.podFixed`. Do not count the workload twice.
   Check browser startup, wake, and a small-file archive and restore on the
   target pool before sizing its overhead.
 
+### Protect node-local working directories
+
+Set these options on the Supervisor, not the Worker. Both switches default to
+`false`. Leave them off for network storage that can move between nodes.
+
+- On Karpenter pools, `NEHA_WORKER_KARPENTER_PROTECT=true` marks running
+  Workers and archive uploads with `karpenter.sh/do-not-disrupt`. Archive Pods
+  can schedule on a cordoned or disrupting node to read the local volume.
+  Restore Jobs use normal scheduling.
+- For node-local storage, `NEHA_WORKER_LOCAL_STORAGE_HOLD=true` keeps a small
+  pause Pod on the stopped Worker's node. It mounts no working directory or
+  credentials, has no network access, and does not count as an active Worker.
+  Use `NEHA_WORKER_HOLD_IMAGE` to mirror `registry.k8s.io/pause:3.10` if needed.
+  The Supervisor releases the hold after the replacement Worker is scheduled
+  or the volume is deleted.
+
+These settings reduce voluntary disruption, not hardware failure. A held node
+can still cost money while its Worker sleeps. If a hold cannot schedule, the
+Supervisor logs a warning and lets the Worker stop. Use durable storage or
+backups for data that must survive node loss.
+
 ## Deploy
 
 1. Build the Server image. The Cluster Dockerfile includes the PostgreSQL and
@@ -667,9 +688,12 @@ minutes. An older Supervisor that returns `404` pauses restore attempts for one
 hour. See [Storage](storage.md#archive-working-directories) for object cleanup and the
 orphan sweep.
 
-A wake demanded while the working directory is `archiving` waits for the archive to
-reach a terminal state and for the restore or rollback that follows; that wake
-budget is the 40-minute Space archive timeout plus the 5-minute restore budget.
+A wake during `archiving` asks the Supervisor to cancel the pending upload
+and reuse the original PVC. The Worker waits for the transfer Pod to release
+the volume. If the archive is already verified, cancellation is not confirmed,
+or the Supervisor does not support cancellation, the Space continues the
+normal archive and restore or rollback. The wake budget in that case is the
+40-minute Space archive timeout plus the 5-minute restore budget.
 A wake of an `archived` or `restoring` Computer uses the 5-minute restore
 budget, and an ordinary active Computer keeps the 60-second attach window.
 

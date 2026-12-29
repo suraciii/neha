@@ -212,6 +212,9 @@ SUPERVISOR_POD_ENV_NAMES = (
     "NEHA_WORKER_IMAGE",
     "NEHA_WORKER_STORAGE_CLASS",
     "NEHA_WORKER_RUNTIME_CLASS",
+    "NEHA_WORKER_KARPENTER_PROTECT",
+    "NEHA_WORKER_LOCAL_STORAGE_HOLD",
+    "NEHA_WORKER_HOLD_IMAGE",
     "NEHA_SPACE_URL",
     "NEHA_PUBLIC_HOST",
     "NEHA_CLEANUP_IMAGE",
@@ -2471,6 +2474,9 @@ def validate_supervisor_availability(
 
     for name in SUPERVISOR_POD_ENV_NAMES:
         assert name in settings, f"the Supervisor Deployment must set {name}"
+    for name in ("NEHA_WORKER_KARPENTER_PROTECT", "NEHA_WORKER_LOCAL_STORAGE_HOLD"):
+        assert settings[name].get("value") in ("true", "false"), name
+    assert settings["NEHA_WORKER_HOLD_IMAGE"].get("value", "").strip(), "empty hold image"
     validate_supervisor_pod_address_env(container)
     validate_supervisor_worker_proxy_env(container)
     validate_worker_egress_proxy_placement(documents, "Supervisor")

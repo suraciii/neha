@@ -32,6 +32,14 @@ pub(crate) const POD_NAMESPACE_ENV: &str = "POD_NAMESPACE";
 pub(crate) const WORKER_EGRESS_PROXY_ENV: &str = "NEHA_WORKER_EGRESS_PROXY";
 /// The environment variable that lists hosts exempted from the Worker proxy.
 pub(crate) const WORKER_NO_PROXY_ENV: &str = "NEHA_WORKER_NO_PROXY";
+/// The environment variable that keeps Karpenter from disrupting Workers.
+pub(crate) const KARPENTER_PROTECT_ENV: &str = "NEHA_WORKER_KARPENTER_PROTECT";
+/// The environment variable that holds a stopped Worker's node-local volume.
+pub(crate) const LOCAL_STORAGE_HOLD_ENV: &str = "NEHA_WORKER_LOCAL_STORAGE_HOLD";
+/// The environment variable that names the image used by Hold Pods.
+pub(crate) const HOLD_IMAGE_ENV: &str = "NEHA_WORKER_HOLD_IMAGE";
+/// The default image of a Hold Pod.
+const DEFAULT_HOLD_IMAGE: &str = "registry.k8s.io/pause:3.10";
 /// The default namespace of the Supervisor Pod and its leader Lease.
 pub const DEFAULT_LEADER_NAMESPACE: &str = "neha-system";
 /// The default leader Lease duration.
@@ -90,6 +98,9 @@ pub struct Config {
     worker_memory_limit: String,
     worker_ephemeral_storage_limit: String,
     worker_orphan_disconnect_seconds: Option<u64>,
+    karpenter_protect: bool,
+    local_storage_hold: bool,
+    hold_image: String,
     leader_election: bool,
     pod_id: String,
     pod_addr: Option<SocketAddr>,
@@ -112,6 +123,10 @@ impl Config {
     /// positive whole numbers; zero or a non-number refuses startup.
     /// `NEHA_WORKER_EGRESS_PROXY` and `NEHA_WORKER_NO_PROXY` are optional Worker
     /// proxy settings; blank means unset, and a malformed value refuses startup.
+    /// `NEHA_WORKER_KARPENTER_PROTECT` and `NEHA_WORKER_LOCAL_STORAGE_HOLD` are
+    /// optional booleans that default off. `NEHA_WORKER_HOLD_IMAGE` is an
+    /// optional image used by Hold Pods and defaults to
+    /// `registry.k8s.io/pause:3.10`.
     pub fn from_env() -> Result<Self, String> {
         let token = required("NEHA_SUPERVISOR_TOKEN")?;
         let worker_image = required("NEHA_WORKER_IMAGE")?;
@@ -173,6 +188,9 @@ impl Config {
             DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT,
         )?;
         let worker_orphan_disconnect_seconds = env_optional_seconds(WORKER_ORPHAN_DISCONNECT_ENV)?;
+        let karpenter_protect = env_bool(KARPENTER_PROTECT_ENV, false)?;
+        let local_storage_hold = env_bool(LOCAL_STORAGE_HOLD_ENV, false)?;
+        let hold_image = optional(HOLD_IMAGE_ENV)?.unwrap_or_else(|| DEFAULT_HOLD_IMAGE.to_owned());
         let leader_election = env_bool(LEADER_ELECTION_ENV, false)?;
         let pod_addr = env_pod_addr()?;
         if leader_election && pod_addr.is_none() {
@@ -229,6 +247,9 @@ impl Config {
             worker_memory_limit,
             worker_ephemeral_storage_limit,
             worker_orphan_disconnect_seconds,
+            karpenter_protect,
+            local_storage_hold,
+            hold_image,
             leader_election,
             pod_id,
             pod_addr,
@@ -271,6 +292,9 @@ impl Config {
             worker_memory_limit: DEFAULT_WORKER_MEMORY_LIMIT.to_owned(),
             worker_ephemeral_storage_limit: DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT.to_owned(),
             worker_orphan_disconnect_seconds: None,
+            karpenter_protect: false,
+            local_storage_hold: false,
+            hold_image: DEFAULT_HOLD_IMAGE.to_owned(),
             leader_election: false,
             pod_id: String::new(),
             pod_addr: None,
@@ -447,6 +471,26 @@ impl Config {
         self.worker_orphan_disconnect_seconds
     }
 
+    /// Returns whether Karpenter must not voluntarily disrupt Workers and
+    /// archive uploads.
+    #[must_use]
+    pub(crate) fn karpenter_protect(&self) -> bool {
+        self.karpenter_protect
+    }
+
+    /// Returns whether a stopped Worker keeps a Hold Pod on its node-local
+    /// volume's node.
+    #[must_use]
+    pub(crate) fn local_storage_hold(&self) -> bool {
+        self.local_storage_hold
+    }
+
+    /// Returns the image used by Hold Pods.
+    #[must_use]
+    pub(crate) fn hold_image(&self) -> &str {
+        &self.hold_image
+    }
+
     /// Returns whether this replica participates in Leader election.
     #[must_use]
     pub fn leader_election(&self) -> bool {
@@ -595,6 +639,20 @@ impl Config {
     #[must_use]
     pub fn with_worker_orphan_disconnect_seconds(mut self, seconds: u64) -> Self {
         self.worker_orphan_disconnect_seconds = Some(seconds);
+        self
+    }
+
+    /// Enables or disables Karpenter protection for Workers and archive Jobs.
+    #[must_use]
+    pub fn with_karpenter_protect(mut self, enabled: bool) -> Self {
+        self.karpenter_protect = enabled;
+        self
+    }
+
+    /// Enables or disables node-local storage Hold Pods.
+    #[must_use]
+    pub fn with_local_storage_hold(mut self, enabled: bool) -> Self {
+        self.local_storage_hold = enabled;
         self
     }
 

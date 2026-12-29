@@ -17,9 +17,9 @@ use neha::id::Id;
 use serde_json::{Value, json};
 
 use crate::{
-    CapacityPressure, CapacitySnapshot, ResetError, ResetPoll, ResetPostOutcome, ResetStatusError,
-    ResetTracking, StartError, StartOutcome, StartPriority, StartWorkerRequest, SupervisorClient,
-    WorkerConfig, build_http_client, stop_space_workers,
+    CancelArchiveOutcome, CapacityPressure, CapacitySnapshot, ResetError, ResetPoll,
+    ResetPostOutcome, ResetStatusError, ResetTracking, StartError, StartOutcome, StartPriority,
+    StartWorkerRequest, SupervisorClient, WorkerConfig, build_http_client, stop_space_workers,
 };
 
 /// Binds a port without listening on it.
@@ -1786,4 +1786,75 @@ async fn a_positional_array_is_neither_a_queued_answer_nor_a_capacity_snapshot()
     let error = client.start(Id::new(), 0).await.unwrap_err();
     assert!(matches!(error, StartError::Failed(_)), "{error:?}");
     assert!(client.capacity().await.is_err());
+}
+
+#[tokio::test]
+async fn archive_cancel_sends_the_generation_query_and_classifies_the_answer() {
+    let answer = Arc::new(AtomicU16::new(204));
+    let scripted = Arc::clone(&answer);
+    let supervisor = crate::test_support::FakeSupervisor::builder()
+        .on_archive_delete(move |_call| {
+            let answer = Arc::clone(&scripted);
+            async move {
+                axum::http::StatusCode::from_u16(answer.load(Ordering::SeqCst))
+                    .unwrap()
+                    .into_response()
+            }
+        })
+        .start()
+        .await;
+    let space = "01a22190-0000-7000-8000-000000000000";
+    let config = supervisor
+        .config("secret", Duration::from_secs(1))
+        .with_space(space);
+    let client = SupervisorClient::new(&config).unwrap();
+    let computer = Id::new();
+
+    assert_eq!(
+        client.cancel_archive(computer, 9, 3).await,
+        CancelArchiveOutcome::Cancelled
+    );
+    let call = supervisor.calls().pop().expect("one cancel request");
+    assert_eq!(call.method, "DELETE");
+    assert_eq!(call.path, format!("/v1/workers/{computer}/archive"));
+    assert_eq!(call.authorization, "Bearer secret");
+    assert_eq!(call.epoch, "9");
+    assert!(
+        call.query.split('&').any(|pair| pair == "generation=3"),
+        "{}",
+        call.query
+    );
+    assert!(
+        call.query
+            .split('&')
+            .any(|pair| pair == format!("space_id={space}")),
+        "{}",
+        call.query
+    );
+
+    // A completed or moved archive: the caller must keep waiting.
+    answer.store(409, Ordering::SeqCst);
+    assert!(matches!(
+        client.cancel_archive(computer, 9, 3).await,
+        CancelArchiveOutcome::Refused(_)
+    ));
+    // An older Supervisor has no DELETE route.
+    for status in [404, 405] {
+        answer.store(status, Ordering::SeqCst);
+        assert_eq!(
+            client.cancel_archive(computer, 9, 3).await,
+            CancelArchiveOutcome::Unsupported
+        );
+    }
+    // Every other answer leaves the caller on its original polling path.
+    for status in [400, 500] {
+        answer.store(status, Ordering::SeqCst);
+        assert!(
+            matches!(
+                client.cancel_archive(computer, 9, 3).await,
+                CancelArchiveOutcome::Failed(_)
+            ),
+            "status={status}"
+        );
+    }
 }

@@ -219,6 +219,8 @@ pub(crate) struct FakeSupervisorState {
     pub(crate) restore_requests: Vec<FakeRestoreRequest>,
     pub(crate) restored_objects: std::collections::HashMap<String, Vec<u8>>,
     archive_supported: bool,
+    archive_cancel_supported: bool,
+    archive_cancel_failure: Option<u16>,
     restore_supported: bool,
     delete_conflicts: bool,
     /// When set, an archive POST answers with a transient 503 before accepting.
@@ -258,6 +260,14 @@ impl FakeSupervisor {
 
     pub(crate) fn set_archive_supported(&self, supported: bool) {
         self.state().archive_supported = supported;
+    }
+
+    pub(crate) fn set_archive_cancel_supported(&self, supported: bool) {
+        self.state().archive_cancel_supported = supported;
+    }
+
+    pub(crate) fn set_archive_cancel_failure(&self, status: Option<u16>) {
+        self.state().archive_cancel_failure = status;
     }
 
     pub(crate) fn set_delete_conflicts(&self, conflicts: bool) {
@@ -665,6 +675,67 @@ async fn fake_archive_post(
         .into_response()
 }
 
+async fn fake_archive_delete(
+    computer: String,
+    supervisor: FakeSupervisor,
+    query: &str,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    record_call(&supervisor, format!("archive_cancel {computer}"));
+    let mut inner = supervisor.state();
+    if !inner.archive_cancel_supported {
+        return (
+            axum::http::StatusCode::METHOD_NOT_ALLOWED,
+            Json(json!({"error": "no route"})),
+        )
+            .into_response();
+    }
+    if let Some(status) = inner.archive_cancel_failure {
+        let status = axum::http::StatusCode::from_u16(status)
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        return (status, Json(json!({"error": "cancel failed"}))).into_response();
+    }
+    if !inner.pvc.get(&computer).copied().unwrap_or(false) {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({"error": "the Worker does not exist"})),
+        )
+            .into_response();
+    }
+    let generation = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("generation="))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    let transfer = inner.archives.get(&computer).cloned().unwrap_or_default();
+    if generation == 0 || transfer.generation != generation {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({"error": "the archive generation changed"})),
+        )
+            .into_response();
+    }
+    if transfer.state == "complete" {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({"error": "the archive Job completed"})),
+        )
+            .into_response();
+    }
+    // Confirm the cancellation by dropping the active upload intent while
+    // keeping the PVC and the generation high-water mark.
+    inner.archives.insert(
+        computer,
+        FakeTransfer {
+            state: "none",
+            generation,
+            sha256: None,
+            bytes: None,
+        },
+    );
+    axum::http::StatusCode::NO_CONTENT.into_response()
+}
+
 async fn fake_restore_get(
     axum::extract::Path(computer): axum::extract::Path<String>,
     axum::extract::State(supervisor): axum::extract::State<FakeSupervisor>,
@@ -780,6 +851,7 @@ pub(crate) async fn fake_supervisor() -> (FakeSupervisor, tokio::task::JoinHandl
     let s_delete = supervisor.clone();
     let s_archive_get = supervisor.clone();
     let s_archive_post = supervisor.clone();
+    let s_archive_delete = supervisor.clone();
     let s_restore_get = supervisor.clone();
     let s_restore_post = supervisor.clone();
     let fake = neha_supervisor_client::test_support::FakeSupervisor::builder()
@@ -841,6 +913,10 @@ pub(crate) async fn fake_supervisor() -> (FakeSupervisor, tokio::task::JoinHandl
                 )
                 .await
             }
+        })
+        .on_archive_delete(move |call| {
+            let sup = s_archive_delete.clone();
+            async move { fake_archive_delete(call.computer, sup, &call.query).await }
         })
         .on_restore_get(move |call| {
             let sup = s_restore_get.clone();

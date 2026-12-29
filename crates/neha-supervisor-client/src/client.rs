@@ -26,9 +26,9 @@ use crate::reset::{
     ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
 };
 use crate::transfer::{
-    ArchiveStatus, ArchiveStatusWire, ArchiveWireRequest, RestoreStart, RestoreStatus,
-    RestoreStatusWire, RestoreWireRequest, TransferAcceptedWire, TransferPostOutcome,
-    TransferStatusOutcome,
+    ArchiveStatus, ArchiveStatusWire, ArchiveWireRequest, CancelArchiveOutcome, RestoreStart,
+    RestoreStatus, RestoreStatusWire, RestoreWireRequest, TransferAcceptedWire,
+    TransferPostOutcome, TransferStatusOutcome,
 };
 
 /// The shortest wait the client accepts before polling a queued Worker again.
@@ -697,6 +697,62 @@ impl SupervisorClient {
             .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
             .json(&body);
         self.post_transfer("archive", request).await
+    }
+
+    /// Sends one `DELETE /v1/workers/{computer}/archive`.
+    ///
+    /// The query carries the archive generation and, when the Space has one,
+    /// the same `space_id` that every other mutating worker route sends.
+    /// Only a `204` confirms the cancellation: a `409` means the Supervisor
+    /// cannot safely cancel this generation (it may already have completed),
+    /// and an older Supervisor answers `404` or `405` for the missing route.
+    /// Every other answer leaves the caller on its original polling path.
+    pub async fn cancel_archive(
+        &self,
+        computer: Id,
+        epoch: u64,
+        generation: i64,
+    ) -> CancelArchiveOutcome {
+        let Ok(generation) = u64::try_from(generation) else {
+            return CancelArchiveOutcome::Failed("the archive generation is invalid".to_owned());
+        };
+        let mut query = vec![("generation", generation.to_string())];
+        if let Some(space_id) = &self.space_id {
+            query.push(("space_id", space_id.clone()));
+        }
+        let request = self
+            .client
+            .delete(format!("{}/v1/workers/{computer}/archive", self.base))
+            .bearer_auth(&self.token)
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
+            .query(&query);
+        let response = match self.send("cancel archive", request).await {
+            Ok(SupervisorReply::Response(response)) => response,
+            Ok(SupervisorReply::ImagePulling { .. })
+            | Ok(SupervisorReply::CapacityExhausted { .. }) => {
+                return CancelArchiveOutcome::Failed(
+                    "the Supervisor cancel archive request answered 503".to_owned(),
+                );
+            }
+            Err(error) => return CancelArchiveOutcome::Failed(error),
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::NO_CONTENT {
+            CancelArchiveOutcome::Cancelled
+        } else if status == reqwest::StatusCode::CONFLICT {
+            CancelArchiveOutcome::Refused(
+                supervisor_response_failure("cancel archive", response).await,
+            )
+        } else if matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            CancelArchiveOutcome::Unsupported
+        } else {
+            CancelArchiveOutcome::Failed(
+                supervisor_response_failure("cancel archive", response).await,
+            )
+        }
     }
 
     /// Reads one `GET /v1/workers/{computer}/archive`.
