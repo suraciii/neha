@@ -263,7 +263,7 @@ pub fn speech_role_for_name(name: &str) -> Option<SpeechRole> {
 ///
 /// A Model of this family transcribes a live audio stream over a WebSocket
 /// rather than one finished recording. The dialect names the wire protocol
-/// the Model client speaks; it is not a speech role, because most of these
+/// the Model client speaks; it is not a speech role, because some of these
 /// Models also serve batch dictation (see [`streaming_only_transcribe`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StreamingTranscribeKind {
@@ -272,6 +272,9 @@ pub enum StreamingTranscribeKind {
     OpenAiRealtime,
     /// DashScope Qwen3-ASR Realtime, such as `qwen3-asr-flash-realtime`.
     DashScopeQwenRealtime,
+    /// Deepgram Nova streaming transcription (`/v1/listen`), such as
+    /// `nova-3` and `nova-2`.
+    DeepgramNova,
 }
 
 /// Classifies a Model identifier by the realtime transcription dialect its
@@ -289,6 +292,19 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
     if lower.contains("qwen") && lower.contains("asr") && lower.contains("realtime") {
         return Some(StreamingTranscribeKind::DashScopeQwenRealtime);
     }
+    // Deepgram's next-generation Flux dialect speaks a different event model
+    // and is not part of this dialect yet.
+    let flux = lower
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|token| token == "flux");
+    let nova_model = ["nova-2", "nova-3"].iter().any(|prefix| {
+        lower.match_indices(prefix).any(|(index, _)| {
+            !lower[index + prefix.len()..].starts_with(|character: char| character.is_ascii_digit())
+        })
+    });
+    if !flux && (nova_model || (lower.contains("deepgram") && lower.contains("nova"))) {
+        return Some(StreamingTranscribeKind::DeepgramNova);
+    }
     let live = lower
         .split(|character: char| !character.is_ascii_alphanumeric())
         .any(|token| token == "live");
@@ -303,7 +319,8 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
 ///
 /// The dictation candidates exclude such a Model: a recording has no live
 /// stream to send it. `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` read
-/// a finished recording over HTTP as well, so they stay dictation candidates.
+/// a finished recording over HTTP as well, so they stay dictation candidates;
+/// Deepgram Nova and `live` transcribers have no HTTP fallback here.
 #[must_use]
 pub fn streaming_only_transcribe(name: &str) -> bool {
     if streaming_transcribe_kind(name).is_none() {
@@ -798,6 +815,9 @@ mod tests {
             "gemini-3.5-transcribe",
             "qwen3-asr-flash",
             "qwen3-asr-flash-realtime",
+            "nova-3",
+            "deepgram/nova-3",
+            "nova-2-general",
             "stepaudio-2.5-asr",
             "FunAudioLLM/SenseVoiceSmall",
             "paraformer-v2-asr",
@@ -844,6 +864,9 @@ mod tests {
             "gemini-2.5-pro",
             "claude-sonnet-4-6",
             "text-embedding-3-large",
+            "nova chat",
+            "deepgram/flux",
+            "flux-1",
         ] {
             assert_eq!(speech_role_for_name(name), None, "{name:?}");
         }
@@ -975,7 +998,7 @@ mod tests {
 
     #[test]
     fn streaming_kinds_name_the_realtime_dialects_only() {
-        use StreamingTranscribeKind::{DashScopeQwenRealtime, OpenAiRealtime};
+        use StreamingTranscribeKind::{DashScopeQwenRealtime, DeepgramNova, OpenAiRealtime};
 
         for name in [
             "gpt-4o-transcribe",
@@ -999,11 +1022,38 @@ mod tests {
             );
         }
         for name in [
+            "nova-3",
+            "nova-2",
+            "NOVA-3",
+            "Nova-2-General",
+            "nova-3-general",
+            "nova-2-phonecall",
+            "deepgram/nova-3",
+            "Deepgram/Nova-2",
+            "deepgram/nova",
+            "deepgram/nova-3-2025-01-01",
+            "deepgram+nova",
+            "nova-3-2024-12-11",
+        ] {
+            assert_eq!(
+                streaming_transcribe_kind(name),
+                Some(DeepgramNova),
+                "{name:?}"
+            );
+        }
+        for name in [
             "",
             "  ",
             "whisper-1",
             "qwen3-asr-flash",
             "paraformer-realtime-v2",
+            "nova",
+            "nova-chat",
+            "nova-30",
+            "deepgram/flux",
+            "flux-1",
+            "flux-general",
+            "deepgram/flux-nova",
             "gpt-realtime",
             "gpt-4o-realtime-preview",
             "gemini-2.0-flash-live-001",
@@ -1024,6 +1074,13 @@ mod tests {
             speech_role_for_name("gpt-live-transcribe"),
             Some(SpeechRole::Transcribe)
         );
+        assert_eq!(speech_role_for_name("nova-3"), Some(SpeechRole::Transcribe));
+        assert_eq!(
+            speech_role_for_name("deepgram/nova-3"),
+            Some(SpeechRole::Transcribe)
+        );
+        assert_eq!(speech_role_for_name("deepgram/flux"), None);
+        assert!(is_voice_only_model(speech_role_for_name("nova-3"), None));
         for name in [
             "gpt-realtime",
             "gpt-4o-realtime-preview",
@@ -1041,12 +1098,23 @@ mod tests {
             "openai/gpt-4o-mini-transcribe",
             "whisper-1",
             "qwen3-asr-flash",
+            "nova",
+            "nova chat",
+            "deepgram/flux",
+            "flux-1",
             "gpt-4o",
             "",
         ] {
             assert!(!streaming_only_transcribe(name), "{name:?}");
         }
-        for name in ["qwen3-asr-flash-realtime", "gpt-live-transcribe"] {
+        for name in [
+            "qwen3-asr-flash-realtime",
+            "gpt-live-transcribe",
+            "nova-3",
+            "deepgram/nova-3",
+            "NOVA-2",
+            "deepgram/nova",
+        ] {
             assert!(streaming_only_transcribe(name), "{name:?}");
         }
     }
