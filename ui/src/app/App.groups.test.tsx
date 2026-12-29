@@ -1523,7 +1523,7 @@ describe("App Groups", () => {
     await waitFor(() => expect(threads.textContent).toContain("Kickoff notes"));
   });
 
-  it("keeps Stream roots oldest-first with latest reply and count", async () => {
+  it("keeps Stream roots oldest-first with their count and no reply preview", async () => {
     const first = groupMessage("t1", "First root", "user", "u1");
     const second = groupMessage("t2", "Second root", "user", "u3");
     const reply = { ...groupMessage("r1", "Newest reply", "bot", "b1"), thread_id: "t1" };
@@ -1572,7 +1572,7 @@ describe("App Groups", () => {
       ),
     ).toEqual(["t1", "t2"]);
     const root = element(view, '[data-message="t1"]');
-    expect(root.textContent).toContain("Newest reply");
+    expect(root.textContent).not.toContain("Newest reply");
     expect(root.textContent).toContain("1 reply");
     expect(view.baseElement.querySelector('[data-message="r1"]')).toBeNull();
   });

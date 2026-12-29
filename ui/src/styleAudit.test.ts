@@ -81,13 +81,16 @@ describe("the static style audit", () => {
     // the picture grid wraps at eight 44px targets, not a viewport boundary.
     const found = new Set<number>();
     const pictureGrid = new Set<number>();
+    const groupThreadRow = new Set<number>();
     const unparsed: string[] = [];
     for (const { path, root } of all) {
       root.walkAtRules("container", (atRule) => {
         const scan = mediaWidthFeatures(atRule.params);
         const thresholds = path.endsWith("/BotAvatar/NewBotPictureDialog.css")
           ? pictureGrid
-          : found;
+          : path.endsWith("pages/chat/ui/ChatView.css")
+            ? groupThreadRow
+            : found;
         for (const value of scan.values) thresholds.add(value);
         for (const feature of scan.unparsed) {
           unparsed.push(`${path}: @container ${atRule.params} (${feature})`);
@@ -96,6 +99,7 @@ describe("the static style audit", () => {
     }
     expect(unparsed).toEqual([]);
     expect([...pictureGrid]).toEqual([8 * 44]);
+    expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([350, 430]);
     expect([...found].sort((left, right) => left - right)).toEqual([440, 460, 880]);
   });
 

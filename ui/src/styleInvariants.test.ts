@@ -605,6 +605,12 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
     selector: ".member-pictures--pair > *",
     value: /^0 0 0 2px var\(--mp-ground\)$/,
   },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector:
+      ".chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__reply:has(.group-thread-root__avatar) .group-thread-root__dot--unread",
+    value: /^0 0 0 1\.5px var\(--bg\)$/,
+  },
 ];
 
 // Elevation tokens the token table declares. A shadow may name one of these

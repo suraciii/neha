@@ -2586,6 +2586,21 @@ describe("ChatView", () => {
       bots: [bot],
       messages: [root, ghost],
       commands: summaryCommands,
+      unreadThreads: {
+        ghost: {
+          thread: "ghost",
+          root_preview: "Second root",
+          reply_count: 1,
+          read_seq: "1",
+          latest_seq: "2",
+          latest_at: "2026-01-01T09:00:01.000Z",
+          latest_author: { kind: "user", id: "u-missing" },
+          latest_preview: "Unread latest preview",
+          latest_file: false,
+          latest_card: false,
+          has_mention: false,
+        },
+      },
     });
     await waitFor(() =>
       expect(screen.container.querySelectorAll(".group-thread-root")).toHaveLength(2),
@@ -2597,18 +2612,26 @@ describe("ChatView", () => {
     expect(rootButton.getAttribute("aria-label")).toContain("2 replies · Open Thread: Root");
     expect(rootButton.querySelector(".group-thread-root__count")?.textContent).toBe("2 replies");
     expect(rootButton.querySelector(".group-thread-root__avatar .bav")).toBeTruthy();
-    expect(rootButton.querySelector(".group-thread-root__preview")?.textContent).toContain("Scout");
-    expect(rootButton.querySelector(".group-thread-root__preview")?.textContent).toContain(
-      "Latest reply",
-    );
+    expect(rootButton.querySelector(".group-thread-root__preview")).toBeNull();
+    expect(rootButton.textContent).not.toContain("Latest reply");
+    expect(rootButton.textContent).not.toContain("New replies");
     const ghostButton = element<HTMLButtonElement>(
       screen.container,
       '[data-message="ghost"] .group-thread-root',
     );
+    expect(ghostButton.getAttribute("aria-label")).toContain("New replies");
+    expect(ghostButton.getAttribute("aria-label")).toContain("1 reply · Open Thread: Second root");
     expect(ghostButton.querySelector(".group-thread-root__count")?.textContent).toContain(
       "1 reply",
     );
     expect(ghostButton.querySelector(".group-thread-root__avatar")).toBeNull();
+    expect(ghostButton.querySelector(".group-thread-root__preview")).toBeNull();
+    expect(ghostButton.querySelector(".group-thread-root__new")).toBeNull();
+    expect(ghostButton.querySelector(".group-thread-root__dot--unread")).toBeTruthy();
+    expect(ghostButton.textContent).not.toContain("New replies");
+    expect(ghostButton.textContent).not.toContain("Unread latest preview");
+    flush(() => fireEvent.click(rootButton));
+    await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
   });
 
   it("keeps Group mention chips in the main Stream and literal inside a Thread", async () => {
@@ -7768,7 +7791,11 @@ describe("ChatView coding conversations", () => {
       messages: [root1],
       commands,
     });
-    const summaryBtn = await waitFor(() => screen.getByRole("button", { name: /2 running/ }));
+    const summaryBtn = await waitFor(() => {
+      const summary = screen.container.querySelector<HTMLButtonElement>(".coding-summary");
+      if (!summary) throw new Error("expected the running coding summary");
+      return summary;
+    });
 
     // Switch Group to Board view via More menu.
     flush(() => fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" })));

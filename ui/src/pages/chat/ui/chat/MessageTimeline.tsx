@@ -3025,18 +3025,35 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         const preview = () =>
                           plainPreview(summary()?.thread.preview ?? message.text);
                         const rowLabel = () => {
+                          const openRow = t("group.threads.openRow", { preview: preview() });
                           const prompt = waitingPrompt();
                           if (prompt !== null) {
-                            return `${prompt} · ${t("group.threads.openRow", { preview: preview() })}`;
+                            return [unread() ? t("group.threads.newReplies") : "", prompt, openRow]
+                              .filter((part) => part !== "")
+                              .join(" · ");
                           }
-                          const unreadLabel = unread() ? `${t("group.threads.newReplies")} · ` : "";
-                          const failedLabel = state() === "failed" ? `${t("chat.failed")} · ` : "";
-                          return `${unreadLabel}${failedLabel}${rowCountLabel()} · ${t(
-                            "group.threads.openRow",
-                            {
-                              preview: preview(),
-                            },
-                          )}`;
+                          const parts: string[] = [];
+                          if (unread()) parts.push(t("group.threads.newReplies"));
+                          if (state() === "failed") parts.push(t("chat.failed"));
+                          const count = rowCountLabel();
+                          if (!parts.includes(count)) parts.push(count);
+                          if (state() === "running") {
+                            if (count !== t("chat.working")) parts.push(t("chat.working"));
+                            if (runningCoding() > 0) {
+                              parts.push(t("chat.coding.count", { count: runningCoding() }));
+                            }
+                          }
+                          parts.push(openRow);
+                          return parts.join(" · ");
+                        };
+                        // A zero-reply working topic and a summary-less failed
+                        // topic already carry their state word; do not print it
+                        // a second time beside the state mark.
+                        const rowCountLabelVisible = () => {
+                          const label = rowCountLabel();
+                          if (state() === "failed" && label === t("chat.failed")) return false;
+                          if (state() === "running" && label === t("chat.working")) return false;
+                          return true;
                         };
                         return (
                           <>
@@ -3141,90 +3158,103 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <Show when={showRow()}>
                                 <div class="msg-links msg-links--root">
                                   <button
-                                    class={`group-thread-root${unread() ? " is-unread" : ""}${isWaiting() ? " is-waiting" : ""}`}
+                                    class={`group-thread-root${unread() ? " is-unread" : ""}${state() === "waiting" ? " is-waiting" : ""}`}
                                     type="button"
                                     data-thread-state={state()}
                                     data-thread-unread={unread() ? "true" : undefined}
                                     aria-label={rowLabel()}
                                     onClick={() => props.onOpenThread?.(message.id)}
                                   >
-                                    <span class="group-thread-root__reply">
-                                      <Show when={isWaiting() || unread() || isFailed()}>
+                                    <Show
+                                      when={state() === "waiting"}
+                                      fallback={
+                                        <>
+                                          <span class="group-thread-root__reply">
+                                            <Show when={state() === "failed"}>
+                                              <span
+                                                class="group-thread-root__dot group-thread-root__dot--failed"
+                                                aria-hidden="true"
+                                              />
+                                            </Show>
+                                            <Show when={unread() && state() !== "failed"}>
+                                              <span
+                                                class="group-thread-root__dot group-thread-root__dot--unread"
+                                                aria-hidden="true"
+                                              />
+                                            </Show>
+                                            <Show when={rowAvatar()}>
+                                              {(avatar) => (
+                                                <span
+                                                  class="group-thread-root__avatar"
+                                                  aria-hidden="true"
+                                                >
+                                                  <GroupAvatarFace avatar={avatar()} />
+                                                </span>
+                                              )}
+                                            </Show>
+                                            <Show when={state() === "failed"}>
+                                              <span class="group-thread-root__failed">
+                                                {t("chat.failed")}
+                                              </span>
+                                            </Show>
+                                            <Show when={rowCountLabelVisible()}>
+                                              <span class="group-thread-root__count">
+                                                {rowCountLabel()}
+                                              </span>
+                                            </Show>
+                                            <Show when={summary() && state() !== "running"}>
+                                              <span class="group-thread-root__time">
+                                                · {rowTime()}
+                                              </span>
+                                            </Show>
+                                          </span>
+                                          <Show when={state() === "running"}>
+                                            <span class="group-thread-root__live">
+                                              <span class="thread-pulse" aria-hidden="true" />
+                                              <span class="group-thread-root__work">
+                                                {t("chat.working")}
+                                              </span>
+                                              <Show when={runningCoding() > 0}>
+                                                <span class="group-thread-root__qty">
+                                                  <Icon name="coding" size="sm" />
+                                                  <span>×{runningCoding()}</span>
+                                                </span>
+                                              </Show>
+                                            </span>
+                                          </Show>
+                                          <Icon
+                                            name="chevron-right"
+                                            size="sm"
+                                            class="group-thread-root__chev"
+                                          />
+                                        </>
+                                      }
+                                    >
+                                      <span class="group-thread-root__reply">
                                         <span
-                                          class={`group-thread-root__dot${isWaiting() ? " group-thread-root__dot--waiting" : isFailed() ? " group-thread-root__dot--failed" : ""}`}
+                                          class="group-thread-root__dot group-thread-root__dot--waiting"
                                           aria-hidden="true"
                                         />
-                                      </Show>
-                                      <Show when={rowAvatar()}>
-                                        {(avatar) => (
-                                          <span
-                                            class="group-thread-root__avatar"
-                                            aria-hidden="true"
-                                          >
-                                            <GroupAvatarFace avatar={avatar()} />
-                                          </span>
-                                        )}
-                                      </Show>
-                                      <Show when={unread()}>
-                                        <span class="group-thread-root__new">
-                                          {t("group.threads.newReplies")}
-                                        </span>
-                                      </Show>
-                                      <Show when={isFailed()}>
-                                        <span class="group-thread-root__failed">
-                                          {t("chat.failed")}
-                                        </span>
-                                      </Show>
-                                      <span class="group-thread-root__count">
-                                        {rowCountLabel()}
-                                      </span>
-                                      <Show when={summary()}>
-                                        <span class="group-thread-root__time">· {rowTime()}</span>
-                                      </Show>
-                                    </span>
-                                    <Show when={state() === "running"}>
-                                      <span class="group-thread-root__live">
-                                        <span class="thread-pulse" aria-hidden="true" />
-                                        <Show when={runningCoding() > 0}>
-                                          <Icon name="coding" size="sm" />
-                                          <span>×{runningCoding()}</span>
-                                        </Show>
-                                      </span>
-                                    </Show>
-                                    <Show when={summary()}>
-                                      <Show
-                                        when={summary()!.thread.latest}
-                                        fallback={
-                                          <Show when={unread()?.latest_preview}>
-                                            {(latestPreview) => (
-                                              <span class="group-thread-root__preview">
-                                                <span class="group-thread-root__text">
-                                                  {plainPreview(latestPreview())}
-                                                </span>
-                                              </span>
-                                            )}
-                                          </Show>
-                                        }
-                                      >
-                                        {(latest) => (
-                                          <span class="group-thread-root__preview">
-                                            <b class="group-thread-root__author">
-                                              {latest().author.kind === "bot"
-                                                ? props.identity.botNameOf(latest().author.id)
-                                                : props.identity.userNameOf(latest().author.id)}
-                                            </b>{" "}
-                                            <span class="group-thread-root__text">
-                                              {plainPreview(latest().preview)}
+                                        <Show when={rowAvatar()}>
+                                          {(avatar) => (
+                                            <span
+                                              class="group-thread-root__avatar"
+                                              aria-hidden="true"
+                                            >
+                                              <GroupAvatarFace avatar={avatar()} />
                                             </span>
-                                          </span>
-                                        )}
-                                      </Show>
+                                          )}
+                                        </Show>
+                                        <span class="group-thread-root__prompt">
+                                          {waitingPrompt()}
+                                        </span>
+                                      </span>
+                                      <Icon
+                                        name="arrow-right"
+                                        size="sm"
+                                        class="group-thread-root__arrow"
+                                      />
                                     </Show>
-                                    <Icon
-                                      name="chevron-right"
-                                      size="sm"
-                                      class="group-thread-root__chev"
-                                    />
                                   </button>
                                 </div>
                               </Show>

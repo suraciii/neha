@@ -304,12 +304,14 @@ describe("GroupThreads and ChatView unread perception", () => {
     // Off-screen unread Thread strip names the unloaded older Thread (`t-older`).
     expect(view.getByText(/New replies in “Archived topic”/)).toBeTruthy();
 
-    // On-screen Thread root pill (`m1`) shows unread label and latest preview.
+    // On-screen Thread root pill (`m1`) marks unread in its accessible name
+    // without showing preview text or a visible "New replies" sticker.
     await waitFor(() => {
       const pill = view.getByRole("button", { name: /Open Thread: Earlier root/ });
       expect(pill.getAttribute("data-thread-unread")).toBe("true");
-      expect(pill.textContent).toContain("New replies");
-      expect(pill.textContent).toContain("Latest in thread");
+      expect(pill.getAttribute("aria-label")).toContain("New replies");
+      expect(pill.textContent).not.toContain("New replies");
+      expect(pill.textContent).not.toContain("Latest in thread");
     });
   });
 });
