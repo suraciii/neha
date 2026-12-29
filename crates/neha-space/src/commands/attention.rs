@@ -912,38 +912,45 @@ pub(crate) async fn attention_summary(
         .presence()
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
-    let (items, computer_updates) = {
+    let (waiting, computer_updates) = {
         let state = context
             .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
+        let waiting = items
+            .iter()
+            .map(|item| {
+                let mut row = json!({
+                    "kind": item.kind,
+                    "conversation": item.conversation,
+                    "conversation_kind": item.conversation_kind,
+                    "bot": item.bot,
+                    "run": item.run,
+                    "id": item.id,
+                    "created_at": item.created_at,
+                    "waiting_on": item.waiting_on,
+                    "summary": short_field(&item.summary, OUTCOME_HINT_CHARS).unwrap_or_default(),
+                });
+                if let Some(expires_at) = item.expires_at {
+                    row["expires_at"] = json!(expires_at);
+                }
+                if let Some(name) = waiting_conversation_name(&state, account.id, item) {
+                    row["conversation_name"] = json!(name);
+                }
+                if let Some(name) = waiting_bot_name(&state, account.id, item) {
+                    row["bot_name"] = json!(name);
+                }
+                row
+            })
+            .collect::<Vec<_>>();
         (
-            waiting_items(&state, account.id, &pending_approvals, &pending_requests),
+            waiting,
             crate::commands::computers::computer_update_notices(context, &state, account.id)
                 .unwrap_or_default(),
         )
     };
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
-    let waiting = items
-        .iter()
-        .map(|item| {
-            let mut row = json!({
-                "kind": item.kind,
-                "conversation": item.conversation,
-                "conversation_kind": item.conversation_kind,
-                "bot": item.bot,
-                "run": item.run,
-                "id": item.id,
-                "created_at": item.created_at,
-                "waiting_on": item.waiting_on,
-                "summary": short_field(&item.summary, OUTCOME_HINT_CHARS).unwrap_or_default(),
-            });
-            if let Some(expires_at) = item.expires_at {
-                row["expires_at"] = json!(expires_at);
-            }
-            row
-        })
-        .collect::<Vec<_>>();
     let recent_outcomes = outcomes
         .iter()
         .map(|outcome| {
@@ -974,6 +981,44 @@ pub(crate) async fn attention_summary(
         "unread_outcomes": recent_outcomes.len(),
         "computer_updates": computer_updates,
     }))
+}
+
+/// The readable name of one waiting notice's Conversation.
+fn waiting_conversation_name(state: &State, account: Id, item: &AttentionItem) -> Option<String> {
+    if !state.reads_container(item.conversation, account) {
+        return None;
+    }
+    let name = match item.conversation_kind {
+        AttentionConversationKind::Group => state
+            .groups
+            .get(&item.conversation)
+            .map(|group| group.name.clone()),
+        AttentionConversationKind::Board => state
+            .boards
+            .get(&item.conversation)
+            .map(|board| board.name.clone()),
+        AttentionConversationKind::Chat => state
+            .chats
+            .get(&item.conversation)
+            .and_then(|chat| state.bots.get(&chat.bot))
+            .map(|bot| bot.name.clone()),
+    }?;
+    short_field(&name, OUTCOME_TITLE_CHARS)
+}
+
+/// The name of one waiting notice's Bot when the caller may use or read it.
+fn waiting_bot_name(state: &State, account: Id, item: &AttentionItem) -> Option<String> {
+    let name = state
+        .can_use_bot(item.bot, account)
+        .map(|bot| bot.name.clone())
+        .or_else(|| {
+            if state.reads_container(item.conversation, account) {
+                state.bots.get(&item.bot).map(|bot| bot.name.clone())
+            } else {
+                None
+            }
+        })?;
+    short_field(&name, OUTCOME_TITLE_CHARS)
 }
 
 /// Returns every request that waits for `account`, oldest first.
@@ -1763,6 +1808,97 @@ mod tests {
                 "role": "post"}),
         );
         assert_eq!(fixture.ids(fixture.other), vec![approval_id]);
+    }
+
+    #[test]
+    fn waiting_notice_names_follow_readable_conversation_and_bot_access() {
+        let mut fixture = Fixture::new();
+        let approval_id = Id::new();
+        let mut approval = approval_json(
+            fixture.chat,
+            fixture.bot,
+            fixture.owner,
+            fixture.run,
+            fixture.computer,
+        );
+        approval["approval"] = json_id_value(approval_id);
+        fixture.apply(
+            EventKind::ApprovalRequested,
+            Author::Bot(fixture.bot),
+            approval,
+        );
+        let items = fixture.items(fixture.owner);
+        let chat_item = &items[0];
+        assert_eq!(
+            waiting_conversation_name(fixture.state.hot(), fixture.owner, chat_item).as_deref(),
+            Some("Scout")
+        );
+        assert_eq!(
+            waiting_bot_name(fixture.state.hot(), fixture.owner, chat_item).as_deref(),
+            Some("Scout")
+        );
+        assert_eq!(
+            waiting_conversation_name(fixture.state.hot(), fixture.other, chat_item),
+            None,
+            "another User's Chat name is not exposed"
+        );
+        assert_eq!(
+            waiting_bot_name(fixture.state.hot(), fixture.other, chat_item),
+            None
+        );
+
+        let group = Id::new();
+        fixture.apply(
+            EventKind::GroupCreated,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group, "owner": fixture.owner, "name": "Work"}),
+        );
+        fixture.apply(
+            EventKind::GroupGrantSet,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group,
+                "principal": {"kind": "bot", "id": fixture.bot},
+                "role": "post"}),
+        );
+        let run = Id::new();
+        fixture.apply_acted(
+            EventKind::RunStarted,
+            Author::Bot(fixture.bot),
+            fixture.owner,
+            run_started_data(group, fixture.bot, run),
+        );
+        let group_approval = Id::new();
+        let mut group_json =
+            approval_json(group, fixture.bot, fixture.owner, run, fixture.computer);
+        group_json["approval"] = json_id_value(group_approval);
+        fixture.apply(
+            EventKind::ApprovalRequested,
+            Author::Bot(fixture.bot),
+            group_json,
+        );
+        let items = fixture.items(fixture.owner);
+        let group_item = items
+            .iter()
+            .find(|item| item.id == group_approval)
+            .expect("the Group Approval is visible to its owner");
+        assert_eq!(
+            waiting_conversation_name(fixture.state.hot(), fixture.owner, group_item).as_deref(),
+            Some("Work")
+        );
+        assert_eq!(
+            waiting_bot_name(fixture.state.hot(), fixture.owner, group_item).as_deref(),
+            Some("Scout")
+        );
+        let outsider = Id::new();
+        assert_eq!(
+            waiting_conversation_name(fixture.state.hot(), outsider, group_item),
+            None,
+            "a non-member never learns the Group name"
+        );
+        assert_eq!(
+            waiting_bot_name(fixture.state.hot(), outsider, group_item),
+            None
+        );
     }
 
     fn json_id_value(id: Id) -> serde_json::Value {

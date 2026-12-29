@@ -101,6 +101,9 @@ pub(super) async fn dispatch(
         CommandCall::ChatOpen { bot } => {
             chat_open(context, account, command_id, fingerprint, bot).await
         }
+        CommandCall::EntityResolve(arguments) => {
+            crate::commands::entity_resolve::entity_resolve(context, account, arguments).await
+        }
         CommandCall::FileList {
             chat,
             before_seq,

@@ -1542,7 +1542,7 @@ before_seq?: string,
 /**
  * Maximum number of Files to return (clamped to [`MAX_FILE_LIST_LIMIT`]).
  */
-limit?: number, } } | { "name": "page_show", "args": {
+limit?: number, } } | { "name": "entity_resolve", "args": EntityResolve } | { "name": "page_show", "args": {
 /**
  * The Page.
  */
@@ -2272,6 +2272,11 @@ working_dir?: string | null,
 screen_geometry?: ScreenGeometry | null, };
 
 /**
+ * Which container an entity lives in.
+ */
+export type ContainerKind = "chat" | "group" | "board";
+
+/**
  * One public directory entry a Space may preview and install.
  */
 export type DirectoryEntryView = {
@@ -2387,6 +2392,44 @@ run: string,
  * The expired Question.
  */
 question: string, };
+
+/**
+ * The closed set of internal entities an inline reference may name.
+ */
+export type EntityRefKind = "thread" | "task" | "group" | "board" | "page" | "file" | "bot";
+
+/**
+ * The parameters of `entity_resolve`.
+ */
+export type EntityResolve = {
+/**
+ * The identifiers to resolve.
+ */
+items: Array<EntityResolveQuery>, };
+
+/**
+ * One entity to resolve.
+ */
+export type EntityResolveQuery = {
+/**
+ * The entity identifier.
+ */
+id: string,
+/**
+ * The explicit kind; absent probes the candidate kinds in their fixed
+ * priority order for a historical bare UUID.
+ */
+kind?: EntityRefKind, };
+
+/**
+ * The answer of `entity_resolve`.
+ */
+export type EntityResolveResult = {
+/**
+ * The readable entities, in input order; unauthorized, deleted, and
+ * missing identifiers are omitted uniformly.
+ */
+resolved: Array<ResolvedEntity>, };
 
 /**
  * One File as a client reads it.
@@ -3659,6 +3702,55 @@ options?: Array<number> | null,
  * The structured answers, when a short-form Question was answered.
  */
 answers?: Array<QuestionFieldAnswer> | null, } | { "kind": "skipped" };
+
+/**
+ * One readable entity, as the caller's authority allows.
+ */
+export type ResolvedEntity = {
+/**
+ * The entity identifier.
+ */
+id: string,
+/**
+ * The entity kind.
+ */
+kind: EntityRefKind,
+/**
+ * The live authoritative title, cleaned and bounded.
+ */
+title: string,
+/**
+ * A short disambiguating line, when one exists.
+ */
+subtitle?: string,
+/**
+ * The Chat, Group, or Board that holds the entity.
+ */
+container_id?: string,
+/**
+ * The kind of the holding container.
+ */
+container_kind?: ContainerKind,
+/**
+ * The Thread a Task lives in.
+ */
+thread_id?: string,
+/**
+ * A File's safe media type.
+ */
+media_type?: string,
+/**
+ * A Bot's picture.
+ */
+bot_picture?: BotPicture,
+/**
+ * Whether the holding Group or Board is archived.
+ */
+archived?: boolean,
+/**
+ * Whether this entity can be opened directly. Absent means yes.
+ */
+navigable?: boolean, };
 
 /**
  * A successful creation can be followed by a separate instructions write.

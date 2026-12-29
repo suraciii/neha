@@ -23,10 +23,11 @@ import {
   useContext,
 } from "solid-js";
 import { t } from "@/shared/i18n";
-import { externalLink } from "@/shared/lib/domain";
+import { externalLink, parseEntityLink, splitBareEntityIds } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import CodeBlock from "./CodeBlock";
+import { BareEntityRef, EntityRefLink } from "./EntityRef";
 import MermaidBlock from "./MermaidBlock";
 import { parseMarkdown } from "./parse";
 import VegaChartBlock from "./VegaChartBlock";
@@ -58,7 +59,9 @@ export default function Markdown(props: MarkdownProps) {
         <p class="chat__text">{text()}</p>
       </Match>
       <Match when={parsed()?.rich === false}>
-        <p class="chat__text">{plainText(parsed()?.tree)}</p>
+        <p class="chat__text">
+          <PlainText value={plainText(parsed()?.tree)} />
+        </p>
       </Match>
       <Match when={parsed()?.rich === true}>
         <div class="chat__text chat__text--markdown">
@@ -91,7 +94,7 @@ function renderBlocks(nodes: readonly Nodes[]): JSX.Element {
   return <For each={nodes}>{(node) => renderBlock(node)}</For>;
 }
 
-function renderBlock(node: Nodes): JSX.Element {
+function renderBlock(node: Nodes, allowEntityRefs = true): JSX.Element {
   switch (node.type) {
     case "paragraph":
       return <p class="md-p">{renderInline(node.children)}</p>;
@@ -120,17 +123,21 @@ function renderBlock(node: Nodes): JSX.Element {
     case "html":
       return <span class="md-raw">{node.value}</span>;
     case "text":
-      return <Text value={node.value} />;
+      return <Text value={node.value} allowEntityRefs={allowEntityRefs} />;
     case "inlineCode":
       return <code class="md-inline-code">{node.value}</code>;
     case "strong":
-      return <strong>{renderInline(node.children)}</strong>;
+      return <strong>{renderInline(node.children, allowEntityRefs)}</strong>;
     case "emphasis":
-      return <em>{renderInline(node.children)}</em>;
+      return <em>{renderInline(node.children, allowEntityRefs)}</em>;
     case "delete":
-      return <del>{renderInline(node.children)}</del>;
+      return <del>{renderInline(node.children, allowEntityRefs)}</del>;
     case "link":
-      return <MarkdownLink url={node.url}>{renderInline(node.children)}</MarkdownLink>;
+      return (
+        <MarkdownLink url={node.url} label={textOf(node)}>
+          {renderInline(node.children, false)}
+        </MarkdownLink>
+      );
     case "break":
       return <br />;
     case "image":
@@ -138,7 +145,11 @@ function renderBlock(node: Nodes): JSX.Element {
     case "imageReference":
       return <span class="md-image-alt">{node.alt || t("chat.markdown.image")}</span>;
     case "linkReference":
-      return <LinkReferenceBlock node={node}>{renderInline(node.children)}</LinkReferenceBlock>;
+      return (
+        <LinkReferenceBlock node={node} label={textOf(node)}>
+          {renderInline(node.children, false)}
+        </LinkReferenceBlock>
+      );
     case "definition":
     case "footnoteDefinition":
       return null;
@@ -149,11 +160,11 @@ function renderBlock(node: Nodes): JSX.Element {
   }
 }
 
-function renderInline(nodes: readonly PhrasingContent[]): JSX.Element {
-  return <For each={nodes}>{(node) => renderBlock(node)}</For>;
+function renderInline(nodes: readonly PhrasingContent[], allowEntityRefs = true): JSX.Element {
+  return <For each={nodes}>{(node) => renderBlock(node, allowEntityRefs)}</For>;
 }
 
-function Text(props: { value: string }) {
+function Text(props: { value: string; allowEntityRefs: boolean }) {
   // A single newline is a chat line break. CommonMark would merge it into a
   // space, changing the plain-text behavior the composer already promises.
   const parts = () => props.value.split("\n");
@@ -164,9 +175,33 @@ function Text(props: { value: string }) {
           <Show when={index() > 0}>
             <br />
           </Show>
-          {part}
+          <InlineText value={part} allowEntityRefs={props.allowEntityRefs} />
         </>
       )}
+    </For>
+  );
+}
+
+function InlineText(props: { value: string; allowEntityRefs: boolean }) {
+  const segments = createMemo(() =>
+    props.allowEntityRefs
+      ? splitBareEntityIds(props.value)
+      : [{ type: "text" as const, value: props.value }],
+  );
+  return (
+    <For each={segments()}>
+      {(segment) => (segment.type === "ref" ? <BareEntityRef id={segment.id} /> : segment.value)}
+    </For>
+  );
+}
+
+// A single-paragraph plain Message keeps its pre-wrap text path, including the
+// original newlines; a bare entity candidate can still upgrade to a reference.
+function PlainText(props: { value: string }) {
+  const segments = createMemo(() => splitBareEntityIds(props.value));
+  return (
+    <For each={segments()}>
+      {(segment) => (segment.type === "ref" ? <BareEntityRef id={segment.id} /> : segment.value)}
     </For>
   );
 }
@@ -268,17 +303,33 @@ function ListItemBlock(props: {
   );
 }
 
-function LinkReferenceBlock(props: { node: LinkReference; children: JSX.Element }) {
+function LinkReferenceBlock(props: { node: LinkReference; label: string; children: JSX.Element }) {
   const definitions = useContext(LinkDefinitions);
   const url = () => definitions().get(props.node.identifier.toUpperCase());
   return (
     <Show when={url()} fallback={<span>{props.children}</span>}>
-      <MarkdownLink url={url() ?? ""}>{props.children}</MarkdownLink>
+      <MarkdownLink url={url() ?? ""} label={props.label}>
+        {props.children}
+      </MarkdownLink>
     </Show>
   );
 }
 
-function MarkdownLink(props: { url: string; children: JSX.Element }) {
+function MarkdownLink(props: { url: string; label: string; children: JSX.Element }) {
+  const entity = createMemo(() => parseEntityLink(props.url));
+  return (
+    <Show
+      when={entity()}
+      fallback={<ExternalMarkdownLink url={props.url}>{props.children}</ExternalMarkdownLink>}
+    >
+      {(reference) => (
+        <EntityRefLink kind={reference().kind} id={reference().id} fallbackLabel={props.label} />
+      )}
+    </Show>
+  );
+}
+
+function ExternalMarkdownLink(props: { url: string; children: JSX.Element }) {
   const href = () => externalLink(props.url);
   const globe = () => {
     const link = href();

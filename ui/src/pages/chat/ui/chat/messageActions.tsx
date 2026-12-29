@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
-import type { Commands, RunSummary } from "@/shared/api";
+import type { Commands, EntityRefKind, RunSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   type AudioPlaybackController,
@@ -11,7 +11,7 @@ import {
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
-import { markdownToClipboard } from "@/shared/ui/Markdown";
+import { markdownToClipboard, useEntityRefResolver } from "@/shared/ui/Markdown";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   currentSpeakId,
@@ -99,6 +99,7 @@ export interface MessageActionsController {
 export function createMessageActionsController(
   props: MessageActionsSource,
 ): MessageActionsController {
+  const entityResolver = useEntityRefResolver();
   const [root, setRootElement] = createSignal<HTMLElement | undefined>();
   const copyFeedback = createCopyFeedback();
   const feedback = createMemo(() => {
@@ -121,7 +122,19 @@ export function createMessageActionsController(
       void copyFeedback.copy(text);
       return;
     }
-    const markdown = markdownToClipboard(text);
+    const resolveEntity = (kind: EntityRefKind, id: string): string | undefined => {
+      const resolution = entityResolver?.lookup(id, kind);
+      return resolution?.status === "resolved"
+        ? resolution.entity.title.trim() || undefined
+        : undefined;
+    };
+    const resolveBare = (id: string): string | undefined => {
+      const resolution = entityResolver?.lookup(id);
+      return resolution?.status === "resolved"
+        ? resolution.entity.title.trim() || undefined
+        : undefined;
+    };
+    const markdown = markdownToClipboard(text, resolveEntity, resolveBare);
     void copyFeedback.copyRich(markdown.html, markdown.plain);
   };
   const copyMarkdown = () => {

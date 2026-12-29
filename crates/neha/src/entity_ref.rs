@@ -1,0 +1,463 @@
+//! Internal entity reference links.
+//!
+//! An entity reference is a standard Markdown link whose target is the
+//! path-rootless URI `neha:<kind>/<uuid>`. The URI has no `//`, so it is
+//! physically distinct from the OS deep-link scheme `neha://`, and it names
+//! only the closed set of seven entities that have a direct in-product view.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::id::Id;
+
+/// The longest entity URI accepted, including its `neha:` prefix.
+pub const MAX_ENTITY_URI_LEN: usize = 64;
+
+/// The longest display title an entity resolution may carry.
+pub const MAX_ENTITY_TITLE_CHARS: usize = 120;
+
+/// The closed set of internal entities an inline reference may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum EntityRefKind {
+    /// A Group or Board Thread.
+    Thread,
+    /// A Board Task.
+    Task,
+    /// A Group or standalone Board.
+    Group,
+    /// A standalone Board.
+    Board,
+    /// A Page.
+    Page,
+    /// A File.
+    File,
+    /// A Bot.
+    Bot,
+}
+
+impl EntityRefKind {
+    /// Every supported kind, in the public contract's order.
+    pub const ALL: [Self; 7] = [
+        Self::Thread,
+        Self::Task,
+        Self::Group,
+        Self::Board,
+        Self::Page,
+        Self::File,
+        Self::Bot,
+    ];
+
+    /// The wire spelling of this kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Thread => "thread",
+            Self::Task => "task",
+            Self::Group => "group",
+            Self::Board => "board",
+            Self::Page => "page",
+            Self::File => "file",
+            Self::Bot => "bot",
+        }
+    }
+
+    /// Parses the exact lowercase wire spelling.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "thread" => Some(Self::Thread),
+            "task" => Some(Self::Task),
+            "group" => Some(Self::Group),
+            "board" => Some(Self::Board),
+            "page" => Some(Self::Page),
+            "file" => Some(Self::File),
+            "bot" => Some(Self::Bot),
+            _ => None,
+        }
+    }
+
+    /// The plain-text fallback label used when no title is available.
+    #[must_use]
+    pub const fn default_label(self) -> &'static str {
+        match self {
+            Self::Thread => "话题",
+            Self::Task => "任务",
+            Self::Group => "群组",
+            Self::Board => "看板",
+            Self::Page => "页面",
+            Self::File => "文件",
+            Self::Bot => "Bot",
+        }
+    }
+}
+
+impl fmt::Display for EntityRefKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for EntityRefKind {
+    type Err = ();
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        Self::parse(raw).ok_or(())
+    }
+}
+
+/// Parses an internal entity URI into its kind and identifier.
+///
+/// Only the exact lowercase form `neha:<kind>/<uuidv7>` is accepted. `neha://`
+/// OS deep links, uppercase or non-v7 UUIDs, query strings, fragments, extra
+/// path segments, and any whitespace, control, or bidi character are refused.
+#[must_use]
+pub fn parse_entity_uri(raw: &str) -> Option<(EntityRefKind, Id)> {
+    if raw.is_empty() || raw.len() > MAX_ENTITY_URI_LEN {
+        return None;
+    }
+    if raw.contains("//")
+        || raw
+            .chars()
+            .any(|character| character.is_whitespace() || is_forbidden_display_char(character))
+    {
+        return None;
+    }
+    let rest = raw.strip_prefix("neha:")?;
+    let (kind_raw, id_raw) = rest.split_once('/')?;
+    let kind = EntityRefKind::parse(kind_raw)?;
+    let id = id_raw.parse::<Id>().ok()?;
+    // Re-rendering is the exact guard against trailing segments, queries,
+    // fragments, uppercase hex, and any other extra character.
+    (format_entity_uri(kind, id) == raw).then_some((kind, id))
+}
+
+/// Formats one internal entity reference URI.
+#[must_use]
+pub fn format_entity_uri(kind: EntityRefKind, id: Id) -> String {
+    format!("neha:{kind}/{id}")
+}
+
+/// Returns whether a display string carries a control, bidi, zero-width, or
+/// line-separator character that must never reach a title or label.
+#[must_use]
+pub fn is_forbidden_display_char(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{feff}'
+        )
+}
+
+/// Cleans one authoritative title: whitespace runs collapse to one space,
+/// control/bidi/zero-width characters are dropped, and the result is trimmed
+/// and cut to at most `max_chars` Unicode scalar values.
+#[must_use]
+pub fn sanitize_display_text(raw: &str, max_chars: usize) -> String {
+    let mut cleaned = String::new();
+    let mut pending_space = false;
+    for character in raw.chars() {
+        if character.is_whitespace() {
+            if !cleaned.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if is_forbidden_display_char(character) {
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(character);
+    }
+    let _ = pending_space;
+    cleaned.trim().chars().take(max_chars).collect()
+}
+
+/// Extracts canonical lowercase UUIDv7 tokens from prose.
+///
+/// Matches are bounded by characters that are neither ASCII hex digits nor
+/// `-`, so a UUID embedded inside a longer hex run, a file path token, or a
+/// hyphenated identifier is never picked up. Duplicate identifiers are
+/// returned once, in first-seen order, and `limit` bounds the result.
+#[must_use]
+pub fn extract_bare_uuidv7s(text: &str, limit: usize) -> Vec<Id> {
+    let mut ids = Vec::new();
+    if limit == 0 {
+        return ids;
+    }
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && ids.len() < limit {
+        let Some(length) = uuidv7_at(bytes, index) else {
+            index += 1;
+            continue;
+        };
+        if let Ok(id) = text[index..index + length].parse::<Id>()
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+        index += length;
+    }
+    ids
+}
+
+/// Returns `Some(36)` when `bytes[index..]` is a canonical UUIDv7 token with
+/// non-hex, non-hyphen boundaries.
+fn uuidv7_at(bytes: &[u8], index: usize) -> Option<usize> {
+    const LENGTH: usize = 36;
+    let end = index.checked_add(LENGTH)?;
+    if end > bytes.len() {
+        return None;
+    }
+    if index > 0 && is_identifier_byte(bytes[index - 1]) {
+        return None;
+    }
+    if end < bytes.len() && is_identifier_byte(bytes[end]) {
+        return None;
+    }
+    let candidate = &bytes[index..end];
+    for (offset, byte) in candidate.iter().enumerate() {
+        let expected_hyphen = matches!(offset, 8 | 13 | 18 | 23);
+        if expected_hyphen {
+            if *byte != b'-' {
+                return None;
+            }
+            continue;
+        }
+        let valid = byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+        if !valid {
+            return None;
+        }
+    }
+    if candidate[14] != b'7' || !matches!(candidate[19], b'8' | b'9' | b'a' | b'b') {
+        return None;
+    }
+    Some(LENGTH)
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_hexdigit() || byte == b'-'
+}
+
+/// Converts Markdown internal entity links in a plain-text surface to their
+/// readable label without exposing the `neha:` URI. External links and code
+/// spans stay untouched. An empty or UUID-like label falls back to the kind's
+/// default word.
+#[must_use]
+pub fn plain_text_entity_links(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        match chars[index] {
+            '`' => {
+                let run = count_run(&chars, index, '`');
+                if let Some(end) = find_code_span_end(&chars, index + run, run) {
+                    out.extend(&chars[index..end + run]);
+                    index = end + run;
+                } else {
+                    out.extend(&chars[index..index + run]);
+                    index += run;
+                }
+            }
+            '\\' if chars
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_punctuation()) =>
+            {
+                out.extend(&chars[index..index + 2]);
+                index += 2;
+            }
+            '[' => {
+                if let Some((label, target, end)) = parse_markdown_link(&chars, index) {
+                    if let Some((kind, id)) = parse_entity_uri(&target) {
+                        let label = label.trim();
+                        if label.is_empty()
+                            || label == target
+                            || label == id.to_string()
+                            || extract_bare_uuidv7s(label, 1).len() == 1
+                        {
+                            out.push_str(kind.default_label());
+                        } else {
+                            out.push_str(label);
+                        }
+                        index = end;
+                    } else {
+                        out.push(chars[index]);
+                        index += 1;
+                    }
+                } else {
+                    out.push(chars[index]);
+                    index += 1;
+                }
+            }
+            character => {
+                out.push(character);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn count_run(chars: &[char], start: usize, target: char) -> usize {
+    chars[start..]
+        .iter()
+        .take_while(|character| **character == target)
+        .count()
+}
+
+fn find_code_span_end(chars: &[char], start: usize, run: usize) -> Option<usize> {
+    let mut index = start;
+    while index < chars.len() {
+        if chars[index] == '`' {
+            let closing = count_run(chars, index, '`');
+            if closing == run {
+                return Some(index);
+            }
+            index += closing;
+        } else {
+            index += 1;
+        }
+    }
+    None
+}
+
+fn parse_markdown_link(chars: &[char], open: usize) -> Option<(String, String, usize)> {
+    if chars.get(open) != Some(&'[') {
+        return None;
+    }
+    let close = find_unescaped(chars, open + 1, ']')?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let target_close = find_unescaped(chars, close + 2, ')')?;
+    let label = chars[open + 1..close].iter().collect::<String>();
+    let raw_target = chars[close + 2..target_close].iter().collect::<String>();
+    let target = raw_target
+        .split_whitespace()
+        .next()?
+        .trim_matches(|character| character == '<' || character == '>')
+        .to_owned();
+    Some((label, target, target_close + 1))
+}
+
+fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
+    let mut index = start;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' if chars
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_punctuation()) =>
+            {
+                index += 2;
+            }
+            character if character == target => return Some(index),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+    const OTHER: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
+
+    #[test]
+    fn parses_and_formats_the_seven_closed_kinds() {
+        let id: Id = ID.parse().unwrap();
+        for kind in EntityRefKind::ALL {
+            let uri = format_entity_uri(kind, id);
+            assert_eq!(parse_entity_uri(&uri), Some((kind, id)));
+            assert_eq!(kind.as_str().parse::<EntityRefKind>().ok(), Some(kind));
+            assert_eq!(kind.to_string(), kind.as_str());
+        }
+    }
+
+    #[test]
+    fn rejects_deep_links_and_malformed_entity_uris() {
+        let cases = [
+            format!("neha://thread/{ID}"),
+            format!("neha:thread//{ID}"),
+            format!("neha:thread/{}", ID.to_uppercase()),
+            format!("neha:thread/{}", ID.replace('7', "4")),
+            format!("neha:thread/{ID}?x=1"),
+            format!("neha:thread/{ID}#frag"),
+            format!("neha:thread/{ID}/extra"),
+            format!("neha:user/{ID}"),
+            format!("neha:thread/{ID}\n"),
+            format!(" neha:thread/{ID}"),
+            format!("neha:thread/{ID}\u{202e}"),
+            format!("neha:thread/{ID} "),
+            format!("neha:thread/{ID}{ID}"),
+            "neha:thread/not-a-uuid".to_owned(),
+        ];
+        for raw in cases {
+            assert_eq!(parse_entity_uri(&raw), None, "{raw:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn extracts_bounded_bare_uuidv7s_in_first_seen_unique_order() {
+        let text = format!(
+            "first {ID}, again {ID}, not v4 01890a5d-ac96-474b-bcce-b302099a8057, \
+             upper {}, inside a{ID} and {ID}-tail, other {OTHER}.",
+            ID.to_uppercase()
+        );
+        assert_eq!(
+            extract_bare_uuidv7s(&text, 16),
+            vec![ID.parse().unwrap(), OTHER.parse().unwrap()]
+        );
+        assert_eq!(extract_bare_uuidv7s(&text, 1), vec![ID.parse().unwrap()]);
+        assert!(extract_bare_uuidv7s(&text, 0).is_empty());
+        assert!(extract_bare_uuidv7s("no ids here", 16).is_empty());
+    }
+
+    #[test]
+    fn sanitizes_titles_with_controls_bidi_and_bounds() {
+        assert_eq!(
+            sanitize_display_text("  Line one\n\tLine\u{202e} two\u{200b}  ", 120),
+            "Line one Line two"
+        );
+        let long = "界".repeat(200);
+        assert_eq!(
+            sanitize_display_text(&long, MAX_ENTITY_TITLE_CHARS)
+                .chars()
+                .count(),
+            MAX_ENTITY_TITLE_CHARS
+        );
+    }
+
+    #[test]
+    fn plain_text_links_keep_labels_and_hide_internal_uris() {
+        let text = format!(
+            "Read [Design review](neha:thread/{ID}), [](neha:page/{ID}), \
+             [](neha:file/{ID}) and [docs](https://example.com/a) plus `[x](neha:thread/{ID})`."
+        );
+        let plain = plain_text_entity_links(&text);
+        assert!(plain.contains("Read Design review,"), "{plain}");
+        assert!(plain.contains("页面"), "{plain}");
+        assert!(plain.contains("文件"), "{plain}");
+        assert!(plain.contains("[docs](https://example.com/a)"), "{plain}");
+        assert!(
+            plain.contains(&format!("`[x](neha:thread/{ID})`")),
+            "code spans stay verbatim: {plain}"
+        );
+        let without_code = plain.replace(&format!("`[x](neha:thread/{ID})`"), "");
+        assert!(!without_code.contains("neha:"), "{plain}");
+    }
+}

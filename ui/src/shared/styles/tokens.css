@@ -138,6 +138,19 @@
     --bav-c-red: #fb2b3e;
     --bav-c-violet: #8f59f9;
     --bav-c-yellow: #f59312;
+    /* A Bot's ink link colour: the WCAG-AA text companions of the eleven
+       coat colours, each >= 5.0:1 on the light --bg and --sidebar. */
+    --bav-ink-black: #0a0a0a;
+    --bav-ink-blue: #1659b8;
+    --bav-ink-brown: #7c4d20;
+    --bav-ink-cyan: #0d6e63;
+    --bav-ink-gray: #525252;
+    --bav-ink-green: #136f3c;
+    --bav-ink-magenta: #a81d62;
+    --bav-ink-orange: #b54708;
+    --bav-ink-red: #b42318;
+    --bav-ink-violet: #6236b8;
+    --bav-ink-yellow: #8a5300;
 
     /* Ink-first categorical chart palette: single-series charts stay monochrome
      ink, while multi-series charts distinguish series with AA contrast on both
@@ -333,6 +346,19 @@
     --bav-c-red: #fc2c3e;
     --bav-c-violet: #905afb;
     --bav-c-yellow: #f69412;
+    /* A Bot's ink link colour in the dark palette, each >= 6.0:1 on --bg and
+       --card-surface. */
+    --bav-ink-black: #f5f5f5;
+    --bav-ink-blue: #6cb0ff;
+    --bav-ink-brown: #d9a473;
+    --bav-ink-cyan: #4fd1c5;
+    --bav-ink-gray: #b8b8b8;
+    --bav-ink-green: #4fd17b;
+    --bav-ink-magenta: #ff7eb8;
+    --bav-ink-orange: #ffa057;
+    --bav-ink-red: #ff857a;
+    --bav-ink-violet: #b692ff;
+    --bav-ink-yellow: #f5be4f;
 
     /* Dark-theme steps for the categorical chart palette. */
     --chart-1: #f5f5f5;

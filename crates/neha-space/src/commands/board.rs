@@ -65,7 +65,11 @@ pub(crate) use self::delivery::claim_unreadable;
 use self::schedule::{schedule_container_locked, schedule_ready};
 use self::tasks::{TaskWriter, load_task, validate_task_assignee_reason};
 
-fn group_read(state: &neha_record::state::State, group: Id, account: Id) -> Result<(), ApiError> {
+pub(crate) fn group_read(
+    state: &neha_record::state::State,
+    group: Id,
+    account: Id,
+) -> Result<(), ApiError> {
     if state.is_threaded_container(group) && state.reads_container(group, account) {
         Ok(())
     } else {

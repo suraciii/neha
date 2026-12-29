@@ -1718,6 +1718,55 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     // Primary Bot discovery & read parity on unified Groups:
     // `space_list_groups` omits full Canvas bodies and includes `canvas_present` + `tasks`,
     // `space_read_board` and `space_read_context` read Groups, and `space_update_group` archives/restores.
+    let report_page = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-group-page-card",
+            vec![
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(specialist),
+                    json!({
+                        "page": report_page,
+                        "owner": owner,
+                        "bot": specialist,
+                        "source_chat": group_id,
+                        "title": "Mobile layout report",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(specialist),
+                    json!({
+                        "page": report_page,
+                        "version": 1,
+                        "sha256": "c".repeat(64),
+                        "size": 12,
+                        "media_type": "text/html",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(specialist),
+                    json!({
+                        "message": Id::new(),
+                        "chat": group_id,
+                        "reply_to": thread_id,
+                        "text": "",
+                        "card": {
+                            "kind": neha::record::PAGE_CARD_KIND,
+                            "input": {"page": report_page, "version": 1},
+                        },
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
     let groups_summary = crate::commands::management::tool(
         &space.plane,
         &primary_log,
@@ -1749,6 +1798,17 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
     .expect("space_read_board reads unified Group");
     assert_eq!(read_group["board"]["kind"], json!("group"));
     assert_eq!(read_group["tasks_total"], json!(2));
+    let read_tasks = read_group["tasks"].as_array().unwrap();
+    let read_task = read_tasks
+        .iter()
+        .find(|row| row["task"] == json!(task_id))
+        .expect("the Group read lists the Task");
+    assert_eq!(read_task["title"], json!("Mobile layout v2"));
+    let read_idea = read_tasks
+        .iter()
+        .find(|row| row["task"] == json!(unassigned_id))
+        .expect("the Group read lists the unassigned Task");
+    assert_eq!(read_idea["title"], json!("Idea"));
     assert!(
         read_group["canvas"]["content"]
             .as_str()
@@ -1779,7 +1839,23 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
         read_msgs[0]["text"],
         json!("Review the attached mobile screenshot.")
     );
+    assert_eq!(read_msgs[0]["author_kind"], json!("bot"));
+    assert_eq!(read_msgs[0]["author_name"], json!("Neha Dev"));
     assert_eq!(read_msgs[0]["files"].as_array().unwrap().len(), 1);
+    let page_row = read_msgs
+        .iter()
+        .find(|row| row["page"].is_object())
+        .expect("the Page Card Message carries its Page reference");
+    assert_eq!(
+        page_row["page"],
+        json!({
+            "page": report_page,
+            "version": 1,
+            "title": "Mobile layout report",
+        })
+    );
+    assert_eq!(page_row["author_kind"], json!("bot"));
+    assert_eq!(page_row["author_name"], json!("Neha Dev"));
 
     let archived = crate::commands::management::tool(
         &space.plane,

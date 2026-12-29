@@ -74,5 +74,6 @@ stop retrying if a Computer goes offline.
 ## Do not ping-pong
 
 A handoff may revisit a Bot once (`A -> B -> A`); on a loop notice, finish
-yourself. Name the next Bot, what changed, deliverable IDs (send Files/Pages
-first), and what to decide.
+yourself. Name the next Bot, what changed, deliverable references as
+`[Title](neha:page/<id>)` / `[Name](neha:file/<id>)` (send Files/Pages first),
+and what to decide.

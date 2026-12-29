@@ -397,6 +397,22 @@ function contrast(first: string, second: string): number {
 const light = colorTokens(customProps(":root"));
 const dark = colorTokens(customProps(':root[data-theme="dark"]'));
 
+// The eleven theme-aware text inks paired with the picture colours for Bot
+// entity links. They are chromatic token roles, not chrome.
+const BOT_INK_COLORS = [
+  "--bav-ink-black",
+  "--bav-ink-blue",
+  "--bav-ink-brown",
+  "--bav-ink-cyan",
+  "--bav-ink-gray",
+  "--bav-ink-green",
+  "--bav-ink-magenta",
+  "--bav-ink-orange",
+  "--bav-ink-red",
+  "--bav-ink-violet",
+  "--bav-ink-yellow",
+] as const;
+
 // Every pair a component draws as text or machine data. 4.5:1 is the floor
 // design-system.md gives body text, secondary text, and placeholders.
 const TEXT_PAIRS: [string, string][] = [
@@ -478,6 +494,13 @@ const TEXT_PAIRS: [string, string][] = [
   ["--screen-note", "--screen-ground"],
   ["--screen-note", "--screen-control"],
   ["--bg", "--accent"],
+  // Bot ink links draw one of eleven theme inks on chat prose, roster rows,
+  // and raised cards. Each ink is guarded against all three surfaces.
+  ...BOT_INK_COLORS.flatMap((ink): [string, string][] => [
+    [ink, "--bg"],
+    [ink, "--sidebar"],
+    [ink, "--card-surface"],
+  ]),
 ];
 
 // A boundary or a focus ring: 3:1 is the floor.
@@ -511,6 +534,7 @@ const PICTURE_COLORS = [
   "--bav-c-red",
   "--bav-c-violet",
   "--bav-c-yellow",
+  ...BOT_INK_COLORS,
 ];
 
 // The eight ink-first categorical chart colours: steps 1 and 2 stay neutral

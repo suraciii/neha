@@ -1,3 +1,6 @@
+// Shared UI may read these generated wire shapes through the domain public
+// API without importing the API layer directly.
+export type { EntityRefKind, ResolvedEntity } from "@/shared/api";
 export {
   type AttentionGroupCounts,
   type AttentionGroups,
@@ -30,6 +33,17 @@ export {
   canPostBoard,
   canReadBoard,
 } from "./boards";
+export {
+  BOT_COLOURS,
+  BOT_PICTURE_COLOURS,
+  type BotColour,
+  botColour,
+  botInkColour,
+  hashName,
+  isBotColour,
+  pictureColour,
+  randomBotColour,
+} from "./botColour";
 export { compareBotIds, orderBots } from "./botOrder";
 export {
   CN_DIRECT_VENDOR_IDS,
@@ -49,6 +63,14 @@ export {
   ZH_POPULAR_VENDOR_ORDER,
   ZH_VENDOR_DISPLAY_NAMES,
 } from "./cnProviders";
+export {
+  type EntityLinkTarget,
+  type EntityLinkTextSegment,
+  findBareEntityIds,
+  formatEntityLink,
+  parseEntityLink,
+  splitBareEntityIds,
+} from "./entityLink";
 export { externalLink } from "./externalLink";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";
 export { type InvitationKind, type InvitationLink, readInvitationLink } from "./invitationLink";

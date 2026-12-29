@@ -40,6 +40,183 @@
     color: var(--ink-3);
   }
 
+  /* An inline entity reference: zero border, zero capsule, zero resting
+     underline. Only the hover or keyboard focus wash and the external link's
+     resting underline distinguish the surfaces. */
+  .md-ref {
+    display: inline;
+    padding: 0 var(--sp-1);
+    margin: 0;
+    border: 0;
+    border-radius: 5px;
+    background-color: transparent;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: inherit;
+    font-weight: 500;
+    line-height: inherit;
+    text-align: inherit;
+    text-decoration: none;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      text-decoration-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  button.md-ref:hover {
+    background-color: var(--ink-hover);
+    text-decoration: underline;
+    text-decoration-color: var(--control-line);
+    text-underline-offset: 3px;
+  }
+
+  button.md-ref:focus-visible {
+    background-color: var(--ink-hover);
+    text-decoration: underline;
+    text-decoration-color: var(--control-line);
+    text-underline-offset: 3px;
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    box-shadow: none;
+  }
+
+  button.md-ref:active {
+    background-color: var(--accent-soft);
+  }
+
+  /* The work-object leading icon stays on the 14px even icon step. */
+  .icon.md-ref__icon {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-inline-end: 0.25em;
+    vertical-align: -0.14em;
+    color: var(--ink-3);
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  button.md-ref:hover .md-ref__icon,
+  button.md-ref:focus-visible .md-ref__icon {
+    color: var(--ink);
+  }
+
+  /* Thread and Group: `#` plus semibold (600) ink. */
+  .md-ref--topic {
+    font-weight: 600;
+  }
+
+  .md-ref__hash {
+    margin-inline-end: 0.08em;
+    color: var(--ink-3);
+    font-weight: 500;
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  button.md-ref:hover .md-ref__hash,
+  button.md-ref:focus-visible .md-ref__hash {
+    color: var(--ink);
+  }
+
+  /* Bot: real mini avatar plus the WCAG-AA Bot ink (600, nowrap). */
+  .md-ref--bot {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  button.md-ref--bot:hover,
+  button.md-ref--bot:focus-visible {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+    text-decoration: none;
+  }
+
+  button.md-ref--bot:active {
+    background-color: color-mix(in srgb, currentColor 14%, transparent);
+  }
+
+  .md-ref--bot-black {
+    color: var(--bav-ink-black);
+  }
+
+  .md-ref--bot-blue {
+    color: var(--bav-ink-blue);
+  }
+
+  .md-ref--bot-brown {
+    color: var(--bav-ink-brown);
+  }
+
+  .md-ref--bot-cyan {
+    color: var(--bav-ink-cyan);
+  }
+
+  .md-ref--bot-gray {
+    color: var(--bav-ink-gray);
+  }
+
+  .md-ref--bot-green {
+    color: var(--bav-ink-green);
+  }
+
+  .md-ref--bot-magenta {
+    color: var(--bav-ink-magenta);
+  }
+
+  .md-ref--bot-orange {
+    color: var(--bav-ink-orange);
+  }
+
+  .md-ref--bot-red {
+    color: var(--bav-ink-red);
+  }
+
+  .md-ref--bot-violet {
+    color: var(--bav-ink-violet);
+  }
+
+  .md-ref--bot-yellow {
+    color: var(--bav-ink-yellow);
+  }
+
+  .md-ref__bav {
+    display: inline-block;
+    width: 1.04em;
+    height: 1.04em;
+    margin-inline-end: 0.25em;
+    vertical-align: -0.18em;
+  }
+
+  .md-ref__bav .bav {
+    width: 100%;
+    height: 100%;
+  }
+
+  .md-ref--pending {
+    padding: 0;
+    margin: 0;
+    color: var(--ink-3);
+    font-weight: 400;
+    cursor: default;
+  }
+
+  /* Unavailable or unreadable: quiet weak ink, never a lock or a dashed box. */
+  .md-ref--unavailable {
+    padding: 0;
+    margin: 0;
+    color: var(--ink-3);
+    font-weight: 400;
+    cursor: default;
+  }
+
+  @media (forced-colors: active) {
+    button.md-ref:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+      box-shadow: none;
+    }
+  }
+
   .md-heading {
     margin: 16px 0 6px;
     font-weight: 600;

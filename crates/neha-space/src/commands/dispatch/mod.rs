@@ -158,6 +158,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::GroupArchive { .. }
             | CommandCall::GroupCanvasSave { .. }
             | CommandCall::ChatOpen { .. }
+            | CommandCall::EntityResolve(_)
             | CommandCall::FileList { .. }
             | CommandCall::ChatRead { .. }
             | CommandCall::ConversationRead { .. }
@@ -572,6 +573,7 @@ mod tests {
         ("catalog_status", "providers"),
         ("chat_list", "chats"),
         ("chat_open", "chats"),
+        ("entity_resolve", "chats"),
         ("chat_read", "chats"),
         ("chat_suggestions", "attention"),
         ("computer_add", "computers"),

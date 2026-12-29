@@ -221,6 +221,7 @@ macro_rules! with_command_results {
             "board_show" => $crate::state::BoardView,
             "group_canvas_save" => $crate::responses::GroupCanvasSaveResult,
             "chat_open" => $crate::responses::ChatOpenResult,
+            "entity_resolve" => ::neha::surface::EntityResolveResult,
             "file_list" => ::std::vec::Vec<::neha::surface::FileSummary>,
             "page_show" => $crate::state::PageView,
             "page_library" => ::neha::surface::PageLibraryView,

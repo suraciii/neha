@@ -18,13 +18,14 @@ use super::{
     BotCreate, BotSharing, BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus,
     BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
     BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch, ComputerCreate,
-    ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate, GroupCreate,
-    GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall, McpAppResource,
-    McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd,
-    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail,
-    RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
-    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
-    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate, EntityResolve,
+    GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall,
+    McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled,
+    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
+    RunItemDetail, RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss,
+    SkillDraftShow, SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
+    StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -798,6 +799,10 @@ pub enum CommandCall {
         #[ts(optional)]
         limit: Option<usize>,
     },
+    /// Resolves inline entity references to their live readable titles.
+    ///
+    /// Unauthorized, deleted, and missing entities are omitted uniformly.
+    EntityResolve(EntityResolve),
     /// Shows one Page the caller may read.
     PageShow {
         /// The Page.

@@ -3,6 +3,10 @@
 
 use super::*;
 
+use neha::entity_ref::EntityRefKind;
+use neha::surface::{EntityResolveQuery, MAX_ENTITY_RESOLVE_ITEMS};
+use neha_channel::format::{EntityRefTitles, collect_entity_ref_tokens};
+
 /// Begins following the Record after `cursor` and delivering channel notices.
 ///
 /// `cursor` is the last sequence the caller counted before starting work the
@@ -598,6 +602,7 @@ pub(super) async fn send_text_inner(
             "the channel connection has no usable bot token",
         ));
     }
+    let pages = resolved_paginate(server, connection, text).await;
     match connection.kind {
         ChannelKind::Weixin => {
             if connection.last_context_token.trim().is_empty() {
@@ -609,12 +614,12 @@ pub(super) async fn send_text_inner(
                 .channels
                 .client(connection)
                 .map_err(|_| ApiError::unavailable("the WeChat channel client is unavailable"))?;
-            for page in neha_channel::format::paginate(text) {
+            for page in &pages {
                 match client
                     .send_text(
                         &connection.external_user_id,
                         &connection.last_context_token,
-                        &page,
+                        page,
                     )
                     .await
                 {
@@ -629,9 +634,9 @@ pub(super) async fn send_text_inner(
                 .channels
                 .telegram_client(connection)
                 .map_err(|_| ApiError::unavailable("the Telegram channel client is unavailable"))?;
-            for page in neha_channel::format::paginate(text) {
+            for page in &pages {
                 match client
-                    .send_message(&connection.external_user_id, &page, None)
+                    .send_message(&connection.external_user_id, page, None)
                     .await
                 {
                     Ok(_) => {}
@@ -668,7 +673,7 @@ pub(super) async fn send_telegram_card_inner(
         .channels
         .telegram_client(connection)
         .map_err(|_| ApiError::unavailable("the Telegram channel client is unavailable"))?;
-    let pages = neha_channel::format::paginate(text);
+    let pages = resolved_paginate(server, connection, text).await;
     let last_idx = pages.len().saturating_sub(1);
     let mut last_id = 0_i64;
     for (idx, page) in pages.iter().enumerate() {
@@ -682,6 +687,129 @@ pub(super) async fn send_telegram_card_inner(
         }
     }
     Ok(last_id)
+}
+
+/// Downgrades `text` to plain channel pages after resolving internal entity
+/// references for the connection's owning User.
+///
+/// A message without any `neha:` target or bare UUIDv7 skips the store lookup
+/// and paginates directly. Explicit targets and bare UUIDs are authorized and
+/// resolved through the same `entity_resolve` implementation the command uses;
+/// an unresolved bare UUID becomes a neutral unavailable label so outbound
+/// channel text never leaks a raw identifier.
+async fn resolved_paginate(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    text: &str,
+) -> Vec<String> {
+    let tokens = collect_entity_ref_tokens(text);
+    if tokens.is_empty() {
+        return neha_channel::format::paginate(text);
+    }
+    let locale = server.channels.resolve_locale(connection, None).await;
+    let mut queries = Vec::with_capacity(tokens.explicit.len() + tokens.bare.len());
+    for (kind, id) in &tokens.explicit {
+        queries.push(EntityResolveQuery {
+            id: *id,
+            kind: Some(*kind),
+        });
+    }
+    for id in &tokens.bare {
+        queries.push(EntityResolveQuery {
+            id: *id,
+            kind: None,
+        });
+    }
+    let mut resolved = Vec::new();
+    for chunk in queries.chunks(MAX_ENTITY_RESOLVE_ITEMS) {
+        match crate::commands::entity_resolve::resolve_query_items(
+            &server.store,
+            &server.state,
+            connection.user_id,
+            chunk.to_vec(),
+        )
+        .await
+        {
+            Ok(items) => resolved.extend(items),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.entity_title_resolve_failed",
+                    error = %error,
+                    "internal entity titles could not be resolved for a channel message"
+                );
+                break;
+            }
+        }
+    }
+    let titles = ChannelEntityRefTitles::new(locale, resolved);
+    neha_channel::format::paginate_with_titles(text, &titles)
+}
+
+/// The live titles resolved for one outbound channel message.
+struct ChannelEntityRefTitles {
+    locale: ChannelLocale,
+    entity: HashMap<(EntityRefKind, Id), String>,
+    bare: HashMap<Id, String>,
+}
+
+impl ChannelEntityRefTitles {
+    fn new(locale: ChannelLocale, resolved: Vec<neha::surface::ResolvedEntity>) -> Self {
+        let mut entity = HashMap::new();
+        let mut bare = HashMap::new();
+        for item in resolved {
+            let title = item.title.trim().to_owned();
+            if title.is_empty() {
+                continue;
+            }
+            entity.insert((item.kind, item.id), title.clone());
+            bare.insert(item.id, title);
+        }
+        Self {
+            locale,
+            entity,
+            bare,
+        }
+    }
+}
+
+impl EntityRefTitles for ChannelEntityRefTitles {
+    fn entity(&self, kind: EntityRefKind, id: Id) -> Option<String> {
+        self.entity.get(&(kind, id)).cloned()
+    }
+
+    fn bare(&self, id: Id) -> Option<String> {
+        self.bare
+            .get(&id)
+            .cloned()
+            .or_else(|| self.unavailable_label())
+    }
+
+    fn fallback_label(&self, kind: EntityRefKind) -> String {
+        match self.locale {
+            ChannelLocale::Zh => kind.default_label().to_owned(),
+            ChannelLocale::En => match kind {
+                EntityRefKind::Thread => "Thread",
+                EntityRefKind::Task => "Task",
+                EntityRefKind::Group => "Group",
+                EntityRefKind::Board => "Board",
+                EntityRefKind::Page => "Page",
+                EntityRefKind::File => "File",
+                EntityRefKind::Bot => "Bot",
+            }
+            .to_owned(),
+        }
+    }
+
+    fn unavailable_label(&self) -> Option<String> {
+        Some(
+            match self.locale {
+                ChannelLocale::Zh => "不可用内容",
+                ChannelLocale::En => "Unavailable",
+            }
+            .to_owned(),
+        )
+    }
 }
 
 async fn handle_send_error(
@@ -712,5 +840,41 @@ async fn handle_send_error(
             ApiError::unavailable("the channel is rate limiting messages")
         }
         _ => ApiError::unavailable("the channel did not accept the message"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_entity_ref_titles_map_live_titles_and_localized_fallbacks() {
+        let id = Id::new();
+        let missing = Id::new();
+        let resolved = vec![neha::surface::ResolvedEntity {
+            id,
+            kind: EntityRefKind::Thread,
+            title: "Design thread".to_owned(),
+            subtitle: None,
+            container_id: None,
+            container_kind: None,
+            thread_id: None,
+            media_type: None,
+            bot_picture: None,
+            archived: false,
+            navigable: true,
+        }];
+        let en = ChannelEntityRefTitles::new(ChannelLocale::En, resolved);
+        assert_eq!(
+            en.entity(EntityRefKind::Thread, id).as_deref(),
+            Some("Design thread")
+        );
+        assert_eq!(en.bare(id).as_deref(), Some("Design thread"));
+        assert_eq!(en.bare(missing).as_deref(), Some("Unavailable"));
+        assert_eq!(en.fallback_label(EntityRefKind::Page), "Page");
+
+        let zh = ChannelEntityRefTitles::new(ChannelLocale::Zh, Vec::new());
+        assert_eq!(zh.fallback_label(EntityRefKind::Thread), "话题");
+        assert_eq!(zh.bare(missing).as_deref(), Some("不可用内容"));
     }
 }

@@ -1,13 +1,14 @@
 //! Space management Bot tools backed by the real command handlers.
 
+use neha::entity_ref::{MAX_ENTITY_TITLE_CHARS, sanitize_display_text};
 use neha::id::Id;
 use neha::record::{
-    ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, BoardOpen, CardData,
+    ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, Author, BoardOpen, CardData,
     GroupPrincipal, INVITATION_CARD_KIND, InvitationCardReference, McpScope, RunStatus,
     SettingsSection, SkillLibrary, TaskState,
 };
 use neha::surface::{
-    BotCreate, BotUpdate, ComputerSshCreate, ComputerSshProbe, GroupCreate, GroupUpdate,
+    BotCreate, BotUpdate, ComputerSshCreate, ComputerSshProbe, GroupCreate, GroupUpdate, PageView,
 };
 use neha_loop::tools::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
@@ -28,7 +29,7 @@ use neha_bot::run::RunLog;
 use neha_bot::run::management_call::tool_fingerprint;
 use neha_bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{HasGrants, State, StateAccess, TaskView};
+use neha_record::state::{HasGrants, MessageView, State, StateAccess, TaskView};
 use neha_space_api::responses::BoardLibraryResult;
 
 use super::CommandContext;
@@ -2957,7 +2958,35 @@ async fn read_board(
     let tasks = serde_json::from_value::<Vec<TaskView>>(tasks)
         .map_err(|_| ApiError::internal("the Task read returned no Tasks"))?;
     let tasks_total = tasks.len();
-    let selected = select_board_tasks(&tasks);
+    // A Task without its own title falls back to its Thread preview, fetched
+    // in one batch so the Model always sees a readable name beside the ID.
+    let mut untitled_threads: Vec<Id> = Vec::new();
+    for task in &tasks {
+        let has_title = task
+            .title
+            .as_deref()
+            .is_some_and(|title| !sanitize_display_text(title, MAX_ENTITY_TITLE_CHARS).is_empty());
+        if !has_title && !untitled_threads.contains(&task.thread) {
+            untitled_threads.push(task.thread);
+        }
+    }
+    let thread_titles: std::collections::HashMap<Id, String> = if untitled_threads.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        plane
+            .store
+            .reader()
+            .threads_by_ids(&untitled_threads)
+            .await
+            .map_err(crate::commands::store_error)?
+            .into_iter()
+            .filter_map(|snapshot| {
+                let title = sanitize_display_text(&snapshot.thread.preview, MAX_ENTITY_TITLE_CHARS);
+                (!title.is_empty()).then_some((snapshot.thread.id, title))
+            })
+            .collect()
+    };
+    let selected = select_board_tasks(&tasks, &thread_titles);
     let tasks_truncated = selected.len() < tasks_total;
     let account = plane.acting_account(log.acting)?;
     let context = plane.context(action);
@@ -3135,6 +3164,29 @@ async fn read_thread_tail(
         .files_in_scope(board, file_ids)
         .await
         .map_err(crate::commands::store_error)?;
+    let mut page_ids: Vec<Id> = Vec::new();
+    for message in messages {
+        if let Some(page) = neha_bot::run::page_reference(message)
+            && !page_ids.contains(&page.page)
+        {
+            page_ids.push(page.page);
+        }
+    }
+    let pages: std::collections::HashMap<Id, PageView> = if page_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        reader
+            .pages_by_ids(&page_ids, Some(page_ids.len()))
+            .await
+            .map_err(crate::commands::store_error)?
+            .into_iter()
+            .map(|page| (page.id, page))
+            .collect()
+    };
+    let state = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
     // The answer envelope (board, thread, cursors) rides above the rows; the
     // same 1 KiB reserve the Page body and the Bot API use keeps the whole
     // document inside the history answer bound.
@@ -3142,7 +3194,7 @@ async fn read_thread_tail(
     let mut rows = Vec::new();
     let mut bytes = 2;
     for message in messages.iter().rev() {
-        let row = thread_row(message, &files);
+        let row = thread_row(message, &files, &pages, &state);
         let size = serde_json::to_string(&row)
             .map(|row| row.len() + 1)
             .unwrap_or(usize::MAX);
@@ -3166,7 +3218,7 @@ async fn read_thread_tail(
             while end > 0 && !original.is_char_boundary(end) {
                 end -= 1;
             }
-            let row = oversized_thread_row(newest, &files, &original[..end]);
+            let row = oversized_thread_row(newest, &files, &pages, &state, &original[..end]);
             let size = serde_json::to_string(&row).map_or(usize::MAX, |row| row.len());
             if size <= budget || end == 0 {
                 rows.push(row);
@@ -3204,15 +3256,19 @@ fn message_file_refs(
 
 /// One normal Thread row; `file` keeps the first attachment for older callers.
 fn thread_row(
-    message: &neha_record::state::MessageView,
+    message: &MessageView,
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    pages: &std::collections::HashMap<Id, PageView>,
+    state: &State,
 ) -> Value {
-    let page = neha_bot::run::page_reference(message)
-        .map(|page| json!({"page": page.page, "version": page.version}));
+    let (author_kind, author_name) = author_fields(state, message.author);
+    let page = thread_page_json(message, pages);
     let attachments = message_file_refs(message, files);
     json!({
         "message": message.id,
         "author": message.author,
+        "author_kind": author_kind,
+        "author_name": author_name,
         "acting": message.acting,
         "text": message.text,
         "file": attachments.first().cloned().unwrap_or(Value::Null),
@@ -3225,20 +3281,69 @@ fn thread_row(
 
 /// The opening of one oversized Thread row still exposes every attachment.
 fn oversized_thread_row(
-    message: &neha_record::state::MessageView,
+    message: &MessageView,
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    pages: &std::collections::HashMap<Id, PageView>,
+    state: &State,
     text: &str,
 ) -> Value {
+    let (author_kind, author_name) = author_fields(state, message.author);
+    let page = thread_page_json(message, pages);
     json!({
         "message": message.id,
         "author": message.author,
+        "author_kind": author_kind,
+        "author_name": author_name,
         "acting": message.acting,
         "text": text,
         "file": message.file_ids().first().copied(),
         "files": message_file_refs(message, files),
+        "page": page,
         "at": message.at,
         "seq": message.seq,
     })
+}
+
+/// The display kind and name of one Message author.
+fn author_fields(state: &State, author: Author) -> (&'static str, String) {
+    match author {
+        Author::User(user) => (
+            "user",
+            state
+                .users
+                .get(&user)
+                .map_or_else(|| user.to_string(), |view| view.display_name.clone()),
+        ),
+        Author::Bot(bot) => (
+            "bot",
+            state
+                .bots
+                .get(&bot)
+                .map_or_else(|| bot.to_string(), |view| view.name.clone()),
+        ),
+    }
+}
+
+/// The Page reference one Thread row carries, with its live title when found.
+fn thread_page_json(
+    message: &MessageView,
+    pages: &std::collections::HashMap<Id, PageView>,
+) -> Value {
+    let Some(page) = neha_bot::run::page_reference(message) else {
+        return Value::Null;
+    };
+    let title = pages
+        .get(&page.page)
+        .map(|view| sanitize_display_text(&view.title, MAX_ENTITY_TITLE_CHARS))
+        .filter(|title| !title.is_empty());
+    match title {
+        Some(title) => json!({
+            "page": page.page,
+            "version": page.version,
+            "title": title,
+        }),
+        None => json!({"page": page.page, "version": page.version}),
+    }
 }
 
 /// Reads one Library Page the Board owns, within its ACL and the answer bound.
@@ -3332,7 +3437,10 @@ fn bounded_page_content(body: &[u8]) -> (String, bool) {
 }
 
 /// Returns the Tasks one Board read shows: the open work plus recent results.
-fn select_board_tasks(tasks: &[TaskView]) -> Vec<Value> {
+fn select_board_tasks(
+    tasks: &[TaskView],
+    thread_titles: &std::collections::HashMap<Id, String>,
+) -> Vec<Value> {
     let mut ordered = tasks.to_vec();
     ordered.sort_by_key(|task| (task.created, task.task));
     let (mut selected, mut closed): (Vec<TaskView>, Vec<TaskView>) = ordered
@@ -3349,7 +3457,13 @@ fn select_board_tasks(tasks: &[TaskView]) -> Vec<Value> {
     selected
         .into_iter()
         .map(|task| {
-            json!({
+            let title = task
+                .title
+                .as_deref()
+                .map(|title| sanitize_display_text(title, MAX_ENTITY_TITLE_CHARS))
+                .filter(|title| !title.is_empty())
+                .or_else(|| thread_titles.get(&task.thread).cloned());
+            let mut row = json!({
                 "task": task.task,
                 "thread": task.thread,
                 "state": task.state,
@@ -3358,7 +3472,11 @@ fn select_board_tasks(tasks: &[TaskView]) -> Vec<Value> {
                 "claimed_by": task.claimed_by,
                 "tags": task.tags,
                 "needs": task.needs,
-            })
+            });
+            if let Some(title) = title {
+                row["title"] = json!(title);
+            }
+            row
         })
         .collect()
 }
@@ -3812,7 +3930,25 @@ mod tests {
         let first = Id::new();
         let second = Id::new();
         let chat = Id::new();
-        let author = neha::record::Author::User(Id::new());
+        let owner = Id::new();
+        let page_id = Id::new();
+        let mut state = State::default();
+        neha_record::state::apply_event(
+            &mut state,
+            &mut neha_record::state::ColdStore::complete(),
+            &neha::record::Event {
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+                kind: neha::record::EventKind::UserJoined,
+                version: neha::record::KIND_VERSION,
+                at: neha::time::Timestamp::UNIX_EPOCH,
+                author: Author::User(owner),
+                acting: None,
+                command: None,
+                data: json!({"display_name": "Ada", "is_admin": false}),
+            },
+        )
+        .unwrap();
+        let author = Author::User(owner);
         let files = [first, second].map(|id| {
             (
                 id,
@@ -3842,18 +3978,103 @@ mod tests {
             "at": neha::time::Timestamp::UNIX_EPOCH,
             "seq": neha::seq::Seq::from_i64(3).unwrap(),
             "run": null,
+            "card": {
+                "kind": neha::record::PAGE_CARD_KIND,
+                "input": {"page": page_id, "version": 2},
+            },
         }))
         .unwrap();
+        let pages = std::collections::HashMap::from([(
+            page_id,
+            PageView {
+                id: page_id,
+                chat,
+                owner,
+                bot: Id::new(),
+                title: "Plan report".to_owned(),
+                access: neha::record::PageAccess::Group,
+                read_only: false,
+                current_version: 2,
+                media_type: "text/html".to_owned(),
+                size: 12,
+                sha256: "a".repeat(64),
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                updated: neha::time::Timestamp::UNIX_EPOCH,
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+                public_link: None,
+            },
+        )]);
 
-        let row = thread_row(&message, &files);
+        let row = thread_row(&message, &files, &pages, &state);
         assert_eq!(row["file"]["file"], json!(first));
         assert_eq!(row["files"][0]["file"], json!(first));
         assert_eq!(row["files"][1]["file"], json!(second));
+        assert_eq!(row["author_kind"], json!("user"));
+        assert_eq!(row["author_name"], json!("Ada"));
+        assert_eq!(
+            row["page"],
+            json!({"page": page_id, "version": 2, "title": "Plan report"})
+        );
 
-        let oversized = oversized_thread_row(&message, &files, "deliv");
+        let oversized = oversized_thread_row(&message, &files, &pages, &state, "deliv");
         assert_eq!(oversized["file"], json!(first));
         assert_eq!(oversized["files"][0]["file"], json!(first));
         assert_eq!(oversized["files"][1]["file"], json!(second));
+        assert_eq!(oversized["author_name"], json!("Ada"));
+        assert_eq!(
+            oversized["page"],
+            json!({"page": page_id, "version": 2, "title": "Plan report"}),
+            "the oversized row keeps the same author and Page metadata"
+        );
+    }
+
+    #[test]
+    fn board_task_rows_carry_task_titles_with_thread_preview_fallback() {
+        let task_with_title = Id::new();
+        let task_without_title = Id::new();
+        let titled = TaskView {
+            task: task_with_title,
+            group: Id::new(),
+            root_message: Id::new(),
+            origin_message: None,
+            external_taint: None,
+            thread: Id::new(),
+            title: Some("Write launch notes".to_owned()),
+            owner: Id::new(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: TaskState::Ready,
+            active_run: None,
+            claimed_by: None,
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            changed_seq: neha::seq::Seq::from_i64(1).unwrap(),
+        };
+        let untitled = TaskView {
+            task: task_without_title,
+            thread: Id::new(),
+            title: None,
+            root_message: Id::new(),
+            ..titled.clone()
+        };
+        let thread_titles = std::collections::HashMap::from([(
+            untitled.thread,
+            "Preview of the untitled task".to_owned(),
+        )]);
+        let rows = select_board_tasks(&[titled, untitled], &thread_titles);
+        let title_of = |task: Id| {
+            rows.iter()
+                .find(|row| row["task"] == json!(task))
+                .and_then(|row| row["title"].as_str().map(str::to_owned))
+        };
+        assert_eq!(
+            title_of(task_with_title),
+            Some("Write launch notes".to_owned())
+        );
+        assert_eq!(
+            title_of(task_without_title),
+            Some("Preview of the untitled task".to_owned())
+        );
     }
 
     #[test]

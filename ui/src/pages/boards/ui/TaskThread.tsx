@@ -19,6 +19,7 @@ import type {
   BotTombstone,
   Commands,
   Computer,
+  EntityRefKind,
   FileSummary,
   Group,
   Message,
@@ -59,7 +60,7 @@ import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
+import Markdown, { markdownToClipboard, useEntityRefResolver } from "@/shared/ui/Markdown";
 import QueueHint from "@/shared/ui/QueueHint";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
@@ -81,6 +82,7 @@ import "./TaskThread.css";
 // Message's text. It is not a context menu and never changes the Thread's
 // structure, Cards, or Files.
 function TaskMessageCopy(props: { text: string; markdown?: boolean }) {
+  const entityResolver = useEntityRefResolver();
   const feedback = createCopyFeedback();
   const label = () => {
     switch (feedback.state()) {
@@ -104,7 +106,19 @@ function TaskMessageCopy(props: { text: string; markdown?: boolean }) {
   };
   const copy = () => {
     if (props.markdown) {
-      const rendered = markdownToClipboard(props.text);
+      const resolveEntity = (kind: EntityRefKind, id: string): string | undefined => {
+        const resolution = entityResolver?.lookup(id, kind);
+        return resolution?.status === "resolved"
+          ? resolution.entity.title.trim() || undefined
+          : undefined;
+      };
+      const resolveBare = (id: string): string | undefined => {
+        const resolution = entityResolver?.lookup(id);
+        return resolution?.status === "resolved"
+          ? resolution.entity.title.trim() || undefined
+          : undefined;
+      };
+      const rendered = markdownToClipboard(props.text, resolveEntity, resolveBare);
       void feedback.copyRich(rendered.html, rendered.plain);
     } else {
       void feedback.copy(props.text);

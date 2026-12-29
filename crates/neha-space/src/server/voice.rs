@@ -2154,7 +2154,39 @@ pub(super) fn strip_inline(line: &str) -> String {
     let line = strip_autolinks(&line);
     let line = strip_bare_urls(&line);
     let line = strip_marks(&line);
+    let line = strip_bare_uuidv7s(&line);
     strip_emphasis(&line).trim_end().to_owned()
+}
+
+/// Removes canonical lowercase UUIDv7 tokens from prose a listener hears.
+/// Adjacent hex digits or hyphens keep an embedded identifier from matching.
+fn strip_bare_uuidv7s(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let end = index + 36;
+        if end <= bytes.len()
+            && line.is_char_boundary(index)
+            && line.is_char_boundary(end)
+            && !(index > 0 && is_bare_identifier_byte(bytes[index - 1]))
+            && !(end < bytes.len() && is_bare_identifier_byte(bytes[end]))
+            && line[index..end].parse::<neha::id::Id>().is_ok()
+        {
+            index = end;
+            continue;
+        }
+        let Some(character) = line[index..].chars().next() else {
+            break;
+        };
+        out.push(character);
+        index += character.len_utf8();
+    }
+    out
+}
+
+fn is_bare_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_hexdigit() || byte == b'-'
 }
 
 /// Strips heading, quote, task, and list markers from the start of a line.
@@ -3586,6 +3618,14 @@ first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path
             "comparison operators are not addresses"
         );
         assert_eq!(speech_markdown(""), "");
+
+        let id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+        assert_eq!(
+            strip_inline(&format!("See [Design](neha:thread/{id}) now.")),
+            "See Design now."
+        );
+        assert_eq!(strip_inline(&format!("[](neha:file/{id})")), "");
+        assert_eq!(strip_inline(&format!("Open {id}.")), "Open .");
     }
 
     #[test]

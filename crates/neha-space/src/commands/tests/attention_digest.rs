@@ -1692,6 +1692,8 @@ async fn the_attention_summary_tool_reads_only_the_acting_users_work() {
     assert_eq!(answer["waiting"][0]["kind"], json!("approval"));
     assert_eq!(answer["waiting"][0]["id"], json!(approval));
     assert_eq!(answer["waiting"][0]["summary"], json!("shell: true"));
+    assert_eq!(answer["waiting"][0]["conversation_name"], json!("Scout"));
+    assert_eq!(answer["waiting"][0]["bot_name"], json!("Scout"));
     assert!(
         answer["waiting"][0].get("arguments").is_none(),
         "the full Approval arguments stay out of the summary: {answer}"

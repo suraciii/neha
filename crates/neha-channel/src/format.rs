@@ -10,19 +10,182 @@
 //! boundaries so one `sendmessage` request never exceeds the channel's
 //! character limit.
 
+use neha::entity_ref::{EntityRefKind, extract_bare_uuidv7s, parse_entity_uri};
+use neha::id::Id;
+
 /// The largest number of Unicode characters one outbound message may carry.
 pub const MESSAGE_CHAR_LIMIT: usize = 3500;
+
+/// Resolves live display titles for internal entity references in plain text.
+///
+/// Explicit `neha:<kind>/<id>` links never expose their URI: a readable
+/// written label is kept, while an empty or raw-UUID label is replaced by
+/// [`Self::entity`] or the kind's fallback word. A bare canonical UUIDv7 in
+/// prose is replaced by [`Self::bare`], then [`Self::unavailable_label`], and
+/// left untouched when neither returns a label.
+pub trait EntityRefTitles {
+    /// Returns the live title for an explicit `neha:<kind>/<id>` reference.
+    fn entity(&self, kind: EntityRefKind, id: Id) -> Option<String>;
+
+    /// Returns the display title for a bare canonical UUIDv7 in prose.
+    fn bare(&self, id: Id) -> Option<String>;
+
+    /// Returns the fallback word for one kind when no live title is available.
+    fn fallback_label(&self, kind: EntityRefKind) -> String {
+        kind.default_label().to_owned()
+    }
+
+    /// Returns the neutral label replacing an unresolved bare UUIDv7.
+    fn unavailable_label(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The no-op title resolver used by [`markdown_to_plain`] and [`paginate`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoEntityRefTitles;
+
+impl EntityRefTitles for NoEntityRefTitles {
+    fn entity(&self, _kind: EntityRefKind, _id: Id) -> Option<String> {
+        None
+    }
+
+    fn bare(&self, _id: Id) -> Option<String> {
+        None
+    }
+}
+
+/// The internal entity references one Markdown message carries, deduplicated
+/// in first-seen order and excluding code spans and fenced code blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntityRefTokens {
+    /// Explicit `neha:<kind>/<id>` link targets.
+    pub explicit: Vec<(EntityRefKind, Id)>,
+    /// Bare canonical UUIDv7 tokens in prose.
+    pub bare: Vec<Id>,
+}
+
+impl EntityRefTokens {
+    /// Returns whether the message names no entity references.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.explicit.is_empty() && self.bare.is_empty()
+    }
+}
 
 /// Converts Markdown to the plain text a WeChat message displays.
 ///
 /// Blank-line runs collapse to one blank line, leading and trailing blank
 /// lines are dropped, and every result line loses trailing whitespace.
 pub fn markdown_to_plain(markdown: &str) -> String {
-    collapse_blank_lines(&plain_lines(markdown, false))
+    markdown_to_plain_with_titles(markdown, &NoEntityRefTitles)
+}
+
+/// Converts Markdown to plain text while resolving internal entity titles.
+pub fn markdown_to_plain_with_titles(markdown: &str, titles: &dyn EntityRefTitles) -> String {
+    collapse_blank_lines(&plain_lines(markdown, false, titles))
+}
+
+/// Collects the internal entity references one Markdown message carries.
+///
+/// Only prose outside code spans and fenced code blocks contributes, matching
+/// the downgrade rules of [`markdown_to_plain_with_titles`].
+#[must_use]
+pub fn collect_entity_ref_tokens(markdown: &str) -> EntityRefTokens {
+    let mut tokens = EntityRefTokens::default();
+    let mut fence: Option<&'static str> = None;
+    for raw_line in markdown.lines() {
+        let trimmed = raw_line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(marker) = opening_fence(trimmed) {
+            fence = Some(marker);
+            continue;
+        }
+        collect_line_entity_refs(raw_line, &mut tokens);
+    }
+    tokens
+}
+
+fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut prose = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        match chars[index] {
+            '`' => {
+                let run = count_run(&chars, index, '`');
+                if let Some(end) = find_code_span_end(&chars, index + run, run) {
+                    prose.push(' ');
+                    index = end + run;
+                } else {
+                    prose.extend(chars[index..index + run].iter());
+                    index += run;
+                }
+            }
+            '\\' if escape_target(&chars, index).is_some() => {
+                prose.push(chars[index + 1]);
+                index += 2;
+            }
+            '!' if chars.get(index + 1) == Some(&'[') => {
+                if let Some((label, target, end)) = parse_link(&chars, index + 1) {
+                    collect_link_entity_refs(&label, &target, tokens, &mut prose);
+                    index = end;
+                } else {
+                    prose.push('!');
+                    index += 1;
+                }
+            }
+            '[' => {
+                if let Some((label, target, end)) = parse_link(&chars, index) {
+                    collect_link_entity_refs(&label, &target, tokens, &mut prose);
+                    index = end;
+                } else {
+                    prose.push('[');
+                    index += 1;
+                }
+            }
+            character => {
+                prose.push(character);
+                index += 1;
+            }
+        }
+    }
+    for id in extract_bare_uuidv7s(&prose, usize::MAX) {
+        if !tokens.bare.contains(&id) {
+            tokens.bare.push(id);
+        }
+    }
+}
+
+fn collect_link_entity_refs(
+    label: &str,
+    target: &str,
+    tokens: &mut EntityRefTokens,
+    prose: &mut String,
+) {
+    if let Some((kind, id)) = parse_entity_uri(target) {
+        if !tokens.explicit.contains(&(kind, id)) {
+            tokens.explicit.push((kind, id));
+        }
+        // The written label is not scanned as prose for an entity link; a
+        // separator keeps surrounding prose boundaries intact.
+        prose.push(' ');
+        return;
+    }
+    // External and refused links keep their target out of the prose scan;
+    // the readable label is prose and may carry a bare entity identifier.
+    let stripped = strip_emphasis_markers(label);
+    prose.push_str(&stripped);
+    prose.push(' ');
 }
 
 /// Returns the downgraded lines, optionally keeping code-fence marker lines.
-fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
+fn plain_lines(markdown: &str, keep_fences: bool, titles: &dyn EntityRefTitles) -> Vec<String> {
     let raw_lines: Vec<&str> = markdown.lines().collect();
     let mut lines: Vec<String> = Vec::new();
     let mut fence: Option<&'static str> = None;
@@ -61,7 +224,7 @@ fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
         {
             let clean_headers: Vec<String> = headers
                 .into_iter()
-                .map(|cell| strip_inline(cell).trim().to_owned())
+                .map(|cell| strip_inline(cell, titles).trim().to_owned())
                 .collect();
             index += 2;
             let mut emitted_body = false;
@@ -76,7 +239,7 @@ fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
                 };
                 let clean_cells: Vec<String> = cells
                     .into_iter()
-                    .map(|cell| strip_inline(cell).trim().to_owned())
+                    .map(|cell| strip_inline(cell, titles).trim().to_owned())
                     .collect();
                 if let Some(formatted) = format_table_row(&clean_headers, &clean_cells) {
                     lines.push(formatted);
@@ -105,11 +268,11 @@ fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
             content = heading;
         }
         if let Some(row) = table_row(content) {
-            lines.push(strip_inline(&row).trim_end().to_owned());
+            lines.push(strip_inline(&row, titles).trim_end().to_owned());
             index += 1;
             continue;
         }
-        lines.push(strip_inline(content).trim_end().to_owned());
+        lines.push(strip_inline(content, titles).trim_end().to_owned());
         index += 1;
     }
     lines
@@ -156,10 +319,16 @@ pub fn split_message(text: &str, limit: usize) -> Vec<String> {
 /// footer and the content is re-split so the footer never pushes a page past
 /// [`MESSAGE_CHAR_LIMIT`].
 pub fn paginate(markdown: &str) -> Vec<String> {
+    paginate_with_titles(markdown, &NoEntityRefTitles)
+}
+
+/// Downgrades `markdown` with live entity titles and pages it for one channel
+/// reply, using the same paging rules as [`paginate`].
+pub fn paginate_with_titles(markdown: &str, titles: &dyn EntityRefTitles) -> Vec<String> {
     // Keep the code-fence boundaries as marker lines while splitting: they are
     // not part of the plain text, but they tell the splitter where a code
     // block starts and ends so a page break never falls inside one.
-    let protected = collapse_blank_lines(&plain_lines(markdown, true));
+    let protected = collapse_blank_lines(&plain_lines(markdown, true, titles));
     if protected.is_empty() {
         return Vec::new();
     }
@@ -497,54 +666,58 @@ fn table_row(trimmed: &str) -> Option<String> {
 }
 
 /// Drops Markdown inline markers, keeping code spans and link targets.
-fn strip_inline(text: &str) -> String {
-    strip_markers(&text.chars().collect::<Vec<_>>(), true)
+fn strip_inline(text: &str, titles: &dyn EntityRefTitles) -> String {
+    strip_markers(&text.chars().collect::<Vec<_>>(), true, titles)
 }
 
 /// Drops emphasis markers only, for text nested inside a link label.
 fn strip_emphasis_markers(text: &str) -> String {
-    strip_markers(&text.chars().collect::<Vec<_>>(), false)
+    strip_markers(&text.chars().collect::<Vec<_>>(), false, &NoEntityRefTitles)
 }
 
 /// Drops the inline syntax `text` carries, recursing into emphasis pairs.
 ///
 /// `links` also enables code spans, images, and links; a link label passes
 /// `false` and loses only its emphasis markers.
-fn strip_markers(chars: &[char], links: bool) -> String {
+fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> String {
     let mut out = String::with_capacity(chars.len());
+    let mut text = String::new();
     let mut index = 0;
     while index < chars.len() {
         match chars[index] {
             '\\' if escape_target(chars, index).is_some() => {
-                out.push(chars[index + 1]);
+                text.push(chars[index + 1]);
                 index += 2;
             }
             '`' if links => {
                 let run = count_run(chars, index, '`');
                 if let Some(end) = find_code_span_end(chars, index + run, run) {
+                    flush_plain_text(&mut out, &mut text, titles);
                     let inner = chars[index + run..end].iter().collect::<String>();
                     out.push_str(strip_code_padding(&inner));
                     index = end + run;
                 } else {
-                    out.extend(chars[index..index + run].iter());
+                    text.extend(chars[index..index + run].iter());
                     index += run;
                 }
             }
             '!' if links && chars.get(index + 1) == Some(&'[') => {
                 if let Some((label, url, end)) = parse_link(chars, index + 1) {
-                    push_link(&mut out, &label, &url);
+                    flush_plain_text(&mut out, &mut text, titles);
+                    push_link(&mut out, &label, &url, titles);
                     index = end;
                 } else {
-                    out.push('!');
+                    text.push('!');
                     index += 1;
                 }
             }
             '[' if links => {
                 if let Some((label, url, end)) = parse_link(chars, index) {
-                    push_link(&mut out, &label, &url);
+                    flush_plain_text(&mut out, &mut text, titles);
+                    push_link(&mut out, &label, &url, titles);
                     index = end;
                 } else {
-                    out.push('[');
+                    text.push('[');
                     index += 1;
                 }
             }
@@ -552,22 +725,82 @@ fn strip_markers(chars: &[char], links: bool) -> String {
                 let run = count_run(chars, index, marker);
                 match emphasis_close(chars, index, marker, run) {
                     Some(close) if !is_code_identifier(chars, index, marker, run, close) => {
-                        out.push_str(&strip_markers(&chars[index + run..close], links));
+                        flush_plain_text(&mut out, &mut text, titles);
+                        out.push_str(&strip_markers(&chars[index + run..close], links, titles));
                         index = close + run;
                     }
                     _ => {
-                        out.extend(chars[index..index + run].iter());
+                        text.extend(chars[index..index + run].iter());
                         index += run;
                     }
                 }
             }
             character => {
-                out.push(character);
+                text.push(character);
                 index += 1;
             }
         }
     }
+    flush_plain_text(&mut out, &mut text, titles);
     out
+}
+
+/// Flushes one prose fragment, resolving bare UUIDv7 tokens through `titles`.
+fn flush_plain_text(out: &mut String, text: &mut String, titles: &dyn EntityRefTitles) {
+    if text.is_empty() {
+        return;
+    }
+    out.push_str(&replace_bare_uuidv7s(text, titles));
+    text.clear();
+}
+
+/// Replaces bare canonical UUIDv7 tokens in `text` with resolved titles.
+///
+/// Without a resolver result or unavailable label the token is kept as
+/// written. Adjacent hex digits or hyphens keep a token inside a longer
+/// identifier from matching.
+fn replace_bare_uuidv7s(text: &str, titles: &dyn EntityRefTitles) -> String {
+    if extract_bare_uuidv7s(text, 1).is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let end = index + 36;
+        if end <= bytes.len()
+            && text.is_char_boundary(index)
+            && text.is_char_boundary(end)
+            && !(index > 0 && is_identifier_byte(bytes[index - 1]))
+            && !(end < bytes.len() && is_identifier_byte(bytes[end]))
+            && let Ok(id) = text[index..end].parse::<Id>()
+        {
+            let replacement = titles
+                .bare(id)
+                .filter(|title| !title.trim().is_empty())
+                .or_else(|| {
+                    titles
+                        .unavailable_label()
+                        .filter(|label| !label.trim().is_empty())
+                });
+            match replacement {
+                Some(replacement) => out.push_str(replacement.trim()),
+                None => out.push_str(&text[index..end]),
+            }
+            index = end;
+            continue;
+        }
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        out.push(character);
+        index += character.len_utf8();
+    }
+    out
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_hexdigit() || byte == b'-'
 }
 
 /// Returns the escaped character when `index` starts a Markdown escape.
@@ -747,16 +980,52 @@ fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
 }
 
 /// Writes a link as `label (target)`.
-fn push_link(out: &mut String, label: &str, target: &str) {
+///
+/// An internal `neha:<kind>/<id>` target keeps only its readable label (or
+/// resolves a live title for an empty or raw-UUID label). Any other `neha:`
+/// target degrades to its readable label and never leaks the URI.
+fn push_link(out: &mut String, label: &str, target: &str, titles: &dyn EntityRefTitles) {
     let label = strip_emphasis_markers(label).trim().to_owned();
+    if let Some((kind, id)) = parse_entity_uri(target) {
+        out.push_str(&entity_link_label(&label, kind, id, target, titles));
+        return;
+    }
+    if target.starts_with("neha:") {
+        if !label.is_empty() && label != target {
+            out.push_str(&replace_bare_uuidv7s(&label, titles));
+        }
+        return;
+    }
     if label.is_empty() || label == target {
         out.push_str(target);
     } else {
-        out.push_str(&label);
+        out.push_str(&replace_bare_uuidv7s(&label, titles));
         out.push_str(" (");
         out.push_str(target);
         out.push(')');
     }
+}
+
+/// Chooses the plain-text label for one internal entity link.
+fn entity_link_label(
+    label: &str,
+    kind: EntityRefKind,
+    id: Id,
+    target: &str,
+    titles: &dyn EntityRefTitles,
+) -> String {
+    let needs_title = label.is_empty()
+        || label == target
+        || label == id.to_string()
+        || extract_bare_uuidv7s(label, 1).len() == 1;
+    if !needs_title {
+        return label.to_owned();
+    }
+    titles
+        .entity(kind, id)
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| titles.fallback_label(kind))
 }
 
 /// Joins lines with one newline, collapsing blank-line runs to one blank line.
@@ -783,6 +1052,8 @@ fn collapse_blank_lines(lines: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -1066,5 +1337,166 @@ mod tests {
         } else {
             page
         }
+    }
+
+    const ID: &str = "01890a5d-ac96-774b-bcce-b302099a8099";
+    const OTHER: &str = "01890a5d-ac96-774b-bcce-b302099a80aa";
+
+    struct FakeTitles {
+        entity: HashMap<(EntityRefKind, Id), String>,
+        bare: HashMap<Id, String>,
+        unavailable: Option<String>,
+    }
+
+    impl EntityRefTitles for FakeTitles {
+        fn entity(&self, kind: EntityRefKind, id: Id) -> Option<String> {
+            self.entity.get(&(kind, id)).cloned()
+        }
+
+        fn bare(&self, id: Id) -> Option<String> {
+            self.bare.get(&id).cloned()
+        }
+
+        fn unavailable_label(&self) -> Option<String> {
+            self.unavailable.clone()
+        }
+    }
+
+    fn titles() -> FakeTitles {
+        FakeTitles {
+            entity: HashMap::from([
+                (
+                    (EntityRefKind::Thread, ID.parse().unwrap()),
+                    "Live thread".to_owned(),
+                ),
+                (
+                    (EntityRefKind::Page, ID.parse().unwrap()),
+                    "Live page".to_owned(),
+                ),
+            ]),
+            bare: HashMap::from([(ID.parse().unwrap(), "Resolved session".to_owned())]),
+            unavailable: Some("不可用内容".to_owned()),
+        }
+    }
+
+    #[test]
+    fn entity_links_keep_labels_and_never_expose_the_internal_uri() {
+        let markdown = format!("Read [标题](neha:thread/{ID}) and [](neha:page/{ID}).");
+        let plain = markdown_to_plain(&markdown);
+        assert_eq!(plain, "Read 标题 and 页面.");
+        assert!(!plain.contains("neha:"), "{plain}");
+        assert!(!plain.contains(ID), "{plain}");
+
+        let no_alias = markdown_to_plain(&format!("[](neha:file/{ID})"));
+        assert_eq!(no_alias, "文件");
+        let uuid_alias = markdown_to_plain(&format!("[{ID}](neha:task/{ID})"));
+        assert_eq!(uuid_alias, "任务");
+        let target_alias = markdown_to_plain(&format!("[neha:thread/{ID}](neha:thread/{ID})"));
+        assert_eq!(target_alias, "话题");
+    }
+
+    #[test]
+    fn explicit_aliases_stay_while_empty_and_uuid_labels_resolve() {
+        let titles = titles();
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("[Alias](neha:thread/{ID})"), &titles),
+            "Alias",
+            "an explicit readable alias is kept"
+        );
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("[](neha:thread/{ID})"), &titles),
+            "Live thread"
+        );
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("[{ID}](neha:page/{ID})"), &titles),
+            "Live page"
+        );
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("[](neha:file/{ID})"), &titles),
+            "文件",
+            "an unresolved empty label falls back to the kind word"
+        );
+    }
+
+    #[test]
+    fn bare_uuidv7s_resolve_in_prose_but_not_in_code() {
+        let titles = titles();
+        let prose = format!("Thread {ID} and unknown {OTHER}.");
+        assert_eq!(
+            markdown_to_plain_with_titles(&prose, &titles),
+            "Thread Resolved session and unknown 不可用内容."
+        );
+        assert_eq!(
+            markdown_to_plain(&prose),
+            prose,
+            "without a resolver the raw UUID stays unchanged"
+        );
+
+        let code = format!("See `{ID}` and:\n\n```rust\nlet id = \"{ID}\";\n```\n\nThread {ID}.");
+        let plain = markdown_to_plain_with_titles(&code, &titles);
+        assert!(plain.contains(&format!("See {ID} and:")), "{plain}");
+        assert!(plain.contains(&format!("let id = \"{ID}\";")), "{plain}");
+        assert!(
+            plain.ends_with("Thread Resolved session."),
+            "prose outside code still resolves: {plain}"
+        );
+
+        // Ordinary long hex runs, UUIDv4s, and uppercase UUIDs stay untouched.
+        let ordinary = format!(
+            "{} 01890a5d-ac96-474b-bcce-b302099a8057 {}",
+            "a".repeat(36),
+            ID.to_uppercase()
+        );
+        assert_eq!(markdown_to_plain_with_titles(&ordinary, &titles), ordinary);
+    }
+
+    #[test]
+    fn invalid_and_deep_link_neha_targets_do_not_leak_the_uri() {
+        for markdown in [
+            format!("[Deep](neha://thread/{ID})"),
+            format!("[](neha://thread/{ID})"),
+            "[Bad](neha:thread/not-a-uuid)".to_owned(),
+            format!("[Bad](neha:user/{ID})"),
+        ] {
+            let plain = markdown_to_plain(&markdown);
+            assert!(!plain.contains("neha:"), "{markdown} -> {plain}");
+            assert!(!plain.contains(&format!("(neha:thread/{ID})")), "{plain}");
+        }
+        assert_eq!(
+            markdown_to_plain(&format!("[Deep](neha://thread/{ID})")),
+            "Deep"
+        );
+    }
+
+    #[test]
+    fn paginate_with_titles_resolves_under_the_page_footer_rules() {
+        let titles = titles();
+        assert_eq!(
+            paginate_with_titles(&format!("[](neha:thread/{ID}) and {ID}"), &titles),
+            vec!["Live thread and Resolved session".to_owned()]
+        );
+        assert_eq!(
+            paginate(&format!("[](neha:thread/{ID})")),
+            vec!["话题".to_owned()]
+        );
+    }
+
+    #[test]
+    fn collect_entity_ref_tokens_skips_code_and_deduplicates() {
+        let text = format!(
+            "[](neha:thread/{ID}) and [{ID}](neha:thread/{ID}) plus {ID} and {OTHER}.\n\
+             ```\n{ID}\n```\n\
+             `{OTHER}`"
+        );
+        let tokens = collect_entity_ref_tokens(&text);
+        assert_eq!(
+            tokens.explicit,
+            vec![(EntityRefKind::Thread, ID.parse().unwrap())]
+        );
+        assert_eq!(
+            tokens.bare,
+            vec![ID.parse().unwrap(), OTHER.parse().unwrap()]
+        );
+        assert!(collect_entity_ref_tokens("plain text").is_empty());
     }
 }

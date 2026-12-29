@@ -174,6 +174,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_temp_chat_revoke",
   "chat_open",
   "chat_suggestions",
+  "entity_resolve",
   "digest_ack",
   "digest_snapshot",
   "group_create",
