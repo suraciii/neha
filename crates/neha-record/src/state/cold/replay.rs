@@ -266,7 +266,7 @@ impl ReplayState {
         drop(backup);
         cold.flush_writes();
         cold.set_watermark(last.seq);
-        delta.apply_to(&mut self.hot);
+        delta.into_apply(&mut self.hot);
         self.cold = cold;
         self.cold.event_checkpoints = event_checkpoints;
         Ok(())

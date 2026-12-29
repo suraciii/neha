@@ -272,7 +272,7 @@ impl EventRows {
 fn decode<T: serde::de::DeserializeOwned>(
     event: &neha::record::Event,
 ) -> Result<T, ProjectionMaterializeError> {
-    serde_json::from_value(event.data.clone()).map_err(|error| ProjectionMaterializeError::Event {
+    T::deserialize(&event.data).map_err(|error| ProjectionMaterializeError::Event {
         kind: event.kind,
         seq: event.seq,
         message: error.to_string(),

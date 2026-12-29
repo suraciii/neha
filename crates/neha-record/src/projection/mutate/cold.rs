@@ -651,44 +651,45 @@ fn emit_run_upsert(
     output: &mut MutationSet,
     run: &RunView,
 ) -> Result<(), ProjectionMaterializeError> {
-    let row = run_row(run)?;
-    output.upsert(&row, false)?;
     let base_run = base
         .run(&run.id)
         .or_else(|| cold_base.terminal_runs.get(&run.id));
+    if !base_run.is_some_and(|base| run_row_unchanged(base, run)) {
+        let row = run_row(run)?;
+        output.upsert(&row, false)?;
+    }
     emit_bot_usage_delta(base_run, run, output);
     let final_actions = run
         .actions
         .iter()
         .map(|action| action.id)
         .collect::<BTreeSet<_>>();
-    let stale_actions = base_run
-        .into_iter()
-        .flat_map(|run| run.actions.iter())
-        .map(|action| action.id)
-        .filter(|action| !final_actions.contains(action))
-        .collect::<Vec<_>>();
-    if final_actions.is_empty() || base_run.is_none() {
+    if base_run.is_none()
+        || (final_actions.is_empty() && base_run.is_some_and(|run| !run.actions.is_empty()))
+    {
         output.delete(ProjectionMutation::RunActionsReconcile {
             run_id: run.id,
             final_action_ids: Vec::new(),
             stale_action_ids: Vec::new(),
             delete_all: true,
         });
-    } else if !stale_actions.is_empty() {
-        output.delete(ProjectionMutation::RunActionsReconcile {
-            run_id: run.id,
-            final_action_ids: final_actions.iter().copied().collect(),
-            stale_action_ids: stale_actions,
-            delete_all: false,
-        });
+    } else if !final_actions.is_empty() {
+        let stale_actions = base_run
+            .into_iter()
+            .flat_map(|run| run.actions.iter())
+            .map(|action| action.id)
+            .filter(|action| !final_actions.contains(action))
+            .collect::<Vec<_>>();
+        if !stale_actions.is_empty() {
+            output.delete(ProjectionMutation::RunActionsReconcile {
+                run_id: run.id,
+                final_action_ids: final_actions.iter().copied().collect(),
+                stale_action_ids: stale_actions,
+                delete_all: false,
+            });
+        }
     }
-    output.insert(ProjectionMutation::ResolveRunThread {
-        run_id: run.id,
-        chat_id: run.chat,
-        message_id: run.message,
-        refresh_status: run.subagent.is_none(),
-    });
+    emit_run_thread_update(base, delta, base_run, run, output);
     for action in &run.actions {
         let generation = changed_value(
             base.screenshot_generation(&action.id),
@@ -709,6 +710,150 @@ fn emit_run_upsert(
         output.insert(ProjectionMutation::RunClearScreenshotGenerations { run_id: run.id });
     }
     Ok(())
+}
+
+/// Exhaustively matches `RunView` and compares the fields that enter `runs`.
+///
+/// The destructuring has no `..`: every field must be named either as
+/// compared (written by `run_row`) or as ignored (never in the row), so a new
+/// `RunView` field fails to compile until classified. Comparison is by view
+/// value; a field that encodes to the same row is rewritten conservatively.
+macro_rules! run_row_matches {
+    (
+        $base:expr,
+        $run:expr;
+        compared { $($compared:ident),* $(,)? }
+        ignored { $($ignored:ident),* $(,)? }
+    ) => {{
+        let RunView {
+            $($compared,)*
+            $($ignored: _,)*
+        } = $run;
+        true $(&& *$compared == $base.$compared)*
+    }};
+}
+
+/// Whether `run` would write the same `runs` row as `base`.
+///
+/// That lets an `ActionStarted`/`ActionFinished` commit skip rewriting an
+/// unchanged row without silently missing a future column.
+fn run_row_unchanged(base: &RunView, run: &RunView) -> bool {
+    run_row_matches!(
+        base,
+        run;
+        compared {
+            id,
+            chat,
+            bot,
+            acting,
+            command,
+            origin,
+            origin_automation,
+            automation,
+            quiet,
+            automation_command,
+            automation_interval,
+            automation_generation,
+            automation_scheduled_at,
+            automation_manual,
+            locale,
+            queued_at,
+            message,
+            thread_id,
+            subagent,
+            subagent_title,
+            subagent_parent,
+            input,
+            result,
+            delivered,
+            seq,
+            started,
+            started_at,
+            finished_at,
+            status,
+            reply,
+            usage,
+            usage_seq,
+            error,
+            approval,
+            vault_request,
+            question,
+            cwd,
+            cwd_writable,
+            computer,
+            access,
+            steps,
+            plan,
+            tainted,
+            external_taint,
+            waiting,
+        }
+        ignored {
+            settles_command,
+            allow_silent,
+            origin_attended,
+            automation_instruction,
+            session_time_zone,
+            budget_deadline,
+            error_code,
+            cwd_configured,
+            once_grant,
+            once_read_grant,
+            actions,
+        }
+    )
+}
+
+/// Emits the thread-status work a Run upsert needs.
+///
+/// A Run that names its Thread only refreshes `threads.last_run_status` when
+/// the facts deriving it (status, Thread, Subagent identity) changed or the row
+/// was recreated with a later `seq`. A Run without a Thread never touches a
+/// private 1:1 Chat, which has no Threads; only a historical or recreated
+/// Group or Board Run whose Thread may still resolve from the source Message
+/// asks the writer to resolve it.
+fn emit_run_thread_update(
+    base: &dyn ProjectionBase,
+    delta: &StateDelta,
+    base_run: Option<&RunView>,
+    run: &RunView,
+    output: &mut MutationSet,
+) {
+    // A changed `seq` means the row is a recreated or reused Run id: the
+    // writer may clear the row's old Thread, so treat it as a new row.
+    let recreated = base_run.is_some_and(|base| base.seq != run.seq);
+    let changed = base_run.is_none_or(|base| {
+        base.status != run.status
+            || base.thread_id != run.thread_id
+            || base.subagent != run.subagent
+            || base.seq != run.seq
+    });
+    if let Some(thread_id) = run.thread_id {
+        if run.subagent.is_none() && changed {
+            output.insert(ProjectionMutation::RefreshThreadRunStatus {
+                chat_id: run.chat,
+                thread_id,
+            });
+        }
+        return;
+    }
+    let private_chat = base.chat(&run.chat).is_some()
+        || delta
+            .chats
+            .changes
+            .iter()
+            .any(|(chat, change)| *chat == run.chat && matches!(change, Change::Upsert(_)));
+    if private_chat {
+        return;
+    }
+    if base_run.is_none() || recreated || (run.subagent.is_none() && changed) {
+        output.insert(ProjectionMutation::ResolveRunThread {
+            run_id: run.id,
+            chat_id: run.chat,
+            message_id: run.message,
+            refresh_status: run.subagent.is_none(),
+        });
+    }
 }
 
 /// Emits the Bot usage total delta of one Run upsert.

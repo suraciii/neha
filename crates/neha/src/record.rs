@@ -1408,7 +1408,7 @@ impl EventKind {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(data: &serde_json::Value) -> Result<T, EventDataError> {
-    serde_json::from_value(data.clone()).map_err(|error| EventDataError::Data(error.to_string()))
+    T::deserialize(data).map_err(|error| EventDataError::Data(error.to_string()))
 }
 
 impl EventDraft {

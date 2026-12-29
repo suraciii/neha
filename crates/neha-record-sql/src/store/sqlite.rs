@@ -520,6 +520,7 @@ impl SqliteStore {
         request: AppendRequest,
         planner: Option<AppendPlanner>,
     ) -> Result<PlannedAppend, SqlError> {
+        neha_record::store::append_rules::validate(&request)?;
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut refused) = self.refused_appends.lock()
             && let Some(index) = refused
