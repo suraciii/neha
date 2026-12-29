@@ -852,12 +852,12 @@ async fn serve(setup: SessionSetup) {
     // Subscribing first means a sign-in that ended before this point is
     // still caught, by the record rather than by the broadcast.
     let mut revocations = server.revocations.subscribe();
-    let mut run_events = server.events.subscribe();
     let mut stopping = server.subscribe_stopping();
     let mut liveness = tokio::time::interval(LIVENESS_INTERVAL);
     liveness.tick().await;
     let mut cascade_slot = Some(slot);
     let mut switch_reason: Option<String> = None;
+    let mut switch_client_info: Option<(bool, bool)> = None;
     if let Some(handoff) = native {
         let frame = text_frame(VoiceServerFrame::Ready {
             stt: None,
@@ -895,9 +895,15 @@ async fn serve(setup: SessionSetup) {
                     .await
                 {
                     talker::TalkerExit::Closed => {}
-                    talker::TalkerExit::SwitchToCascade { reason, slot } => {
+                    talker::TalkerExit::SwitchToCascade {
+                        reason,
+                        slot,
+                        aec_active,
+                        allow_mp3,
+                    } => {
                         cascade_slot = slot;
                         switch_reason = Some(reason);
+                        switch_client_info = Some((aec_active, allow_mp3));
                     }
                 }
             }
@@ -937,6 +943,14 @@ async fn serve(setup: SessionSetup) {
             audio,
             epoch,
         });
+        if let Some((aec_active, allow_mp3)) = switch_client_info {
+            conversation.echo_guard.set_aec_active(aec_active);
+            conversation.allow_mp3 = allow_mp3;
+        }
+        // Subscribe to record events right before hydrating Cascade state so a
+        // mid-session switch from Native never replays stale native-era events
+        // while still catching any event or `labs_set` disable from here on.
+        let mut run_events = server.events.subscribe();
         // A socket can open while the Chat already waits on an Approval,
         // Credential, takeover, or Question. Restore those exact Runs before
         // the client is told the session is ready; if the directory cannot be

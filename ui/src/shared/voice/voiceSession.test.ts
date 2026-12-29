@@ -2102,6 +2102,29 @@ describe("server-VAD continuous streaming", () => {
     env.session.hangUp();
   });
 
+  it("clears draining playback when a second listening frame arrives after done + listening", async () => {
+    const env = setup();
+    await open(env, { engine: "native", dialog_model: "gpt-realtime", server_vad: true });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Fast streamed reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    // First listening after done preserves local draining playback.
+    env.transport.message({ type: "state", state: "listening" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+    expect(env.session.phase()).toBe("speaking");
+
+    // User speaks while playback is still draining: Provider speech_started
+    // triggers a second listening frame without done, which must stop playback.
+    env.transport.message({ type: "state", state: "listening" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+    env.session.hangUp();
+  });
+
   it("keeps the reply tail when the Space moves from speaking to thinking or working", async () => {
     const env = setup();
     await open(env, { server_vad: true });

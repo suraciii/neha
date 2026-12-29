@@ -24,7 +24,7 @@ use neha::id::Id;
 use neha::record::{Author, InFlightMode, RunStatus};
 use neha::seq::Seq;
 use neha::surface::{CommandCall, MessageSend, MessageSendResult};
-use neha::usage::ModelPricing;
+use neha::usage::{ModelPricing, RealtimeUsage};
 use neha_model_client::speech::realtime_dialog::{
     RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession,
 };
@@ -65,6 +65,9 @@ const FLAG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const INITIAL_AUDIO_MS: u64 = 60_000;
 /// The output tokens one reservation covers.
 const INITIAL_OUTPUT_TOKENS: u32 = 4096;
+/// How long exit waits for a pending Provider usage event before billing a
+/// conservative audio-based fallback.
+const EXIT_USAGE_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Everything the native session hands from the pre-upgrade plan to the
 /// upgraded coordinator.
@@ -544,6 +547,9 @@ pub(super) struct TalkerCoordinator {
     input_item: Option<String>,
     /// Whether the Provider is currently producing a response.
     in_response: bool,
+    /// Whether a started response has not yet delivered its `Usage` or
+    /// `ResponseFinished` event.
+    awaiting_usage: bool,
     /// Whether a response we asked for is queued behind the active one.
     followup_pending: bool,
     /// The response id currently producing output.
@@ -567,6 +573,12 @@ pub(super) struct TalkerCoordinator {
     /// Output audio bytes sent across every response and item, never pruned,
     /// so a renewal keeps covering the audio the Provider has produced.
     output_audio_bytes: u64,
+    /// Whether the browser reported an active echo reference, preserved across
+    /// a switch to Cascade.
+    aec_active: bool,
+    /// Whether the browser reported MP3 playback support, preserved across a
+    /// switch to Cascade.
+    allow_mp3: bool,
 }
 
 /// What one native run ends with.
@@ -577,6 +589,8 @@ pub(super) enum TalkerExit {
     SwitchToCascade {
         reason: String,
         slot: Option<SessionSlot>,
+        aec_active: bool,
+        allow_mp3: bool,
     },
 }
 
@@ -623,6 +637,8 @@ struct Turn {
     items: Vec<String>,
     /// Whether the current turn's Provider response already started.
     saw_response: bool,
+    /// Whether the current turn's Provider response has finished.
+    response_finished: bool,
     /// Whether this turn delegated to the Bot.
     delegated: bool,
     /// Whether this turn answered the sole waiting Question.
@@ -641,6 +657,7 @@ impl Turn {
             user_text: None,
             items: Vec::new(),
             saw_response: false,
+            response_finished: false,
             delegated: false,
             answered_question: false,
             blocked: false,
@@ -719,6 +736,7 @@ impl TalkerCoordinator {
             input_text: String::new(),
             input_item: None,
             in_response: false,
+            awaiting_usage: false,
             followup_pending: false,
             current_response_id: None,
             injected_responses: BTreeSet::new(),
@@ -730,6 +748,8 @@ impl TalkerCoordinator {
             accept_input: true,
             input_audio_bytes: 0,
             output_audio_bytes: 0,
+            aec_active: false,
+            allow_mp3: false,
         }
     }
 
@@ -844,6 +864,9 @@ impl TalkerCoordinator {
                 if !self.closing {
                     self.closing = true;
                     self.accept_input = false;
+                    self.interrupt_current().await;
+                    self.flush_turn().await;
+                    self.settle_billing_on_exit().await;
                     self.session.close();
                 }
                 exit
@@ -861,6 +884,76 @@ impl TalkerCoordinator {
             && flag_enabled(&self.server, FeatureFlag::VoiceRealtime, &self.account)
     }
 
+    /// Settles any unbilled audio or in-flight response before closing the
+    /// native session.
+    ///
+    /// An idle exit returns immediately without waiting. When a response is
+    /// awaiting usage on a still-open session, waits briefly for the Provider's
+    /// `Usage` (or `ResponseFinished`); if no Provider usage arrives and audio
+    /// was exchanged, records one conservative audio-token fallback so closing
+    /// or switching mid-turn never bypasses metering.
+    async fn settle_billing_on_exit(&mut self) {
+        if !self.awaiting_usage && self.input_audio_bytes == 0 && self.output_audio_bytes == 0 {
+            return;
+        }
+        if self.awaiting_usage && !self.session.is_closed() {
+            let deadline = tokio::time::Instant::now() + EXIT_USAGE_SETTLE_TIMEOUT;
+            while let Ok(event) =
+                tokio::time::timeout_at(deadline, self.session.events().recv()).await
+            {
+                match event {
+                    Some(RealtimeDialogEvent::Usage(usage)) => {
+                        self.meter.record_realtime_attempt(0, usage, None).await;
+                        self.input_audio_bytes = 0;
+                        self.output_audio_bytes = 0;
+                        self.awaiting_usage = false;
+                        break;
+                    }
+                    Some(RealtimeDialogEvent::ResponseFinished { .. }) => {
+                        self.awaiting_usage = false;
+                        break;
+                    }
+                    Some(RealtimeDialogEvent::Error(_) | RealtimeDialogEvent::Closed) | None => {
+                        break;
+                    }
+                    Some(_) => {}
+                }
+            }
+        } else {
+            while let Ok(event) = self.session.events().try_recv() {
+                match event {
+                    RealtimeDialogEvent::Usage(usage) => {
+                        self.meter.record_realtime_attempt(0, usage, None).await;
+                        self.input_audio_bytes = 0;
+                        self.output_audio_bytes = 0;
+                        self.awaiting_usage = false;
+                        break;
+                    }
+                    RealtimeDialogEvent::ResponseFinished { .. } => {
+                        self.awaiting_usage = false;
+                        break;
+                    }
+                    RealtimeDialogEvent::Error(_) | RealtimeDialogEvent::Closed => break,
+                    _ => {}
+                }
+            }
+        }
+        if self.input_audio_bytes > 0 || self.output_audio_bytes > 0 {
+            let input_audio_tokens = self.input_audio_bytes.div_ceil(INPUT_BYTES_PER_MS * 100);
+            let output_audio_tokens = self.output_audio_bytes.div_ceil(OUTPUT_BYTES_PER_MS * 100);
+            let fallback = RealtimeUsage {
+                input_tokens: input_audio_tokens,
+                output_tokens: output_audio_tokens,
+                input_audio_tokens,
+                output_audio_tokens,
+                ..RealtimeUsage::default()
+            };
+            self.meter.record_realtime_attempt(0, fallback, None).await;
+            self.input_audio_bytes = 0;
+            self.output_audio_bytes = 0;
+        }
+    }
+
     /// Closes the native session and the socket.
     ///
     /// A turn whose User transcript was already final but whose response never
@@ -874,6 +967,7 @@ impl TalkerCoordinator {
             self.accept_input = false;
             self.interrupt_current().await;
             self.flush_turn().await;
+            self.settle_billing_on_exit().await;
             self.session.close();
         }
         TalkerExit::Closed
@@ -887,11 +981,14 @@ impl TalkerCoordinator {
             self.accept_input = false;
             self.interrupt_current().await;
             self.flush_turn().await;
+            self.settle_billing_on_exit().await;
             self.session.close();
         }
         TalkerExit::SwitchToCascade {
             reason: reason.to_owned(),
             slot: self.slot.take(),
+            aec_active: self.aec_active,
+            allow_mp3: self.allow_mp3,
         }
     }
 
@@ -900,16 +997,23 @@ impl TalkerCoordinator {
     /// The estimate covers both the cumulative input audio and the output
     /// audio tokens produced so far, on top of the base output budget; a long
     /// conversation therefore keeps asking for a growing hold instead of the
-    /// fixed initial allowance.
+    /// fixed initial allowance. When no reservation was held at start (e.g.
+    /// because no quota existed yet), re-checks admission so a quota added
+    /// mid-session takes effect immediately.
     async fn renew_reservation(&mut self) -> bool {
-        let Some(guard) = self.reservation.as_mut() else {
-            return true;
-        };
         let estimate = renewal_estimate(
             self.input_audio_bytes / INPUT_BYTES_PER_MS,
             self.output_audio_bytes,
         );
-        match self.meter.renew_attempt(guard, estimate).await {
+        let result = match self.reservation.as_mut() {
+            Some(guard) => self.meter.renew_attempt(guard, estimate).await,
+            None => self
+                .meter
+                .begin_attempt(estimate)
+                .await
+                .map(|guard| self.reservation = guard),
+        };
+        match result {
             Ok(()) => true,
             Err(detail) => {
                 tracing::warn!(
@@ -994,13 +1098,9 @@ impl TalkerCoordinator {
                 self.note_run_activity().await;
             }
             TailEvent::RunStarted { run, eligible } => {
-                let track = self
-                    .runs
+                self.runs
                     .entry(run)
                     .or_insert_with(|| RunTrack::new(false, eligible));
-                if eligible {
-                    track.eligible = true;
-                }
                 self.note_run_activity().await;
             }
             TailEvent::ActionStarted { run, tool } => {
@@ -1144,8 +1244,14 @@ impl TalkerCoordinator {
                 let turn = self.turn.get_or_insert_with(|| Turn::new(now_ms()));
                 turn.input_item_id = Some(item_id);
                 if text.is_empty() {
+                    if turn.response_finished {
+                        turn.closed = true;
+                    }
                     self.send(text_frame(VoiceServerFrame::TranscriptEmpty))
                         .await;
+                    if !self.response_active() {
+                        self.prune_outputs();
+                    }
                     return None;
                 }
                 self.send(text_frame(VoiceServerFrame::FinalTranscript {
@@ -1164,6 +1270,16 @@ impl TalkerCoordinator {
                     return None;
                 }
                 if self.waits.is_empty() {
+                    if self
+                        .turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.response_finished && !turn.closed)
+                    {
+                        self.flush_turn().await;
+                        if !self.response_active() {
+                            self.prune_outputs();
+                        }
+                    }
                     return None;
                 }
                 // Only a sole Question may be answered by voice; every other
@@ -1252,22 +1368,26 @@ impl TalkerCoordinator {
                 status,
             } => {
                 let seq = self.item_seqs.get(&item_id).copied()?;
-                let ended = if let Some(track) = self.outputs.get_mut(&seq) {
+                let (ended, keep_current) = if let Some(track) = self.outputs.get_mut(&seq) {
                     track.completed = status.eq_ignore_ascii_case("completed") && !track.truncated;
-                    if track.speaking_sent && !track.audio_ended {
+                    let ended = if track.speaking_sent && !track.audio_ended {
                         track.audio_ended = true;
                         Some(track.seq)
                     } else {
                         None
-                    }
+                    };
+                    let max_ms = track.audio_bytes_sent / OUTPUT_BYTES_PER_MS;
+                    let played = self.playback.get(&seq).copied().unwrap_or(0);
+                    let keep_current = track.audio_bytes_sent > 0 && played < max_ms;
+                    (ended, keep_current)
                 } else {
-                    None
+                    (None, false)
                 };
                 if let Some(seq) = ended {
                     self.send(text_frame(VoiceServerFrame::AudioEnd { seq }))
                         .await;
                 }
-                if self.current_output.as_deref() == Some(item_id.as_str()) {
+                if !keep_current && self.current_output.as_deref() == Some(item_id.as_str()) {
                     self.current_output = None;
                 }
             }
@@ -1291,6 +1411,7 @@ impl TalkerCoordinator {
                     self.injected_responses.remove(&response_id);
                 }
                 self.in_response = false;
+                self.awaiting_usage = false;
                 if self.injection_after_current {
                     // The injection was queued behind this response; its own
                     // response starts next and is marked by its real id.
@@ -1299,6 +1420,12 @@ impl TalkerCoordinator {
                 }
                 let completed = status.eq_ignore_ascii_case("completed");
                 let saw_turn_response = self.turn.as_ref().is_some_and(|turn| turn.saw_response);
+                if saw_turn_response
+                    && !system
+                    && let Some(turn) = self.turn.as_mut()
+                {
+                    turn.response_finished = true;
+                }
                 if completed && (self.followup_pending || self.injection_requested) {
                     // A response we asked for (a tool output or a spoken
                     // context injection) is queued behind this one; the user's
@@ -1341,6 +1468,10 @@ impl TalkerCoordinator {
                 // sent after this settlement plus the base allowance.
                 self.input_audio_bytes = 0;
                 self.output_audio_bytes = 0;
+                self.awaiting_usage = false;
+                if !self.renew_reservation().await {
+                    return Some(self.switch_to_cascade("unavailable").await);
+                }
             }
             RealtimeDialogEvent::Error(error) => {
                 tracing::warn!(
@@ -1385,6 +1516,7 @@ impl TalkerCoordinator {
         }
         self.current_response_id = Some(response_id.to_owned());
         self.in_response = true;
+        self.awaiting_usage = true;
         if self.injection_requested {
             self.injected_responses.insert(response_id.to_owned());
             self.injection_requested = false;
@@ -1412,13 +1544,24 @@ impl TalkerCoordinator {
     /// item whose audio is still streaming stays so its truncation watermark
     /// remains addressable.
     fn prune_outputs(&mut self) {
-        let keep_seq = self
+        let mut keep_seqs: BTreeSet<u32> = BTreeSet::new();
+        if let Some(seq) = self
             .current_output
             .as_deref()
-            .and_then(|item_id| self.item_seqs.get(item_id).copied());
-        self.outputs.retain(|seq, _| Some(*seq) == keep_seq);
-        self.item_seqs.retain(|_, seq| Some(*seq) == keep_seq);
-        self.playback.retain(|seq, _| Some(*seq) == keep_seq);
+            .and_then(|item_id| self.item_seqs.get(item_id).copied())
+        {
+            keep_seqs.insert(seq);
+        }
+        if let Some(turn) = self.turn.as_ref().filter(|turn| !turn.closed) {
+            for item_id in &turn.items {
+                if let Some(seq) = self.item_seqs.get(item_id).copied() {
+                    keep_seqs.insert(seq);
+                }
+            }
+        }
+        self.outputs.retain(|seq, _| keep_seqs.contains(seq));
+        self.item_seqs.retain(|_, seq| keep_seqs.contains(seq));
+        self.playback.retain(|seq, _| keep_seqs.contains(seq));
     }
 
     /// Ensures one output item has a sequence number and returns it.
@@ -1462,7 +1605,7 @@ impl TalkerCoordinator {
         let Some(seq) = self.item_seqs.get(item_id).copied() else {
             return;
         };
-        let (truncate_at, audio_end) = {
+        let (audio_bytes_sent, truncate_at, audio_end) = {
             let Some(track) = self.outputs.get_mut(&seq) else {
                 return;
             };
@@ -1478,10 +1621,14 @@ impl TalkerCoordinator {
             } else {
                 None
             };
-            (played_ms.min(max_ms), audio_end)
+            (track.audio_bytes_sent, played_ms.min(max_ms), audio_end)
         };
-        self.session.truncate(item_id, 0, truncate_at);
-        self.session.cancel();
+        if self.in_response {
+            self.session.cancel();
+        }
+        if audio_bytes_sent > 0 {
+            self.session.truncate(item_id, 0, truncate_at);
+        }
         self.followup_pending = false;
         self.reset_injection_tracking();
         if let Some(seq) = audio_end {
@@ -1502,6 +1649,21 @@ impl TalkerCoordinator {
     /// its last reported playback and cancels the response.
     async fn interrupt_current(&mut self) {
         if let Some(item_id) = self.current_output.clone() {
+            let fully_played = self.item_seqs.get(&item_id).copied().is_some_and(|seq| {
+                self.outputs.get(&seq).is_some_and(|track| {
+                    let max_ms = track.audio_bytes_sent / OUTPUT_BYTES_PER_MS;
+                    track.audio_ended && self.played_ms(seq) >= max_ms
+                })
+            });
+            if fully_played {
+                self.current_output = None;
+                if self.in_response {
+                    self.session.cancel();
+                    self.followup_pending = false;
+                    self.reset_injection_tracking();
+                }
+                return;
+            }
             let seq = self.item_seqs.get(&item_id).copied().unwrap_or(0);
             let played = self.played_ms(seq);
             self.truncate_item(&item_id, played).await;
@@ -1526,8 +1688,8 @@ impl TalkerCoordinator {
         if turn.closed {
             return;
         }
-        turn.closed = true;
         if turn.delegated || turn.answered_question || turn.blocked {
+            turn.closed = true;
             return;
         }
         let Some(user_text) = turn
@@ -1538,6 +1700,7 @@ impl TalkerCoordinator {
         else {
             return;
         };
+        turn.closed = true;
         let started_ms = turn.started_ms;
         let input_item = turn.input_item_id.clone();
         let items = turn.items.clone();
@@ -1749,12 +1912,16 @@ impl TalkerCoordinator {
         if !self.refresh_waits() {
             return DelegateDecision::Failed(tool_output("error"));
         }
-        if self
-            .waits
-            .entries
-            .values()
-            .any(|entry| !matches!(entry.waiting, Waiting::Question { .. }))
-        {
+        if !self.waits.is_empty() {
+            let only_one_question = self.waits.entries.len() == 1
+                && self
+                    .waits
+                    .entries
+                    .values()
+                    .all(|entry| matches!(entry.waiting, Waiting::Question { .. }));
+            if only_one_question {
+                return DelegateDecision::Failed(tool_output("question_pending"));
+            }
             return DelegateDecision::Blocked(
                 json!({
                     "status": "blocked",
@@ -1904,14 +2071,24 @@ impl TalkerCoordinator {
 
     /// Handles one finished followed Run.
     async fn on_run_finished(&mut self, run: Id, status: Option<RunStatus>, reply: Option<Id>) {
+        let wait_resolved = self.waits.resolve(run).is_some();
         let Some(track) = self.runs.remove(&run) else {
+            if wait_resolved {
+                self.after_wait_resolved().await;
+            }
             return;
         };
         if !track.eligible || track.quiet {
+            if wait_resolved {
+                self.after_wait_resolved().await;
+            }
             return;
         }
         if !self.has_active_main_run() {
             self.working_tool = None;
+        }
+        if wait_resolved && let Some(frame) = self.waits.latest().map(WaitEntry::frame) {
+            self.send(text_frame(frame)).await;
         }
         let failed = matches!(status, Some(RunStatus::Failed));
         let conclusion = if failed {
@@ -1981,15 +2158,22 @@ it is open."
         if self.waits.resolve(run).is_none() {
             return;
         }
-        if self.state == Some("waiting") {
-            let next = self.waits.latest().map(WaitEntry::frame);
-            if let Some(frame) = next {
-                self.send(text_frame(frame)).await;
-            } else if self.has_active_main_run() || self.in_response {
-                self.set_state("thinking", None).await;
-            } else {
-                self.set_state("listening", None).await;
-            }
+        self.after_wait_resolved().await;
+    }
+
+    /// Updates the listener's wait or visible state after one wait leaves the
+    /// wait set.
+    async fn after_wait_resolved(&mut self) {
+        if self.state != Some("waiting") {
+            return;
+        }
+        let next = self.waits.latest().map(WaitEntry::frame);
+        if let Some(frame) = next {
+            self.send(text_frame(frame)).await;
+        } else if self.has_active_main_run() || self.in_response {
+            self.set_state("thinking", None).await;
+        } else {
+            self.set_state("listening", None).await;
         }
     }
 
@@ -2140,18 +2324,25 @@ it is open."
                 self.barge(Some((seq, played_ms))).await;
             }
             VoiceClientFrame::Playback { seq, played_ms } => {
-                if let Some(seq) = self
-                    .outputs
-                    .values()
-                    .find(|track| track.seq == seq)
-                    .map(|track| track.seq)
-                {
-                    let max_ms = self
-                        .outputs
-                        .get(&seq)
-                        .map(|track| track.audio_bytes_sent / OUTPUT_BYTES_PER_MS)
-                        .unwrap_or(0);
-                    self.playback.insert(seq, played_ms.min(max_ms));
+                if let Some((max_ms, audio_ended)) = self.outputs.get(&seq).map(|track| {
+                    (
+                        track.audio_bytes_sent / OUTPUT_BYTES_PER_MS,
+                        track.audio_ended,
+                    )
+                }) {
+                    let clamped = played_ms.min(max_ms);
+                    self.playback.insert(seq, clamped);
+                    let is_current = self
+                        .current_output
+                        .as_deref()
+                        .and_then(|item_id| self.item_seqs.get(item_id).copied())
+                        == Some(seq);
+                    if audio_ended && clamped >= max_ms && is_current {
+                        self.current_output = None;
+                        if !self.response_active() {
+                            self.prune_outputs();
+                        }
+                    }
                 }
             }
             VoiceClientFrame::StopWork => {
@@ -2162,9 +2353,14 @@ it is open."
                     return Some(self.switch_to_cascade("mode_changed").await);
                 }
             }
-            VoiceClientFrame::ClientInfo { .. } => {
-                // Echo cancellation and audio formats are client playback
-                // facts for the Cascade engine; native audio is the Provider's.
+            VoiceClientFrame::ClientInfo {
+                aec_active,
+                audio_formats,
+            } => {
+                self.aec_active = aec_active;
+                self.allow_mp3 = audio_formats
+                    .as_deref()
+                    .is_some_and(|formats| formats.iter().any(|format| format == "mp3"));
             }
             VoiceClientFrame::Ping => {
                 self.send_frame(VoiceServerFrame::Pong).await;

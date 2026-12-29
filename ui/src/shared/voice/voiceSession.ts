@@ -1406,7 +1406,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (state !== "listening" && state !== "waiting") replyDone = false;
     if (state === "listening" && localPlaybackActive() && !serverInterrupted) {
       // The Space has no more frames to send, but the listener's queue is
-      // still rendering. Hold the listening transition until the player ends.
+      // still rendering. Hold the listening transition until the player ends,
+      // and consume `replyDone` so a subsequent server-VAD `listening` frame
+      // interrupts the draining tail instead of letting it play over speech.
+      replyDone = false;
       deferredListening = true;
       if (playbackDrainTimer === null) armPlaybackDrainTimer();
       setPhase(waiting !== null ? "waiting" : "speaking");

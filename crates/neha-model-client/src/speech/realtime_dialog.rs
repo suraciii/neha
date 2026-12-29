@@ -943,7 +943,21 @@ async fn handle_event(
         .unwrap_or_default();
     let text = |key: &str| value.get(key).and_then(Value::as_str);
     match kind {
-        "error" => return Err(stream_error(value, secrets)),
+        "error" => {
+            if let Some(
+                code @ ("response_cancel_not_active" | "conversation_already_has_active_response"),
+            ) = value.pointer("/error/code").and_then(Value::as_str)
+            {
+                tracing::debug!(
+                    target: "neha::model",
+                    event = "model.realtime_dialog_benign_race",
+                    code,
+                    "ignoring benign realtime dialog race error"
+                );
+                return Ok(Step::Continue);
+            }
+            return Err(stream_error(value, secrets));
+        }
         "conversation.item.input_audio_transcription.delta" => {
             let _ = events.send(RealtimeDialogEvent::InputDelta {
                 item_id: text("item_id").unwrap_or_default().to_owned(),
