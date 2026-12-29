@@ -490,6 +490,7 @@ pub(super) async fn enqueue_waiting(
     {
         server
             .store
+            .channels()
             .channel_run_origin(payload.run)
             .await
             .ok()
@@ -693,6 +694,7 @@ async fn deliver_waiting_connection_mode(
         let origin = if entry.container == ContainerKind::Chat {
             server
                 .store
+                .channels()
                 .channel_run_origin(entry.run)
                 .await
                 .ok()
@@ -834,6 +836,7 @@ async fn deliver_waiting_task(
         let origin = if entry.container == ContainerKind::Chat {
             server
                 .store
+                .channels()
                 .channel_run_origin(entry.run)
                 .await
                 .ok()

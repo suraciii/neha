@@ -647,6 +647,7 @@ async fn digest_snapshot_reads_no_model_below_two_and_falls_back_without_one() {
         space
             .plane
             .store
+            .usage()
             .usage_records(Some(owner.id), None, false)
             .await
             .unwrap()
@@ -728,6 +729,7 @@ async fn digest_snapshot_sends_only_redacted_input_and_caches_its_summary() {
     let rows = space
         .plane
         .store
+        .usage()
         .usage_records(Some(owner.id), None, false)
         .await
         .unwrap();
@@ -923,6 +925,7 @@ async fn digest_snapshot_falls_back_when_the_model_times_out() {
         space
             .plane
             .store
+            .usage()
             .usage_records(Some(owner.id), None, false)
             .await
             .unwrap()
@@ -962,6 +965,7 @@ async fn a_startup_baseline_hides_history_and_reads_no_model() {
         space
             .plane
             .store
+            .usage()
             .usage_records(Some(owner.id), None, false)
             .await
             .unwrap()

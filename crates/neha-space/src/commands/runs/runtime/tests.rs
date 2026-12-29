@@ -1347,7 +1347,13 @@ fn failed_answer(reason: &str) -> Answer {
 
 /// Returns the data of every `neha.vault.used` in the record.
 async fn vault_uses(space: &TestSpace) -> Vec<serde_json::Value> {
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     page.events
         .iter()
         .filter(|event| event.kind == EventKind::VaultUsed)
@@ -1655,6 +1661,7 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
         space
             .plane
             .store
+            .processes()
             .background_process(computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -1681,6 +1688,7 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
     let row = space
         .plane
         .store
+        .processes()
         .background_process(computer, "bg-1".to_owned())
         .await
         .unwrap()
@@ -2358,6 +2366,7 @@ async fn foreground_process_read_omitted_cursor_and_exit_consumption() {
     space
         .plane
         .store
+        .processes()
         .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: "bg-read".to_owned(),
@@ -2522,6 +2531,7 @@ async fn foreground_process_read_omitted_cursor_and_exit_consumption() {
     let stored = space
         .plane
         .store
+        .processes()
         .background_process(computer, "bg-read".to_owned())
         .await
         .unwrap()
@@ -2815,6 +2825,7 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
     space
         .plane
         .store
+        .processes()
         .mark_background_process_exited(computer, bg_session.session.clone(), Some(0), 2_000)
         .await
         .unwrap();
@@ -2929,6 +2940,7 @@ async fn foreground_exit_consumption_covers_screen_read_and_immediate_background
         space
             .plane
             .store
+            .processes()
             .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
                 computer_id: computer,
                 session_id: session_id.to_owned(),
@@ -3131,18 +3143,21 @@ async fn load_background_processes_enforces_thread_user_and_subagent_isolation()
     space
         .plane
         .store
+        .processes()
         .insert_background_process(mk("proc-a", Some(thread_a), owner, "conv-a"))
         .await
         .unwrap();
     space
         .plane
         .store
+        .processes()
         .insert_background_process(mk("proc-b", Some(thread_b), owner, "conv-b"))
         .await
         .unwrap();
     space
         .plane
         .store
+        .processes()
         .insert_background_process(mk("proc-other", Some(thread_a), other_user, "conv-other"))
         .await
         .unwrap();
@@ -3231,6 +3246,7 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
     space
         .plane
         .store
+        .processes()
         .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: "bg-adapt".to_owned(),
@@ -3343,6 +3359,7 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
     let stored = space
         .plane
         .store
+        .processes()
         .background_process(computer, "bg-adapt".to_owned())
         .await
         .unwrap()

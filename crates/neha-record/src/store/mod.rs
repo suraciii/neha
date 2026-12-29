@@ -841,61 +841,6 @@ pub trait RecordBackend:
         Box::pin(async { Ok(true) })
     }
 
-    /// Reads only the identity, Thread anchor, and status used by Hot gates.
-    fn run_identity(
-        &self,
-        run: Id,
-    ) -> BoxFuture<'_, Result<Option<read::RunIdentity>, StoreError>> {
-        Box::pin(async move { self.reader().run_identity(run).await })
-    }
-
-    /// Reads one Run of any status with its projected actions.
-    fn run_snapshot(
-        &self,
-        run: Id,
-    ) -> BoxFuture<'_, Result<Option<read::RunSnapshot>, StoreError>> {
-        Box::pin(async move { self.reader().run_snapshot(run).await })
-    }
-
-    /// Reads one terminal Run page and its active markers.
-    fn run_page(
-        &self,
-        query: read::RunListQuery,
-    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
-        Box::pin(async move { self.reader().run_page(query).await })
-    }
-
-    /// Reads the child Runs one trace header lists.
-    fn run_children(
-        &self,
-        parent: Id,
-        acting: Id,
-        chat: Id,
-        limit: usize,
-    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
-        Box::pin(async move {
-            self.reader()
-                .run_children(parent, acting, chat, limit)
-                .await
-        })
-    }
-
-    /// Reads the named Runs needed to fill Message summaries.
-    fn runs_by_ids(
-        &self,
-        runs: Vec<Id>,
-    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
-        Box::pin(async move { self.reader().runs_by_ids(&runs).await })
-    }
-
-    /// Reads Subagent history without scanning Hot Runs or Messages.
-    fn subagent_runs(
-        &self,
-        query: read::SubagentQuery,
-    ) -> BoxFuture<'_, Result<read::SubagentBatch, StoreError>> {
-        Box::pin(async move { self.reader().subagent_runs(query).await })
-    }
-
     fn put_secret(
         &self,
         name: String,

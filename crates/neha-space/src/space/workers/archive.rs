@@ -67,7 +67,7 @@ pub(crate) async fn sync(server: &SpaceServer, runtime: &WorkerRuntime) -> bool 
         }
         return false;
     }
-    match server.store.computer_workspace_archives().await {
+    match server.store.archives().computer_workspace_archives().await {
         Ok(rows) => {
             runtime.replace_workspace_archive_rows(rows);
             true
@@ -159,7 +159,7 @@ pub(crate) async fn retry_orphan_deletes(server: &SpaceServer, runtime: &WorkerR
     }
     // The durable ledger is authoritative: a stale mirror must never let a
     // supposed orphan delete an object that the current owner now references.
-    let rows = match server.store.computer_workspace_archives().await {
+    let rows = match server.store.archives().computer_workspace_archives().await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(
@@ -333,7 +333,12 @@ async fn refresh_row(
     runtime: &WorkerRuntime,
     computer: Id,
 ) -> Option<WorkspaceArchiveRow> {
-    match server.store.computer_workspace_archive(computer).await {
+    match server
+        .store
+        .archives()
+        .computer_workspace_archive(computer)
+        .await
+    {
         Ok(Some(row)) => {
             runtime.set_workspace_archive_row(row.clone());
             Some(row)
@@ -367,7 +372,12 @@ async fn defer_active_archive(
     computer: Id,
     now: i64,
 ) -> Result<(), String> {
-    match server.store.defer_workspace_archive(computer, now).await {
+    match server
+        .store
+        .archives()
+        .defer_workspace_archive(computer, now)
+        .await
+    {
         Ok(true) => {
             if let Some(mut row) = runtime.workspace_archive_row(computer) {
                 row.last_awake_at = now;
@@ -425,7 +435,7 @@ async fn active_tick(
     row: WorkspaceArchiveRow,
 ) -> Option<ComputerTickOutcome> {
     let computer = tick.computer;
-    let policy = server.store.workspace_archive_policy();
+    let policy = server.store.archives().workspace_archive_policy();
     if !policy.is_active() || runtime.always_on() {
         return None;
     }
@@ -552,7 +562,8 @@ async fn active_tick(
     );
     let generation = match server
         .store
-        .begin_workspace_archive(computer, now, &key)
+        .archives()
+        .begin_workspace_archive(computer, now, key.clone())
         .await
     {
         Ok(Some(generation)) => generation,
@@ -1007,6 +1018,7 @@ async fn complete_verified_archive(
     };
     match server
         .store
+        .archives()
         .complete_workspace_archive(
             computer,
             generation,
@@ -1120,6 +1132,7 @@ async fn fail_archive(
     // references in that case.
     let ledger_cleared = match server
         .store
+        .archives()
         .fail_workspace_archive(computer, row.archive_generation, now)
         .await
     {
@@ -1268,7 +1281,12 @@ async fn archived_tick(
         );
     }
     let now = now_micros();
-    match server.store.begin_workspace_restore(computer, now).await {
+    match server
+        .store
+        .archives()
+        .begin_workspace_restore(computer, now)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => {
             refresh_row(server, runtime, computer).await;
@@ -1587,7 +1605,12 @@ async fn complete_restore(
     let computer = tick.computer;
     let now = now_micros();
     let restored_archive_key = row.object_key.clone();
-    match server.store.complete_workspace_restore(computer, now).await {
+    match server
+        .store
+        .archives()
+        .complete_workspace_restore(computer, now)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => {
             refresh_row(server, runtime, computer).await;
@@ -1672,6 +1695,7 @@ async fn abort_restore(
     let timing = runtime.config.workspace_archive;
     let archived = match server
         .store
+        .archives()
         .fail_workspace_restore(computer, bump_generation, now)
         .await
     {
@@ -1775,7 +1799,7 @@ pub(crate) async fn cleanup_deleted_computer_archives(
         Ok(state) => state.computers.keys().copied().collect(),
         Err(_) => return,
     };
-    let rows = match server.store.computer_workspace_archives().await {
+    let rows = match server.store.archives().computer_workspace_archives().await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(
@@ -1805,10 +1829,11 @@ pub(crate) async fn cleanup_deleted_computer_archives(
         }
         match server
             .store
+            .archives()
             .delete_computer_workspace_archive(row.computer_id)
             .await
         {
-            Ok(()) => {
+            Ok(_) => {
                 if let Some(key) = row.object_key {
                     runtime.queue_orphan_object(&key);
                 }
@@ -1855,7 +1880,12 @@ pub(crate) async fn cleanup_archived_on_startup(server: &SpaceServer, runtime: &
             return;
         }
         let _lifecycle = runtime.lock_lifecycle(computer).await;
-        let row = match server.store.computer_workspace_archive(computer).await {
+        let row = match server
+            .store
+            .archives()
+            .computer_workspace_archive(computer)
+            .await
+        {
             Ok(Some(row)) => row,
             Ok(None) => continue,
             Err(error) => {
@@ -1914,14 +1944,14 @@ pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime)
     if server.is_closed() || !server.is_live_owner() {
         return;
     }
-    let policy = server.store.workspace_archive_policy();
+    let policy = server.store.archives().workspace_archive_policy();
     // References come from the durable ledger under the live owner check:
     // a stale mirror from an old owner must never delete the new owner's
     // in-flight or archived object. The waterline is the instant this ledger
     // snapshot starts: every object created after it (a new owner's archive)
     // is skipped for at least the clock margin.
     let snapshot_started_at = now_micros();
-    let rows = match server.store.computer_workspace_archives().await {
+    let rows = match server.store.archives().computer_workspace_archives().await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(

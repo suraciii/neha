@@ -1757,6 +1757,7 @@ async fn wait_for_messages(mail: &MailServer, count: usize) -> Vec<RecordedMail>
 async fn join_count(server: &neha_space::server::SpaceServer, account: Id) -> usize {
     server
         .store
+        .reader()
         .events_from(Seq::ZERO, 1000)
         .await
         .expect("the Space record")
@@ -2160,6 +2161,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert_eq!(
             server
                 .store
+                .backend()
                 .vault_values_for(&[vault_entry])
                 .await
                 .expect("the sealed Vault value")
@@ -2662,6 +2664,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert!(
             server
                 .store
+                .backend()
                 .vault_values_for(&[vault_entry])
                 .await
                 .expect("the removed Vault values")

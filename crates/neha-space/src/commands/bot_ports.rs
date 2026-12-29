@@ -1337,7 +1337,7 @@ impl QuotaSeams<'_> {
                     })
             })
         } else {
-            let policy = self.store.quota_policy().await.unwrap_or_default();
+            let policy = self.store.usage().quota_policy().await.unwrap_or_default();
             let (effective_default, local_default, has_space_default) = {
                 let state = state.read().ok()?;
                 let effective = crate::commands::effective_space_default_model_id(
@@ -2560,7 +2560,7 @@ impl<'a> ReviewSource<'a> {
                 }
             }
         }
-        let policy = self.store.quota_policy().await.unwrap_or_default();
+        let policy = self.store.usage().quota_policy().await.unwrap_or_default();
         let (configured, selection) =
             self.default_or_personal_choice(acting, catalog.as_ref(), &policy);
         match selection {

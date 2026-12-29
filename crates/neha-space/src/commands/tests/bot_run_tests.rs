@@ -1878,6 +1878,7 @@ mod approval {
             .space
             .plane
             .store
+            .processes()
             .insert_background_process(row)
             .await
             .unwrap();
@@ -5111,7 +5112,13 @@ mod taint {
     /// Replays the whole record into a fresh projection and asks its taint.
     async fn replayed_taint(space: &crate::commands::fixtures::TestSpace, run: Id) -> bool {
         let mut replayed = neha_record::state::ReplayState::default();
-        space.plane.store.replay(&mut replayed).await.unwrap();
+        space
+            .plane
+            .store
+            .backend()
+            .replay(&mut replayed)
+            .await
+            .unwrap();
         run_tainted_with(&space.plane.store.reader(), &replayed, run).await
     }
 
@@ -5742,7 +5749,13 @@ mod taint {
 
         // Replaying the events into a fresh State reproduces both levels.
         let mut replayed = neha_record::state::ReplayState::default();
-        space.plane.store.replay(&mut replayed).await.unwrap();
+        space
+            .plane
+            .store
+            .backend()
+            .replay(&mut replayed)
+            .await
+            .unwrap();
         assert!(
             !run_external_tainted_with(&space.plane.store.reader(), &replayed, own_child).await
         );
@@ -6711,6 +6724,7 @@ mod journal {
         let queued_deliveries: Vec<_> = space
             .plane
             .store
+            .reader()
             .events_from(seq_before, 50)
             .await
             .unwrap()

@@ -40,6 +40,7 @@ pub(crate) async fn list(
     }
     let batch = context
         .store()
+        .reader()
         .subagent_runs(SubagentQuery {
             chat: Some(chat),
             limit: Some(effective_limit),
@@ -165,6 +166,7 @@ pub(crate) async fn stop(
     let _gate = context.runs().gate(latest.bot).await;
     let batch = context
         .store()
+        .reader()
         .subagent_runs(SubagentQuery {
             subagent: Some(subagent),
             active_only: true,
@@ -289,6 +291,7 @@ async fn latest_subagent(
     // projected `steps` and `plan` counts while selecting by urgency priority.
     let batch = context
         .store()
+        .reader()
         .subagent_runs(SubagentQuery {
             subagent: Some(subagent),
             ..SubagentQuery::default()

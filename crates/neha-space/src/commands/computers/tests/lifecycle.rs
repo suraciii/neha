@@ -220,6 +220,7 @@ async fn a_forced_stop_ends_the_runs_and_screens_that_would_wake_the_computer() 
     for event in space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -318,6 +319,7 @@ async fn a_forced_stop_ends_a_run_that_only_holds_the_demand() {
     for event in space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -473,6 +475,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(archived_row(
             computer,
             WorkspaceArchiveState::Archived,
@@ -503,6 +506,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -534,6 +538,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(archived_row(
             computer,
             WorkspaceArchiveState::Restoring,
@@ -579,6 +584,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(archived_row(
             computer,
             WorkspaceArchiveState::Archived,
@@ -620,6 +626,7 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -679,6 +686,7 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(archived_row(
             computer,
             WorkspaceArchiveState::Archived,
@@ -709,6 +717,7 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -745,6 +754,7 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -805,6 +815,7 @@ async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_del
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(archived_row(
             computer,
             WorkspaceArchiveState::Archived,
@@ -831,6 +842,7 @@ async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_del
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -887,6 +899,7 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
     space
         .plane
         .store
+        .archives()
         .upsert_workspace_archive(archived_row(
             computer,
             WorkspaceArchiveState::Archived,
@@ -918,6 +931,7 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()
@@ -955,6 +969,7 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
         space
             .plane
             .store
+            .archives()
             .computer_workspace_archive(computer)
             .await
             .unwrap()

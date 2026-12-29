@@ -120,7 +120,12 @@ pub(crate) async fn run_list(
             projected_thread.as_ref(),
         )
     })?;
-    let batch = context.store().run_page(query).await.map_err(store_error)?;
+    let batch = context
+        .store()
+        .reader()
+        .run_page(query)
+        .await
+        .map_err(store_error)?;
     let mut resolved = read_state(context.state(), |state| {
         Ok(resolve_batch(state, account.id, batch, &active))
     })?;
@@ -147,7 +152,8 @@ pub(crate) async fn run_list(
     let run_ids: Vec<Id> = resolved.iter().map(|run| run.run().id).collect();
     let run_costs = context
         .store()
-        .run_costs(&run_ids)
+        .usage()
+        .run_costs(run_ids)
         .await
         .unwrap_or_default();
     let result = RunListResult {
@@ -186,6 +192,7 @@ pub(crate) async fn run_trace(
     let root = resolve_run(context, account, arguments.run).await?;
     let children_batch = context
         .store()
+        .reader()
         .run_children(arguments.run, account.id, root.run().chat, MAX_SUBAGENTS)
         .await
         .map_err(store_error)?;
@@ -211,7 +218,8 @@ pub(crate) async fn run_trace(
     cost_ids.push(root.run().id);
     let run_costs = context
         .store()
-        .run_costs(&cost_ids)
+        .usage()
+        .run_costs(cost_ids)
         .await
         .unwrap_or_default();
     let position = if root.run().status == RunStatus::Queued {
@@ -318,7 +326,11 @@ pub(crate) async fn fill_run_summaries(
     messages: &mut [MessageView],
 ) -> Result<(), ApiError> {
     let ids = summary_run_ids(messages);
-    let batch = store.runs_by_ids(ids.clone()).await.map_err(store_error)?;
+    let batch = store
+        .reader()
+        .runs_by_ids(&ids)
+        .await
+        .map_err(store_error)?;
     let resolved = read_state(state, |state| {
         let fallback = ids
             .iter()
@@ -625,6 +637,7 @@ async fn resolve_run(
 ) -> Result<ResolvedRun, ApiError> {
     let mut snapshot = context
         .store()
+        .reader()
         .run_snapshot(run)
         .await
         .map_err(store_error)?;
@@ -635,6 +648,7 @@ async fn resolve_run(
     if reread {
         snapshot = context
             .store()
+            .reader()
             .run_snapshot(run)
             .await
             .map_err(store_error)?;

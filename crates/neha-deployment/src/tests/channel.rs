@@ -2361,7 +2361,13 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
         .await;
     assert_eq!(en_locale.status(), StatusCode::OK);
     assert_eq!(
-        server.store.user_locale(owner.id).await.unwrap().as_deref(),
+        server
+            .store
+            .channels()
+            .user_locale(owner.id)
+            .await
+            .unwrap()
+            .as_deref(),
         Some("en-US")
     );
 
@@ -2418,6 +2424,7 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
     // and delivers a one-time missed-notice digest recorded while the 24h window was closed.
     server
         .store
+        .channels()
         .append_channel_missed_notice(
             neha_record_sql::store::StoredChannelMissedNotice {
                 id: Id::new(),
@@ -2453,6 +2460,7 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
     assert!(
         server
             .store
+            .channels()
             .take_channel_missed_notices(wx_conn_id)
             .await
             .unwrap()
@@ -2528,6 +2536,7 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
     loop {
         let persisted_wx = server
             .store
+            .channels()
             .channel_delivered_cards_for_connection(wx_conn_id)
             .await
             .unwrap();
@@ -2580,6 +2589,7 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
             .any(|m| m.text.contains("Picked US and finished."));
         let wx_cards_cleared = server
             .store
+            .channels()
             .channel_delivered_cards_for_connection(wx_conn_id)
             .await
             .unwrap_or_default()

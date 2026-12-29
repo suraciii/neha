@@ -217,6 +217,7 @@ async fn command_events(space: &TestSpace, command: Id) -> Vec<Event> {
     space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 500)
         .await
         .unwrap()

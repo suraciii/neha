@@ -449,6 +449,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -531,6 +532,7 @@ async fn skill_update_keeps_recorded_safety_metadata_in_a_v3_event() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()

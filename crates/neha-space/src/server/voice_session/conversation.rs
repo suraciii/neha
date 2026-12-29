@@ -319,7 +319,7 @@ impl Conversation {
     /// lagging, so its real terminal status is not replaced with a guessed
     /// success. Missing history is reported as unknown, never success.
     async fn terminal_run_status(&self, run: Id) -> Option<RunStatus> {
-        let batch = self.server.store.runs_by_ids(vec![run]).await.ok()?;
+        let batch = self.server.store.reader().runs_by_ids(&[run]).await.ok()?;
         batch
             .runs
             .into_iter()

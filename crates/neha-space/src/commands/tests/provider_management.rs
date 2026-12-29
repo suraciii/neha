@@ -942,7 +942,8 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
     space
         .plane
         .store
-        .set_quota_policy(&StoredQuotaPolicy {
+        .usage()
+        .set_quota_policy(StoredQuotaPolicy {
             default_monthly_limit_micro_usd: None,
             default_deployment_model: Some(deployment_default),
             updated_at: 1,
@@ -980,7 +981,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
     // effective default exists, so the new Provider's default is recorded and
     // the stale policy is cleared with it.
     assert_eq!(outcome.result["default_model"], "fast");
-    let policy = space.plane.store.quota_policy().await.unwrap();
+    let policy = space.plane.store.usage().quota_policy().await.unwrap();
     assert_eq!(policy.default_deployment_model, None);
 }
 
@@ -2588,6 +2589,7 @@ async fn a_deployment_model_default_receipt_names_the_acting_admin() {
         space
             .plane
             .store
+            .usage()
             .quota_policy()
             .await
             .unwrap()
@@ -2644,7 +2646,8 @@ async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides
     space
         .plane
         .store
-        .set_quota_policy(&StoredQuotaPolicy {
+        .usage()
+        .set_quota_policy(StoredQuotaPolicy {
             default_monthly_limit_micro_usd: None,
             default_deployment_model: Some(recommended),
             updated_at: 1,

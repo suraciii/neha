@@ -697,6 +697,7 @@ mod tests {
         let events = running
             .server
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 1000)
             .await
             .unwrap()

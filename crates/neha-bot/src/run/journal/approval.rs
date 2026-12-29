@@ -316,6 +316,7 @@ async fn writes_another_runs_background_process(log: &RunLog<'_>, call: &LoopCal
     };
     match log
         .store()
+        .processes()
         .background_process(computer, session.to_owned())
         .await
     {

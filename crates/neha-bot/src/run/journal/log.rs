@@ -568,6 +568,7 @@ impl<'a> RunLog<'a> {
         let latest = self
             .plane
             .store
+            .reader()
             .subagent_runs(neha_record::store::read::SubagentQuery {
                 chat: Some(run.chat),
                 bot: Some(run.bot),

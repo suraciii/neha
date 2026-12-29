@@ -1221,6 +1221,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -1400,6 +1401,7 @@ async fn a_direct_add_refuses_a_query_string() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -2139,6 +2141,7 @@ async fn two_clients_cannot_register_one_server_name() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(Seq::ZERO, 100)
         .await
         .unwrap()
@@ -2479,6 +2482,7 @@ async fn an_mcp_image_with_invalid_media_type_is_skipped_without_storing_a_file(
         space
             .plane
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 1_000)
             .await
             .unwrap()
@@ -2545,6 +2549,7 @@ async fn an_mcp_image_over_the_space_quota_fails_without_a_file() {
         space
             .plane
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 1_000)
             .await
             .unwrap()
@@ -2606,6 +2611,7 @@ async fn an_mcp_app_html_over_the_space_quota_fails_without_a_file() {
         space
             .plane
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 1_000)
             .await
             .unwrap()
@@ -5623,7 +5629,13 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     }
     {
         let mut replayed = neha_record::state::ReplayState::default();
-        space.plane.store.replay(&mut replayed).await.unwrap();
+        space
+            .plane
+            .store
+            .backend()
+            .replay(&mut replayed)
+            .await
+            .unwrap();
         let recorded = replayed.message(user_msg, chat).unwrap();
         assert_eq!(recorded.text, "User question still goes through");
         assert_eq!(
@@ -5764,7 +5776,13 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     }
     let group_msg: Id = serde_json::from_value(group_outcome.result["message"].clone()).unwrap();
     let mut replayed = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replayed).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
     let group_recorded = replayed.message(group_msg, group_id).unwrap();
     assert_eq!(group_recorded.app_context.len(), 1);
     assert_eq!(group_recorded.app_context[0].message, group_card_ok);
@@ -5831,7 +5849,13 @@ async fn unreadable_deployment_plugins_drop_app_context_without_rejecting_send()
     .expect("an unreadable Deployment snapshot must not reject message_send");
     let message: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
     let mut replay = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replay).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replay)
+        .await
+        .unwrap();
     let recorded = replay.message(message, chat).unwrap();
     assert!(
         recorded.app_context.is_empty(),
@@ -6245,7 +6269,13 @@ async fn removing_a_direct_mcp_server_removes_the_rules_that_name_it() {
         assert_eq!(state.rules[0].rule, other_rule);
     }
     let mut replayed = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replayed).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
     assert_eq!(
         replayed
             .rules
@@ -11756,7 +11786,7 @@ async fn auto_review_process_event_carries_start_metadata_without_terminal_outpu
         .space
         .plane
         .store
-        .insert_background_process(neha_record::store::background::BackgroundProcessRow {
+        .processes().insert_background_process(neha_record::store::background::BackgroundProcessRow {
             computer_id: fixture.computer,
             session_id: "bg-review-1".to_owned(),
             bot_id: fixture.bot,

@@ -2065,6 +2065,7 @@ mod process_events {
             space
                 .plane
                 .store
+                .processes()
                 .insert_background_process(process)
                 .await
                 .unwrap();
@@ -2179,6 +2180,7 @@ mod process_events {
         for (computer, session) in [(hosted, "h-1"), (local, "l-1")] {
             plane
                 .store
+                .processes()
                 .insert_background_process(row(
                     computer,
                     bot,
@@ -2203,6 +2205,7 @@ mod process_events {
         // and wakes, so its launch rules must survive the restart too.
         plane
             .store
+            .processes()
             .insert_background_process(row(
                 local,
                 bot,
@@ -2226,6 +2229,7 @@ mod process_events {
 
         let hosted_row = plane
             .store
+            .processes()
             .background_process(hosted, "h-1".to_owned())
             .await
             .unwrap()
@@ -2250,6 +2254,7 @@ mod process_events {
         );
         let local_row = plane
             .store
+            .processes()
             .background_process(local, "l-1".to_owned())
             .await
             .unwrap()
@@ -2285,6 +2290,7 @@ mod process_events {
         for session in ["pending", "gone"] {
             plane
                 .store
+                .processes()
                 .insert_background_process(row(
                     computer,
                     bot,
@@ -2329,6 +2335,7 @@ mod process_events {
         .await;
         let pending = plane
             .store
+            .processes()
             .background_process(computer, "pending".to_owned())
             .await
             .unwrap()
@@ -2340,6 +2347,7 @@ mod process_events {
         );
         let gone = plane
             .store
+            .processes()
             .background_process(computer, "gone".to_owned())
             .await
             .unwrap()
@@ -2462,6 +2470,7 @@ mod process_events {
         );
         let ended = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -2509,6 +2518,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -2543,6 +2553,7 @@ mod process_events {
             .await;
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -2614,6 +2625,7 @@ mod process_events {
         for session in ["running", "pending", "gone"] {
             plane
                 .store
+                .processes()
                 .insert_background_process(row(
                     computer,
                     bot,
@@ -2783,6 +2795,7 @@ mod process_events {
         .await;
         let waiting = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -2855,6 +2868,7 @@ mod process_events {
         for _ in 0..MAX_PROCESS_AUTO_WAKES {
             plane
                 .store
+                .processes()
                 .bump_background_process_auto_wakes(fixture.computer, "bg-1".to_owned())
                 .await
                 .unwrap();
@@ -3109,6 +3123,7 @@ mod process_events {
         assert!(inputs[0].contains("final words"), "{}", inputs[0]);
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3321,6 +3336,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3358,6 +3374,7 @@ mod process_events {
         .await;
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3401,12 +3418,18 @@ mod process_events {
             .mark_user_stopped(fixture.computer, "bg-1");
         let mut second = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
             .expect("the fixture row");
         second.session_id = "bg-2".to_owned();
-        plane.store.insert_background_process(second).await.unwrap();
+        plane
+            .store
+            .processes()
+            .insert_background_process(second)
+            .await
+            .unwrap();
         plane
             .closed
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3480,6 +3503,7 @@ mod process_events {
         for session in ["bg-1", "bg-2"] {
             let row = plane
                 .store
+                .processes()
                 .background_process(fixture.computer, session.to_owned())
                 .await
                 .unwrap()
@@ -3536,6 +3560,7 @@ mod process_events {
         .await;
         let ended = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3575,6 +3600,7 @@ mod process_events {
         .await;
         let backfilled = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3713,6 +3739,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3739,6 +3766,7 @@ mod process_events {
             .mark_user_stopped(fixture.computer, "bg-1");
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3831,6 +3859,7 @@ mod process_events {
             .mark_user_stopped(fixture.computer, "bg-1");
         plane
             .store
+            .processes()
             .mark_background_process_exited(fixture.computer, "bg-1".to_owned(), None, now_millis())
             .await
             .unwrap();
@@ -3879,6 +3908,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -3982,6 +4012,7 @@ mod process_events {
         assert_eq!(inputs[0], first, "the original wake is unchanged");
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4042,6 +4073,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4080,6 +4112,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4159,6 +4192,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4176,6 +4210,7 @@ mod process_events {
         for _ in 0..MAX_PROCESS_AUTO_WAKES {
             plane
                 .store
+                .processes()
                 .bump_background_process_auto_wakes(fixture.computer, "bg-1".to_owned())
                 .await
                 .unwrap();
@@ -4304,6 +4339,7 @@ mod process_events {
             process.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES;
             plane
                 .store
+                .processes()
                 .insert_background_process(process)
                 .await
                 .unwrap();
@@ -4321,6 +4357,7 @@ mod process_events {
         let reopened_plane = reopened.server.plane.plane_holder();
         let stored_before = reopened_plane
             .store
+            .processes()
             .background_process(computer, "bg-reopen".to_owned())
             .await
             .unwrap()
@@ -4362,6 +4399,7 @@ mod process_events {
         );
         let stored_after = reopened_plane
             .store
+            .processes()
             .background_process(computer, "bg-reopen".to_owned())
             .await
             .unwrap()
@@ -4413,6 +4451,7 @@ mod process_events {
         );
         plane
             .store
+            .processes()
             .mark_background_process_exited(
                 fixture.computer,
                 "bg-1".to_owned(),
@@ -4451,6 +4490,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4467,6 +4507,7 @@ mod process_events {
         let plane = fixture.space.deps().plane.clone();
         plane
             .store
+            .processes()
             .mark_background_process_exited(
                 fixture.computer,
                 "bg-1".to_owned(),
@@ -4495,6 +4536,7 @@ mod process_events {
         assert!(!input.contains("process_read"), "{input}");
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4544,6 +4586,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4595,6 +4638,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4724,6 +4768,7 @@ mod process_events {
         );
         let row = plane
             .store
+            .processes()
             .background_process(fixture.computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4747,6 +4792,7 @@ mod process_events {
         let owner = owner_key(chat, None, acting);
         plane
             .store
+            .processes()
             .insert_background_process(row(
                 computer,
                 bot,
@@ -4776,6 +4822,7 @@ mod process_events {
         .await;
         let ended = plane
             .store
+            .processes()
             .background_process(computer, "bg-off-queue".to_owned())
             .await
             .unwrap()
@@ -4800,6 +4847,7 @@ mod process_events {
         ] {
             plane
                 .store
+                .processes()
                 .insert_background_process(row(
                     computer,
                     bot,
@@ -4825,6 +4873,7 @@ mod process_events {
         );
         let selected = plane
             .store
+            .processes()
             .background_process(computer, "a-1".to_owned())
             .await
             .unwrap()
@@ -4853,6 +4902,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "a-1".to_owned())
                 .await
                 .unwrap()
@@ -4862,6 +4912,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "b-1".to_owned())
                 .await
                 .unwrap()
@@ -4898,6 +4949,7 @@ mod process_events {
             process.consecutive_auto_wakes = wakes;
             plane
                 .store
+                .processes()
                 .insert_background_process(process)
                 .await
                 .unwrap();
@@ -4906,6 +4958,7 @@ mod process_events {
         for (session, wakes) in [("bg-1", 8), ("bg-2", 8)] {
             let process = plane
                 .store
+                .processes()
                 .background_process(computer, session.to_owned())
                 .await
                 .unwrap()
@@ -4917,12 +4970,14 @@ mod process_events {
         }
         plane
             .store
+            .processes()
             .mark_background_process_exited(computer, "bg-1".to_owned(), Some(3), now_millis())
             .await
             .unwrap();
         clear_auto_wakes(plane.store.backend(), chat, None, acting).await;
         let after = plane
             .store
+            .processes()
             .background_process(computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4936,6 +4991,7 @@ mod process_events {
 
         plane
             .store
+            .processes()
             .delete_background_process(computer, "bg-1".to_owned())
             .await
             .unwrap();
@@ -4943,6 +4999,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "bg-1".to_owned())
                 .await
                 .unwrap()
@@ -4964,6 +5021,7 @@ mod process_events {
         let owner = owner_key(chat, None, acting);
         plane
             .store
+            .processes()
             .insert_background_process(row(
                 computer,
                 bot,
@@ -4978,6 +5036,7 @@ mod process_events {
         record_watch_request(&plane, computer, "bg-1", Some(7), Some(20), Some(300)).await;
         let armed = plane
             .store
+            .processes()
             .background_process(computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -4990,6 +5049,7 @@ mod process_events {
         assert_eq!(
             plane
                 .store
+                .processes()
                 .clear_background_process_watch(computer, "bg-1".to_owned(), 7)
                 .await
                 .unwrap(),
@@ -4999,6 +5059,7 @@ mod process_events {
         assert_eq!(
             plane
                 .store
+                .processes()
                 .clear_background_process_watch(computer, "bg-1".to_owned(), 8)
                 .await
                 .unwrap(),
@@ -5006,6 +5067,7 @@ mod process_events {
         );
         let cleared = plane
             .store
+            .processes()
             .background_process(computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -5067,7 +5129,12 @@ mod process_events {
         row.watch_id = Some(7);
         row.watch_idle_secs = Some(5);
         row.watch_max_secs = Some(10);
-        plane.store.insert_background_process(row).await.unwrap();
+        plane
+            .store
+            .processes()
+            .insert_background_process(row)
+            .await
+            .unwrap();
         flush_early_watch_if_recorded(&plane, computer, "bg-1").await;
         assert!(
             plane
@@ -5078,6 +5145,7 @@ mod process_events {
         );
         let cleared = plane
             .store
+            .processes()
             .background_process(computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -5104,6 +5172,7 @@ mod process_events {
         let session = "bg-1";
         plane
             .store
+            .processes()
             .insert_background_process(row(
                 computer,
                 bot,
@@ -5141,6 +5210,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_processes_for_bot(bot)
                 .await
                 .unwrap()
@@ -5192,13 +5262,24 @@ mod process_events {
             BackgroundProcessStatus::Running,
         );
         theirs.consecutive_auto_wakes = 5;
-        plane.store.insert_background_process(mine).await.unwrap();
-        plane.store.insert_background_process(theirs).await.unwrap();
+        plane
+            .store
+            .processes()
+            .insert_background_process(mine)
+            .await
+            .unwrap();
+        plane
+            .store
+            .processes()
+            .insert_background_process(theirs)
+            .await
+            .unwrap();
 
         clear_auto_wakes(plane.store.backend(), chat, None, acting).await;
 
         let mine = plane
             .store
+            .processes()
             .background_process(computer, "bg-1".to_owned())
             .await
             .unwrap()
@@ -5206,6 +5287,7 @@ mod process_events {
         assert_eq!(mine.consecutive_auto_wakes, 0, "a human Message resets");
         let theirs = plane
             .store
+            .processes()
             .background_process(computer, "bg-2".to_owned())
             .await
             .unwrap()
@@ -5238,6 +5320,7 @@ mod process_events {
         for (target, session) in [(computer, "bg-1"), (other, "bg-2")] {
             plane
                 .store
+                .processes()
                 .insert_background_process(row(
                     target,
                     bot,
@@ -5264,6 +5347,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "bg-1".to_owned())
                 .await
                 .unwrap()
@@ -5279,6 +5363,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(other, "bg-2".to_owned())
                 .await
                 .unwrap()
@@ -5309,14 +5394,24 @@ mod process_events {
             ]
         };
         let remaining = |plane: Arc<PlaneHolder>| async move {
-            let all = plane.store.background_processes_all().await.unwrap();
+            let all = plane
+                .store
+                .processes()
+                .background_processes_all()
+                .await
+                .unwrap();
             all.into_iter()
                 .map(|row| row.session_id)
                 .collect::<Vec<_>>()
         };
         let insert = |plane: Arc<PlaneHolder>, rows: Vec<BackgroundProcessRow>| async move {
             for row in rows {
-                plane.store.insert_background_process(row).await.unwrap();
+                plane
+                    .store
+                    .processes()
+                    .insert_background_process(row)
+                    .await
+                    .unwrap();
             }
         };
 
@@ -5439,7 +5534,12 @@ mod process_events {
             one_hour_exit,
             new_exit,
         ] {
-            plane.store.insert_background_process(row).await.unwrap();
+            plane
+                .store
+                .processes()
+                .insert_background_process(row)
+                .await
+                .unwrap();
         }
         store_launch_secrets(
             plane.secrets.as_ref(),
@@ -5471,6 +5571,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "expired".to_owned())
                 .await
                 .unwrap()
@@ -5486,6 +5587,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "live".to_owned())
                 .await
                 .unwrap()
@@ -5495,6 +5597,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "old-exit".to_owned())
                 .await
                 .unwrap()
@@ -5504,6 +5607,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "old-snapshot-exit".to_owned())
                 .await
                 .unwrap()
@@ -5525,6 +5629,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "one-hour-exit".to_owned())
                 .await
                 .unwrap()
@@ -5540,6 +5645,7 @@ mod process_events {
         assert!(
             plane
                 .store
+                .processes()
                 .background_process(computer, "new-exit".to_owned())
                 .await
                 .unwrap()
@@ -5569,6 +5675,7 @@ mod process_events {
         proc_row.watch_max_secs = Some(1800);
         plane
             .store
+            .processes()
             .insert_background_process(proc_row)
             .await
             .unwrap();
@@ -5578,6 +5685,7 @@ mod process_events {
         assert_eq!(
             plane
                 .store
+                .processes()
                 .clear_background_process_watch(computer, "watch-keep-max".to_owned(), 1)
                 .await
                 .unwrap(),
@@ -5596,6 +5704,7 @@ mod process_events {
 
         let updated = plane
             .store
+            .processes()
             .background_process(computer, "watch-keep-max".to_owned())
             .await
             .unwrap()
@@ -5629,6 +5738,7 @@ mod process_events {
         proc_row.watch_max_secs = Some(1500);
         plane
             .store
+            .processes()
             .insert_background_process(proc_row)
             .await
             .unwrap();
@@ -5647,6 +5757,7 @@ mod process_events {
 
         let disarmed = plane
             .store
+            .processes()
             .background_process(computer, "watch-disarm-keep-max".to_owned())
             .await
             .unwrap()
@@ -5672,6 +5783,7 @@ mod process_events {
 
         let rearmed = plane
             .store
+            .processes()
             .background_process(computer, "watch-disarm-keep-max".to_owned())
             .await
             .unwrap()

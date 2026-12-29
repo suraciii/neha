@@ -269,7 +269,13 @@ async fn vault_value(space: &TestSpace, entry: Id) -> Option<neha::vault::Secret
         let view = state.vault_entry(entry)?;
         (view.owner, view.sealed?)
     };
-    let rows = space.plane.store.vault_values_for(&[entry]).await.ok()?;
+    let rows = space
+        .plane
+        .store
+        .backend()
+        .vault_values_for(&[entry])
+        .await
+        .ok()?;
     let row = rows.get(&entry)?.clone();
     space
         .plane
@@ -283,6 +289,7 @@ async fn vault_row_count(space: &TestSpace, entry: Id) -> usize {
     space
         .plane
         .store
+        .backend()
         .vault_values_for(&[entry])
         .await
         .unwrap()
@@ -872,7 +879,13 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
             })
             .unwrap()
     };
-    let mut values = space.plane.store.vault_values_for(&[entry]).await.unwrap();
+    let mut values = space
+        .plane
+        .store
+        .backend()
+        .vault_values_for(&[entry])
+        .await
+        .unwrap();
     space
         .plane
         .state
@@ -1176,7 +1189,13 @@ async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
     );
     let sealed = vault_sealed(&space, entry).expect("the saved generation");
     corrupt_vault_value(&space, entry).await;
-    let mut values = space.plane.store.vault_values_for(&[entry]).await.unwrap();
+    let mut values = space
+        .plane
+        .store
+        .backend()
+        .vault_values_for(&[entry])
+        .await
+        .unwrap();
     let selected = super::super::VaultValueRef {
         entry,
         owner: owner.id,
@@ -1229,7 +1248,13 @@ async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
     )
     .await
     .unwrap();
-    let mut values = space.plane.store.vault_values_for(&[entry]).await.unwrap();
+    let mut values = space
+        .plane
+        .store
+        .backend()
+        .vault_values_for(&[entry])
+        .await
+        .unwrap();
     let selected = super::super::VaultValueRef {
         entry,
         owner: owner.id,
@@ -1552,6 +1577,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
     let mut values = space
         .plane
         .store
+        .backend()
         .vault_values_for(&[listed_entry.entry])
         .await
         .unwrap();
@@ -1595,7 +1621,13 @@ async fn a_vault_listing_reports_the_last_use() {
 
     record_vault_use(&space, owner.id, bot, entry).await;
     let used_at = {
-        let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let page = space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap();
         page.events
             .iter()
             .find(|event| event.kind == EventKind::VaultUsed)
@@ -1672,7 +1704,13 @@ async fn a_vault_last_use_survives_a_replay() {
     );
     record_vault_use(&space, owner.id, bot, entry).await;
     let expected = {
-        let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+        let page = space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap();
         let used = page
             .events
             .iter()
@@ -1684,7 +1722,13 @@ async fn a_vault_last_use_survives_a_replay() {
     // A replay derives the same state from the record: the use is not a
     // record event of its own, the projection rebuilds it.
     let mut replayed = neha_record::state::ReplayState::default();
-    space.plane.store.replay(&mut replayed).await.unwrap();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
 
     assert_eq!(replayed.vault_last_use(entry), Some(expected));
 }
@@ -3491,7 +3535,13 @@ async fn a_removed_vault_entry_stops_reaching_the_next_action() {
         result.output.text
     );
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let uses = page
         .events
         .iter()
@@ -3540,7 +3590,13 @@ async fn an_unreadable_value_is_left_out_of_only_its_action() {
         neha_record::state::RunStatus::Running,
         "an unreadable entry does not end the run"
     );
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let uses: Vec<_> = page
         .events
         .iter()
@@ -3615,7 +3671,13 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
         assert!(uses.contains(&bad));
         assert!(uses.contains(&healthy));
     }
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let uses = page
         .events
         .iter()
@@ -3668,7 +3730,13 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
 
     // Neither the events the action wrote nor the projection carries the
     // value or a Vault diagnosis.
-    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(cursor, 100)
+        .await
+        .unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(value),
@@ -3780,7 +3848,13 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         result.output.text
     );
     assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
-    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(cursor, 100)
+        .await
+        .unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(a_value),
@@ -3846,7 +3920,13 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     );
     assert_eq!(result.error, None);
     assert_no_vault_diagnosis(&result.output.text, "site-api-key", a_value);
-    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(cursor, 100)
+        .await
+        .unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(a_value),
@@ -3905,7 +3985,13 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
             "the fresh delivery is still audited"
         );
     }
-    let page = space.plane.store.events_from(cursor, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(cursor, 100)
+        .await
+        .unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(a_value) && !recorded.contains(fresh_value),
@@ -4031,7 +4117,13 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
     .await
     .unwrap();
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let finished = page
         .events
         .iter()
@@ -4206,7 +4298,13 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     .await
     .unwrap();
 
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let page = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap();
     let recorded = serde_json::to_string(&page.events).unwrap();
     assert!(
         !recorded.contains(value),
@@ -5265,7 +5363,13 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
     }
     // The stored plaintext is a JSON object of the secret fields.
     let sealed = vault_sealed(&space, entry).expect("the sealed generation");
-    let rows = space.plane.store.vault_values_for(&[entry]).await.unwrap();
+    let rows = space
+        .plane
+        .store
+        .backend()
+        .vault_values_for(&[entry])
+        .await
+        .unwrap();
     let ciphertext = rows.get(&entry).expect("the stored row");
     let plaintext = space
         .plane
@@ -5292,7 +5396,13 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
     .await
     .unwrap();
     let sealed = vault_sealed(&space, entry).expect("the replacement generation");
-    let rows = space.plane.store.vault_values_for(&[entry]).await.unwrap();
+    let rows = space
+        .plane
+        .store
+        .backend()
+        .vault_values_for(&[entry])
+        .await
+        .unwrap();
     let plaintext = space
         .plane
         .secrets
@@ -8054,6 +8164,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
     let events = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()
@@ -8300,6 +8411,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
     let row = space
         .plane
         .store
+        .processes()
         .background_process(computer, started_reply.session.clone())
         .await
         .unwrap()
@@ -8356,6 +8468,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
     let cleaned_row = space
         .plane
         .store
+        .processes()
         .background_process(computer, cleaned_reply.session.clone())
         .await
         .unwrap()
@@ -8434,6 +8547,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
     let events = space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
         .unwrap()

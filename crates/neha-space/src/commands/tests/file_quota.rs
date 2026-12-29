@@ -40,7 +40,7 @@ impl ReadBackend for ReleaseDuringRead {
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<u64, neha_record_sql::store::StoreError>> {
         Box::pin(async {
-            let used = self.inner.total_file_bytes().await?;
+            let used = self.inner.reader().total_file_bytes().await?;
             let commit = self.commit.lock().unwrap().take();
             if let Some(commit) = commit {
                 self.inner.append(commit).await?;
@@ -62,7 +62,7 @@ impl ReadBackend for ReleaseDuringRead {
         '_,
         Result<neha_record_sql::store::EventPage, neha_record_sql::store::StoreError>,
     > {
-        self.inner.events_from(cursor, limit)
+        self.inner.backend().events_from(cursor, limit)
     }
 
     fn routing_for<'a>(
@@ -72,7 +72,7 @@ impl ReadBackend for ReleaseDuringRead {
         'a,
         Result<neha_record_sql::store::Routing, neha_record_sql::store::StoreError>,
     > {
-        self.inner.routing_for(ids)
+        self.inner.backend().routing_for(ids)
     }
 }
 
@@ -96,7 +96,10 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     )
     .await
     .unwrap();
-    assert_eq!(space.plane.store.total_file_bytes().await.unwrap(), 4);
+    assert_eq!(
+        space.plane.store.reader().total_file_bytes().await.unwrap(),
+        4
+    );
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
 
     // Channel inbound media uses `prepare_file`; seven more bytes would pass
@@ -153,7 +156,10 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     )
     .await
     .unwrap();
-    assert_eq!(space.plane.store.total_file_bytes().await.unwrap(), 10);
+    assert_eq!(
+        space.plane.store.reader().total_file_bytes().await.unwrap(),
+        10
+    );
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
 
     let full = prepare_file(&space.context(), owner, chat, upload("full.txt", b"x"))
@@ -209,7 +215,10 @@ async fn concurrent_streams_cannot_share_one_remaining_capacity() {
     .await
     .unwrap();
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
-    assert_eq!(space.plane.store.total_file_bytes().await.unwrap(), 6);
+    assert_eq!(
+        space.plane.store.reader().total_file_bytes().await.unwrap(),
+        6
+    );
     assert_no_scratch(&space);
 }
 
@@ -245,11 +254,15 @@ async fn a_failed_record_append_releases_the_reservation_and_records_no_file() {
     .expect("the injected append failure is returned");
     assert_eq!(error.code(), ErrorCode::Internal);
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
-    assert_eq!(space.plane.store.total_file_bytes().await.unwrap(), 0);
+    assert_eq!(
+        space.plane.store.reader().total_file_bytes().await.unwrap(),
+        0
+    );
     assert!(
         space
             .plane
             .store
+            .reader()
             .events_from(neha::seq::Seq::ZERO, 1_000)
             .await
             .unwrap()
@@ -350,7 +363,10 @@ async fn a_release_during_the_used_bytes_read_retries_before_admitting() {
     let error = quota.reserve_capacity(&racing, 1, 1).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Quota);
     assert_eq!(quota.reserved_bytes(), 0);
-    assert_eq!(space.plane.store.total_file_bytes().await.unwrap(), 10);
+    assert_eq!(
+        space.plane.store.reader().total_file_bytes().await.unwrap(),
+        10
+    );
 }
 
 #[tokio::test]

@@ -1493,7 +1493,7 @@ pub mod test_support {
     /// Releases the lease under its fencing token.
     #[cfg(feature = "postgres")]
     pub async fn release_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server.store.release().await
+        server.store.backend().release().await
     }
 
     /// Writes one sealed auxiliary secret under the lease.
@@ -1503,7 +1503,7 @@ pub mod test_support {
         name: String,
         ciphertext: Vec<u8>,
     ) -> Result<(), StoreError> {
-        server.store.put_secret(name, ciphertext).await
+        server.store.backend().put_secret(name, ciphertext).await
     }
 
     /// Replaces Web Push subscriptions under the lease.
@@ -1512,7 +1512,11 @@ pub mod test_support {
         server: &SpaceServer,
         subscriptions: Vec<neha_record_sql::store::StoredPushSubscription>,
     ) -> Result<(), StoreError> {
-        server.store.save_push_subscriptions(subscriptions).await
+        server
+            .store
+            .backend()
+            .save_push_subscriptions(subscriptions)
+            .await
     }
 
     /// Why sending a reader's recorded pages stopped, as the socket reports it.

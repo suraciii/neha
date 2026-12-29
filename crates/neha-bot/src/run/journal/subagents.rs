@@ -462,16 +462,13 @@ impl RunRecorder<'_, '_> {
         &mut self,
         one: Option<Id>,
     ) -> Result<ToolOutput, LoopError> {
-        let parent = self
-            .log
-            .store()
+        let reader = self.log.store().reader();
+        let parent = reader
             .run_identity(self.log.run)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?
             .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
-        let batch = self
-            .log
-            .store()
+        let batch = reader
             .subagent_runs(neha_record::store::read::SubagentQuery {
                 chat: Some(self.log.chat),
                 bot: Some(self.log.bot),
@@ -510,9 +507,8 @@ impl RunRecorder<'_, '_> {
         call: &LoopCall,
         subagent: Id,
     ) -> Result<ToolOutput, LoopError> {
-        let parent = self
-            .log
-            .store()
+        let reader = self.log.store().reader();
+        let parent = reader
             .run_identity(self.log.run)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?
@@ -524,9 +520,7 @@ impl RunRecorder<'_, '_> {
         }
         let bot = parent.bot;
         let _gate = self.log.runs().gate(bot).await;
-        let batch = self
-            .log
-            .store()
+        let batch = reader
             .subagent_runs(neha_record::store::read::SubagentQuery {
                 chat: Some(parent.chat),
                 bot: Some(bot),
@@ -541,9 +535,7 @@ impl RunRecorder<'_, '_> {
         let latest = if let Some(latest) = batch.runs.iter().max_by_key(|run| run.seq) {
             latest.clone()
         } else {
-            let latest = self
-                .log
-                .store()
+            let latest = reader
                 .subagent_runs(neha_record::store::read::SubagentQuery {
                     chat: Some(parent.chat),
                     bot: Some(bot),
@@ -570,7 +562,7 @@ impl RunRecorder<'_, '_> {
             return Ok(ToolOutput::full(NOT_YOUR_LANE.to_owned()));
         }
         let pending_approvals = crate::run::drafts::load_pending_approvals_for_runs(
-            &self.log.store().reader(),
+            &reader,
             self.log.state(),
             &active_ids,
         )

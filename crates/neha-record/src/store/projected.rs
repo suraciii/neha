@@ -5,7 +5,7 @@
 //! applied once to the shared State and published in sequence order. The commit task is
 //! owned here so cancelling a caller cannot leave a committed batch unapplied.
 
-use std::ops::Deref;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -23,7 +23,8 @@ use crate::state::{ColdStore, FatalHandlers, SharedState, State, WakeupState};
 
 use super::{
     AppendRequest, AppendResult, CommandRecord, DigestWatermark, P2pPeer, PlannedAppend,
-    ReadWatermark, RecordBackend, StoreError, WakeupBaseProvider, WakeupContext,
+    ReadWatermark, ReasoningSummary, RecordBackend, StoreError, StoreReader, StoredReasoning,
+    StoredRunMetadata, WakeupBaseProvider, WakeupContext,
 };
 
 /// The one seam a committed event crosses to reach live connections.
@@ -208,6 +209,63 @@ impl ProjectedStore {
         self.inner.record.as_ref()
     }
 
+    #[must_use]
+    pub fn reader(&self) -> StoreReader {
+        self.inner.record.reader()
+    }
+
+    pub fn space_scope(&self) -> &str {
+        self.inner.record.space_scope()
+    }
+
+    /// The durable Record cursor, not the live projection's [`Self::seq`].
+    pub async fn last_seq(&self) -> Result<Seq, StoreError> {
+        self.inner.record.last_seq().await
+    }
+
+    pub async fn record_bytes(&self) -> Result<Option<u64>, StoreError> {
+        self.inner.record.record_bytes().await
+    }
+
+    pub async fn continuation(
+        &self,
+        run: Id,
+        step: u32,
+    ) -> Result<Option<neha::Continuation>, StoreError> {
+        self.inner.record.continuation(run, step).await
+    }
+
+    pub async fn reasoning(
+        &self,
+        run: Id,
+        step: u32,
+    ) -> Result<Option<StoredReasoning>, StoreError> {
+        self.inner.record.reasoning(run, step).await
+    }
+
+    pub async fn reasoning_summaries(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, ReasoningSummary>, StoreError> {
+        self.inner.record.reasoning_summaries(run, steps).await
+    }
+
+    pub async fn reasoning_texts(
+        &self,
+        run: Id,
+        steps: &[u32],
+    ) -> Result<HashMap<u32, String>, StoreError> {
+        self.inner.record.reasoning_texts(run, steps).await
+    }
+
+    pub async fn run_metadata(
+        &self,
+        runs: &[Id],
+    ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
+        self.inner.record.run_metadata(runs).await
+    }
+
     /// Borrows the background-process port behind this projection.
     #[must_use]
     pub fn processes(&self) -> &dyn super::ProcessStore {
@@ -244,6 +302,18 @@ impl ProjectedStore {
         let mut policy = self.archives().workspace_archive_policy();
         policy.enabled = enabled;
         self.archives().set_workspace_archive_policy(policy);
+    }
+
+    pub async fn command(&self, command: Id) -> Result<Option<CommandRecord>, StoreError> {
+        self.inner.record.command(command).await
+    }
+
+    pub async fn settle_command(
+        &self,
+        command: Id,
+        result: serde_json::Value,
+    ) -> Result<(), StoreError> {
+        self.inner.record.settle_command(command, result).await
     }
 
     /// Records a command result without appending events.
@@ -412,103 +482,6 @@ impl ProjectedStore {
         self.inner
             .record
             .claim_command(command, fingerprint.into(), actor)
-            .await
-    }
-
-    /// Removes one Computer's archive row.
-    pub async fn delete_computer_workspace_archive(&self, computer: Id) -> Result<(), StoreError> {
-        self.inner
-            .record
-            .delete_computer_workspace_archive(computer)
-            .await
-            .map(|_| ())
-    }
-
-    /// Applies one quota policy update (by reference, matching the Store API).
-    pub async fn set_quota_policy(
-        &self,
-        policy: &crate::store::rows::StoredQuotaPolicy,
-    ) -> Result<(), StoreError> {
-        self.inner.record.set_quota_policy(policy.clone()).await
-    }
-
-    /// Applies one per-Member quota override (by reference).
-    pub async fn set_member_quota(
-        &self,
-        quota: &crate::store::rows::StoredMemberQuota,
-    ) -> Result<(), StoreError> {
-        self.inner.record.set_member_quota(quota.clone()).await
-    }
-
-    /// Records that one Computer was awake.
-    ///
-    /// The SQL adapters enforce the archive-policy boundary; this wrapper
-    /// forwards without duplicating the rule.
-    pub async fn record_workspace_awake(&self, computer: Id, now: i64) -> Result<(), StoreError> {
-        self.inner
-            .record
-            .record_workspace_awake(computer, now)
-            .await
-    }
-
-    /// Records that the last Bot left one Computer.
-    pub async fn record_computer_unassigned(
-        &self,
-        computer: Id,
-        now: i64,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .record
-            .record_computer_unassigned(computer, now)
-            .await
-    }
-
-    /// Clears `unassigned_since` for one Computer.
-    pub async fn clear_computer_unassigned(
-        &self,
-        computer: Id,
-        now: i64,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .record
-            .clear_computer_unassigned(computer, now)
-            .await
-    }
-
-    /// Refreshes one archive row's activity time.
-    pub async fn record_workspace_activity(
-        &self,
-        computer: Id,
-        now: i64,
-    ) -> Result<bool, StoreError> {
-        self.inner
-            .record
-            .record_workspace_activity(computer, now)
-            .await
-    }
-
-    /// Atomically starts archiving one active Workspace.
-    pub async fn begin_workspace_archive(
-        &self,
-        computer: Id,
-        now: i64,
-        object_key: &str,
-    ) -> Result<Option<i64>, StoreError> {
-        self.inner
-            .record
-            .begin_workspace_archive(computer, now, object_key.to_owned())
-            .await
-    }
-
-    /// Defers one active Workspace's archive deadline.
-    pub async fn defer_workspace_archive(
-        &self,
-        computer: Id,
-        now: i64,
-    ) -> Result<bool, StoreError> {
-        self.inner
-            .record
-            .defer_workspace_archive(computer, now)
             .await
     }
 
@@ -957,141 +930,12 @@ impl ProjectedStore {
         Ok(cache.wakeup.denied_waiting_runs().clone())
     }
 
-    /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
-    pub async fn usage_records(
-        &self,
-        acting_user: Option<neha::id::Id>,
-        since_micros: Option<i64>,
-        exclude_personal: bool,
-    ) -> Result<Vec<crate::store::rows::UsageRecordRow>, StoreError> {
-        self.inner
-            .record
-            .usage_records(acting_user, since_micros, exclude_personal)
-            .await
-    }
-
-    /// Aggregates the filtered `usage_summary` ledgers directly in SQL.
-    pub async fn usage_summary_aggregates(
-        &self,
-        query: crate::billing::UsageSummaryQuery,
-    ) -> Result<crate::billing::UsageSummaryAggregates, StoreError> {
-        self.inner.record.usage_summary_aggregates(query).await
-    }
-
-    /// Sums one Member's Space-shared spend in `month_key`.
-    pub async fn member_month_space_spend(
-        &self,
-        user: neha::id::Id,
-        month_key: &str,
-        include_compute: bool,
-    ) -> Result<u64, StoreError> {
-        self.inner
-            .record
-            .member_month_space_spend(user, month_key.to_owned(), include_compute)
-            .await
-    }
-
-    /// Sums every Member's Space-shared spend in `month_key`.
-    pub async fn all_members_month_space_spend(
-        &self,
-        month_key: &str,
-        include_compute: bool,
-    ) -> Result<std::collections::HashMap<neha::id::Id, u64>, StoreError> {
-        self.inner
-            .record
-            .all_members_month_space_spend(month_key.to_owned(), include_compute)
-            .await
-    }
-
-    /// Aggregates Hosted Compute cost, seconds, and distinct sessions per
-    /// Member directly in SQL.
-    pub async fn compute_totals_by_member(
-        &self,
-        since: Option<i64>,
-    ) -> Result<
-        std::collections::HashMap<neha::id::Id, crate::billing::MemberComputeTotals>,
-        StoreError,
-    > {
-        self.inner.record.compute_totals_by_member(since).await
-    }
-
-    /// Sums recorded ledger cost and scope for each requested Run id.
-    pub async fn run_costs(
-        &self,
-        runs: &[neha::id::Id],
-    ) -> Result<
-        std::collections::HashMap<neha::id::Id, crate::store::rows::RunCostTotals>,
-        StoreError,
-    > {
-        self.inner.record.run_costs(runs.to_vec()).await
-    }
-
-    /// Aggregates caller-scoped ledger costs per Bot in SQL.
-    pub async fn bot_usage_costs(
-        &self,
-        acting_user: neha::id::Id,
-        bot: Option<neha::id::Id>,
-        now_micros: i64,
-    ) -> Result<
-        std::collections::HashMap<neha::id::Id, crate::store::rows::BotCostTotals>,
-        StoreError,
-    > {
-        self.inner
-            .record
-            .bot_usage_costs(acting_user, bot, now_micros)
-            .await
-    }
-
-    /// Reads the Space's monthly Member quota policy and optional Deployment default.
-    pub async fn quota_policy(&self) -> Result<crate::store::rows::StoredQuotaPolicy, StoreError> {
-        self.inner.record.quota_policy().await
-    }
-
     pub async fn unified_group_task_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.unified_group_task_writable().await
     }
 
     pub async fn schema_75_events_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.schema_75_events_writable().await
-    }
-
-    /// Applies one targeted `space_quota_policy` update and records its command
-    /// result in one atomic transaction.
-    pub async fn set_quota_policy_with_command(
-        &self,
-        write: crate::store::QuotaPolicyWrite,
-        command: neha::id::Id,
-        fingerprint: impl Into<String>,
-        actor: neha::id::Id,
-        result: serde_json::Value,
-    ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
-        self.inner
-            .record
-            .set_quota_policy_with_command(write, command, fingerprint.into(), actor, result)
-            .await
-    }
-
-    /// Lists all per-Member monthly quota overrides.
-    pub async fn member_quotas(
-        &self,
-    ) -> Result<Vec<crate::store::rows::StoredMemberQuota>, StoreError> {
-        self.inner.record.member_quotas().await
-    }
-
-    /// Applies one per-Member quota mutation and records its command result in
-    /// one atomic transaction.
-    pub async fn set_member_quota_with_command(
-        &self,
-        write: crate::store::MemberQuotaWrite,
-        command: neha::id::Id,
-        fingerprint: impl Into<String>,
-        actor: neha::id::Id,
-        result: serde_json::Value,
-    ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
-        self.inner
-            .record
-            .set_member_quota_with_command(write, command, fingerprint.into(), actor, result)
-            .await
     }
 }
 
@@ -1337,13 +1181,5 @@ impl ProjectedStoreInner {
             "the committed projection is unavailable; this Space must restart"
         );
         self.fatal.trigger();
-    }
-}
-
-impl Deref for ProjectedStore {
-    type Target = dyn RecordBackend;
-
-    fn deref(&self) -> &Self::Target {
-        self.inner.record.as_ref()
     }
 }

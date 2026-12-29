@@ -419,6 +419,7 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
             .space
             .plane
             .store
+            .processes()
             .insert_background_process(neha_record::store::background::BackgroundProcessRow {
                 computer_id: panel.computer,
                 session_id: "s1".to_owned(),

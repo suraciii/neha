@@ -1106,6 +1106,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
         for computer in wake_computers {
             if let Ok(Some(row)) = log
                 .store()
+                .processes()
                 .background_process(computer, session_id.clone())
                 .await
                 && row.bot_id == bot_id

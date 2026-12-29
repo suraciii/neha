@@ -24,11 +24,11 @@ pub(crate) async fn record_workspace_awake(
 ) {
     // Tracking writes are a no-op while archiving is disabled, matching the
     // Store: a dormant feature must not create rows.
-    if !store.workspace_archive_policy().is_active() {
+    if !store.archives().workspace_archive_policy().is_active() {
         return;
     }
     let now = Timestamp::now().as_microseconds();
-    if let Err(error) = store.record_workspace_awake(computer, now).await {
+    if let Err(error) = store.archives().record_workspace_awake(computer, now).await {
         tracing::warn!(
             target: "neha::worker",
             event = "worker.archive.awake_failed",
@@ -79,11 +79,15 @@ pub(crate) async fn record_workspace_stop(
     runtime: Option<&WorkerRuntime>,
     computer: Id,
 ) {
-    if !store.workspace_archive_policy().is_active() {
+    if !store.archives().workspace_archive_policy().is_active() {
         return;
     }
     let now = Timestamp::now().as_microseconds();
-    match store.record_workspace_activity(computer, now).await {
+    match store
+        .archives()
+        .record_workspace_activity(computer, now)
+        .await
+    {
         Ok(true) => {
             if let Some(runtime) = runtime {
                 let mut memory = runtime.archive_memory();

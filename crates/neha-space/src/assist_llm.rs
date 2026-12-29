@@ -922,6 +922,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -954,6 +955,7 @@ mod tests {
         let rows = space
             .plane
             .store
+            .usage()
             .usage_records(Some(acting), None, false)
             .await
             .unwrap();
@@ -989,6 +991,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1008,6 +1011,7 @@ mod tests {
         let other_rows = space
             .plane
             .store
+            .usage()
             .usage_records(Some(other), None, false)
             .await
             .unwrap();
@@ -1041,6 +1045,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1142,6 +1147,7 @@ mod tests {
         let rows = space
             .plane
             .store
+            .usage()
             .usage_records(Some(acting), None, false)
             .await
             .unwrap();
@@ -1200,6 +1206,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1230,6 +1237,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1247,7 +1255,8 @@ mod tests {
         space
             .plane
             .store
-            .set_quota_policy(&neha_record::billing::StoredQuotaPolicy {
+            .usage()
+            .set_quota_policy(neha_record::billing::StoredQuotaPolicy {
                 default_monthly_limit_micro_usd: Some(0),
                 ..Default::default()
             })
@@ -1274,6 +1283,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1295,6 +1305,7 @@ mod tests {
         space
             .plane
             .store
+            .usage()
             .record_usage(neha_record::store::rows::UsageRecordRow {
                 id: Id::new(),
                 idempotency_key: format!("seed:{}", Id::new()),
@@ -1328,7 +1339,8 @@ mod tests {
         space
             .plane
             .store
-            .set_quota_policy(&neha_record::billing::StoredQuotaPolicy {
+            .usage()
+            .set_quota_policy(neha_record::billing::StoredQuotaPolicy {
                 default_monthly_limit_micro_usd: Some(20_000_000),
                 ..Default::default()
             })
@@ -1364,6 +1376,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1402,6 +1415,7 @@ mod tests {
             space
                 .plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1420,7 +1434,8 @@ mod tests {
         space
             .plane
             .store
-            .set_quota_policy(&neha_record::billing::StoredQuotaPolicy {
+            .usage()
+            .set_quota_policy(neha_record::billing::StoredQuotaPolicy {
                 default_monthly_limit_micro_usd: Some(20_000_000),
                 ..Default::default()
             })
@@ -1665,6 +1680,7 @@ mod tests {
         assert!(
             plane
                 .store
+                .usage()
                 .usage_records(Some(acting), None, false)
                 .await
                 .unwrap()
@@ -1684,6 +1700,7 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), 1);
         let rows = plane
             .store
+            .usage()
             .usage_records(Some(acting), None, false)
             .await
             .unwrap();

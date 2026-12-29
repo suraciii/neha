@@ -471,6 +471,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     for committed in space
         .plane
         .store
+        .reader()
         .events_from(neha::seq::Seq::ZERO, 1_000)
         .await
         .unwrap()

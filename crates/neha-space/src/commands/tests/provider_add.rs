@@ -39,7 +39,8 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     space
         .plane
         .store
-        .set_quota_policy(&StoredQuotaPolicy {
+        .usage()
+        .set_quota_policy(StoredQuotaPolicy {
             default_monthly_limit_micro_usd: Some(500_000),
             default_deployment_model: Some(dep_model),
             updated_at: 10,
@@ -86,7 +87,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     );
     assert_eq!(space.plane.store.last_seq().await.unwrap(), seq_before);
     assert!(space.plane.state.read().unwrap().providers.is_empty());
-    let policy = space.plane.store.quota_policy().await.unwrap();
+    let policy = space.plane.store.usage().quota_policy().await.unwrap();
     assert_eq!(policy.default_deployment_model, Some(dep_model));
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
 
@@ -108,7 +109,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         "sk-initial"
     );
     assert_eq!(added.result["default_model"], "atlas");
-    let policy = space.plane.store.quota_policy().await.unwrap();
+    let policy = space.plane.store.usage().quota_policy().await.unwrap();
     // Without a Deployment catalog the stale policy names nothing usable.
     assert_eq!(policy.default_deployment_model, None);
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
@@ -175,7 +176,8 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     space
         .plane
         .store
-        .set_quota_policy(&StoredQuotaPolicy {
+        .usage()
+        .set_quota_policy(StoredQuotaPolicy {
             default_monthly_limit_micro_usd: Some(500_000),
             default_deployment_model: Some(dep_model),
             updated_at: 20,
@@ -203,6 +205,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         space
             .plane
             .store
+            .usage()
             .quota_policy()
             .await
             .unwrap()
@@ -218,7 +221,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     )
     .await
     .unwrap();
-    let policy = space.plane.store.quota_policy().await.unwrap();
+    let policy = space.plane.store.usage().quota_policy().await.unwrap();
     assert_eq!(policy.default_deployment_model, None);
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
 
@@ -253,6 +256,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         space
             .plane
             .store
+            .usage()
             .quota_policy()
             .await
             .unwrap()
@@ -288,7 +292,16 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
             .unwrap()
             .is_none()
     );
-    assert!(space.plane.store.member_quotas().await.unwrap().is_empty());
+    assert!(
+        space
+            .plane
+            .store
+            .usage()
+            .member_quotas()
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let quota_default_cmd = Id::new();
     super::super::billing::space_quota_default_set(
