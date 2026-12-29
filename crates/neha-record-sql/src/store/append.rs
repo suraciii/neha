@@ -92,7 +92,18 @@ pub(crate) async fn append_in_tx(
 
     auxiliary::write_last_seq(exec, last_seq).await?;
 
-    let stored_result = append_rules::stored_result(request.result.as_ref())?;
+    let min_reader_version = crate::projection::writer::read_min_reader_version(exec).await?;
+    let stored_result = request
+        .result
+        .as_ref()
+        .map(|result| {
+            auxiliary::encode_command_result_for_storage_with_min_reader(
+                min_reader_version,
+                request.actor_id,
+                result,
+            )
+        })
+        .transpose()?;
     let first_seq = events.first().expect("nonempty append").seq.as_i64();
     let mut cmd_insert = exec.sql();
     cmd_insert
@@ -108,11 +119,25 @@ pub(crate) async fn append_in_tx(
     exec.execute(cmd_insert).await?;
 
     for confirmation in request.confirmations {
-        let stored = append_rules::confirmation_result(&confirmation.result)?;
+        let confirmed_actor = if auxiliary::legacy_command_actor_retired(min_reader_version) {
+            None
+        } else {
+            auxiliary::command_actor_or_legacy(exec, confirmation.command).await?
+        };
+        let stored = auxiliary::encode_command_result_for_storage_with_min_reader(
+            min_reader_version,
+            confirmed_actor,
+            &confirmation.result,
+        )?;
         let mut confirm_q = exec.sql();
+        confirm_q.push("UPDATE commands SET result = ").bind(stored);
+        if let Some(actor) = confirmed_actor {
+            confirm_q
+                .push(", actor_id = COALESCE(actor_id, ")
+                .bind(actor)
+                .push(")");
+        }
         confirm_q
-            .push("UPDATE commands SET result = ")
-            .bind(stored)
             .push(" WHERE ")
             .where_space()
             .push("command_id = ")
@@ -204,7 +229,8 @@ pub(crate) async fn append_in_tx(
 
     if let Some(plan) = &plan {
         crate::projection::writer::write_projections(exec, plan.projection_mutations()).await?;
-        crate::projection::writer::write_marker(exec, last_seq).await?;
+        crate::projection::writer::write_marker_with_min_reader(exec, last_seq, min_reader_version)
+            .await?;
     } else {
         // Raw record appends remain available to fixtures, but they cannot
         // leave a trustworthy marker over events the projection writer did

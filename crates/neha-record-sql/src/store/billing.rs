@@ -1679,7 +1679,8 @@ async fn insert_zero_seq_command_in_tx(
     actor: Id,
     result: &serde_json::Value,
 ) -> Result<(), StoreError> {
-    let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
+    let stored =
+        super::auxiliary::encode_command_result_for_storage(exec, Some(actor), result).await?;
     let mut q = exec.sql();
     q.insert("commands")
         .col("command_id", command)

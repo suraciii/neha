@@ -448,8 +448,14 @@ impl<'a> AutomationOps<'a> {
         if let Some(notice) = notice {
             result["notice"] = json!(notice);
         }
-        self.append_with_result(command, fingerprint, vec![draft], Some(result))
-            .await?;
+        self.append_with_result(
+            command,
+            fingerprint,
+            vec![draft],
+            Some(creator),
+            Some(result),
+        )
+        .await?;
         self.view(data.work)
     }
 
@@ -529,6 +535,7 @@ impl<'a> AutomationOps<'a> {
             command,
             fingerprint,
             vec![draft],
+            Some(account),
             Some(json!({"user": account, "work": next, "message": message})),
             at,
         )
@@ -595,6 +602,7 @@ impl<'a> AutomationOps<'a> {
             command,
             fingerprint,
             drafts,
+            Some(account),
             Some(json!({"user": account, "work": work, "removed": true})),
         )
         .await?;
@@ -666,7 +674,7 @@ impl<'a> AutomationOps<'a> {
         fingerprint: String,
         drafts: Vec<EventDraft>,
     ) -> Result<(), BotError> {
-        self.append_with_result(command, fingerprint, drafts, None)
+        self.append_with_result(command, fingerprint, drafts, None, None)
             .await
     }
 
@@ -676,12 +684,14 @@ impl<'a> AutomationOps<'a> {
         command: Id,
         fingerprint: String,
         drafts: Vec<EventDraft>,
+        actor: Option<Id>,
         result: Option<Value>,
     ) -> Result<(), BotError> {
         self.append_with_result_at(
             command,
             fingerprint,
             drafts,
+            actor,
             result,
             self.expiry.clock().now(),
         )
@@ -694,10 +704,14 @@ impl<'a> AutomationOps<'a> {
         command: Id,
         fingerprint: String,
         drafts: Vec<EventDraft>,
+        actor: Option<Id>,
         result: Option<Value>,
         at: Timestamp,
     ) -> Result<(), BotError> {
         let mut request = AppendRequest::new(command, fingerprint, drafts).with_at(at);
+        if let Some(actor) = actor {
+            request = request.with_actor(actor);
+        }
         if let Some(result) = result {
             request = request.with_result(result);
         }
@@ -858,8 +872,14 @@ impl<'a> AutomationOps<'a> {
             let result = result_user.map(
                 |user| json!({"user": user, "work": work_id, "run": run, "status": "checking"}),
             );
-            self.append_with_result(queue_command, queue_fingerprint, drafts, result)
-                .await?;
+            self.append_with_result(
+                queue_command,
+                queue_fingerprint,
+                drafts,
+                result_user,
+                result,
+            )
+            .await?;
             return Ok(FireResult::Check(run));
         }
         let run = automation_run_id(work_id, scheduled_at, false);
@@ -874,7 +894,7 @@ impl<'a> AutomationOps<'a> {
         let outcome = AutomationOutcome::Started { run, check: None };
         let result =
             result_user.map(|user| json!({"user": user, "work": work_id, "outcome": outcome}));
-        self.append_with_result(command, fingerprint, drafts, result)
+        self.append_with_result(command, fingerprint, drafts, result_user, result)
             .await?;
         Ok(FireResult::Fired(outcome))
     }
@@ -932,6 +952,7 @@ impl<'a> AutomationOps<'a> {
             command,
             fingerprint,
             vec![self.fired_draft(&work, scheduled_at, manual, outcome.clone())?],
+            result_user,
             result,
         )
         .await?;
@@ -1043,7 +1064,7 @@ impl<'a> AutomationOps<'a> {
             ];
             let result = result_user
                 .map(|user| json!({"user": user, "work": work.work, "outcome": outcome}));
-            self.append_with_result(command, fingerprint, drafts, result)
+            self.append_with_result(command, fingerprint, drafts, result_user, result)
                 .await?;
             return Ok(FireResult::Fired(outcome));
         }

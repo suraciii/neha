@@ -54,7 +54,19 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
 /// `meta` row, not the database-wide rollout gate.
 pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
-    if projection_markers_retired(read_min_reader_version(exec).await?) {
+    let min_reader_version = read_min_reader_version(exec).await?;
+    write_marker_with_min_reader(exec, seq, min_reader_version).await
+}
+
+/// Same as [`write_marker`], reusing a `meta.min_reader_version` already read
+/// inside the caller's transaction.
+pub(crate) async fn write_marker_with_min_reader(
+    exec: &mut DbExec<'_>,
+    seq: Seq,
+    min_reader_version: Option<i64>,
+) -> Result<(), StoreError> {
+    ensure_scoped(exec)?;
+    if projection_markers_retired(min_reader_version) {
         return Ok(());
     }
     let seq_text = seq.as_i64().to_string();
@@ -105,7 +117,9 @@ pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreEr
     Ok(())
 }
 
-async fn read_min_reader_version(exec: &mut DbExec<'_>) -> Result<Option<i64>, StoreError> {
+pub(crate) async fn read_min_reader_version(
+    exec: &mut DbExec<'_>,
+) -> Result<Option<i64>, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT value FROM meta WHERE ")
         .where_space()

@@ -2857,7 +2857,9 @@ async fn verify_space_in_transaction(
             )
         })?;
         let (source_checksum, target_checksum) = if plan.target == "events"
+            || V37_TABLES.contains(&plan.target.as_str())
             || V38_TABLES.contains(&plan.target.as_str())
+            || V38_PROJECTION_TABLES.contains(&plan.target.as_str())
             || V40_TABLES.contains(&plan.target.as_str())
             || V42_TABLES.contains(&plan.target.as_str())
             || V44_TABLES.contains(&plan.target.as_str())
@@ -2876,6 +2878,8 @@ async fn verify_space_in_transaction(
             || V69_TABLES.contains(&plan.target.as_str())
             || V70_TABLES.contains(&plan.target.as_str())
             || V74_TABLES.contains(&plan.target.as_str())
+            || V76_TABLES.contains(&plan.target.as_str())
+            || V77_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if backfilled_memory_tombstones {
                 (

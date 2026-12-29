@@ -388,7 +388,7 @@ pub(crate) async fn tool(
         links: log.links(),
         expiry: log.expiry(),
         control: log.automation(),
-        server: None,
+        server: Some(plane.host.as_ref()),
         quota: Some(plane.quota.as_ref()),
     };
     let command = Id::from_deterministic(0, &[b"automation-tool", action.as_uuid().as_bytes()]);
@@ -677,6 +677,182 @@ mod tests {
             stale.status,
             RunStatus::Cancelled,
             "a resetting Computer leaves the Bot offline, so the older queued occurrence is superseded"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_automation_commands_record_command_actor_id() {
+        use neha::id::Id;
+        use neha::record::{
+            Author, AutomationSchedule, AutomationTrigger, AutomationUpdate, EventDraft, EventKind,
+        };
+        use neha::surface::AutomationCreate;
+        use serde_json::json;
+
+        use crate::commands::fixtures::{TestSpace, account};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-actor-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let context = space.context();
+        let create_cmd = Id::new();
+        let created = super::create(
+            &context,
+            &owner,
+            create_cmd,
+            format!("automation-create:{create_cmd}"),
+            AutomationCreate {
+                bot,
+                conversation: Some(chat),
+                name: "Actor check".to_owned(),
+                trigger: AutomationTrigger::Schedule(AutomationSchedule {
+                    at: None,
+                    every_seconds: Some(3600),
+                    daily: None,
+                    weekly: None,
+                    monthly: None,
+                    workdays: None,
+                }),
+                prompt: "Report status.".to_owned(),
+                time_zone: Some("UTC".to_owned()),
+            },
+        )
+        .await
+        .expect("create succeeds");
+        let work: Id = created.result["work"]
+            .as_str()
+            .expect("work id")
+            .parse()
+            .expect("valid id");
+        assert_eq!(
+            space
+                .plane
+                .store
+                .command(create_cmd)
+                .await
+                .unwrap()
+                .unwrap()
+                .actor_id,
+            Some(owner.id),
+            "AutomationCreate must persist commands.actor_id"
+        );
+
+        let update_cmd = Id::new();
+        super::update(
+            &context,
+            &owner,
+            update_cmd,
+            format!("automation-update:{update_cmd}"),
+            AutomationUpdate {
+                work,
+                name: Some("Actor check updated".to_owned()),
+                trigger: None,
+                prompt: None,
+                paused: None,
+            },
+        )
+        .await
+        .expect("update succeeds");
+        assert_eq!(
+            space
+                .plane
+                .store
+                .command(update_cmd)
+                .await
+                .unwrap()
+                .unwrap()
+                .actor_id,
+            Some(owner.id),
+            "AutomationUpdate must persist commands.actor_id"
+        );
+
+        let run_cmd = Id::new();
+        super::run_now(
+            &context,
+            &owner,
+            run_cmd,
+            format!("automation-run:{run_cmd}"),
+            work,
+        )
+        .await
+        .expect("run_now succeeds");
+        assert_eq!(
+            space
+                .plane
+                .store
+                .command(run_cmd)
+                .await
+                .unwrap()
+                .unwrap()
+                .actor_id,
+            Some(owner.id),
+            "AutomationRun must persist commands.actor_id"
+        );
+
+        let remove_cmd = Id::new();
+        super::remove(
+            &context,
+            &owner,
+            remove_cmd,
+            format!("automation-remove:{remove_cmd}"),
+            work,
+        )
+        .await
+        .expect("remove succeeds");
+        assert_eq!(
+            space
+                .plane
+                .store
+                .command(remove_cmd)
+                .await
+                .unwrap()
+                .unwrap()
+                .actor_id,
+            Some(owner.id),
+            "AutomationRemove must persist commands.actor_id"
         );
     }
 

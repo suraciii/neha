@@ -1351,6 +1351,331 @@ async fn a_claim_reserves_an_idempotent_command_until_it_settles() {
 }
 
 #[tokio::test]
+async fn heal_command_actor_never_allows_another_user_to_hijack_legacy_or_unowned_receipts() {
+    let (_dir, home, store) = open().await;
+    let alice = Id::new();
+    let bob = Id::new();
+    let alice_cmd = Id::new();
+    let alice_claim = Id::new();
+    let unowned_cmd = Id::new();
+
+    let mut raw = connect_raw(&home).await;
+    for (cmd, result) in [
+        (alice_cmd, serde_json::json!({"user": alice, "ok": true})),
+        (
+            alice_claim,
+            serde_json::json!({"user": alice, "done": true}),
+        ),
+        (unowned_cmd, serde_json::json!({"ok": true})),
+    ] {
+        sqlx::query(
+            "INSERT INTO commands (command_id, actor_id, fingerprint, first_seq, last_seq, result, created_at) \
+             VALUES (?, NULL, 'fp:shared', 0, 0, ?, 1)",
+        )
+        .bind(cmd.to_string())
+        .bind(result.to_string())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    }
+    raw.close().await.unwrap();
+
+    // Bob hitting record_command_result or claim_command with matching
+    // (command_id, fingerprint) must never hijack Alice's legacy row or claim
+    // an unowned row.
+    store
+        .record_command_result(
+            alice_cmd,
+            "fp:shared".to_owned(),
+            bob,
+            serde_json::json!({"user": bob}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.command(alice_cmd).await.unwrap().unwrap().actor_id,
+        None,
+        "another user must not hijack Alice's unbackfilled receipt"
+    );
+
+    let replayed = store
+        .claim_command(alice_claim, "fp:shared", bob)
+        .await
+        .unwrap()
+        .expect("existing row returned");
+    assert_eq!(
+        replayed.actor_id, None,
+        "claim_command must not heal actor_id for a non-matching caller"
+    );
+
+    store
+        .record_command_result(
+            unowned_cmd,
+            "fp:shared".to_owned(),
+            bob,
+            serde_json::json!({"ok": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.command(unowned_cmd).await.unwrap().unwrap().actor_id,
+        None,
+        "an intentionally unowned receipt without result[\"user\"] must stay unowned"
+    );
+
+    // Alice herself, whose legacy result["user"] matches, heals cleanly.
+    store
+        .record_command_result(
+            alice_cmd,
+            "fp:shared".to_owned(),
+            alice,
+            serde_json::json!({"ok": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.command(alice_cmd).await.unwrap().unwrap().actor_id,
+        Some(alice)
+    );
+    let healed = store
+        .claim_command(alice_claim, "fp:shared", alice)
+        .await
+        .unwrap()
+        .expect("existing row returned");
+    assert_eq!(healed.actor_id, Some(alice));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn command_receipts_preserve_legacy_user_marker_only_while_pre_78_readers_remain() {
+    use crate::store::QuotaPolicyWrite;
+
+    let (_dir, home, store) = open().await;
+    let actor = Id::new();
+    let other_user = Id::new();
+
+    // Simulate a rolling `--expand` Space whose min_reader_version is still 77.
+    let mut raw = connect_raw(&home).await;
+    sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    raw.close().await.unwrap();
+
+    // 1. Append with actor & result lacking "user": live AppendResult stays clean
+    // while stored SQL receipt carries "user" for N-1 replay compatibility.
+    let append_cmd = Id::new();
+    let appended = store
+        .append(
+            AppendRequest::new(append_cmd, "fp:append", vec![draft(EventKind::BotCreated)])
+                .with_actor(actor)
+                .with_result(serde_json::json!({"board": Id::new()})),
+        )
+        .await
+        .unwrap();
+    assert!(
+        appended.result.as_ref().unwrap().get("user").is_none(),
+        "live wire result stays clean without injecting non-contract user"
+    );
+    let stored = store.command(append_cmd).await.unwrap().unwrap();
+    assert_eq!(stored.actor_id, Some(actor));
+    assert_eq!(
+        stored
+            .result
+            .as_ref()
+            .and_then(|v| v.get("user"))
+            .and_then(serde_json::Value::as_str),
+        Some(actor.to_string().as_str()),
+        "pre-78 rolling receipt preserves legacy user marker in SQL"
+    );
+
+    // 2. Existing "user" field (e.g. target user id) is never overwritten.
+    let target_cmd = Id::new();
+    store
+        .record_command_result(
+            target_cmd,
+            "fp:target".to_owned(),
+            actor,
+            serde_json::json!({"user": other_user, "role": "admin"}),
+        )
+        .await
+        .unwrap();
+    let target_row = store.command(target_cmd).await.unwrap().unwrap();
+    assert_eq!(target_row.actor_id, Some(actor));
+    assert_eq!(
+        target_row
+            .result
+            .as_ref()
+            .and_then(|v| v.get("user"))
+            .and_then(serde_json::Value::as_str),
+        Some(other_user.to_string().as_str()),
+        "pre-existing response user field must never be overwritten"
+    );
+
+    // 3. record_command_result, claim+settle, and zero-seq billing commands all preserve "user".
+    let direct_cmd = Id::new();
+    store
+        .record_command_result(
+            direct_cmd,
+            "fp:direct".to_owned(),
+            actor,
+            serde_json::json!({"ok": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .command(direct_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()["user"],
+        serde_json::json!(actor)
+    );
+
+    let claim_cmd = Id::new();
+    assert!(
+        store
+            .claim_command(claim_cmd, "fp:claim", actor)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .settle_command(claim_cmd, serde_json::json!({"computer": Id::new()}))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .command(claim_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()["user"],
+        serde_json::json!(actor)
+    );
+
+    let quota_cmd = Id::new();
+    store
+        .set_quota_policy_with_command(
+            QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                monthly_limit_micro_usd: None,
+                updated_at: Timestamp::now().as_microseconds(),
+                updated_by: Some(actor),
+            },
+            quota_cmd,
+            "fp:quota".to_owned(),
+            actor,
+            serde_json::json!({"monthly_limit_micro_usd": null}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .command(quota_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()["user"],
+        serde_json::json!(actor)
+    );
+
+    // 3b. Confirming a pre-78 N-1 row (actor_id = NULL, legacy result["user"] = actor)
+    // preserves the legacy user marker and heals actor_id.
+    let legacy_pending_cmd = Id::new();
+    let mut raw = connect_raw(&home).await;
+    sqlx::query(
+        "INSERT INTO commands (command_id, actor_id, fingerprint, first_seq, last_seq, result, created_at) \
+         VALUES (?, NULL, 'fp:legacy-pending', 0, 0, ?, 1)",
+    )
+    .bind(legacy_pending_cmd.to_string())
+    .bind(serde_json::json!({"user": actor, "status": "running"}).to_string())
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    raw.close().await.unwrap();
+
+    store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "fp:confirm-legacy",
+                vec![draft(EventKind::BotCreated)],
+            )
+            .with_confirmation(legacy_pending_cmd, serde_json::json!({"status": "done"})),
+        )
+        .await
+        .unwrap();
+    let confirmed_row = store.command(legacy_pending_cmd).await.unwrap().unwrap();
+    assert_eq!(
+        confirmed_row.actor_id,
+        Some(actor),
+        "confirming a pre-78 row heals actor_id from legacy result[\"user\"]"
+    );
+    assert_eq!(
+        confirmed_row.result.unwrap()["user"],
+        serde_json::json!(actor),
+        "confirming a pre-78 row during rolling expand preserves legacy user marker"
+    );
+
+    // 4. Once contracted to schema 78, new receipts stop injecting "user".
+    let mut raw = connect_raw(&home).await;
+    sqlx::query("UPDATE meta SET value = '78' WHERE key = 'min_reader_version'")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    raw.close().await.unwrap();
+
+    let clean_cmd = Id::new();
+    store
+        .record_command_result(
+            clean_cmd,
+            "fp:clean".to_owned(),
+            actor,
+            serde_json::json!({"ok": true}),
+        )
+        .await
+        .unwrap();
+    let clean_row = store.command(clean_cmd).await.unwrap().unwrap();
+    assert_eq!(clean_row.actor_id, Some(actor));
+    assert!(
+        clean_row.result.unwrap().get("user").is_none(),
+        "schema-78 contracted receipts must not inject non-contract user marker"
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_reader_pool_enforces_query_only() {
+    use crate::store::shared::StoreTx;
+    use neha_record::store::RecordBackend;
+
+    let (_dir, home, store) = open().await;
+    let sqlite = crate::store::sqlite::SqliteStore::open(&home)
+        .await
+        .unwrap();
+    let error = sqlite
+        .read_op(|mut exec| {
+            Box::pin(async move {
+                let mut q = exec.sql();
+                q.push("INSERT INTO meta (key, value) VALUES ('read_only_probe', '1')");
+                exec.execute(q).await.map_err(crate::store::SqlError::from)
+            })
+        })
+        .await
+        .expect_err("SQLite reader pool must reject writes via PRAGMA query_only = ON");
+    assert!(
+        error.to_string().to_ascii_lowercase().contains("readonly"),
+        "expected SQLite readonly rejection, got: {error}"
+    );
+    sqlite.close().await.unwrap();
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_reopened_store_returns_the_same_record() {
     let (_dir, home, store) = open().await;
     let recorded = store

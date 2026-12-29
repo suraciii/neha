@@ -250,6 +250,10 @@ pub enum SchemaError {
     /// The stored minimum reader version is not an integer.
     #[error("min_reader_version is not an integer")]
     InvalidMinReaderVersion,
+    /// The Space's saved state cannot be trusted before advancing across a
+    /// schema boundary; the operator must restore a backup.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl SchemaError {

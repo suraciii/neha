@@ -71,6 +71,15 @@ pub enum StoreError {
     Refused(String),
 }
 
+impl From<neha::schema::SchemaError> for StoreError {
+    fn from(error: neha::schema::SchemaError) -> Self {
+        match error {
+            neha::schema::SchemaError::Refused(reason) => Self::Refused(reason),
+            other => Self::Schema(other.to_string()),
+        }
+    }
+}
+
 impl StoreError {
     /// Wraps a filesystem I/O failure with the error text the former
     /// `sqlx::Error::Io` source produced, so callers and tests keep the same

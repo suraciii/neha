@@ -144,31 +144,38 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
 ///
 /// SQLite and a schema-77 PostgreSQL reader take `tasks.external_taint` and
 /// `tasks.origin_message_id` directly. A Task row whose taint fact is missing
-/// (`NULL`) fails closed as tainted: a missing fact cannot prove the Task clean.
-/// While PostgreSQL still admits a pre-77 writer (`min_reader_version < 77`),
-/// the creating `TaskCreated` event stays authoritative.
+/// (`NULL`) fails closed as tainted once every reader is at schema 77+: a
+/// missing fact cannot prove the Task clean. While PostgreSQL still admits a
+/// pre-77 writer (`min_reader_version < 77`), a populated `tasks.external_taint`
+/// column (written by a 77+ Pod) is still honored directly and only a `NULL`
+/// column falls back to the creating `TaskCreated` event.
 pub async fn read_task_created_origin(
     exec: &mut DbExec<'_>,
     task: Id,
 ) -> Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError> {
-    if !event_facts_readable(exec).await? {
-        return read_task_created_origin_from_events(exec, task).await;
-    }
     let mut q = exec.sql();
     q.push("SELECT external_taint, origin_message_id FROM tasks WHERE ")
         .where_space()
         .push("task_id = ")
         .bind(task);
     let Some(row) = exec.fetch_optional(q).await? else {
+        if !event_facts_readable(exec).await? {
+            return read_task_created_origin_from_events(exec, task).await;
+        }
         return Ok(None);
     };
     let origin_message = parse_id(row.get_opt_str("origin_message_id")?)?;
     let external_taint = match row.get_opt_int("external_taint")? {
         Some(0) => false,
         Some(1) => true,
-        // A Task row exists without the fact: fail closed rather than prove it
-        // clean.
-        None => true,
+        None => {
+            if !event_facts_readable(exec).await? {
+                return read_task_created_origin_from_events(exec, task).await;
+            }
+            // A Task row exists without the fact: fail closed rather than prove
+            // it clean.
+            true
+        }
         Some(_) => return Err(corrupt("a Task external_taint is not boolean")),
     };
     Ok(Some(neha_record::store::TaskCreatedOrigin {

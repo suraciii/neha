@@ -722,11 +722,90 @@ pub async fn command(
     }))
 }
 
-/// Names a legacy receipt's actor when the caller knows it and the row has none.
+/// Returns whether this Space no longer admits pre-78 readers that authorize
+/// command replays solely from the legacy `commands.result["user"]` JSON field.
+pub(crate) const fn legacy_command_actor_retired(min_reader_version: Option<i64>) -> bool {
+    matches!(
+        min_reader_version,
+        Some(version) if version >= crate::schema::COMMAND_ACTOR_SCHEMA_VERSION
+    )
+}
+
+/// Serializes one stored `commands.result` payload, injecting the legacy
+/// `"user"` JSON marker while this Space still admits pre-78 readers
+/// (`meta.min_reader_version < 78`).
 ///
-/// A pre-78 row carries its actor only inside the result JSON, so a retry by
-/// the same User against the new build heals the column here. A value another
-/// writer already stored is never replaced.
+/// The live wire response returned to the caller is untouched; only the stored
+/// database receipt carries `"user"` during a rolling `--expand` window so an
+/// N-1 (schema 77) Pod handling an idempotent retry or rollback authorizes the
+/// replay instead of returning 403. Existing `"user"` fields (such as target
+/// user ids or response-owned `user` fields) are never overwritten.
+pub(crate) fn encode_command_result_for_storage_with_min_reader(
+    min_reader_version: Option<i64>,
+    actor: Option<Id>,
+    result: &serde_json::Value,
+) -> Result<String, StoreError> {
+    if !legacy_command_actor_retired(min_reader_version)
+        && let Some(actor) = actor
+        && let serde_json::Value::Object(map) = result
+        && !map.contains_key("user")
+    {
+        let mut with_user = map.clone();
+        with_user.insert(
+            "user".to_owned(),
+            serde_json::Value::String(actor.to_string()),
+        );
+        return serde_json::to_string(&serde_json::Value::Object(with_user))
+            .map_err(|_| corrupt("command result"));
+    }
+    serde_json::to_string(result).map_err(|_| corrupt("command result"))
+}
+
+/// Reads this Space's `meta.min_reader_version` and encodes one stored
+/// `commands.result` payload via
+/// [`encode_command_result_for_storage_with_min_reader`].
+pub(crate) async fn encode_command_result_for_storage(
+    exec: &mut DbExec<'_>,
+    actor: Option<Id>,
+    result: &serde_json::Value,
+) -> Result<String, StoreError> {
+    let min_reader = crate::projection::writer::read_min_reader_version(exec).await?;
+    encode_command_result_for_storage_with_min_reader(min_reader, actor, result)
+}
+
+/// Reads the acting User of one existing command row, checking `actor_id`
+/// first and falling back to a pre-78 row's legacy `result["user"]` marker so
+/// updating `commands.result` during a rolling upgrade never drops ownership.
+pub(crate) async fn command_actor_or_legacy(
+    exec: &mut DbExec<'_>,
+    command_id: Id,
+) -> Result<Option<Id>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT actor_id, result FROM commands WHERE ")
+        .where_space()
+        .push("command_id = ")
+        .bind(command_id);
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    if let Some(text) = row.get_opt_str("actor_id")? {
+        return text
+            .parse::<Id>()
+            .map(Some)
+            .map_err(|_| corrupt("command actor id"));
+    }
+    Ok(row
+        .get_opt_str("result")?
+        .as_deref()
+        .and_then(legacy_result_actor))
+}
+
+/// Names a legacy receipt's actor when its pre-78 `result["user"]` marker
+/// already proves the same caller owns the row.
+///
+/// A value another writer already stored is never replaced, and callers must
+/// verify [`legacy_result_actor_value`] matches `actor` before calling this so
+/// another User cannot hijack an unbackfilled or unowned row.
 async fn heal_command_actor(
     exec: &mut DbExec<'_>,
     command_id: Id,
@@ -785,6 +864,14 @@ pub async fn backfill_command_actor_ids(exec: &mut DbExec<'_>) -> Result<u64, St
     Ok(backfilled)
 }
 
+/// Reads the pre-78 `result["user"]` marker of one decoded command result.
+fn legacy_result_actor_value(result: &serde_json::Value) -> Option<Id> {
+    result
+        .get("user")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|user| user.parse::<Id>().ok())
+}
+
 /// Reads the pre-78 `result["user"]` marker of one stored command result.
 ///
 /// Only that one field is read: the result is never deserialized into a
@@ -792,10 +879,7 @@ pub async fn backfill_command_actor_ids(exec: &mut DbExec<'_>) -> Result<u64, St
 /// the migration.
 fn legacy_result_actor(stored: &str) -> Option<Id> {
     let result: serde_json::Value = serde_json::from_str(stored).ok()?;
-    result
-        .get("user")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|user| user.parse::<Id>().ok())
+    legacy_result_actor_value(&result)
 }
 
 /// Records a command's result without appending events.
@@ -803,7 +887,7 @@ fn legacy_result_actor(stored: &str) -> Option<Id> {
 /// `actor` is the User who ran the command; it is written with the receipt so
 /// an idempotent replay is authorized from the column alone. An existing
 /// receipt with a matching fingerprint keeps its result and only gains `actor`
-/// when a pre-78 row has none.
+/// when a pre-78 row's legacy `result["user"]` marker proves the same owner.
 pub async fn record_command_result(
     exec: &mut DbExec<'_>,
     command_id: Id,
@@ -815,12 +899,14 @@ pub async fn record_command_result(
         if existing.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command_id));
         }
-        if existing.actor_id.is_none() {
+        if existing.actor_id.is_none()
+            && existing.result.as_ref().and_then(legacy_result_actor_value) == Some(actor)
+        {
             heal_command_actor(exec, command_id, actor).await?;
         }
         return Ok(());
     }
-    let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
+    let stored = encode_command_result_for_storage(exec, Some(actor), result).await?;
     let mut q = exec.sql();
     q.insert("commands")
         .col("command_id", command_id)
@@ -1997,7 +2083,8 @@ pub(crate) async fn prune_invisible_library_pins_for_board(
 /// when the command was already recorded with a matching fingerprint.
 ///
 /// `actor` is the User who ran the command; the claim writes it with the
-/// receipt, and a pre-78 row without one gains it on the replayed claim.
+/// receipt, and a pre-78 row without one gains it only when its legacy
+/// `result["user"]` marker proves the same owner.
 pub async fn claim_command(
     exec: &mut DbExec<'_>,
     command_id: Id,
@@ -2008,7 +2095,9 @@ pub async fn claim_command(
         if record.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command_id));
         }
-        if record.actor_id.is_none() {
+        if record.actor_id.is_none()
+            && record.result.as_ref().and_then(legacy_result_actor_value) == Some(actor)
+        {
             heal_command_actor(exec, command_id, actor).await?;
             return command(exec, command_id).await;
         }
@@ -2143,7 +2232,13 @@ pub async fn settle_command(
     command_id: Id,
     result: &serde_json::Value,
 ) -> Result<(), StoreError> {
-    let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
+    let min_reader = crate::projection::writer::read_min_reader_version(exec).await?;
+    let actor = if legacy_command_actor_retired(min_reader) {
+        None
+    } else {
+        command_actor_or_legacy(exec, command_id).await?
+    };
+    let stored = encode_command_result_for_storage_with_min_reader(min_reader, actor, result)?;
     let mut q = exec.sql();
     q.push("UPDATE commands SET result = ")
         .bind(stored)
