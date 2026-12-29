@@ -747,6 +747,23 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
             .is_none(),
         "paid hosted search needs an Account with remaining credit"
     );
+    let supply = cp
+        .delegated_web_search_supply(funded_id, Some(&funded_subject))
+        .await
+        .unwrap()
+        .expect("an active funded Account admits the paid hosted supply");
+    assert_eq!(
+        supply.provider,
+        neha::surface::WebSearchProviderKind::Tavily
+    );
+    assert_eq!(supply.base_url, "https://api.tavily.com");
+    assert!(
+        cp.delegated_web_search_supply(unfunded_id, Some(&unfunded_subject))
+            .await
+            .unwrap()
+            .is_none(),
+        "paid hosted supply needs an Account with remaining credit"
+    );
 
     // Publishing a Model makes `delegated_account_credit` synthesize a `$0`
     // balance for an Account with no credit row; a paid search still refuses it.
@@ -784,7 +801,6 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
             .is_none(),
         "paid hosted search refuses a synthesized $0 balance"
     );
-
     assert_eq!(
         set_suspended(funded_account.id, true).await.status(),
         StatusCode::OK
@@ -807,7 +823,6 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
             .is_some(),
         "resuming the Account restores admission"
     );
-
     assert_eq!(set_paused(true).await.status(), StatusCode::OK);
     assert!(
         cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
@@ -815,6 +830,13 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
             .unwrap()
             .is_none(),
         "a paused Deployment refuses paid hosted search"
+    );
+    assert!(
+        cp.delegated_web_search_supply(funded_id, Some(&funded_subject))
+            .await
+            .unwrap()
+            .is_none(),
+        "a paused Deployment refuses paid hosted supply"
     );
     assert!(
         cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
@@ -847,7 +869,6 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
         .unwrap()
         .expect("free hosted search needs no credit");
     assert_eq!(runtime.price_per_1k_micro_usd, Some(0));
-
     assert_eq!(
         set_suspended(unfunded_account.id, true).await.status(),
         StatusCode::OK
@@ -899,11 +920,39 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
             .is_none(),
         "pause refuses before the sealed key is opened"
     );
+    assert!(
+        cp.delegated_web_search_supply(funded_id, Some(&funded_subject))
+            .await
+            .unwrap()
+            .is_none(),
+        "pause refuses supply admission before the sealed key is opened"
+    );
     assert_eq!(set_paused(false).await.status(), StatusCode::OK);
+    let supply = cp
+        .delegated_web_search_supply(funded_id, Some(&funded_subject))
+        .await
+        .unwrap()
+        .expect("admission does not open the unreadable seal");
+    assert_eq!(
+        supply.provider,
+        neha::surface::WebSearchProviderKind::Tavily
+    );
     assert!(
         cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
             .await
             .is_err(),
         "without admission refusal the unreadable seal fails when opened"
+    );
+    let view = cp.delegated_web_search_config().await.unwrap();
+    assert_eq!(view.mode, neha::surface::WebSearchMode::Auto);
+    assert_eq!(view.provider, neha::surface::WebSearchProviderKind::Tavily);
+    assert!(view.has_api_key && view.has_dedicated_key);
+    assert_eq!(
+        view,
+        cp.delegated_catalog(funded_id, Some(&funded_subject))
+            .await
+            .unwrap()
+            .web_search,
+        "the lightweight view matches the catalog view"
     );
 }

@@ -143,22 +143,18 @@ impl<K, V> Default for MapDelta<K, V> {
 }
 
 impl<K, V> MapDelta<K, V> {
-    /// Applies only touched keys without cloning the map.
-    pub fn apply_to(&self, state: &mut HashMap<K, V>)
+    /// Applies only touched keys without cloning the map or the touched values.
+    pub fn into_apply(self, state: &mut HashMap<K, V>)
     where
-        K: Eq + Hash + Clone,
-        V: Clone,
+        K: Eq + Hash,
     {
-        for (key, change) in &self.changes {
+        for (key, change) in self.changes {
             match change {
                 Change::Upsert(touch) => {
-                    state.insert(key.clone(), touch.value.clone());
+                    state.insert(key, touch.value);
                 }
-                Change::Delete { .. } => {
-                    state.remove(key);
-                }
-                Change::Evict(_) => {
-                    state.remove(key);
+                Change::Delete { .. } | Change::Evict(_) => {
+                    state.remove(&key);
                 }
             }
         }

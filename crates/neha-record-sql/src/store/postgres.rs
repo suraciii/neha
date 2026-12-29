@@ -18,16 +18,15 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool};
-use tokio::sync::Mutex;
-#[cfg(test)]
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 
 use crate::db::{DbExec, ScopedPgTx, begin_fenced, set_space_config};
-use crate::postgres::cluster::{self, ClusterNode};
-use crate::postgres::lease::SpaceLease;
-#[cfg(test)]
-use crate::postgres::space_semaphore;
-use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions};
+use crate::postgres::{
+    SPACE_TABLES,
+    cluster::{self, ClusterNode},
+    lease::SpaceLease,
+    space_semaphore, verify_runtime_role, verify_schema_versions,
+};
 use crate::projection::ProjectionMetadata;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
 use neha_record::state::ReplayState;
@@ -80,7 +79,8 @@ pub struct PostgresStore {
     space_scope: String,
     /// Queues writers before they compete with readers for Space permits.
     write_lock: Mutex<()>,
-    #[cfg(test)]
+    /// Keeps the Space's process-wide fairness semaphore alive for this store,
+    /// so every read and write transaction reuses the same instance.
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
     closed: AtomicBool,
@@ -122,6 +122,9 @@ pub struct PostgresReader {
     pool: PgPool,
     space_id: Id,
     read_batch_rows: Arc<std::sync::atomic::AtomicUsize>,
+    /// Keeps the Space's fairness semaphore alive while the reader outlives
+    /// its writer store.
+    _semaphore: Arc<Semaphore>,
 }
 
 impl PostgresReader {
@@ -133,6 +136,7 @@ impl PostgresReader {
             read_batch_rows: Arc::new(std::sync::atomic::AtomicUsize::new(
                 neha_record::store::read::READ_BATCH_ROWS,
             )),
+            _semaphore: space_semaphore(space_id),
         }
     }
 }
@@ -233,7 +237,7 @@ impl PostgresStore {
         (async move {
             let _write = self.write_lock.lock().await;
             let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
-            cluster::write_next_wakeup(tx.conn_mut(), self.space_id, at).await?;
+            cluster::write_next_wakeup(&mut tx, at).await?;
             if let Err(error) = tx.commit().await {
                 *self
                     .last_persisted_wakeup
@@ -383,6 +387,7 @@ impl PostgresStore {
             .await?
         };
         let lease = SpaceLease::acquire(control_pool, space_id, node).await?;
+        let semaphore = space_semaphore(space_id);
         let opened = async {
             let space_scope = initialize_metadata(&pool, space_id, &lease).await?;
             Ok::<Self, SqlError>(Self {
@@ -390,8 +395,7 @@ impl PostgresStore {
                 space_id,
                 space_scope,
                 write_lock: Mutex::new(()),
-                #[cfg(test)]
-                semaphore: space_semaphore(space_id),
+                semaphore,
                 lease: lease.clone(),
                 closed: AtomicBool::new(false),
                 workspace_archive_idle_days: AtomicU64::new(0),
@@ -589,7 +593,7 @@ impl PostgresStore {
             }
             Err(error) => return Err(error),
         }
-        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, Some(now)).await?;
+        cluster::write_next_wakeup(&mut tx, Some(now)).await?;
         if let Err(error) = tx.commit().await {
             *self
                 .last_persisted_wakeup
@@ -862,7 +866,7 @@ impl PostgresStore {
                 persisted_wakeup_in_tx(&mut exec).await?
             };
             if persisted != effective {
-                cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
+                cluster::write_next_wakeup(tx, effective).await?;
             }
             Ok(ArchiveLedgerWakeup {
                 wrote: Some(effective),
@@ -953,7 +957,7 @@ impl PostgresStore {
                     .expect("wakeup cache lock")
                     != Some(desired_wakeup);
             if should_write_wakeup {
-                cluster::write_next_wakeup(tx.conn_mut(), self.space_id, desired_wakeup).await?;
+                cluster::write_next_wakeup(&mut tx, desired_wakeup).await?;
                 wrote_wakeup = Some(desired_wakeup);
             }
         }
@@ -1023,7 +1027,7 @@ impl PostgresStore {
         let (effective_wakeup, archive_rows) = self
             .effective_wakeup(&mut tx.exec(), next_wakeup_at, Timestamp::now())
             .await?;
-        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective_wakeup).await?;
+        cluster::write_next_wakeup(&mut tx, effective_wakeup).await?;
         if release_lease {
             self.lease.release_in_transaction(tx.conn_mut()).await?;
         }
@@ -1166,7 +1170,7 @@ impl ArchiveStore for PostgresStore {
                     persisted_wakeup_in_tx(&mut exec).await?
                 };
                 if persisted != effective {
-                    cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
+                    cluster::write_next_wakeup(&mut tx, effective).await?;
                 }
                 self.commit_archive_ledger(
                     tx,
@@ -1727,6 +1731,7 @@ impl RecordBackend for PostgresStore {
             pool: self.pool.clone(),
             space_id: self.space_id,
             read_batch_rows: Arc::clone(&self.read_batch_rows),
+            _semaphore: Arc::clone(&self.semaphore),
         }))
     }
 
@@ -3511,7 +3516,7 @@ mod tests {
         let second = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let new_owner_due = Timestamp::from_microseconds(1_900_000_000_000_000).unwrap();
         let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
-        cluster::write_next_wakeup(tx.conn_mut(), space, Some(new_owner_due))
+        cluster::write_next_wakeup(&mut tx, Some(new_owner_due))
             .await
             .unwrap();
         tx.commit().await.unwrap();

@@ -22,6 +22,10 @@ use serde_json::Value;
 use crate::commands::plane::CommandPlane;
 use crate::config::ApprovalsConfig;
 use crate::error::ApiError;
+use crate::model::web_search::{
+    ClientSearchPurpose, ClientSearchScope, ResolvedClientSearch, WebToolPlan,
+    can_user_configure_search, effective_web_search, plan_step_web_tools, resolve_client_search,
+};
 use crate::secrets::Secrets;
 use neha_bot::error::BotError;
 use neha_bot::ports::{
@@ -1677,8 +1681,8 @@ fn with_voice_style(mut request: neha_loop::ModelRequest) -> neha_loop::ModelReq
 
 /// The tool offer and the matching standalone supply, if one was selected.
 pub(super) struct RunWebTools {
-    pub plan: crate::model::web_search::WebToolPlan,
-    pub dedicated: Option<crate::model::web_search::ResolvedClientSearch>,
+    pub plan: WebToolPlan,
+    pub dedicated: Option<ResolvedClientSearch>,
     pub shared_audience: bool,
 }
 
@@ -1704,8 +1708,12 @@ impl CommandPlane {
             })
     }
 
-    /// Both the per-step tool offer and execution recheck settings and cooldowns
-    /// against the Model bound to this Run, not the Bot's current default.
+    /// Resolves the web tools one Run step offers.
+    ///
+    /// Planning returns a hosted Deployment supply without opening its key;
+    /// execution resolves the transient key. Both recheck settings, cooldowns,
+    /// and paid-search admission against the Model bound to this Run, not the
+    /// Bot's current default.
     pub(super) async fn resolve_run_web_tools(
         &self,
         state: StateRef<'_>,
@@ -1713,11 +1721,8 @@ impl CommandPlane {
         model: &ModelView,
         chat: Id,
         acting: Id,
+        purpose: ClientSearchPurpose,
     ) -> Result<RunWebTools, &'static str> {
-        use crate::model::web_search::{
-            ClientSearchScope, can_user_configure_search, effective_web_search,
-            plan_step_web_tools, resolve_client_search,
-        };
         use neha_model_client::web::{
             NativeSearchStrategy, SearchBackend, is_cooling_down, native_search_capability,
             native_search_is_blocked,
@@ -1726,7 +1731,7 @@ impl CommandPlane {
         // A local setting takes precedence. Never skip an inherited Off, but
         // don't make a local search depend on the Account identity store.
         let delegated = self.delegated_models();
-        let needs_catalog = if delegated.is_some() {
+        let needs_deployment_config = if delegated.is_some() {
             let guard = state.read().map_err(|_| "the Space state is locked")?;
             let solo = guard.is_solo_owner_container(chat, acting);
             effective_web_search(&guard, acting, solo, None).1
@@ -1734,27 +1739,28 @@ impl CommandPlane {
         } else {
             false
         };
-        let needs_deployment = needs_catalog || provider.scope == ProviderScope::Deployment;
+        let needs_deployment =
+            needs_deployment_config || provider.scope == ProviderScope::Deployment;
         let upfront = delegated.filter(|_| needs_deployment);
         let (subject, deployment) = match upfront {
             Some((space_id, delegated)) => {
                 let subject = self.web_search_subject(space_id, acting).await?;
-                let deployment = if needs_catalog {
-                    let catalog = delegated
-                        .catalog(space_id, subject.clone())
+                let deployment = if needs_deployment_config {
+                    let deployment = delegated
+                        .web_search_config()
                         .await
                         .map_err(|error| {
                             tracing::warn!(
                                 target: "neha::billing",
-                                event = "billing.catalog_lookup_failed",
+                                event = "billing.web_search_config_lookup_failed",
                                 %space_id,
                                 user_id = %acting,
                                 error = %error,
-                                "cannot load delegated catalog for web search"
+                                "cannot load delegated web search configuration"
                             );
                             "web_search failed: cannot verify Deployment web search settings right now; try again shortly"
                         })?;
-                    Some(catalog.web_search)
+                    Some(deployment)
                 } else {
                     None
                 };
@@ -1817,18 +1823,20 @@ impl CommandPlane {
                 solo,
                 scope,
                 &effective,
+                purpose,
             )
         };
-        let mut dedicated = resolve(upfront, subject).await;
+        let mut resolved = resolve(upfront, subject).await;
         // A local setting with no usable key can still fall back to a matching
         // hosted backend. Verify the subject before opening that path.
-        if dedicated.is_none()
+        if resolved.is_none()
             && !needs_deployment
             && let Some((space_id, _)) = delegated
         {
-            dedicated = resolve(delegated, self.web_search_subject(space_id, acting).await?).await;
+            resolved = resolve(delegated, self.web_search_subject(space_id, acting).await?).await;
         }
-        let plan = decide(dedicated.as_ref().map(|search| search.source()));
+        let plan = decide(resolved.as_ref().map(|search| search.source()));
+        let dedicated = resolved.and_then(|search| search.into_resolved());
         Ok(RunWebTools {
             plan,
             dedicated,
@@ -1848,7 +1856,14 @@ impl PlaneModel {
     ) -> RunWebSearchPlan {
         let Ok(RunWebTools { plan, .. }) = self
             .plane
-            .resolve_run_web_tools(state, provider, model, chat, acting)
+            .resolve_run_web_tools(
+                state,
+                provider,
+                model,
+                chat,
+                acting,
+                ClientSearchPurpose::Plan,
+            )
             .await
         else {
             return RunWebSearchPlan::default();

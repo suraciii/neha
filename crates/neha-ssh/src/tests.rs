@@ -163,7 +163,7 @@ fn fake_picture_encoder(bytes: &[u8], format: PictureFormat) -> Result<Picture, 
     }
     Ok(Picture {
         media_type: "image/jpeg",
-        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
         width: 4,
         height: 3,
         display_width: 4,
@@ -926,7 +926,7 @@ async fn an_image_file_read_uses_the_injected_encoder_and_keeps_its_picture() {
         picture,
         Picture {
             media_type: "image/jpeg",
-            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
             width: 4,
             height: 3,
             display_width: 4,

@@ -2631,7 +2631,7 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
             .entry(run)
             .or_default()
             .push(steer_msg);
-        let _ = events.send(neha::record::Event {
+        let _ = events.send(Arc::new(neha::record::Event {
             seq: Seq::from_i64(99).unwrap(),
             kind: EventKind::RunSteered,
             version: neha::record::KIND_VERSION,
@@ -2640,7 +2640,7 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
             acting: Some(owner),
             command: None,
             data: json!({"run": run, "message": steer_msg}),
-        });
+        }));
     });
 
     let t0 = std::time::Instant::now();

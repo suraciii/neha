@@ -1317,7 +1317,7 @@ fn the_redaction_epoch_is_in_memory_and_travels_through_a_delta() {
     .unwrap();
     let delta = overlay.into_delta();
     let mut applied = base.clone();
-    delta.apply_to(&mut applied);
+    delta.into_apply(&mut applied);
     assert_eq!(
         applied.vault_redaction_epoch(),
         base.vault_redaction_epoch() + 1,

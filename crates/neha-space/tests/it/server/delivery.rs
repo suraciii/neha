@@ -296,7 +296,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
         ))
         .await
         .unwrap();
-    let event = appended.events.first().unwrap().clone();
+    let event = std::sync::Arc::new(appended.events.first().unwrap().clone());
     for _ in 0..100 {
         if running.test_fields().events.send(event.clone()).is_ok() {
             break;
@@ -613,6 +613,8 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         .find(|event| event.kind == neha::record::EventKind::RunStep)
         .unwrap()
         .clone();
+    let step = std::sync::Arc::new(step);
+    let finished = std::sync::Arc::new(finished);
     // Publish the higher, non-notification step first. The finish is lower
     // and must be recovered from the ordered record, or the device only
     // sees the step and the cursor skips the finish.

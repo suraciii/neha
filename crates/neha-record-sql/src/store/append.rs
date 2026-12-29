@@ -29,13 +29,11 @@ fn corrupt(reason: impl Into<String>) -> StoreError {
 /// The caller owns transaction begin/commit, PostgreSQL writer fencing and
 /// `space_next_wakeups` updates, `CommitUnknown` mapping, and post-commit
 /// event metrics (`observe_recorded_events`).
-pub async fn append_in_tx(
+pub(crate) async fn append_in_tx(
     exec: &mut DbExec<'_>,
     request: AppendRequest,
     planner: Option<AppendPlanner>,
 ) -> Result<PlannedAppend, StoreError> {
-    append_rules::validate(&request)?;
-
     // On PostgreSQL, lock `space_cursors FOR UPDATE` before reading `commands`
     // so concurrent writers serialize on the cursor row in a single lock order.
     let pg_last_seq = if exec.dialect().is_postgres() {

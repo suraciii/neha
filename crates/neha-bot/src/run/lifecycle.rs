@@ -5,6 +5,8 @@
 //! The Model execution loops stay with the command-run implementation until
 //! their wider dependencies can move together.
 
+use std::sync::Arc;
+
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind};
 use neha::surface::ThinkingLevel;
@@ -165,7 +167,7 @@ pub enum StartRunOutcome<'a> {
 pub async fn start_run<'a>(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
-    _events: &tokio::sync::broadcast::Sender<Event>,
+    _events: &tokio::sync::broadcast::Sender<Arc<Event>>,
     pending: &PendingRun,
     runs: &'a RunQueue,
     expiry: &Expiry,
@@ -407,7 +409,7 @@ pub fn quota_refusal_text(refusal: neha_record::billing::QuotaRefusal, in_group:
 pub async fn fail_queued_run(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
-    _events: &tokio::sync::broadcast::Sender<Event>,
+    _events: &tokio::sync::broadcast::Sender<Arc<Event>>,
     run: &RunView,
     reason: &str,
     runs: &RunQueue,

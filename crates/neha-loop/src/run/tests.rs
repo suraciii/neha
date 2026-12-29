@@ -62,7 +62,7 @@ async fn an_exhausted_run_budget_stops_before_the_model() {
 async fn a_pending_steers_pictures_reach_the_next_model_request() {
     let picture = Picture {
         media_type: "image/jpeg",
-        bytes: vec![1, 2, 3],
+        bytes: vec![1, 2, 3].into(),
         width: 2,
         height: 2,
         display_width: 2,
@@ -1473,7 +1473,7 @@ async fn a_tool_call_runs_through_the_computer_and_returns_to_the_model() {
 async fn a_picture_an_action_made_reaches_the_record_and_the_model() {
     let picture = Picture {
         media_type: "image/jpeg",
-        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
         width: 1280,
         height: 800,
         display_width: 1280,
@@ -1631,7 +1631,7 @@ async fn a_picture_still_counts_as_the_observation_when_the_model_reads_no_image
 async fn every_picture_a_document_render_made_reaches_the_model() {
     let first = Picture {
         media_type: "image/jpeg",
-        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
         width: 1280,
         height: 800,
         display_width: 1280,
@@ -1639,7 +1639,7 @@ async fn every_picture_a_document_render_made_reaches_the_model() {
     };
     let second = Picture {
         media_type: "image/jpeg",
-        bytes: vec![0xff, 0xd8, 0xff, 0xd8],
+        bytes: vec![0xff, 0xd8, 0xff, 0xd8].into(),
         width: 640,
         height: 400,
         display_width: 640,
@@ -5515,7 +5515,7 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
             "a".repeat(4_000),
             Some(Picture {
                 media_type: "image/jpeg",
-                bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
                 width: 1280,
                 height: 800,
                 display_width: 1280,
@@ -6521,7 +6521,7 @@ async fn anchored_picture_only_overflow_slim_accepts_picture_drop() {
     let history = vec![Message::user("a".repeat(500)).with_pictures(vec![
         neha::computer::Picture {
             media_type: "image/jpeg",
-            bytes: vec![0u8; 4096],
+            bytes: vec![0u8; 4096].into(),
             width: 1920,
             height: 1080,
             display_width: 1920,
@@ -7707,7 +7707,7 @@ async fn a_handoff_resume_refuses_input_before_the_screen_was_observed() {
 fn screenshot_picture() -> Picture {
     Picture {
         media_type: "image/jpeg",
-        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
         width: 1280,
         height: 800,
         display_width: 1280,

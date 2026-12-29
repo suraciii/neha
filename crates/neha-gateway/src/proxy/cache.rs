@@ -315,18 +315,12 @@ impl SpaceCache {
 
     /// Drops an address lookup result that no longer resolves to an active Space.
     pub(super) fn forget_address(&mut self, address: &str) {
-        let id = self
-            .by_address
-            .remove(address)
-            .map(|entry| entry.placement.id)
-            .or_else(|| {
-                self.addresses
-                    .iter()
-                    .find_map(|(id, mapped)| (mapped.as_str() == address).then_some(*id))
-            });
-        let Some(id) = id else {
+        // The reverse map is maintained in lockstep with the forward tables,
+        // so a forward miss cannot leave a reverse entry behind.
+        let Some(entry) = self.by_address.remove(address) else {
             return;
         };
+        let id = entry.placement.id;
         if self
             .addresses
             .get(&id)
@@ -339,18 +333,12 @@ impl SpaceCache {
 
     /// Drops a custom-host lookup result that no longer resolves to an active Space.
     pub(super) fn forget_custom_host(&mut self, host: &str) {
-        let id = self
-            .by_custom_host
-            .remove(host)
-            .map(|entry| entry.placement.id)
-            .or_else(|| {
-                self.custom_hosts
-                    .iter()
-                    .find_map(|(id, mapped)| (mapped.as_str() == host).then_some(*id))
-            });
-        let Some(id) = id else {
+        // The reverse map is maintained in lockstep with the forward tables,
+        // so a forward miss cannot leave a reverse entry behind.
+        let Some(entry) = self.by_custom_host.remove(host) else {
             return;
         };
+        let id = entry.placement.id;
         if self
             .custom_hosts
             .get(&id)

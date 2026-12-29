@@ -536,6 +536,11 @@ test-pg:
 bench-replay:
     cargo bench --locked -p neha-record-sql --bench replay
 
+# Measure live SQLite commits during one long Run, separate from replay.
+[group('test')]
+bench-live-commit:
+    cargo bench --locked -p neha-record-sql --bench live_commit
+
 # Run the machine-side tests with the fence switched on; needs bubblewrap (docs/building.md).
 # The app's Local-Computer cases wait on the same environment, so this recipe
 # runs them instead of letting them skip.

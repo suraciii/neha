@@ -4126,6 +4126,49 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
+async fn postgres_store_and_reader_keep_the_space_semaphore_alive() {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let store = neha_record_sql::store::postgres::PostgresStore::open((*pool).clone(), space)
+        .await
+        .unwrap();
+
+    let weak = {
+        let semaphore = neha_record_sql::postgres::space_semaphore(space);
+        Arc::downgrade(&semaphore)
+    };
+    let held = weak
+        .upgrade()
+        .expect("the store must keep the Space semaphore alive between transactions");
+    assert!(
+        Arc::ptr_eq(&held, &neha_record_sql::postgres::space_semaphore(space)),
+        "transactions must reuse the store's Space semaphore"
+    );
+    drop(held);
+
+    use neha_record_sql::store::RecordBackend as _;
+    let reader = store.reader();
+    store.close().await.unwrap();
+    drop(store);
+    let held = weak
+        .upgrade()
+        .expect("a reader must keep the Space semaphore alive after its store drops");
+    assert!(Arc::ptr_eq(
+        &held,
+        &neha_record_sql::postgres::space_semaphore(space)
+    ));
+    drop(held);
+    drop(reader);
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
 async fn postgres_recreated_run_id_reconciles_old_actions() {
     let Some(url) = neha_record_sql::postgres::test_database_url() else {
         return;

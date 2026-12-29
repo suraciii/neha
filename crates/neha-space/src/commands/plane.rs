@@ -335,7 +335,7 @@ pub struct CommandPlane {
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
     pub(crate) automation: Arc<AutomationControl>,
-    pub(crate) events: broadcast::Sender<neha::record::Event>,
+    pub(crate) events: broadcast::Sender<Arc<neha::record::Event>>,
     pub(crate) fanout: Arc<FanoutRouter>,
     pub(crate) catalog: Arc<CatalogStore>,
     pub(crate) package_indexes: PackageIndexCache,

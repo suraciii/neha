@@ -15,8 +15,8 @@ use serde_json::json;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::model::web_search::{
-    ClientSearchScope, WebSearchScope, provider_label, resolve_client_search_for_test,
-    search_backend,
+    ClientSearchPurpose, ClientSearchResolution, ClientSearchScope, WebSearchScope, provider_label,
+    resolve_client_search, search_backend,
 };
 use neha_record::state::StateCollections as _;
 use neha_record_sql::store::SecretWrite;
@@ -513,7 +513,7 @@ pub(super) async fn web_search_test(
     } else {
         None
     };
-    let resolved = resolve_client_search_for_test(
+    let resolved = resolve_client_search(
         &search_scope,
         context.secrets(),
         context.delegated_models(),
@@ -522,8 +522,10 @@ pub(super) async fn web_search_test(
         personal,
         effective_scope,
         &config,
+        ClientSearchPurpose::Test,
     )
-    .await;
+    .await
+    .and_then(ClientSearchResolution::into_resolved);
     let Some(resolved) = resolved else {
         let deployment_unavailable =
             match context.delegated_models() {

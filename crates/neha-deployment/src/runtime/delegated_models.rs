@@ -6,12 +6,12 @@
 //! direction is Runtime → Control Plane, as every other hosting adapter is.
 
 use neha::id::Id;
-use neha::surface::AccountCreditSummary;
+use neha::surface::{AccountCreditSummary, WebSearchConfigView};
 use neha::usage::ComputePolicy;
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::*;
-use neha_record::billing::DeploymentWebSearchRuntime;
+use neha_record::billing::{DeploymentWebSearchRuntime, DeploymentWebSearchSupply};
 use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels, recorded_protocol};
 use neha_space::server::{
     BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
@@ -103,6 +103,10 @@ impl DelegatedModels for DeploymentRuntime {
         })
     }
 
+    fn web_search_config(&self) -> BoxFuture<'_, Result<WebSearchConfigView, String>> {
+        Box::pin(async move { self.cp.delegated_web_search_config().await })
+    }
+
     fn resolve_web_search_runtime(
         &self,
         space_id: Id,
@@ -114,6 +118,18 @@ impl DelegatedModels for DeploymentRuntime {
                 .delegated_web_search_runtime(space_id, subject.as_deref())
                 .await?;
             Ok(resolved.map(Self::web_search_runtime))
+        })
+    }
+
+    fn web_search_supply(
+        &self,
+        space_id: Id,
+        subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchSupply>, String>> {
+        Box::pin(async move {
+            self.cp
+                .delegated_web_search_supply(space_id, subject.as_deref())
+                .await
         })
     }
 

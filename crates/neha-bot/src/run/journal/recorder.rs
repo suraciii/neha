@@ -604,6 +604,9 @@ impl RunRecorder<'_, '_> {
             .map_err(|error| {
                 LoopError::Record(format!("the deliveries cannot be read: {error}"))
             })?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
         // Which results this Run may read is a Board Task question. The claim
         // is resolved from the record before the read lock is taken, so the
         // walk may read a binding that only the projection holds.

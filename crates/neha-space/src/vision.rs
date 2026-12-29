@@ -122,7 +122,7 @@ async fn vision_picture_with(
             .put_derived(
                 DerivedKind::Vision,
                 &name,
-                Bytes::from(picture.bytes.clone()),
+                Bytes::from_owner(picture.bytes.clone()),
             )
             .await;
     }
@@ -189,6 +189,7 @@ mod tests {
         neha_computer::picture::encode_picture(&[200_u8; 4 * 4 * 3], 4, 4)
             .expect("a JPEG")
             .bytes
+            .to_vec()
     }
 
     /// Prefixes a JPEG with one EXIF orientation entry.
@@ -303,12 +304,16 @@ mod tests {
             .await
             .expect("the cache is readable")
             .expect("the cache is filled");
-        assert_eq!(cached, picture.bytes);
+        assert_eq!(cached.as_slice(), picture.bytes.as_ref());
 
         let again = vision_picture(&blobs, &sha)
             .await
             .expect("a cached picture");
-        assert_eq!(again.bytes, cached, "the second read uses the cache");
+        assert_eq!(
+            again.bytes.as_ref(),
+            cached.as_slice(),
+            "the second read uses the cache"
+        );
     }
 
     #[tokio::test]
@@ -329,7 +334,7 @@ mod tests {
         let picture = vision_picture(&blobs, &missing)
             .await
             .expect("the cache alone answers");
-        assert_eq!(picture.bytes, jpeg);
+        assert_eq!(picture.bytes.as_ref(), jpeg.as_slice());
     }
 
     #[tokio::test]
@@ -362,7 +367,7 @@ mod tests {
             .await
             .expect("the cache header answers without decoding pixels");
         assert_eq!((picture.width, picture.height), (32, 64));
-        assert_eq!(picture.bytes, header);
+        assert_eq!(picture.bytes.as_ref(), header.as_slice());
     }
 
     #[tokio::test]
@@ -389,7 +394,7 @@ mod tests {
         let jpeg = small_jpeg();
         let picture = fallback_picture(jpeg.clone()).expect("a small JPEG stands in");
         assert_eq!(picture.media_type, "image/jpeg");
-        assert_eq!(picture.bytes, jpeg);
+        assert_eq!(picture.bytes.as_ref(), jpeg.as_slice());
 
         assert!(fallback_picture(b"not an image".to_vec()).is_none());
         let mut oversized = jpeg;
@@ -493,7 +498,7 @@ mod tests {
         let picture = vision_picture_with(&blobs, &sha, &cpu, Duration::ZERO)
             .await
             .expect("the cache answers without a decode permit");
-        assert_eq!(picture.bytes, jpeg);
+        assert_eq!(picture.bytes.as_ref(), jpeg.as_slice());
     }
 
     #[tokio::test]

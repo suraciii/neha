@@ -813,7 +813,9 @@ async fn a_proactive_compaction_followed_by_context_too_large_still_recovers() {
     wait_for_test_signal(
         &mut events,
         wait_deadline(),
-        |event: &neha::record::Event| event.kind == neha::record::EventKind::ChatCompacted,
+        |event: &std::sync::Arc<neha::record::Event>| {
+            event.kind == neha::record::EventKind::ChatCompacted
+        },
         "the background proactive compaction commits after the second seed",
     )
     .await;

@@ -893,7 +893,7 @@ fn jpeg() -> PictureBytes {
     let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
     PictureBytes {
         media_type: picture.media_type.to_owned(),
-        bytes: picture.bytes,
+        bytes: picture.bytes.to_vec(),
         width: picture.width,
         height: picture.height,
         display_width: picture.display_width,
@@ -947,7 +947,7 @@ async fn the_picture_a_succeeded_result_carried_is_taken_once() {
 
     let picture = runtime.take_picture().expect("the action made a picture");
     assert_eq!(picture.media_type, "image/jpeg");
-    assert_eq!(picture.bytes, expected.bytes);
+    assert_eq!(picture.bytes.as_ref(), expected.bytes.as_slice());
     assert!(
         runtime.take_picture().is_none(),
         "the loop takes the picture once"
