@@ -1486,12 +1486,13 @@ function createLocalSpace({ ctx, electron, lib }) {
   }
 
   async function runRestartLocalSpace() {
+    const aborting = () => ctx.quitting || ctx.localSpaceRestoreTask !== null;
     // Never stop a child another caller is still starting: wait for that
     // caller's start to finish (or fail) first, then take ownership.
     if (startTask !== null) await startTask.catch(() => {});
-    // Quitting or updating wins over a settings change: cleanup stops what is
-    // running instead of this restart replacing it.
-    if (ctx.quitting) return false;
+    // Quitting, updating, or restoring wins over a settings change: cleanup
+    // stops what is running instead of this restart replacing it.
+    if (aborting()) return false;
     if (!ctx.server) {
       ctx.updateSleepPrevention?.();
       return false;
@@ -1501,18 +1502,18 @@ function createLocalSpace({ ctx, electron, lib }) {
     // watcher would otherwise hold a cookie for an origin that no longer runs.
     const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
     if (controller) await ctx.stopController(controller);
-    if (ctx.quitting) return false;
+    if (aborting()) return false;
     await ctx.stopSpace();
-    if (ctx.quitting) return false;
     forgetLocalSpaceAddress();
+    if (aborting()) return false;
     try {
       // The start reconciles the saved entry and its view with the origin it
       // printed, so a retry on a new port never keeps the address it lost.
       await ctx.ensureLocalSpace({ fromRestart: true });
     } catch (error) {
-      // During quit/update cleanup already has (or is about to have) the
-      // child; remembering a retry would only resurrect it later.
-      if (ctx.quitting) throw error;
+      // During quit/update/restore cleanup already has (or is about to have)
+      // the child; remembering a retry would only resurrect it later.
+      if (aborting()) throw error;
       // The Space is stopped because a restart failed; the next save of any
       // Remote Access state (a new port, or Off) must start it again.
       ctx.localSpaceNeedsStart = true;
@@ -1523,7 +1524,7 @@ function createLocalSpace({ ctx, electron, lib }) {
       }
       throw error;
     }
-    if (ctx.quitting) return false;
+    if (aborting()) return false;
     if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
       // The replacement view loads its first page at the reconciled origin.
       await ctx.showSpace(selection.LOCAL_KEY, null, false, { fromRestart: true });

@@ -1365,6 +1365,63 @@ test("a restart racing quit leaves no child behind and no later start", async (t
   assert.equal(calls.filter((call) => call === "start").length, before);
 });
 
+test("a restart racing backup recovery settles without deadlock and clears the old address", async (t) => {
+  const main = createLocalSpaceShell(t);
+  const calls = [];
+  let releaseStop;
+  const stopGate = new Promise((resolve) => {
+    releaseStop = resolve;
+  });
+  main.ctx.computerControllers = new Map();
+  main.ctx.quitting = false;
+  main.ctx.server = { pid: 1 };
+  main.ctx.localUrl = "http://neha-abc.localhost:7443/";
+  main.ctx.localOrigin = "http://neha-abc.localhost:7443";
+  main.ctx.localListening = "http://127.0.0.1:7443";
+  main.ctx.startSpace = async () => {
+    calls.push("start");
+    return { child: {}, listening: "http://127.0.0.1:7443", setup: null, browser: null };
+  };
+  main.ctx.discoverOrigin = async () => "http://neha-abc.localhost:7443";
+  main.ctx.stopSpace = async () => {
+    calls.push("stop");
+    await stopGate;
+    main.ctx.server = undefined;
+  };
+
+  const restarting = main.ctx.restartLocalSpace();
+  await flush();
+  assert.equal(calls.includes("stop"), true, "the restart reached its stop");
+
+  let releaseRestore;
+  const restoreBarrier = new Promise((resolve) => {
+    releaseRestore = resolve;
+  });
+  main.ctx.localSpaceRestoreTask = restoreBarrier;
+  let quiesced = false;
+  const quiescing = main.ctx.quiesce().then(() => {
+    quiesced = true;
+  });
+  await flush();
+  assert.equal(quiesced, false, "quiesce waits for the in-flight restart");
+  assert.equal(calls.includes("start"), false, "no child starts during restore");
+
+  releaseStop();
+  const [restarted] = await Promise.all([restarting, quiescing]);
+  assert.equal(restarted, false);
+  assert.equal(quiesced, true);
+  assert.equal(calls.includes("start"), false, "the aborted restart never spawned");
+  assert.equal(main.ctx.server, undefined);
+  assert.equal(main.ctx.localUrl, null);
+  assert.equal(main.ctx.localOrigin, null);
+  assert.equal(main.ctx.localListening, undefined);
+  assert.equal(main.ctx.hasLocalServices(), false);
+  assert.equal(main.ctx.localSpaceNeedsStart, false);
+
+  main.ctx.localSpaceRestoreTask = null;
+  releaseRestore();
+});
+
 test("a replaced child's late relay line cannot overwrite the new relay state", async (t) => {
   const { child, main } = spawningShell(t);
   setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));

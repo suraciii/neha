@@ -226,6 +226,7 @@ function createLocalSpaceRecovery({ ctx, lib }) {
   } = lib;
   /** @type {Promise<{ ok: boolean, code?: string }> | null} */
   let restoreTask = null;
+  let temporaryIndex = 0;
 
   /** @returns {LocalSpaceRefusal | null} */
   function refusal() {
@@ -322,19 +323,56 @@ function createLocalSpaceRecovery({ ctx, lib }) {
     }
   }
 
+  /** @param {string} target */
+  async function unlinkWithRetry(target) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.unlinkSync(target);
+        return;
+      } catch (error) {
+        const code = /** @type {{ code?: string }} */ (error)?.code;
+        const retryable = code === "EPERM" || code === "EBUSY";
+        if (!retryable || attempt >= recoveryRenameAttempts - 1) throw error;
+        await sleep(40 * 2 ** attempt);
+      }
+    }
+  }
+
+  /** @param {string} from @param {string} to */
+  async function moveFile(from, to) {
+    try {
+      await renameWithRetry({ fs, from, to, attempts: recoveryRenameAttempts, sleep });
+      return;
+    } catch (error) {
+      if (/** @type {{ code?: string }} */ (error)?.code !== "EXDEV") throw error;
+    }
+    temporaryIndex += 1;
+    const temporary = `${to}.move-${process.pid}-${temporaryIndex}`;
+    try {
+      fs.copyFileSync(from, temporary);
+      await renameWithRetry({
+        fs,
+        from: temporary,
+        to,
+        attempts: recoveryRenameAttempts,
+        sleep,
+      });
+    } catch (error) {
+      try {
+        fs.rmSync(temporary, { force: true });
+      } catch {}
+      throw error;
+    }
+    await unlinkWithRetry(from);
+  }
+
   /** @param {Array<{ live: string, quarantined: string }>} moved */
   async function rollback(moved) {
     for (const item of [...moved].reverse()) {
       try {
         if (!fs.existsSync(item.quarantined)) continue;
         fs.mkdirSync(path.dirname(item.live), { recursive: true });
-        await renameWithRetry({
-          fs,
-          from: item.quarantined,
-          to: item.live,
-          attempts: recoveryRenameAttempts,
-          sleep,
-        });
+        await moveFile(item.quarantined, item.live);
       } catch (error) {
         ctx.log("could not return quarantined Local Space data:", messageOf(error));
       }
@@ -386,7 +424,6 @@ function createLocalSpaceRecovery({ ctx, lib }) {
     const moved = [];
     /** @type {string[]} */
     const created = [];
-    let temporaryIndex = 0;
     try {
       for (const set of sets) {
         for (const suffix of SQLITE_SUFFIXES) {
@@ -403,13 +440,7 @@ function createLocalSpaceRecovery({ ctx, lib }) {
           }
           const quarantined = path.join(quarantineDir, path.relative(liveRootReal, live));
           fs.mkdirSync(path.dirname(quarantined), { recursive: true });
-          await renameWithRetry({
-            fs,
-            from: live,
-            to: quarantined,
-            attempts: recoveryRenameAttempts,
-            sleep,
-          });
+          await moveFile(live, quarantined);
           moved.push({ live, quarantined });
         }
       }
@@ -440,7 +471,7 @@ function createLocalSpaceRecovery({ ctx, lib }) {
       }
       // Check the restored copy, never the backup: SQLite may create sidecars.
       // A mismatched Host must not turn a restore into an empty first run.
-      if (liveHostDir !== null) {
+      if (liveHostDir !== null && typeof sqlite?.DatabaseSync === "function") {
         for (const suffix of SQLITE_SUFFIXES) {
           if (!backup.hostSuffixes.includes(suffix))
             created.push(path.join(liveHostDir, `host.db${suffix}`));
