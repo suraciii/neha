@@ -5378,6 +5378,10 @@ mod postgres_tests {
             .execute(&admin)
             .await
             .unwrap();
+        sqlx::query("UPDATE meta SET value = '80' WHERE key = 'min_reader_version'")
+            .execute(&admin)
+            .await
+            .unwrap();
         assert!(
             !projected.task_status_honesty_writable().await.unwrap(),
             "min_reader_version < 81 must refuse schema 81 Task writes"
@@ -5440,6 +5444,10 @@ mod postgres_tests {
         );
 
         sqlx::query("UPDATE neha_schema SET min_reader_version = 81")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '81' WHERE key = 'min_reader_version'")
             .execute(&admin)
             .await
             .unwrap();

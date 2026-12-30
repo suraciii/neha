@@ -2847,7 +2847,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [78_i64, 79_i64] {
+    for release in [79_i64, 80_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2962,6 +2962,11 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         if release < neha::schema::SPACE_LIMITS_SCHEMA_VERSION {
             statements
                 .push("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json".to_owned());
+        }
+        if release < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            statements.push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_reason".to_owned());
+            statements
+                .push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_history_json".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

@@ -6043,7 +6043,7 @@ mod tests {
             .expect_err("contract must refuse a schema 77 Space");
         assert!(
             matches!(contract_err, PostgresError::Config(_))
-                && contract_err.to_string().contains("Space 78 through 81")
+                && contract_err.to_string().contains("Space 79 through 81")
                 && contract_err
                     .to_string()
                     .contains("migrate-schema --offline"),
