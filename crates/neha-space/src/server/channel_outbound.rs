@@ -99,10 +99,6 @@ const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest File body one Telegram Bot API upload carries.
 const MAX_TELEGRAM_MEDIA_BYTES: u64 = 50 * 1024 * 1024;
 
-/// The longest failure excerpt a channel message carries.
-#[cfg(test)]
-const ERROR_TEXT_LIMIT: usize = 500;
-
 /// The longest approval summary a channel card carries.
 const SUMMARY_TEXT_LIMIT: usize = 500;
 

@@ -329,6 +329,12 @@ where
     // truncation. It survives every later failure so an early draft is never
     // lost, and is cleared if a Steer preempts the step.
     let mut accumulated_prose: Option<String> = None;
+    // Whether the request just sent was the prose-continuation shape
+    // `[..., assistant(accumulated_prose), user(PROSE_CONTINUATION_HINT)]`.
+    // A rebuild from the raw history (Steer, overflow recovery, tool/thinking
+    // retry, silent nudge) resets this so a fresh full answer is not prefixed
+    // with the earlier draft.
+    let mut request_carries_prose = false;
     let mut preempts_this_step = 0u8;
     let rebuild_projection = |messages: &[Message],
                               anchor: Option<&Anchor>,
@@ -389,11 +395,11 @@ where
                     .is_some_and(|prefix| !prefix.trim().is_empty()) =>
                 {
                     RunOutcome::Reply {
-                        text: accumulated_prose.clone().unwrap_or(text),
+                        text: accumulated_prose.clone().unwrap_or_default(),
                         usage,
                         succeeded,
                         error_code,
-                        error,
+                        error: error.or(Some(text)),
                     }
                 }
                 outcome => outcome,
@@ -487,6 +493,7 @@ where
                     active_silent_nudge = None;
                 }
                 accumulated_prose = None;
+                request_carries_prose = false;
                 projection = rebuild_projection(
                     messages,
                     anchor.as_ref(),
@@ -500,6 +507,26 @@ where
         };
         match model_result {
             Ok(mut reply) => {
+                if request_carries_prose {
+                    let content = reply.content.clone().unwrap_or_default();
+                    let empty_or_sentinel = reply.tool_calls.is_empty()
+                        && (content.trim().is_empty()
+                            || matches!(
+                                crate::silent::classify_final_reply(&content, false),
+                                crate::silent::FinalReply::Sentinel(_)
+                            ));
+                    if empty_or_sentinel {
+                        // The continuation had nothing to add: keep the prose
+                        // already produced and finish normally, without
+                        // treating it as a silent/empty reply.
+                        reply.content = accumulated_prose.take();
+                        break (reply, sent_prefix);
+                    }
+                    if let Some(prefix) = accumulated_prose.take() {
+                        let (combined, _) = stitch_prose_continuation(&prefix, &content);
+                        reply.content = Some(combined);
+                    }
+                }
                 // Guard against silent-reply mistakes with a single retry:
                 // 1. A Run that cannot end silently (`!may_end_silently`) wrote
                 //    only the internal `NO_REPLY` sentinel instead of an
@@ -527,6 +554,7 @@ where
                     *silent_nudged = true;
                     active_silent_nudge = Some(nudge);
                     truncation_base = None;
+                    request_carries_prose = false;
                     // Discard any partial text streamed to live voice TTS from
                     // the rejected silent attempt before retrying.
                     model.reset_text_stream();
@@ -544,14 +572,10 @@ where
                     );
                     continue;
                 }
-                // A long prose reply may have been cut off earlier in this
-                // step and continued; stitch any accumulated prefix onto the
-                // final reply so the user receives one complete message.
-                if let Some(prefix) = accumulated_prose.take() {
-                    let next = reply.content.as_deref().unwrap_or_default();
-                    let (combined, _) = stitch_prose_continuation(&prefix, next);
-                    reply.content = Some(combined);
-                }
+                // Any remaining draft belongs to an earlier, replaced
+                // request; a fresh answer is never prefixed with it. A failure
+                // still preserves the draft through `failure_outcome`.
+                let _ = accumulated_prose.take();
                 break (reply, sent_prefix);
             }
             Err(failure) => {
@@ -625,6 +649,7 @@ where
                                 *anchor = None;
                                 truncation_base = None;
                                 rebuild_with_anchor = false;
+                                request_carries_prose = false;
                                 projection = candidate;
                                 continue;
                             }
@@ -682,6 +707,7 @@ where
                             *anchor = None;
                             truncation_base = None;
                             rebuild_with_anchor = false;
+                            request_carries_prose = false;
                             projection = candidate;
                             continue;
                         }
@@ -738,6 +764,7 @@ where
                         continuation_messages.push(Message::user(PROSE_CONTINUATION_HINT));
                         *continuation = None;
                         projection.replace_messages(continuation_messages, tools);
+                        request_carries_prose = true;
                         continue;
                     }
                     return Ok(RequestStep::Finished(failure_outcome(
@@ -794,6 +821,7 @@ where
                         attempt,
                     );
                     projection.replace_messages(with_user_hint(base, &hint), tools);
+                    request_carries_prose = false;
                     continue;
                 }
                 return Ok(RequestStep::Finished(failure_outcome(
@@ -1115,6 +1143,7 @@ fn truncation_retry_hint(
              reasoning before producing any text or tool call, so nothing was executed. {closing}"
         );
     }
+    let has_write_file = tools.iter().any(|tool| tool.name == neha::tool::WRITE_FILE);
     if truncated_tool_name == Some("present_widget") {
         if attempt >= MAX_TRUNCATED_RETRIES {
             return format!(
@@ -1124,16 +1153,23 @@ fn truncation_retry_hint(
                  not output another large HTML widget payload."
             );
         }
+        if has_write_file {
+            return format!(
+                "Your previous reply was cut off at the single-response output limit{limit} \
+                 while calling `present_widget`, so nothing from it was executed. The inline \
+                 HTML payload exceeded the single-response limit. Simplify the visual into one \
+                 focused compact view, or write the HTML in parts with \
+                 `write_file(..., append: true)` and deliver it as a standalone Page with \
+                 `neha page save`."
+            );
+        }
         return format!(
             "Your previous reply was cut off at the single-response output limit{limit} \
              while calling `present_widget`, so nothing from it was executed. The inline \
              HTML payload exceeded the single-response limit. Simplify the visual into one \
-             focused compact view, or write the HTML in parts with \
-             `write_file(..., append: true)` and deliver it as a standalone Page with \
-             `neha page save`."
+             focused compact view, or split the explanation into smaller steps."
         );
     }
-    let has_write_file = tools.iter().any(|tool| tool.name == neha::tool::WRITE_FILE);
     if has_write_file {
         format!(
             "Your previous reply was cut off at the single-response output limit{limit} \
@@ -1472,6 +1508,51 @@ mod tests {
         let no_write_tool_hint = truncation_retry_hint(None, &[], true, None, None, 1);
         assert!(no_write_tool_hint.contains("smaller steps"));
         assert!(!no_write_tool_hint.contains("internal reasoning"));
+    }
+
+    #[test]
+    fn present_widget_hint_offers_page_fallback_only_when_write_file_is_offered() {
+        let with_write = [tool("present_widget"), tool(neha::tool::WRITE_FILE)];
+        let hint = truncation_retry_hint(
+            Some(4096),
+            &with_write,
+            true,
+            None,
+            Some("present_widget"),
+            1,
+        );
+        assert!(hint.contains("present_widget"), "{hint}");
+        assert!(hint.contains("write_file(..., append: true)"), "{hint}");
+        assert!(hint.contains("neha page save"), "{hint}");
+
+        let without_write = [tool("present_widget")];
+        let hint = truncation_retry_hint(
+            Some(4096),
+            &without_write,
+            true,
+            None,
+            Some("present_widget"),
+            1,
+        );
+        assert!(hint.contains("present_widget"), "{hint}");
+        assert!(hint.contains("compact view"), "{hint}");
+        assert!(hint.contains("smaller steps"), "{hint}");
+        assert!(!hint.contains("write_file"), "{hint}");
+        assert!(!hint.contains("neha page save"), "{hint}");
+
+        let second = truncation_retry_hint(
+            Some(4096),
+            &with_write,
+            true,
+            None,
+            Some("present_widget"),
+            2,
+        );
+        assert!(second.contains("concise written answer"), "{second}");
+        assert!(
+            !second.contains("write_file(..., append: true)"),
+            "{second}"
+        );
     }
 
     #[test]

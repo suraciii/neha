@@ -883,7 +883,7 @@ fn a_failure_text_stops_at_the_channel_limit() {
     assert_eq!(truncate_error("   "), "未知原因");
     let long = "错".repeat(600);
     let truncated = truncate_error(&long);
-    assert_eq!(truncated.chars().count(), ERROR_TEXT_LIMIT);
+    assert_eq!(truncated.chars().count(), copy::ERROR_TEXT_LIMIT);
     assert!(long.starts_with(&truncated));
 }
 
@@ -900,6 +900,10 @@ fn channel_outbound_localizes_truncated_and_empty_reply_in_zh_and_en() {
             "the Provider rate-limited the call (HTTP 429): slow down",
         ),
         (Some("quota_exceeded"), "the monthly quota is used up"),
+        (
+            Some("context_too_long"),
+            "the request is larger than the Model's context",
+        ),
     ];
     for (code, raw) in cases {
         for locale in [ChannelLocale::Zh, ChannelLocale::En] {
@@ -921,8 +925,55 @@ fn channel_outbound_localizes_truncated_and_empty_reply_in_zh_and_en() {
             );
         }
     }
-    // Legacy raw error text without an error_code still resolves via
-    // `legacy_error_code` inside the localized copy helper.
+    // Plain-text channels have no Continue/Retry buttons or threads: guide the
+    // User to reply in words instead of tapping UI controls.
+    for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+        let truncated = copy::localized_run_failure(
+            locale,
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit",
+        );
+        assert!(
+            !truncated.contains("点「接着写」") && !truncated.contains("Tap \"Continue\""),
+            "truncated copy must not point at a nonexistent button: {truncated}"
+        );
+        let empty = copy::localized_run_failure(
+            locale,
+            Some("empty_reply"),
+            "The Model returned an empty reply.",
+        );
+        assert!(
+            !empty.contains("点「重试」") && !empty.contains("Tap \"Retry\""),
+            "empty-reply copy must not point at a nonexistent button: {empty}"
+        );
+        let too_long = copy::localized_run_failure(
+            locale,
+            Some("context_too_long"),
+            "the request is larger than the Model's context",
+        );
+        assert!(
+            !too_long.contains("new thread"),
+            "1:1 channel copy must not mention threads: {too_long}"
+        );
+    }
+    assert!(
+        copy::localized_run_failure(
+            ChannelLocale::Zh,
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit"
+        )
+        .contains("回复「继续」")
+    );
+    assert!(
+        copy::localized_run_failure(
+            ChannelLocale::En,
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit"
+        )
+        .contains("Reply \"continue\"")
+    );
+    // Legacy raw error text without an error_code resolves through
+    // `legacy_error_code` before calling the localized copy helper.
     let raw = "I could not answer: the Provider cut the reply at its output limit";
     let legacy_code = neha_record::state::runs::legacy_error_code(raw);
     let legacy = copy::localized_run_failure(ChannelLocale::Zh, legacy_code, raw);

@@ -4127,17 +4127,17 @@ fn format_compact_failure_handoff(previous: &neha_record::store::read::RunSnapsh
         "truncated" => format!(
             "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (truncated).\n- Continue/retry: \
              answer the previous request directly, smaller or step-by-step; no oversized \
-             output, never NO_REPLY."
+             output, never NO_REPLY.]"
         ),
         _ => format!(
-            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (empty_reply).\n- Continue/retry: \
-             answer the previous request directly, smaller or step-by-step; no oversized \
-             output, never NO_REPLY."
+            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (empty_reply).\n- Previous reply \
+             was empty. Answer the previous request directly, smaller or step-by-step; \
+             never NO_REPLY.]"
         ),
     };
     if out.chars().count() > MAX_COMPACT_HANDOFF_CHARS {
-        let mut clipped: String = out.chars().take(MAX_COMPACT_HANDOFF_CHARS - 3).collect();
-        clipped.push_str("...");
+        let mut clipped: String = out.chars().take(MAX_COMPACT_HANDOFF_CHARS - 4).collect();
+        clipped.push_str("...]");
         out = clipped;
     }
     out
@@ -11104,9 +11104,18 @@ mod tests {
             assert!(handoff.contains("NO_REPLY"), "{handoff}");
             assert!(handoff.contains("continue or retry"), "{handoff}");
             assert!(
+                handoff.ends_with(']'),
+                "handoff closes its bracket: {handoff}"
+            );
+            assert!(
                 handoff.contains(super::INTERRUPTED_HANDOFF_PREFIX),
                 "{handoff}"
             );
+            if code == "empty_reply" {
+                assert!(handoff.contains("Previous reply was empty"), "{handoff}");
+            } else {
+                assert!(handoff.contains("no oversized output"), "{handoff}");
+            }
         }
 
         // Any other zero-action failure keeps its old behavior (no handoff).

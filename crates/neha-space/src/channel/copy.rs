@@ -512,6 +512,9 @@ pub(crate) fn run_failed(locale: ChannelLocale, error: &str) -> String {
     }
 }
 
+/// The longest failure excerpt a channel message carries.
+pub(crate) const ERROR_TEXT_LIMIT: usize = 500;
+
 /// Renders a finished-Run failure as a natural sentence in the channel's
 /// locale. Known failure classes map to fixed localized copy; an unknown class
 /// falls back to the truncated raw error text.
@@ -522,11 +525,11 @@ pub(crate) fn localized_run_failure(
 ) -> String {
     let known = match error_code {
         Some("truncated") => Some((
-            "这次内容太长，没能一次写完。可以点「接着写」让我继续，或者先说想看哪一部分。",
-            "This reply was too long to finish in one go. Tap \"Continue\" to pick up where I stopped, or let me know which part to start with.",
+            "这次内容太长，没能一次写完。回复「继续」让我接着写，或者先说想看哪一部分。",
+            "This reply was too long to finish in one go. Reply \"continue\" to pick up where I stopped, or let me know which part to start with.",
         )),
         Some("empty_reply") => Some((
-            "这次没有生成回复，可以点「重试」再试一次，或换个说法试试。",
+            "这次没有生成回复，请重试，或换个说法试试。",
             "I couldn't generate a reply this time. Try again, or rephrase what you need.",
         )),
         Some("rate_limited") => Some((
@@ -547,7 +550,7 @@ pub(crate) fn localized_run_failure(
         )),
         Some("context_too_long") => Some((
             "这次对话内容太长了，请先说重点或开启新一轮。",
-            "This conversation is too long for the model. Try starting with the key point or a new thread.",
+            "This conversation is too long for the model. Try starting with the key point.",
         )),
         Some("auth_failed") => Some((
             "模型凭证未通过验证，请检查设置。",
@@ -578,7 +581,7 @@ pub(crate) fn localized_run_failure(
     if fallback.is_empty() {
         return run_failed(locale, unknown_reason(locale));
     }
-    let clipped: String = fallback.chars().take(500).collect();
+    let clipped: String = fallback.chars().take(ERROR_TEXT_LIMIT).collect();
     run_failed(locale, &clipped)
 }
 
