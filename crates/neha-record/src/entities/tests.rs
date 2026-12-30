@@ -1000,6 +1000,26 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
             json!({"computer": COMPUTER, "policy": "disabled"}),
         ),
         (
+            EventKind::ComputerAppGrantSet,
+            "neha.computer.app_grant_set",
+            json!({
+                "computer": COMPUTER,
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": true,
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            "neha.computer.app_grant_revoked",
+            json!({"computer": COMPUTER, "app_id": "com.example.notes"}),
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            "neha.computer.foreground_policy_set",
+            json!({"computer": COMPUTER, "require_foreground_consent": false}),
+        ),
+        (
             EventKind::ChatCreated,
             "neha.chat.created",
             json!({"chat": CHAT, "owner": OWNER, "bot": BOT}),
@@ -1895,7 +1915,7 @@ fn every_event_kind_decodes_its_historical_payload_fixture() {
     );
     assert_eq!(
         EventKind::ALL.len(),
-        135,
+        138,
         "update the historical payload fixture table when EventKind changes"
     );
     assert_eq!(

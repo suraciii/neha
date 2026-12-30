@@ -462,7 +462,7 @@ impl ProjectionTable {
             | Self::ActiveRuns
             | Self::ActiveRunEntries => false,
             Self::Bots => matches!(column, "manage_bots" | "created" | "full_access"),
-            Self::Computers => matches!(column, "is_space"),
+            Self::Computers => matches!(column, "is_space" | "require_foreground_consent"),
             Self::Chats => matches!(column, "failed"),
             Self::Groups => matches!(column, "created" | "failed" | "archived"),
             Self::GroupMembers | Self::BoardGrants => matches!(column, "ordinal"),

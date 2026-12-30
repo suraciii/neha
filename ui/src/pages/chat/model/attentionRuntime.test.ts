@@ -163,6 +163,26 @@ describe("attention runtime outgoing drafts", () => {
     expect(httpCard.decided).toBeUndefined();
     expect(ordinary.decided).toBe(true);
   });
+
+  it("leaves app-access and foreground consent cards for a direct answer", async () => {
+    const world = runtime();
+    const ordinary = approval("a2");
+    const appAccess = { ...approval("a-app"), reason: "app_access" as const };
+    const appForeground = { ...approval("a-front"), reason: "app_foreground" as const };
+    world.state.approvals = [appAccess, ordinary, appForeground];
+
+    await world.attention.allowAllApprovals([appAccess, ordinary, appForeground]);
+
+    expect(world.command).toHaveBeenCalledTimes(1);
+    expect(world.command).toHaveBeenCalledWith("approval_decide", {
+      approval: "a2",
+      allow: true,
+      lasting: false,
+    });
+    expect(appAccess.decided).toBeUndefined();
+    expect(appForeground.decided).toBeUndefined();
+    expect(ordinary.decided).toBe(true);
+  });
 });
 
 describe("attention runtime question decisions", () => {

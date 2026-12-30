@@ -47,9 +47,9 @@ pub(crate) async fn approval_decide(
     };
     // A solo-owner Chat or Group/Board carries the same trust as a private
     // Chat, so its owner may answer with a lasting rule. A shared container
-    // keeps one-time answers: the machine owner's "all my Bots" answer to the
-    // first use of their own machine is the only lasting path there, and
-    // `check_answer_shape` below is what admits it.
+    // keeps one-time answers, except for the machine owner's per-application
+    // grant and "all my Bots" first-use answer; `check_answer_shape` below is
+    // what admits those machine-level exceptions.
     let first_use_computer = first_use_consent_computer(&view);
     let (group, solo, computer_owner) = {
         let state = context
@@ -68,8 +68,13 @@ pub(crate) async fn approval_decide(
                 .map(|view| view.owner),
         )
     };
-    let machine_all =
-        view.reason == ApprovalReason::FirstUseLocal && computer_owner == Some(account.id);
+    let machine_all = computer_owner == Some(account.id)
+        && matches!(
+            view.reason,
+            ApprovalReason::FirstUseLocal
+                | ApprovalReason::AppAccess
+                | ApprovalReason::AppForeground
+        );
     if lasting && !solo && !machine_all {
         return Err(ApiError::invalid_argument(
             "a Group Approval cannot make a lasting rule",
@@ -253,6 +258,8 @@ pub(crate) async fn approval_decide(
                 | ApprovalReason::FirstUseLocal
                 | ApprovalReason::CrossComputerPivot
                 | ApprovalReason::ComputerPermission
+                | ApprovalReason::AppAccess
+                | ApprovalReason::AppForeground
         )
         && screen_rules.is_none()
         && update_computer.is_none()
@@ -391,6 +398,7 @@ pub(crate) async fn approval_decide(
             write: lasting_grant.as_deref(),
             read: lasting_read_grant.as_deref(),
         },
+        lasting,
         &mut result,
     )?);
     if !allow && run.as_ref().is_some_and(|run| run.quiet) {
@@ -424,7 +432,7 @@ pub(crate) async fn approval_decide(
     if appended.existing {
         return recorded_outcome(context.core.store, command_id).await;
     }
-    if view.reason == ApprovalReason::FirstUseLocal {
+    if releases_first_use_claim(&view) {
         context
             .core
             .runs
@@ -685,6 +693,50 @@ fn first_use_consent_computer(view: &ApprovalView) -> Id {
     view.computer
 }
 
+/// Returns the application grant an application card offers, after checking
+/// that the card's readable application and durable scope name the same target.
+fn app_grant_scope(view: &ApprovalView) -> Result<Option<&ApprovalScope>, ApiError> {
+    if !matches!(
+        view.reason,
+        ApprovalReason::AppAccess | ApprovalReason::AppForeground
+    ) {
+        return Ok(None);
+    }
+    let app = view.app.as_ref().ok_or_else(|| {
+        ApiError::invalid_argument("this application approval names no application")
+    })?;
+    // An unattended or shared Run offers no lasting application range; the
+    // card still accepts a one-time Allow/Deny and never writes a grant.
+    let Some(scope) = view.lasting_scope.as_ref() else {
+        return Ok(None);
+    };
+    let ApprovalScope::AppGrant {
+        computer,
+        app_id,
+        app_name,
+        ..
+    } = scope
+    else {
+        return Err(ApiError::invalid_argument(
+            "this application approval offers no application grant",
+        ));
+    };
+    if *computer != view.computer || app_id != &app.app_id || app_name != &app.app_name {
+        return Err(ApiError::invalid_argument(
+            "the application approval's grant names a different application",
+        ));
+    }
+    Ok(Some(scope))
+}
+
+/// Whether an answered or expired card still owns the Local first-use claim
+/// that its combined application answer consumed.
+fn releases_first_use_claim(view: &ApprovalView) -> bool {
+    view.reason == ApprovalReason::FirstUseLocal
+        || (view.reason == ApprovalReason::AppAccess
+            && view.app.as_ref().is_some_and(|app| app.also_allow_local))
+}
+
 /// Refuses an answer whose shape the approval cannot take: a lasting denial, or
 /// a lasting first use that is not the machine owner's "all my Bots" answer.
 fn check_answer_shape(
@@ -694,6 +746,7 @@ fn check_answer_shape(
     allow: bool,
     lasting: bool,
 ) -> Result<(), ApiError> {
+    let app_scope = app_grant_scope(view)?;
     // A card that names no lasting range cannot be answered with one. The
     // planner nulls it for unattended Runs, and a legacy card written before
     // the field existed offers no range the User could see, so "Always allow"
@@ -712,6 +765,11 @@ fn check_answer_shape(
     {
         return Err(ApiError::invalid_argument(
             "only the machine owner can allow every Bot on a Local Computer",
+        ));
+    }
+    if lasting && app_scope.is_some() && computer_owner != Some(account) {
+        return Err(ApiError::invalid_argument(
+            "only the machine owner can grant an application lasting access",
         ));
     }
     if lasting && !allow {
@@ -787,7 +845,7 @@ async fn record_expiry(
     if appended.existing {
         return recorded_outcome(context.core.store, command_id).await;
     }
-    if view.reason == ApprovalReason::FirstUseLocal {
+    if releases_first_use_claim(view) {
         context.core.runs.release_first_use((
             view.bot,
             view.acting,
@@ -820,6 +878,12 @@ fn check_lasting_grant(
     path_style: neha::folder::PathStyle,
 ) -> Result<(), ApiError> {
     if !lasting {
+        return Ok(());
+    }
+    if app_grant_scope(view)?.is_some() {
+        // An application grant is machine-level identity, not a folder rule:
+        // it needs no path style, folder fence, or daemon grant capability.
+        // The answer-shape check above already restricted it to the owner.
         return Ok(());
     }
     if view.path_style.is_none() {
@@ -961,9 +1025,46 @@ struct LastingFolders<'a> {
     read: Option<&'a str>,
 }
 
+/// The Authority event one lasting application answer writes.
+///
+/// The event author is the answering account, not necessarily the Run's acting
+/// User: a shared container admits the machine owner's lasting answer.
+fn app_grant_consequence(view: &ApprovalView, user: Id) -> Result<Option<EventDraft>, ApiError> {
+    let Some(scope) = app_grant_scope(view)? else {
+        return Ok(None);
+    };
+    let ApprovalScope::AppGrant {
+        computer,
+        app_id,
+        app_name,
+        allow_foreground,
+        ..
+    } = scope
+    else {
+        unreachable!("app_grant_scope returns only an application grant");
+    };
+    let allow_foreground = match view.reason {
+        ApprovalReason::AppAccess => *allow_foreground,
+        ApprovalReason::AppForeground => true,
+        _ => unreachable!("app_grant_scope is none for other reasons"),
+    };
+    Ok(Some(EventDraft::new(
+        EventKind::ComputerAppGrantSet,
+        Author::User(user),
+        serde_json::to_value(neha::record::ComputerAppGrantSet {
+            computer: *computer,
+            app_id: app_id.clone(),
+            app_name: app_name.clone(),
+            allow_foreground,
+        })
+        .map_err(json_error)?,
+    )))
+}
+
 /// The events a lasting answer adds to its decision: the rules it writes,
 /// the ask rule it retires, and the grant it records. The result learns the
 /// rule identifiers, the retired rule, and the grant.
+#[allow(clippy::too_many_arguments)]
 fn lasting_consequences(
     context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
@@ -971,9 +1072,16 @@ fn lasting_consequences(
     screen_rules: &Option<Vec<(Id, Option<&'static str>)>>,
     lasting_rule: Option<Id>,
     folders: LastingFolders<'_>,
+    lasting: bool,
     result: &mut ApprovalDecisionResult,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let mut drafts = Vec::new();
+    if lasting && let Some(draft) = app_grant_consequence(view, result.user)? {
+        if let Some(scope) = &view.lasting_scope {
+            result.scope = Some(scope.clone());
+        }
+        drafts.push(draft);
+    }
     if let Some(rules) = screen_rules {
         result.rules = Some(rules.iter().map(|(rule, _)| *rule).collect());
         for (rule, new_tool) in rules {
@@ -1187,7 +1295,11 @@ fn decision_draft(
         rule: None,
         overridden: None,
         grant: None,
-        scope: None,
+        scope: (allow
+            && lasting
+            && matches!(&view.lasting_scope, Some(ApprovalScope::AppGrant { .. })))
+        .then(|| view.lasting_scope.clone())
+        .flatten(),
         read_grant: None,
     };
     (decision, result)
@@ -1320,5 +1432,117 @@ mod tests {
         assert!(format!("{refused}").contains("only allows this one time"));
         refuse_permission_lasting(&view, false)
             .expect("a one-time Allow or Deny is the card's answer shape");
+    }
+
+    fn application_view(reason: ApprovalReason) -> ApprovalView {
+        let computer = Id::new();
+        let app_id = "com.example.notes";
+        serde_json::from_value(json!({
+            "approval": Id::new(),
+            "run": Id::new(),
+            "bot": Id::new(),
+            "computer": computer,
+            "chat": Id::new(),
+            "acting": Id::new(),
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "app_act",
+            "arguments": {"actions": [{"kind": "activate"}]},
+            "summary": "Notes",
+            "reason": reason,
+            "app": {
+                "app_id": app_id,
+                "app_name": "Notes",
+                "window_title": "Inbox",
+                "also_allow_local": false,
+            },
+            "ambiguous": false,
+            "cautions": [],
+            "lasting_scope": {"app_grant": {
+                "computer": computer,
+                "app_id": app_id,
+                "app_name": "Notes",
+                "allow_foreground": reason == ApprovalReason::AppForeground,
+                "also_allow_local": false,
+            }},
+            "decided": null,
+            "expired": false,
+            "seq": neha::seq::Seq::from_i64(1).unwrap(),
+        }))
+        .expect("an application approval")
+    }
+
+    #[test]
+    fn only_the_machine_owner_can_make_an_application_answer_lasting() {
+        let owner = Id::new();
+        let other = Id::new();
+        for reason in [ApprovalReason::AppAccess, ApprovalReason::AppForeground] {
+            let view = application_view(reason);
+            check_answer_shape(&view, owner, Some(owner), true, true)
+                .expect("the machine owner may make the grant lasting");
+            let error = check_answer_shape(&view, other, Some(owner), true, true)
+                .expect_err("another User only allows this Run");
+            assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+            check_answer_shape(&view, other, Some(owner), true, false)
+                .expect("a one-time answer remains available to the acting User");
+        }
+    }
+
+    #[test]
+    fn an_application_grant_must_name_the_cards_application() {
+        let mut view = application_view(ApprovalReason::AppAccess);
+        view.lasting_scope = Some(ApprovalScope::AppGrant {
+            computer: view.computer,
+            app_id: "com.example.other".to_owned(),
+            app_name: view.app.as_ref().unwrap().app_name.clone(),
+            allow_foreground: false,
+            also_allow_local: false,
+        });
+        let error = app_grant_scope(&view).expect_err("a mismatched grant is refused");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn a_lasting_application_answer_writes_the_owners_grant_not_a_rule() {
+        let owner = Id::new();
+        for reason in [ApprovalReason::AppAccess, ApprovalReason::AppForeground] {
+            let view = application_view(reason);
+            let draft = app_grant_consequence(&view, owner)
+                .expect("the application scope validates")
+                .expect("an application answer writes a grant");
+            assert_eq!(draft.kind, EventKind::ComputerAppGrantSet);
+            assert_eq!(draft.author, Author::User(owner));
+            assert_eq!(draft.data["computer"], json!(view.computer));
+            assert_eq!(draft.data["app_id"], "com.example.notes");
+            assert_eq!(
+                draft.data["allow_foreground"],
+                json!(reason == ApprovalReason::AppForeground)
+            );
+
+            let (decision, result) =
+                decision_draft(view.approval, owner, &view, true, true, None, None);
+            assert_eq!(decision.kind, EventKind::ApprovalDecided);
+            assert_eq!(decision.data["lasting"], json!(true));
+            assert!(result.rule.is_none());
+            assert_eq!(result.scope, view.lasting_scope);
+        }
+    }
+
+    #[test]
+    fn a_one_time_application_answer_keeps_the_offer_for_the_reducer() {
+        let owner = Id::new();
+        let mut view = application_view(ApprovalReason::AppAccess);
+        view.app.as_mut().unwrap().also_allow_local = true;
+        assert!(releases_first_use_claim(&view));
+        let (decision, result) =
+            decision_draft(view.approval, owner, &view, true, false, None, None);
+        assert_eq!(decision.data["lasting"], json!(false));
+        assert!(result.scope.is_none());
+        assert!(
+            view.lasting_scope.is_some(),
+            "the reducer reads the offered scope"
+        );
     }
 }

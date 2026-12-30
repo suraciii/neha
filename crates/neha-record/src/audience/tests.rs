@@ -715,6 +715,9 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::ComputerGrantAdded
         | EventKind::ComputerGrantRemoved
         | EventKind::LocalExecutionPolicySet
+        | EventKind::ComputerAppGrantSet
+        | EventKind::ComputerAppGrantRevoked
+        | EventKind::ComputerAppForegroundPolicySet
         | EventKind::ChatCreated
         | EventKind::GroupStateChanged
         | EventKind::RuleRemoved
@@ -753,7 +756,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 135);
+    assert_eq!(EventKind::ALL.len(), 138);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

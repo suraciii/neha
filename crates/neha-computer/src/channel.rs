@@ -1997,6 +1997,7 @@ mod tests {
         let local = crate::ScreenCommand::AppTypeSecret {
             target: "w1:r2".to_owned(),
             text: "another-secret-otp".into(),
+            authorized_app_id: None,
         };
         assert!(!format!("{hosted:?}").contains("super-secret-password"));
         assert!(!format!("{local:?}").contains("another-secret-otp"));

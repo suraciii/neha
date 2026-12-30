@@ -8,13 +8,18 @@
 use std::collections::HashMap;
 
 use base64::Engine as _;
-use neha::computer::{AppAction, AppModifier, AppMouseButton, AppSelectionType, MAX_TYPE_CHARS};
+use neha::computer::{
+    APP_NOT_AUTHORIZED_CODE, AppAction, AppModifier, AppMouseButton, AppSelectionType,
+    FOREGROUND_NOT_ALLOWED_CODE, MAX_TYPE_CHARS, PROTECTED_APP_REFUSAL, canonical_app_id_for,
+    protected_credential_app,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::agent::{
-    ActivityMark, ActivityWindow, BotAppState, Bounds, ElementInfo, MAX_ACTIVITY_WINDOWS_PER_APP,
-    MAX_APPS_PER_BOT, Observation, WindowInfo, protected_app_identity,
+    ActivityMark, ActivityWindow, AppIdentity, BotAppState, Bounds, ElementInfo,
+    MAX_ACTIVITY_WINDOWS_PER_APP, MAX_APPS_PER_BOT, Observation, WindowInfo,
+    protected_app_identity,
 };
 use super::connection::SharedConnection;
 use super::protocol::{
@@ -30,6 +35,7 @@ pub(super) struct ObserveRequest<'a> {
     pub include_menus: bool,
     pub screenshot: bool,
     pub max_elements: Option<u32>,
+    pub authorized_app_id: Option<&'a str>,
 }
 
 /// Default accessibility depth used for every observation.
@@ -67,6 +73,136 @@ fn stale(message: impl Into<String>) -> NativeError {
 
 fn stale_app(message: impl Into<String>) -> NativeError {
     NativeError::refused("STALE_APP", message)
+}
+
+/// The refusal when Neha is asked to read or operate a credential application.
+fn protected_app_refusal() -> NativeError {
+    NativeError::refused("PROTECTED_APP", PROTECTED_APP_REFUSAL)
+}
+
+/// Returns whether one tracked application is a protected credential app.
+fn protected_app_reason(state: &BotAppState, app_ref: &str) -> Option<&'static str> {
+    let identity = state.app_identities.get(app_ref);
+    let bundle = identity.and_then(|identity| identity.bundle_id.as_deref());
+    let executable = identity.and_then(|identity| identity.executable.as_deref());
+    protected_credential_app(bundle, executable, &app_name(state, app_ref))
+}
+
+/// Resolves one tracked application's native identity from the helper right
+/// now.
+///
+/// The handle metadata recorded by `app_windows` is a convenience for names
+/// and refs, never proof of what a handle points at now. Every authorization
+/// and protection check re-reads the helper's identity so a replaced or reused
+/// handle cannot inherit the old application's consent.
+async fn live_app_identity<S>(
+    connection: &SharedConnection<S>,
+    state: &BotAppState,
+    config: &ClientConfig,
+    app_ref: &str,
+) -> Result<Option<(Option<String>, String)>, NativeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let Some(selector) = state
+        .selector_refs
+        .iter()
+        .find(|(_, reference)| reference.as_str() == app_ref)
+        .map(|(selector, _)| selector.clone())
+    else {
+        return Ok(None);
+    };
+    let value = match call(connection, config, "getApp", json!({"selector": selector})).await {
+        Ok(value) => value,
+        Err(error) if error.fatal => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    let name = string_field(object, "name")
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| app_name(state, app_ref));
+    let bundle = string_field(object, "bundleId");
+    let executable = string_field(object, "executable").or_else(|| {
+        (config.platform == Platform::Windows)
+            .then(|| string_field(object, "identity"))
+            .flatten()
+    });
+    let fresh_handle = string_field(object, "appHandle");
+    let tracked_handle = state.app_refs.get(app_ref).map(String::as_str);
+    if let (Some(fresh), Some(tracked)) = (fresh_handle, tracked_handle)
+        && fresh != tracked
+    {
+        // The helper now names a different native handle for the same
+        // selector: the application restarted or was replaced.
+        return Err(stale_app(
+            "the application handle changed since the observation; observe it again",
+        ));
+    }
+    let canonical = canonical_app_id_for(bundle, executable, &name);
+    if protected_credential_app(bundle, executable, &name).is_some() {
+        return Err(protected_app_refusal());
+    }
+    Ok(Some((bundle.map(ToOwned::to_owned), canonical)))
+}
+
+/// Verifies one resolved target against the Space's authorization and the
+/// credential-app protection rule before any helper call.
+async fn authorize_app<S>(
+    connection: &SharedConnection<S>,
+    state: &BotAppState,
+    config: &ClientConfig,
+    app_ref: &str,
+    authorized_app_id: Option<&str>,
+) -> Result<(), NativeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    // The recorded metadata is only a fast first refusal; the native helper
+    // is asked again for the identity the handle resolves to right now.
+    if protected_app_reason(state, app_ref).is_some() {
+        return Err(protected_app_refusal());
+    }
+    let live = live_app_identity(connection, state, config, app_ref).await?;
+    let Some((_bundle, actual)) = live else {
+        // An old Space sends no authorization and keeps its previous behavior;
+        // a current Space requires an identity that can be re-verified.
+        return match authorized_app_id {
+            None => Ok(()),
+            Some(_) => Err(NativeError::refused(
+                APP_NOT_AUTHORIZED_CODE,
+                "the application identity could not be re-verified at execution time",
+            )),
+        };
+    };
+    let Some(expected) = authorized_app_id else {
+        return Ok(());
+    };
+    if actual != expected {
+        return Err(NativeError::refused(
+            APP_NOT_AUTHORIZED_CODE,
+            format!(
+                "this action targets application {actual:?}, but the user authorized {expected:?}"
+            ),
+        ));
+    }
+    // The identity recorded with the window list is the baseline this live
+    // read must still match; a different application now behind the selector
+    // is drift, not a new grant.
+    if let Some(cached) = state
+        .app_identities
+        .get(app_ref)
+        .map(|identity| identity.canonical_app_id.as_str())
+        .filter(|cached| !cached.is_empty())
+        && cached != actual
+    {
+        return Err(stale_app(
+            "the application identity changed since the observation; observe it again",
+        ));
+    }
+    Ok(())
 }
 
 fn require_object(value: &Value) -> Result<&serde_json::Map<String, Value>, NativeError> {
@@ -225,9 +361,16 @@ where
         let name = string_field(app_object, "name").unwrap_or_default();
         let bundle_id = string_field(app_object, "bundleId");
         let identity = string_field(app_object, "identity");
+        let executable = string_field(app_object, "executable").or_else(|| {
+            (config.platform == Platform::Windows)
+                .then(|| string_field(app_object, "identity"))
+                .flatten()
+        });
         let id = string_field(app_object, "id");
         let pid = app_object.get("pid").and_then(Value::as_u64);
-        if protected_app_identity(name, bundle_id, identity, id) {
+        if protected_app_identity(name, bundle_id, identity, id)
+            || protected_credential_app(bundle_id, executable, name).is_some()
+        {
             continue;
         }
         // `listApps` names no window titles or ids, so a query that may name
@@ -276,8 +419,18 @@ where
             .unwrap_or(name)
             .to_owned();
         let resolved_bundle = string_field(selected_object, "bundleId").or(bundle_id);
+        let resolved_executable = string_field(selected_object, "executable")
+            .or_else(|| {
+                (config.platform == Platform::Windows)
+                    .then(|| string_field(selected_object, "identity"))
+                    .flatten()
+            })
+            .or(executable);
         let selected_pid = selected_object.get("pid").and_then(Value::as_u64).or(pid);
-        if protected_app_identity(&resolved_name, resolved_bundle, identity, Some(&selector)) {
+        if protected_app_identity(&resolved_name, resolved_bundle, identity, Some(&selector))
+            || protected_credential_app(resolved_bundle, resolved_executable, &resolved_name)
+                .is_some()
+        {
             continue;
         }
         if let Some(pid) = selected_pid
@@ -312,6 +465,16 @@ where
         state
             .app_names
             .insert(app_ref.clone(), resolved_name.clone());
+        let canonical_app_id =
+            canonical_app_id_for(resolved_bundle, resolved_executable, &resolved_name);
+        state.set_app_identity(
+            &app_ref,
+            AppIdentity {
+                canonical_app_id: canonical_app_id.clone(),
+                bundle_id: resolved_bundle.map(ToOwned::to_owned),
+                executable: resolved_executable.map(ToOwned::to_owned),
+            },
+        );
         let windows = match call(
             connection,
             config,
@@ -338,7 +501,7 @@ where
             if !seen_windows.insert(window.id.clone()) {
                 continue;
             }
-            let mut record = window.json(&app_ref, &resolved_name);
+            let mut record = window.json(&app_ref, &resolved_name, &canonical_app_id);
             if let Some(object) = record.as_object_mut() {
                 object.insert(
                     "bundle_id".to_owned(),
@@ -1140,6 +1303,7 @@ async fn click_point<S>(
     button: AppMouseButton,
     count: u8,
     modifiers: &[AppModifier],
+    authorized_app_id: Option<&str>,
 ) -> Result<(), NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1150,8 +1314,9 @@ where
     if count == 2 && button != AppMouseButton::Left {
         return Err(invalid("only a left click supports double click"));
     }
-    let (_, app_handle, window) =
+    let (app_ref, app_handle, window) =
         resolve_point_scope(connection, state, config, app_context, window_context).await?;
+    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
     ensure_no_activity(state, &app_handle, Some(&window))?;
     let (px, py) = state
         .coordinates
@@ -1208,6 +1373,7 @@ async fn hover_target<S>(
     relative: bool,
     app_context: Option<&str>,
     window_context: Option<&str>,
+    authorized_app_id: Option<&str>,
 ) -> Result<(), NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1218,6 +1384,14 @@ where
                 return Err(invalid("hover takes either target or x and y, not both"));
             }
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            authorize_app(
+                connection,
+                state,
+                config,
+                &target.app_ref,
+                authorized_app_id,
+            )
+            .await?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let params = Value::Object(element_params(&target));
             let result = call(connection, config, "mouseMove", params).await?;
@@ -1228,8 +1402,9 @@ where
                 (Some(x), Some(y)) => (x, y),
                 _ => return Err(invalid("hover needs target or x and y")),
             };
-            let (_, app_handle, window) =
+            let (app_ref, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
+            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
             ensure_no_activity(state, &app_handle, Some(&window))?;
             let (px, py) = state
                 .coordinates
@@ -1247,6 +1422,7 @@ where
 }
 
 /// Runs one `AppAction` and returns its concise result text.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn perform_action<S>(
     connection: &SharedConnection<S>,
     state: &mut BotAppState,
@@ -1254,6 +1430,8 @@ pub(super) async fn perform_action<S>(
     app_context: Option<&str>,
     window_context: Option<&str>,
     action: &AppAction,
+    authorized_app_id: Option<&str>,
+    allow_foreground: bool,
 ) -> Result<String, NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1286,6 +1464,14 @@ where
                     return Err(invalid("click takes either target or x and y, not both"));
                 }
                 let target = resolve_target_scope(state, target, app_context, window_context)?;
+                authorize_app(
+                    connection,
+                    state,
+                    config,
+                    &target.app_ref,
+                    authorized_app_id,
+                )
+                .await?;
                 ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                 click_element(connection, config, &target, *button, *count, modifiers).await?;
             }
@@ -1306,6 +1492,7 @@ where
                     *button,
                     *count,
                     modifiers,
+                    authorized_app_id,
                 )
                 .await?;
             }
@@ -1326,6 +1513,7 @@ where
                 *relative,
                 app_context,
                 window_context,
+                authorized_app_id,
             )
             .await?;
         }
@@ -1338,8 +1526,9 @@ where
             button,
             modifiers,
         } => {
-            let (_, app_handle, window) =
+            let (app_ref, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
+            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
             ensure_no_activity(state, &app_handle, Some(&window))?;
             let (fx, fy) =
                 state
@@ -1388,6 +1577,14 @@ where
                         return Err(invalid("scroll takes either target or x and y, not both"));
                     }
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    authorize_app(
+                        connection,
+                        state,
+                        config,
+                        &target.app_ref,
+                        authorized_app_id,
+                    )
+                    .await?;
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // The DSH helper's scroll is a window-point pointer action;
                     // it has no element-scoped scroll operation.
@@ -1401,9 +1598,10 @@ where
                         (Some(x), Some(y)) => (*x, *y),
                         _ => return Err(invalid("scroll needs target or x and y")),
                     };
-                    let (_, app_handle, window) =
+                    let (app_ref, app_handle, window) =
                         resolve_point_scope(connection, state, config, app_context, window_context)
                             .await?;
+                    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
                     ensure_no_activity(state, &app_handle, Some(&window))?;
                     (app_handle, window, x, y)
                 }
@@ -1432,6 +1630,14 @@ where
             let (app_handle, window) = match target {
                 Some(target) => {
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    authorize_app(
+                        connection,
+                        state,
+                        config,
+                        &target.app_ref,
+                        authorized_app_id,
+                    )
+                    .await?;
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // Typing into a specific element must focus it first;
                     // otherwise the text lands on whatever else has focus.
@@ -1440,9 +1646,10 @@ where
                     (target.app_handle, target.window_id)
                 }
                 None => {
-                    let (_, handle, window) =
+                    let (app_ref, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
+                    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
                     ensure_no_activity(state, &handle, window.as_deref())?;
                     (handle, window)
                 }
@@ -1452,6 +1659,14 @@ where
         AppAction::SetValue { target, value } => {
             validate_chars(value, MAX_TYPE_CHARS, "set_value value")?;
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            authorize_app(
+                connection,
+                state,
+                config,
+                &target.app_ref,
+                authorized_app_id,
+            )
+            .await?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             if target.value_writable == Some(false) {
                 return Err(invalid(
@@ -1481,6 +1696,14 @@ where
                 validate_chars(suffix, MAX_TYPE_CHARS, "select_text suffix")?;
             }
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            authorize_app(
+                connection,
+                state,
+                config,
+                &target.app_ref,
+                authorized_app_id,
+            )
+            .await?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("text".to_owned(), json!(text));
@@ -1503,8 +1726,9 @@ where
                     "key must be a non-empty key name of at most 64 bytes",
                 ));
             }
-            let (_, app_handle, window) =
+            let (app_ref, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
+            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
             ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle, "key": key});
             if !modifiers.is_empty()
@@ -1526,6 +1750,14 @@ where
             let (app_handle, window) = match target {
                 Some(target) => {
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    authorize_app(
+                        connection,
+                        state,
+                        config,
+                        &target.app_ref,
+                        authorized_app_id,
+                    )
+                    .await?;
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // Pasting into a specific element focuses it first.
                     click_element(connection, config, &target, AppMouseButton::Left, 1, &[])
@@ -1533,9 +1765,10 @@ where
                     (target.app_handle, target.window_id)
                 }
                 None => {
-                    let (_, handle, window) =
+                    let (app_ref, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
+                    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
                     ensure_no_activity(state, &handle, window.as_deref())?;
                     (handle, window)
                 }
@@ -1569,6 +1802,14 @@ where
         }
         AppAction::Invoke { target } => {
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            authorize_app(
+                connection,
+                state,
+                config,
+                &target.app_ref,
+                authorized_app_id,
+            )
+            .await?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let result = call(
                 connection,
@@ -1602,6 +1843,14 @@ where
                 None => None,
             };
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            authorize_app(
+                connection,
+                state,
+                config,
+                &target.app_ref,
+                authorized_app_id,
+            )
+            .await?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("action".to_owned(), json!(action));
@@ -1657,8 +1906,9 @@ where
             }
         }
         AppAction::Show => {
-            let (_, app_handle, window) =
+            let (app_ref, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
+            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
             ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle});
             if let Some(window) = window
@@ -1674,7 +1924,14 @@ where
         AppAction::Activate => {
             // Windows' activate chooses its own foreground target, so it needs
             // only the application identity and no window scope.
-            let (_, app_handle) = resolve_app_identity(state, app_context, window_context)?;
+            let (app_ref, app_handle) = resolve_app_identity(state, app_context, window_context)?;
+            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+            if authorized_app_id.is_some() && !allow_foreground {
+                return Err(NativeError::refused(
+                    FOREGROUND_NOT_ALLOWED_CODE,
+                    "bringing an application to the foreground needs the user's permission",
+                ));
+            }
             ensure_no_activity(state, &app_handle, window_context)?;
             let result = call(
                 connection,
@@ -1704,11 +1961,20 @@ pub(super) async fn type_secret<S>(
     config: &ClientConfig,
     target: &str,
     text: &str,
+    authorized_app_id: Option<&str>,
 ) -> Result<(), NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let target_ref = resolve_target_scope(state, target, None, None)?;
+    authorize_app(
+        connection,
+        state,
+        config,
+        &target_ref.app_ref,
+        authorized_app_id,
+    )
+    .await?;
     if text.chars().count() > MAX_TYPE_CHARS {
         return Err(invalid("the secret exceeds the blind-typing limit"));
     }
@@ -1876,6 +2142,14 @@ where
             }
         }
     };
+    authorize_app(
+        connection,
+        state,
+        config,
+        &app_ref,
+        request.authorized_app_id,
+    )
+    .await?;
     let mut requested_window = request.window.map(ToOwned::to_owned).or_else(|| {
         if request.app.is_none() && request.window.is_none() {
             if has_derived_scope {
@@ -3082,6 +3356,7 @@ mod helper_tests {
             include_menus: false,
             screenshot,
             max_elements: Some(100),
+            authorized_app_id: None,
         }
     }
 
@@ -3094,6 +3369,7 @@ mod helper_tests {
             include_menus: false,
             screenshot: false,
             max_elements: Some(100),
+            authorized_app_id: None,
         }
     }
 
@@ -3174,6 +3450,8 @@ mod helper_tests {
                 Some("app-1"),
                 Some("w1"),
                 &click_target("@obs-1:e4"),
+                None,
+                false,
             )
             .await
             .unwrap(),
@@ -3195,6 +3473,8 @@ mod helper_tests {
                     count: 1,
                     modifiers: Vec::new(),
                 },
+                None,
+                false,
             )
             .await
             .unwrap(),
@@ -3279,6 +3559,8 @@ mod helper_tests {
             Some("app-1"),
             Some("w1"),
             &click_target("@obs-1:e4"),
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -3293,6 +3575,8 @@ mod helper_tests {
             Some("app-1"),
             Some("w1"),
             &click_target("@obs-2:e99"),
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -3346,6 +3630,8 @@ mod helper_tests {
             Some("app-1"),
             Some("w1"),
             &click_target("@obs-1:e4"),
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -3357,6 +3643,7 @@ mod helper_tests {
             &config,
             "@obs-1:e5",
             "secret-value",
+            None,
         )
         .await
         .unwrap_err();
@@ -3377,6 +3664,8 @@ mod helper_tests {
                 None,
                 None,
                 &AppAction::Wait { ms: 1 },
+                None,
+                false,
             )
             .await
             .unwrap(),
@@ -3400,6 +3689,8 @@ mod helper_tests {
                 Some("app-1"),
                 Some("w1"),
                 &click_target("@obs-2:e4"),
+                None,
+                false,
             )
             .await
             .unwrap(),
@@ -3439,6 +3730,8 @@ mod helper_tests {
             Some("app-1"),
             Some("w1"),
             &click_target("@obs-1:e4"),
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -3531,14 +3824,14 @@ mod helper_tests {
         .unwrap();
         // Element 5 is valueWritable; setValue is attempted and its error is
         // scrubbed before returning.
-        let error = type_secret(&connection, &mut state, &config, "@obs-1:e5", secret)
+        let error = type_secret(&connection, &mut state, &config, "@obs-1:e5", secret, None)
             .await
             .unwrap_err();
         assert!(!error.message.contains(secret), "{}", error.message);
         assert!(error.message.contains("[redacted]"), "{}", error.message);
         // Element 4 is not valueWritable: click then typeText carries the
         // secret once and reports success without echoing it.
-        type_secret(&connection, &mut state, &config, "@obs-1:e4", secret)
+        type_secret(&connection, &mut state, &config, "@obs-1:e4", secret, None)
             .await
             .unwrap();
         let requests = helper.requests();
@@ -3554,7 +3847,7 @@ mod helper_tests {
             .expect("typeText after click");
         assert_eq!(typed.1["text"], secret);
         // A stale target is refused before any secret leaves the daemon.
-        let error = type_secret(&connection, &mut state, &config, "@obs-1:e9", secret)
+        let error = type_secret(&connection, &mut state, &config, "@obs-1:e9", secret, None)
             .await
             .unwrap_err();
         assert_eq!(error.code, "STALE_SNAPSHOT");
@@ -3729,6 +4022,7 @@ mod helper_tests {
                 include_menus: false,
                 screenshot: false,
                 max_elements: Some(100),
+                authorized_app_id: None,
             },
         )
         .await
@@ -3747,6 +4041,8 @@ mod helper_tests {
             Some("app-1"),
             None,
             &click_target("@obs-1:e42/-7/9"),
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -3760,6 +4056,8 @@ mod helper_tests {
                 target: None,
                 text: "hello".to_owned(),
             },
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -3773,6 +4071,8 @@ mod helper_tests {
                 key: "s".to_owned(),
                 modifiers: vec![AppModifier::Control],
             },
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -3786,13 +4086,22 @@ mod helper_tests {
                 target: None,
                 text: "line one\nline two".to_owned(),
             },
+            None,
+            false,
         )
         .await
         .unwrap();
         let secret = "Vault-Window-Secret!";
-        type_secret(&connection, &mut state, &config, "@obs-1:e42/-7/8", secret)
-            .await
-            .unwrap();
+        type_secret(
+            &connection,
+            &mut state,
+            &config,
+            "@obs-1:e42/-7/8",
+            secret,
+            None,
+        )
+        .await
+        .unwrap();
         // An opaque malformed reference is refused before reaching the helper.
         let invalid = perform_action(
             &connection,
@@ -3801,6 +4110,8 @@ mod helper_tests {
             Some("app-1"),
             None,
             &click_target("@obs-1:e42/-7/9]"),
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -3900,6 +4211,7 @@ mod helper_tests {
                 include_menus: false,
                 screenshot: false,
                 max_elements: Some(100),
+                authorized_app_id: None,
             },
         )
         .await
@@ -3920,6 +4232,8 @@ mod helper_tests {
                 target: None,
                 text: "hello".to_owned(),
             },
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -3965,6 +4279,8 @@ mod helper_tests {
                 target: Some("@obs-1:e4".to_owned()),
                 text: "hello".to_owned(),
             },
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -3978,6 +4294,8 @@ mod helper_tests {
                 target: None,
                 text: "world".to_owned(),
             },
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -3991,6 +4309,8 @@ mod helper_tests {
                 key: "s".to_owned(),
                 modifiers: vec![AppModifier::Command],
             },
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -4004,6 +4324,8 @@ mod helper_tests {
                 target: Some("@obs-1:e5".to_owned()),
                 text: "pasted".to_owned(),
             },
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -4021,6 +4343,8 @@ mod helper_tests {
                 delta_x: 0,
                 delta_y: 2,
             },
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -4190,6 +4514,8 @@ mod helper_tests {
                 Some("app-1"),
                 Some("w1"),
                 &click_target("@obs-1:e4"),
+                None,
+                false,
             )
             .await
             .unwrap(),
@@ -4298,6 +4624,8 @@ mod helper_tests {
             None,
             None,
             &click_target("@obs-1:e4"),
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -4309,6 +4637,7 @@ mod helper_tests {
             include_menus: false,
             screenshot: false,
             max_elements: Some(100),
+            authorized_app_id: None,
         };
         let (first, _) = observe(&connection, &mut state, &config, trailing())
             .await
@@ -4325,6 +4654,8 @@ mod helper_tests {
             None,
             None,
             &click_target("@obs-2:e4"),
+            None,
+            false,
         )
         .await
         .unwrap();
@@ -4363,6 +4694,8 @@ mod helper_tests {
                 count: 1,
                 modifiers: Vec::new(),
             },
+            None,
+            false,
         )
         .await
         .unwrap_err();
@@ -4411,6 +4744,7 @@ mod helper_tests {
                 include_menus: false,
                 screenshot: false,
                 max_elements: Some(100),
+                authorized_app_id: None,
             },
         )
         .await
@@ -4418,5 +4752,460 @@ mod helper_tests {
         assert!(text.contains("app: app-1"), "{text}");
         assert!(text.contains("window: w1"), "{text}");
         assert!(text.contains("snapshot: obs-2"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn list_windows_reports_canonical_ids_and_skips_credential_apps() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let base = base_handler(Arc::clone(&windows), Arc::clone(&activity));
+        let helper = FakeHelper::start(move |method, params| {
+            if method == "listApps" {
+                return Ok(json!([
+                    {
+                        "id": "app-id-1",
+                        "name": "Notes",
+                        "identity": "/Applications/Notes.app",
+                        "isRunning": true,
+                    },
+                    {
+                        "id": "app-id-2",
+                        "name": "1Password",
+                        "bundleId": "com.1password.1password",
+                        "identity": "/Applications/1Password.app",
+                        "isRunning": true,
+                    },
+                    {
+                        "id": "app-id-3",
+                        "name": "Vault",
+                        "bundleId": "com.bitwarden.desktop",
+                        "isRunning": true,
+                    }
+                ]));
+            }
+            if method == "getApp" && params["selector"] != "app-id-1" {
+                panic!("a protected application must never be opened: {params}");
+            }
+            base(method, params)
+        })
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        let records = list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1, "only Notes is listed: {records:?}");
+        assert_eq!(records[0]["app"], "app-1");
+        assert_eq!(records[0]["app_name"], "Notes");
+        assert_eq!(records[0]["canonical_app_id"], "com.apple.notes");
+        assert!(
+            !helper
+                .requests()
+                .iter()
+                .any(|(method, params)| method == "getApp" && params["selector"] != "app-id-1"),
+            "a protected application is skipped before any handle is opened"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_space_authorized_identity_and_foreground_consent_are_rechecked_before_native_calls()
+     {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+        let authorized_observe = |authorized: Option<&'static str>| ObserveRequest {
+            app: Some("app-1"),
+            window: Some("w1"),
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
+            max_elements: Some(100),
+            authorized_app_id: authorized,
+        };
+        let states_before = helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getState")
+            .count();
+        let error = observe(
+            &connection,
+            &mut state,
+            &config,
+            authorized_observe(Some("name:other")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
+        assert!(
+            !error.fatal,
+            "an authorization mismatch leaves the connection usable"
+        );
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "getState")
+                .count(),
+            states_before,
+            "a mismatched observation never reads the UI"
+        );
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            authorized_observe(Some("com.apple.notes")),
+        )
+        .await
+        .unwrap();
+
+        let clicks_before = helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "click")
+            .count();
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &click_target("@obs-2:e4"),
+            Some("name:other"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "click")
+                .count(),
+            clicks_before,
+            "a mismatched action never clicks"
+        );
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &click_target("@obs-2:e4"),
+            Some("com.apple.notes"),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let secret = type_secret(
+            &connection,
+            &mut state,
+            &config,
+            "@obs-2:e5",
+            "secret-value",
+            Some("name:other"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(secret.code, APP_NOT_AUTHORIZED_CODE);
+        assert!(
+            !helper
+                .requests()
+                .iter()
+                .any(|(method, params)| method == "setValue" && params["value"] == "secret-value"),
+            "a mismatched secret never reaches the helper"
+        );
+        type_secret(
+            &connection,
+            &mut state,
+            &config,
+            "@obs-2:e5",
+            "secret-value",
+            Some("com.apple.notes"),
+        )
+        .await
+        .unwrap();
+
+        let activates_before = helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "activate")
+            .count();
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Activate,
+            Some("com.apple.notes"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, FOREGROUND_NOT_ALLOWED_CODE);
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "activate")
+                .count(),
+            activates_before,
+            "a refused foreground activation never reaches the helper"
+        );
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Activate,
+            Some("com.apple.notes"),
+            true,
+        )
+        .await
+        .unwrap();
+        // An older Space sends no authorization field: activation stays
+        // allowed exactly as before.
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Activate,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "activate")
+                .count(),
+            activates_before + 2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handle_that_now_resolves_to_another_application_is_refused() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        // 0: the original Notes identity; 1: the same handle now names another
+        // app; 2: the selector resolves to a replacement handle; 3: the handle
+        // now names a credential app.
+        let drift = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let handler_drift = drift.clone();
+        let helper = FakeHelper::start(move |method, params| {
+            if method == "getApp" {
+                match handler_drift.load(std::sync::atomic::Ordering::SeqCst) {
+                    1 => {
+                        return Ok(json!({
+                            "appHandle": "h1",
+                            "name": "Other",
+                            "bundleId": "com.example.other",
+                            "running": true,
+                        }));
+                    }
+                    2 => {
+                        return Ok(json!({
+                            "appHandle": "h2",
+                            "name": "Notes",
+                            "bundleId": "com.apple.Notes",
+                            "running": true,
+                        }));
+                    }
+                    3 => {
+                        return Ok(json!({
+                            "appHandle": "h1",
+                            "name": "1Password",
+                            "bundleId": "com.1password.1password",
+                            "running": true,
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+            base_handler(windows.clone(), activity.clone())(method, params)
+        })
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+        let authorized = || ObserveRequest {
+            app: Some("app-1"),
+            window: Some("w1"),
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
+            max_elements: Some(100),
+            authorized_app_id: Some("com.apple.notes"),
+        };
+        let states_before = helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getState")
+            .count();
+
+        drift.store(1, std::sync::atomic::Ordering::SeqCst);
+        let error = observe(&connection, &mut state, &config, authorized())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
+        assert!(!error.fatal, "identity drift leaves the connection usable");
+
+        drift.store(2, std::sync::atomic::Ordering::SeqCst);
+        let error = observe(&connection, &mut state, &config, authorized())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code, "STALE_APP",
+            "a replaced native handle must be observed again"
+        );
+
+        drift.store(3, std::sync::atomic::Ordering::SeqCst);
+        let error = observe(&connection, &mut state, &config, authorized())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROTECTED_APP");
+
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "getState")
+                .count(),
+            states_before,
+            "identity drift is refused before the helper reads the UI"
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_credential_targets_are_refused_before_reading_or_acting() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        state.app_refs.insert("app-1".to_owned(), "h1".to_owned());
+        state
+            .app_names
+            .insert("app-1".to_owned(), "1Password".to_owned());
+        state.app_identities.insert(
+            "app-1".to_owned(),
+            AppIdentity {
+                canonical_app_id: "com.1password.1password".to_owned(),
+                bundle_id: Some("com.1password.1password".to_owned()),
+                executable: None,
+            },
+        );
+        state.insert_observation(
+            "obs-1".to_owned(),
+            Observation {
+                app_ref: "app-1".to_owned(),
+                app_handle: "h1".to_owned(),
+                window_id: Some("w1".to_owned()),
+                snapshot_id: "snap-1".to_owned(),
+                elements: HashMap::from([(
+                    "4".to_owned(),
+                    ElementInfo {
+                        value_writable: Some(true),
+                    },
+                )]),
+                complete_elements: true,
+                last_used: 0,
+            },
+        );
+        let observe_request = ObserveRequest {
+            app: Some("app-1"),
+            window: Some("w1"),
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: true,
+            max_elements: Some(100),
+            authorized_app_id: None,
+        };
+        let error = observe(&connection, &mut state, &config, observe_request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROTECTED_APP");
+        assert_eq!(error.message, PROTECTED_APP_REFUSAL);
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &click_target("@obs-1:e4"),
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROTECTED_APP");
+        let error = type_secret(
+            &connection,
+            &mut state,
+            &config,
+            "@obs-1:e4",
+            "secret-value",
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROTECTED_APP");
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Activate,
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROTECTED_APP");
+        assert!(
+            !helper.requests().iter().any(|(method, _)| matches!(
+                method.as_str(),
+                "getState" | "screenshot" | "click" | "typeText" | "setValue" | "activate"
+            )),
+            "a protected application never reaches its UI or input path"
+        );
     }
 }

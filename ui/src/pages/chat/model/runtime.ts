@@ -350,7 +350,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // machine's policy even in a shared container.
   const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView): boolean =>
     "reason" in card &&
-    card.reason === "first_use_local" &&
+    (card.reason === "first_use_local" ||
+      card.reason === "app_access" ||
+      card.reason === "app_foreground") &&
     chatState.computers.some(
       (computer) => computer.id === card.computer && computer.owner === account()?.id,
     );

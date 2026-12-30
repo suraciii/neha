@@ -586,6 +586,18 @@ fn wire_names_keep_their_bytes() {
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
         (EventKind::GroupUpdated, "neha.group.updated"),
         (EventKind::ProviderUpdated, "neha.provider.updated"),
+        (
+            EventKind::ComputerAppGrantSet,
+            "neha.computer.app_grant_set",
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            "neha.computer.app_grant_revoked",
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            "neha.computer.foreground_policy_set",
+        ),
     ] {
         assert_eq!(kind.as_str(), name);
         assert_eq!(name.parse::<EventKind>().unwrap(), kind);
@@ -651,6 +663,152 @@ fn a_space_review_model_names_a_model_or_clears_it_and_only_a_user_authors_it() 
         .validate()
         .is_err()
     );
+}
+
+#[test]
+fn computer_app_policy_events_are_owner_authored_authority() {
+    use super::{
+        ComputerAppForegroundPolicySet, ComputerAppGrantRevoked, ComputerAppGrantSet,
+        MAX_APP_ID_CHARS, MAX_APP_NAME_CHARS,
+    };
+    use serde_json::json;
+
+    for kind in [
+        EventKind::ComputerAppGrantSet,
+        EventKind::ComputerAppGrantRevoked,
+        EventKind::ComputerAppForegroundPolicySet,
+    ] {
+        assert_eq!(kind.class(), EventClass::Authority);
+        assert_eq!(kind.supported_version(), 1);
+        let user = Id::new();
+        assert!(kind.validate_author(Author::User(user), None).is_ok());
+        assert!(
+            kind.validate_author(Author::Bot(Id::new()), Some(user))
+                .is_err()
+        );
+        assert!(
+            kind.validate_author(Author::User(user), Some(Id::new()))
+                .is_err()
+        );
+    }
+
+    let computer = Id::new();
+    let grant = json!({
+        "computer": computer,
+        "app_id": "com.apple.notes",
+        "app_name": "Notes",
+        "allow_foreground": false,
+    });
+    let EventData::ComputerAppGrantSet(set) =
+        EventKind::ComputerAppGrantSet.decode(&grant).unwrap()
+    else {
+        panic!("an app grant decodes to its data");
+    };
+    assert_eq!(
+        set,
+        ComputerAppGrantSet {
+            computer,
+            app_id: "com.apple.notes".to_owned(),
+            app_name: "Notes".to_owned(),
+            allow_foreground: false,
+        }
+    );
+    assert_eq!(serde_json::to_value(&set).unwrap(), grant);
+
+    let revoke = json!({"computer": computer, "app_id": "com.apple.notes"});
+    let EventData::ComputerAppGrantRevoked(revoked) =
+        EventKind::ComputerAppGrantRevoked.decode(&revoke).unwrap()
+    else {
+        panic!("an app grant revoke decodes to its data");
+    };
+    assert_eq!(
+        revoked,
+        ComputerAppGrantRevoked {
+            computer,
+            app_id: "com.apple.notes".to_owned(),
+        }
+    );
+
+    let policy = json!({"computer": computer, "require_foreground_consent": true});
+    let EventData::ComputerAppForegroundPolicySet(set) = EventKind::ComputerAppForegroundPolicySet
+        .decode(&policy)
+        .unwrap()
+    else {
+        panic!("a foreground policy decodes to its data");
+    };
+    assert_eq!(
+        set,
+        ComputerAppForegroundPolicySet {
+            computer,
+            require_foreground_consent: true,
+        }
+    );
+
+    // The owner writes these events as a User, never acting for someone else.
+    let author = Author::User(Id::new());
+    assert!(
+        EventDraft::new(EventKind::ComputerAppGrantSet, author, grant)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::ComputerAppGrantRevoked, author, revoke)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::ComputerAppForegroundPolicySet, author, policy)
+            .validate()
+            .is_ok()
+    );
+
+    // Both fields name an application in bounded text.
+    for bad in [
+        json!({
+            "computer": computer,
+            "app_id": " ",
+            "app_name": "Notes",
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "com.apple.notes",
+            "app_name": "",
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "a".repeat(MAX_APP_ID_CHARS + 1),
+            "app_name": "Notes",
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "com.apple.notes",
+            "app_name": "n".repeat(MAX_APP_NAME_CHARS + 1),
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "com.apple.notes\t",
+            "app_name": "Notes",
+            "allow_foreground": false,
+        }),
+    ] {
+        assert!(
+            EventKind::ComputerAppGrantSet.decode(&bad).is_err(),
+            "a grant names one application in bounded text: {bad}"
+        );
+    }
+    for bad in [
+        json!({"computer": computer, "app_id": ""}),
+        json!({"computer": computer, "app_id": "a".repeat(MAX_APP_ID_CHARS + 1)}),
+    ] {
+        assert!(
+            EventKind::ComputerAppGrantRevoked.decode(&bad).is_err(),
+            "a revoke names one bounded application: {bad}"
+        );
+    }
 }
 
 #[test]
@@ -3957,6 +4115,9 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::ComputerGrantAdded
         | EventKind::ComputerGrantRemoved
         | EventKind::LocalExecutionPolicySet
+        | EventKind::ComputerAppGrantSet
+        | EventKind::ComputerAppGrantRevoked
+        | EventKind::ComputerAppForegroundPolicySet
         | EventKind::ChatCreated
         | EventKind::GroupCreated
         | EventKind::GroupMemberAdded
@@ -4434,6 +4595,29 @@ fn derived_event_payloads_reject_an_unknown_field() {
             json!({
                 "page": Id::new(),
                 "token_hash": "ab".repeat(32),
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantSet,
+            json!({
+                "computer": Id::new(),
+                "app_id": "com.apple.notes",
+                "app_name": "Notes",
+                "allow_foreground": false,
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            json!({
+                "computer": Id::new(),
+                "app_id": "com.apple.notes",
+            }),
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            json!({
+                "computer": Id::new(),
+                "require_foreground_consent": true,
             }),
         ),
     ];

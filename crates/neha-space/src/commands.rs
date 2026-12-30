@@ -273,11 +273,12 @@ use chats::{
 pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop,
-    computer_apply_update, computer_create, computer_delete, computer_execution_policy_set,
-    computer_mcp_config_get, computer_mcp_config_set, computer_mcp_test,
-    computer_permission_request, computer_rename, computer_revoke, computer_set_update_policy,
-    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
-    computer_wake, desktop_usage, list_computers,
+    computer_app_foreground_policy_set, computer_app_grant_revoke, computer_apply_update,
+    computer_create, computer_delete, computer_execution_policy_set, computer_mcp_config_get,
+    computer_mcp_config_set, computer_mcp_test, computer_permission_request, computer_rename,
+    computer_revoke, computer_set_update_policy, computer_ssh_create, computer_ssh_probe,
+    computer_ssh_update, computer_stop, computer_update, computer_wake, desktop_usage,
+    list_computers,
 };
 pub(crate) use control::{
     ScreenPauseOutcome, ScreenResumeOutcome, close_voice_control, pause_screen, resume_screen,
@@ -629,6 +630,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::ComputerSetUpdatePolicy { .. }
         | CommandCall::ComputerApplyUpdate { .. }
         | CommandCall::ComputerExecutionPolicySet { .. }
+        | CommandCall::ComputerAppGrantRevoke { .. }
+        | CommandCall::ComputerAppForegroundPolicySet { .. }
         | CommandCall::ComputerPermissionRequest { .. }
         | CommandCall::ComputerMcpConfigGet { .. }
         | CommandCall::ComputerMcpConfigSet { .. }

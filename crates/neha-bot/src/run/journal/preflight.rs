@@ -566,6 +566,8 @@ mod tests {
             supports_full_access: true,
             supports_cwd: true,
             execution_policy: None,
+            app_grants: Vec::new(),
+            require_foreground_consent: None,
             update_policy: None,
             path_style: PathStyle::Posix,
             sandboxed: None,

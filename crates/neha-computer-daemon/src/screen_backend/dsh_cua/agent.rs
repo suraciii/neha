@@ -95,6 +95,9 @@ pub(super) struct ActivityMark {
 pub(crate) struct BotAppState {
     pub(super) app_refs: HashMap<String, String>,
     pub(super) app_names: HashMap<String, String>,
+    /// The canonical identity and protection metadata each tracked application
+    /// was listed with, keyed by its application reference.
+    pub(super) app_identities: HashMap<String, AppIdentity>,
     pub(super) selector_refs: HashMap<String, String>,
     pub(super) windows: HashMap<String, String>,
     pub(super) observations: HashMap<String, Observation>,
@@ -128,6 +131,19 @@ pub(crate) struct BotAppState {
     /// this scope so it observes the application its `target` references
     /// belong to; a successful observation clears it.
     pub(super) last_scope: Option<(String, Option<String>)>,
+}
+
+/// The identity metadata one tracked application was listed with.
+///
+/// The daemon uses it as the baseline for a live `getApp` re-read before it
+/// reads or acts on the application: a selector that now resolves to another
+/// identity or handle is drift, and the protected-app rule is applied to both
+/// the recorded and the live identity.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AppIdentity {
+    pub(super) canonical_app_id: String,
+    pub(super) bundle_id: Option<String>,
+    pub(super) executable: Option<String>,
 }
 
 pub(super) struct Observation {
@@ -198,6 +214,11 @@ impl BotAppState {
         }
     }
 
+    /// Records one application's canonical identity and protection metadata.
+    pub(super) fn set_app_identity(&mut self, app_ref: &str, identity: AppIdentity) {
+        self.app_identities.insert(app_ref.to_owned(), identity);
+    }
+
     /// Forgets every selector, handle, window, observation, coordinate frame,
     /// and activity mark of one application that exited.
     pub(super) fn forget_app(&mut self, app_ref: &str) {
@@ -220,6 +241,7 @@ impl BotAppState {
         self.selector_refs
             .retain(|_, reference| reference != app_ref);
         self.app_names.remove(app_ref);
+        self.app_identities.remove(app_ref);
         self.windows.retain(|_, owner| owner != app_ref);
         if self.latest_app.as_deref() == Some(app_ref) {
             self.latest_app = None;
@@ -276,7 +298,7 @@ pub(super) struct Bounds {
 }
 
 impl WindowInfo {
-    pub(super) fn json(&self, app_ref: &str, app_name: &str) -> Value {
+    pub(super) fn json(&self, app_ref: &str, app_name: &str, canonical_app_id: &str) -> Value {
         json!({
             "app": app_ref,
             "window_id": self.id,
@@ -284,6 +306,7 @@ impl WindowInfo {
             "title": self.title,
             "app_name": app_name,
             "name": app_name,
+            "canonical_app_id": canonical_app_id,
             "pid": Value::Null,
             "is_on_screen": self.on_screen,
             "on_current_space": self.on_current_space,
@@ -426,6 +449,7 @@ impl DshCua {
                 include_menus,
                 screenshot,
                 max_elements,
+                authorized_app_id,
             } => {
                 let connection = guard.connection.clone().ok_or_else(stale_app_error)?;
                 let observation = super::observe::observe(
@@ -440,6 +464,7 @@ impl DshCua {
                         include_menus: *include_menus,
                         screenshot: *screenshot,
                         max_elements: *max_elements,
+                        authorized_app_id: authorized_app_id.as_deref(),
                     },
                 )
                 .await;
@@ -456,7 +481,13 @@ impl DshCua {
                     }
                 }
             }
-            ScreenCommand::AppAct { app, window, action } => {
+            ScreenCommand::AppAct {
+                app,
+                window,
+                action,
+                authorized_app_id,
+                allow_foreground,
+            } => {
                 if self.cleanup_unconfirmed.load(Ordering::SeqCst) {
                     return Err("INPUT_CLEANUP_UNCONFIRMED: native cleanup was not confirmed; inspect the desktop for stuck keys or buttons and reconnect before further input".to_owned());
                 }
@@ -468,6 +499,8 @@ impl DshCua {
                     app.as_deref(),
                     window.as_deref(),
                     action,
+                    authorized_app_id.as_deref(),
+                    *allow_foreground,
                 )
                 .await
                 {
@@ -487,7 +520,11 @@ impl DshCua {
                     }
                 }
             }
-            ScreenCommand::AppTypeSecret { target, text } => {
+            ScreenCommand::AppTypeSecret {
+                target,
+                text,
+                authorized_app_id,
+            } => {
                 if self.cleanup_unconfirmed.load(Ordering::SeqCst) {
                     return Err("INPUT_CLEANUP_UNCONFIRMED: native cleanup was not confirmed; inspect the desktop for stuck keys or buttons and reconnect before further input".to_owned());
                 }
@@ -498,6 +535,7 @@ impl DshCua {
                     &self.config,
                     target,
                     text,
+                    authorized_app_id.as_deref(),
                 )
                 .await;
                 match &result {

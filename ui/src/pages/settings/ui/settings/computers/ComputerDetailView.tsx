@@ -863,6 +863,8 @@ export default function ComputerDetailView(props: {
                 permission={detailState.permission}
                 localAppControlEnabled={sectionProps.localAppControlEnabled}
                 onRequestPermission={sectionProps.onRequestPermission}
+                onSetAppForegroundPolicy={sectionProps.onSetAppForegroundPolicy}
+                onRevokeAppGrant={sectionProps.onRevokeAppGrant}
               />
             </Show>
           </div>

@@ -719,7 +719,14 @@ pub enum ScreenCommand {
     AppType { target: String, text: String },
     /// Types a Vault secret into one control from the Bot's latest snapshot
     /// without echoing its text or length.
-    AppTypeSecret { target: String, text: SecretText },
+    AppTypeSecret {
+        target: String,
+        text: SecretText,
+        /// The canonical application identity the Space authorized for this
+        /// call; `None` from an older Space skips the daemon's re-check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorized_app_id: Option<String>,
+    },
     /// Replaces the value of a target control.
     AppSetValue { target: String, value: String },
     /// Scrolls a target control in its own window.
@@ -750,6 +757,10 @@ pub enum ScreenCommand {
         screenshot: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_elements: Option<u32>,
+        /// The canonical application identity the Space authorized for this
+        /// observation; `None` from an older Space skips the daemon's re-check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorized_app_id: Option<String>,
     },
     /// Runs one accessibility or input action on an observed Local
     /// application.
@@ -762,6 +773,15 @@ pub enum ScreenCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<String>,
         action: AppAction,
+        /// The canonical application identity the Space authorized for this
+        /// batch; `None` from an older Space skips the daemon's re-check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorized_app_id: Option<String>,
+        /// Whether the Space's User allowed this batch to bring the
+        /// application to the foreground. Ignored without `authorized_app_id`,
+        /// so an older Space keeps its previous behavior.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_foreground: bool,
     },
     /// Reads the screen as the JPEG a Model reads.
     Screenshot,
@@ -984,10 +1004,15 @@ impl std::fmt::Debug for ScreenCommand {
                 .field("target", target)
                 .field("text", text)
                 .finish(),
-            Self::AppTypeSecret { target, .. } => f
+            Self::AppTypeSecret {
+                target,
+                authorized_app_id,
+                ..
+            } => f
                 .debug_struct("AppTypeSecret")
                 .field("target", target)
                 .field("text", &"[redacted]")
+                .field("authorized_app_id", authorized_app_id)
                 .finish(),
             Self::AppSetValue { target, value } => f
                 .debug_struct("AppSetValue")
@@ -1027,6 +1052,7 @@ impl std::fmt::Debug for ScreenCommand {
                 include_menus,
                 screenshot,
                 max_elements,
+                authorized_app_id,
             } => f
                 .debug_struct("AppObserve")
                 .field("app", app)
@@ -1036,16 +1062,21 @@ impl std::fmt::Debug for ScreenCommand {
                 .field("include_menus", include_menus)
                 .field("screenshot", screenshot)
                 .field("max_elements", max_elements)
+                .field("authorized_app_id", authorized_app_id)
                 .finish(),
             Self::AppAct {
                 app,
                 window,
                 action,
+                authorized_app_id,
+                allow_foreground,
             } => f
                 .debug_struct("AppAct")
                 .field("app", app)
                 .field("window", window)
                 .field("action", action)
+                .field("authorized_app_id", authorized_app_id)
+                .field("allow_foreground", allow_foreground)
                 .finish(),
             Self::BrowserNavigate { url } => {
                 f.debug_struct("BrowserNavigate").field("url", url).finish()
@@ -1182,16 +1213,60 @@ pub struct ResolvedAppTarget {
     pub has_activate: bool,
 }
 
+/// The refusal code a daemon returns when an application command targets an
+/// application other than the one the Space authorized.
+pub const APP_NOT_AUTHORIZED_CODE: &str = "APP_NOT_AUTHORIZED";
+
+/// The refusal code a daemon returns when an `app_act` batch tries to bring an
+/// application to the foreground without the User's foreground consent.
+pub const FOREGROUND_NOT_ALLOWED_CODE: &str = "FOREGROUND_NOT_ALLOWED";
+
+/// Why Neha refuses to read or operate a password manager or credential app.
+///
+/// The same sentence travels as the daemon's `PROTECTED_APP` refusal, the
+/// Space's pre-dispatch refusal, and the planner's refusal reason.
+pub const PROTECTED_APP_REFUSAL: &str =
+    "Neha never reads or operates password managers or credential apps";
+
+/// Why an application command is refused when its target cannot be resolved
+/// to one real application.
+pub const APP_TARGET_UNKNOWN_REFUSAL: &str =
+    "the target application could not be resolved; call app_windows again and retry";
+
+/// Why an application command is refused when the User has not authorized the
+/// application yet.
+pub const APP_NOT_GRANTED_REFUSAL: &str =
+    "the user has not allowed Neha to control this application";
+
+/// Why an `activate` action is refused when the User has not allowed this
+/// application to take the foreground.
+pub const FOREGROUND_REFUSAL: &str =
+    "the user has not allowed Neha to bring this application to the foreground";
+
 /// Derives the deterministic identity of one application.
 ///
 /// A non-empty bundle id (lower-cased) wins, because it names the same
-/// application across locales and display names. Otherwise the normalized
-/// display name answers, prefixed with `name:` so the two families never
-/// collide.
+/// application across locales and display names. Otherwise a non-empty
+/// executable path answers by its lower-cased base name, split on `/` and
+/// `\`. Otherwise the normalized display name answers, prefixed with `name:`
+/// so the families never collide; an empty name becomes `name:unknown`.
 #[must_use]
-pub fn canonical_app_id(bundle_id: Option<&str>, app_name: &str) -> String {
+pub fn canonical_app_id_for(
+    bundle_id: Option<&str>,
+    executable: Option<&str>,
+    app_name: &str,
+) -> String {
     if let Some(bundle) = bundle_id.map(str::trim).filter(|bundle| !bundle.is_empty()) {
         return bundle.to_lowercase();
+    }
+    if let Some(base) = executable
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .and_then(|path| path.rsplit(['/', '\\']).next())
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+    {
+        return base.to_lowercase();
     }
     let normalized = app_name
         .trim()
@@ -1205,6 +1280,84 @@ pub fn canonical_app_id(bundle_id: Option<&str>, app_name: &str) -> String {
     } else {
         format!("name:{normalized}")
     }
+}
+
+/// Derives the deterministic identity of one application from the identity a
+/// Space knew before executable paths were reported.
+#[must_use]
+pub fn canonical_app_id(bundle_id: Option<&str>, app_name: &str) -> String {
+    canonical_app_id_for(bundle_id, None, app_name)
+}
+
+/// Returns why Neha refuses to read or operate one application when its
+/// identity names a password manager or credential app, or `None` for an
+/// ordinary application.
+///
+/// Matching is case-insensitive: bundle ids are compared exactly except the
+/// 1Password, Dashlane, and LastPass families, which match by prefix;
+/// executable names are compared by their lower-cased base name; display
+/// names are compared after trimming and lower-casing.
+#[must_use]
+pub fn protected_credential_app(
+    bundle_id: Option<&str>,
+    executable: Option<&str>,
+    app_name: &str,
+) -> Option<&'static str> {
+    fn protected_bundle(bundle: &str) -> bool {
+        matches!(
+            bundle,
+            "com.apple.keychainaccess"
+                | "com.apple.passwords"
+                | "com.bitwarden.desktop"
+                | "org.keepassxc.keepassxc"
+        ) || bundle.starts_with("com.1password.")
+            || bundle.starts_with("com.dashlane.")
+            || bundle.starts_with("com.lastpass.")
+    }
+    fn protected_executable(executable: &str) -> bool {
+        let base = executable.rsplit(['/', '\\']).next().unwrap_or(executable);
+        let base = base.trim().to_lowercase();
+        let base = base.strip_suffix(".exe").unwrap_or(&base);
+        matches!(
+            base,
+            "1password"
+                | "bitwarden"
+                | "keepassxc"
+                | "keepass"
+                | "credwiz"
+                | "dashlane"
+                | "lastpass"
+        )
+    }
+    fn protected_name(name: &str) -> bool {
+        let name = name.trim().to_lowercase();
+        matches!(
+            name.as_str(),
+            "keychain access"
+                | "passwords"
+                | "1password"
+                | "bitwarden"
+                | "keepassxc"
+                | "keepass"
+                | "dashlane"
+                | "lastpass"
+                | "credential manager"
+                // Localized display names of the same credential apps on a
+                // macOS or Windows whose interface language is Chinese. The
+                // helper-reported bundle id or executable name wins when it
+                // exists; this covers the legacy driver, which reports only a
+                // display name.
+                | "钥匙串访问"
+                | "密码"
+                | "凭据管理器"
+        )
+    }
+    let protected = bundle_id
+        .map(|bundle| protected_bundle(bundle.trim().to_lowercase().as_str()))
+        .unwrap_or(false)
+        || executable.is_some_and(protected_executable)
+        || protected_name(app_name);
+    protected.then_some(PROTECTED_APP_REFUSAL)
 }
 
 /// How a process read renders its answer.
@@ -1722,8 +1875,10 @@ pub struct ProcessInfo {
 /// `HostFrame::RemoveEmptyBotDir`; 29 the remote update protocol; 30
 /// `WireAction::Document`/`DeviceFrame::DocumentResult`; 31 the coding
 /// conversation read (`ProcessReadView::Conversation` and
-/// `ProcessReply::conversation`).
-pub const CHANNEL_VERSION: u32 = 31;
+/// `ProcessReply::conversation`); 32 the per-application authorization fields
+/// on `AppObserve`/`AppAct`/`AppTypeSecret` (`authorized_app_id` and
+/// `allow_foreground`).
+pub const CHANNEL_VERSION: u32 = 32;
 
 /// The oldest Computer channel version this Space accepts on a working channel.
 ///
@@ -1763,6 +1918,10 @@ pub const DOCUMENT_ENGINE_CHANNEL_VERSION: u32 = 30;
 /// The channel version that introduced the coding conversation read
 /// (`ProcessReadView::Conversation` and the reduced turn on `ProcessReply`).
 pub const CODING_CONVERSATION_CHANNEL_VERSION: u32 = 31;
+/// The channel version that introduced the per-application authorization
+/// fields (`authorized_app_id` and `allow_foreground`) on application
+/// commands.
+pub const APP_AUTH_CHANNEL_VERSION: u32 = 32;
 
 /// Capability name for Computer-local MCP tools.
 pub const COMPUTER_MCP_CAPABILITY: &str = "computer_mcp";
@@ -1782,6 +1941,10 @@ pub const CODING_CONVERSATION_CAPABILITY: &str = "coding_conversation";
 /// Capability name for reading a coding agent's historical native transcript
 /// slice (`HostFrame::CodingTranscriptSlice`).
 pub const CODING_TRANSCRIPT_CAPABILITY: &str = "coding_transcript";
+/// Capability name for the per-application authorization fields on
+/// `AppObserve`/`AppAct`/`AppTypeSecret` (`authorized_app_id` and
+/// `allow_foreground`).
+pub const APP_AUTH_CAPABILITY: &str = "app_auth";
 /// Capability name for `read_file` line windowing (`offset`/`limit`) and
 /// `WireAction::EditFile`.
 pub const FILE_EDIT_WINDOW_CAPABILITY: &str = "file_edit_window";
@@ -1803,7 +1966,7 @@ pub const WORKER_HAS_OFFICE_PYTHON_CAPABILITY: &str = "has_office_python";
 ///
 /// Future additive capabilities leave their legacy floor as `None` so they are
 /// gated solely by explicit advertisement without bumping [`CHANNEL_VERSION`].
-const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 8] = [
+const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 9] = [
     (COMPUTER_MCP_CAPABILITY, Some(COMPUTER_MCP_CHANNEL_VERSION)),
     (
         WORKSPACE_MANAGEMENT_CAPABILITY,
@@ -1824,6 +1987,7 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 8] = [
     ),
     (CODING_TRANSCRIPT_CAPABILITY, None),
     (FILE_EDIT_WINDOW_CAPABILITY, None),
+    (APP_AUTH_CAPABILITY, Some(APP_AUTH_CHANNEL_VERSION)),
 ];
 
 /// The user-space tools a Hosted Worker's image reports in its Hello.
@@ -3312,9 +3476,11 @@ mod tests {
             include_menus: false,
             screenshot: true,
             max_elements: Some(100),
+            authorized_app_id: Some("com.apple.notes".to_owned()),
         };
         let encoded = serde_json::to_value(&observe).unwrap();
         assert_eq!(encoded["kind"], "app_observe");
+        assert_eq!(encoded["authorized_app_id"], "com.apple.notes");
         assert_eq!(
             serde_json::from_value::<ScreenCommand>(encoded).unwrap(),
             observe
@@ -3333,22 +3499,31 @@ mod tests {
                 count: 2,
                 modifiers: Vec::new(),
             },
+            authorized_app_id: Some("com.apple.notes".to_owned()),
+            allow_foreground: true,
         };
         assert!(act.is_app() && act.is_input());
+        let act_encoded = serde_json::to_value(&act).unwrap();
+        assert_eq!(act_encoded["authorized_app_id"], "com.apple.notes");
+        assert_eq!(act_encoded["allow_foreground"], true);
         assert_eq!(
-            serde_json::from_value::<ScreenCommand>(serde_json::to_value(&act).unwrap()).unwrap(),
+            serde_json::from_value::<ScreenCommand>(act_encoded).unwrap(),
             act
         );
         let wait = ScreenCommand::AppAct {
             app: None,
             window: None,
             action: AppAction::Wait { ms: 10 },
+            authorized_app_id: None,
+            allow_foreground: false,
         };
         assert!(wait.is_app() && !wait.is_input());
         let elapsed = ScreenCommand::AppAct {
             app: None,
             window: None,
             action: AppAction::Show,
+            authorized_app_id: None,
+            allow_foreground: false,
         };
         assert!(elapsed.is_input());
 
@@ -3356,10 +3531,178 @@ mod tests {
         let secret = ScreenCommand::AppTypeSecret {
             target: "@s:e1".to_owned(),
             text: "hunter2".into(),
+            authorized_app_id: Some("com.apple.notes".to_owned()),
         };
         let debug = format!("{secret:?}");
         assert!(!debug.contains("hunter2"), "{debug}");
         assert!(debug.contains("[redacted]"), "{debug}");
+        assert!(debug.contains("authorized_app_id"), "{debug}");
+    }
+
+    #[test]
+    fn older_application_commands_decode_without_authorization_fields_and_new_ones_round_trip() {
+        // A v31 Space omits both new fields; the daemon must decode the old
+        // payloads as the previous behavior (no re-check, no foreground gate).
+        let observe: ScreenCommand = serde_json::from_str(
+            r#"{"kind":"app_observe","app":"app-1","window":"w1","query":null,"show_diff":false,"include_menus":false,"screenshot":false,"max_elements":null}"#,
+        )
+        .unwrap();
+        match observe {
+            ScreenCommand::AppObserve {
+                authorized_app_id, ..
+            } => assert_eq!(authorized_app_id, None),
+            other => panic!("expected app_observe, got {other:?}"),
+        }
+        let act: ScreenCommand = serde_json::from_str(
+            r#"{"kind":"app_act","app":null,"window":"w1","action":{"kind":"click","target":"@obs-1:e2"}}"#,
+        )
+        .unwrap();
+        match act {
+            ScreenCommand::AppAct {
+                authorized_app_id,
+                allow_foreground,
+                ..
+            } => {
+                assert_eq!(authorized_app_id, None);
+                assert!(!allow_foreground);
+            }
+            other => panic!("expected app_act, got {other:?}"),
+        }
+        let secret: ScreenCommand = serde_json::from_str(
+            r#"{"kind":"app_type_secret","target":"@obs-1:e2","text":"secret"}"#,
+        )
+        .unwrap();
+        match secret {
+            ScreenCommand::AppTypeSecret {
+                authorized_app_id, ..
+            } => assert_eq!(authorized_app_id, None),
+            other => panic!("expected app_type_secret, got {other:?}"),
+        }
+        // An old daemon receives the v31 spelling unchanged when the new
+        // fields stay at their defaults.
+        let old_observe = ScreenCommand::AppObserve {
+            app: Some("app-1".to_owned()),
+            window: None,
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
+            max_elements: None,
+            authorized_app_id: None,
+        };
+        let encoded = serde_json::to_value(&old_observe).unwrap();
+        assert!(encoded.get("authorized_app_id").is_none(), "{encoded}");
+        let old_act = ScreenCommand::AppAct {
+            app: None,
+            window: None,
+            action: AppAction::Wait { ms: 1 },
+            authorized_app_id: None,
+            allow_foreground: false,
+        };
+        let encoded = serde_json::to_value(&old_act).unwrap();
+        assert!(encoded.get("authorized_app_id").is_none(), "{encoded}");
+        assert!(encoded.get("allow_foreground").is_none(), "{encoded}");
+    }
+
+    #[test]
+    fn canonical_app_ids_prefer_bundle_then_executable_then_name() {
+        use super::{canonical_app_id, canonical_app_id_for};
+        assert_eq!(
+            canonical_app_id_for(
+                Some("com.apple.Notes"),
+                Some("/Applications/Notes"),
+                "Notes"
+            ),
+            "com.apple.notes"
+        );
+        assert_eq!(
+            canonical_app_id_for(
+                None,
+                Some("/Applications/Notes.app/Contents/MacOS/Notes"),
+                "Notes"
+            ),
+            "notes"
+        );
+        assert_eq!(
+            canonical_app_id_for(
+                None,
+                Some(r"C:\Program Files\1Password\1Password.exe"),
+                "1Password"
+            ),
+            "1password.exe"
+        );
+        assert_eq!(
+            canonical_app_id_for(None, Some("  "), "  Visual   Studio  "),
+            "name:visual-studio"
+        );
+        assert_eq!(canonical_app_id_for(None, None, "   "), "name:unknown");
+        // The PR 1 helper keeps its exact behavior and delegates.
+        assert_eq!(
+            canonical_app_id(Some("COM.Apple.Notes"), "Notes"),
+            "com.apple.notes"
+        );
+        assert_eq!(canonical_app_id(None, "Notes"), "name:notes");
+        assert_eq!(canonical_app_id(None, ""), "name:unknown");
+    }
+
+    #[test]
+    fn protected_credential_apps_cover_bundles_executables_and_names() {
+        use super::protected_credential_app;
+        for (bundle, executable, name) in [
+            (Some("com.apple.keychainaccess"), None, "Keychain Access"),
+            (Some("com.apple.passwords"), None, "Passwords"),
+            (Some("com.1password.1password"), None, "1Password"),
+            (Some("com.bitwarden.desktop"), None, "Bitwarden"),
+            (Some("org.keepassxc.keepassxc"), None, "KeePassXC"),
+            (Some("com.dashlane.dashlane"), None, "Dashlane"),
+            (Some("com.lastpass.lastpass"), None, "LastPass"),
+            (
+                None,
+                Some(r"C:\Program Files\1Password\1Password.exe"),
+                "Something",
+            ),
+            (None, Some("bitwarden.exe"), "Something"),
+            (None, Some("/usr/bin/keepassxc"), "Something"),
+            (None, Some("keepass.exe"), "Something"),
+            (None, Some("credwiz.exe"), "Something"),
+            (None, Some("dashlane.exe"), "Something"),
+            (None, Some("lastpass.exe"), "Something"),
+            (None, None, "Keychain Access"),
+            (None, None, "Passwords"),
+            (None, None, "1Password"),
+            (None, None, "Bitwarden"),
+            (None, None, "KeePassXC"),
+            (None, None, "KeePass"),
+            (None, None, "Dashlane"),
+            (None, None, "LastPass"),
+            (None, None, "Credential Manager"),
+            (None, None, "钥匙串访问"),
+            (None, None, "密码"),
+            (None, None, "凭据管理器"),
+        ] {
+            let reason = protected_credential_app(bundle, executable, name);
+            assert_eq!(
+                reason,
+                Some(super::PROTECTED_APP_REFUSAL),
+                "{bundle:?} {executable:?} {name}"
+            );
+        }
+        for (bundle, executable, name) in [
+            (
+                Some("com.apple.Notes"),
+                Some("/Applications/Notes"),
+                "Notes",
+            ),
+            (Some("com.tinyspeck.slackmacgap"), None, "Slack"),
+            (None, Some("/usr/bin/keepassxc-cli"), "Terminal"),
+            (None, None, "1Password Companion"),
+        ] {
+            assert_eq!(
+                protected_credential_app(bundle, executable, name),
+                None,
+                "{bundle:?} {executable:?} {name}"
+            );
+        }
     }
 
     #[test]
@@ -3766,11 +4109,12 @@ mod tests {
             ]
         );
         assert_eq!(super::MIN_CHANNEL_VERSION, 27);
-        assert_eq!(super::CHANNEL_VERSION, 31);
+        assert_eq!(super::CHANNEL_VERSION, 32);
         assert_eq!(super::MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         assert_eq!(super::REMOTE_UPDATE_CHANNEL_VERSION, 29);
         assert_eq!(super::DOCUMENT_ENGINE_CHANNEL_VERSION, 30);
         assert_eq!(super::CODING_CONVERSATION_CHANNEL_VERSION, 31);
+        assert_eq!(super::APP_AUTH_CHANNEL_VERSION, 32);
         const {
             assert!(
                 super::MAINTENANCE_PROTOCOL_MIN_VERSION >= super::REMOTE_UPDATE_CHANNEL_VERSION,
@@ -3922,6 +4266,7 @@ mod tests {
         assert!(!v28.supports(super::CODING_CONVERSATION_CAPABILITY));
         assert!(!v28.supports(super::CODING_TRANSCRIPT_CAPABILITY));
         assert!(!v28.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
+        assert!(!v28.supports(super::APP_AUTH_CAPABILITY));
         assert_eq!(
             v28.missing_features(),
             vec![
@@ -3930,11 +4275,18 @@ mod tests {
             ]
         );
 
+        let v31 = super::ChannelCapabilities::from_negotiated(31, &[]);
+        assert!(
+            !v31.supports(super::APP_AUTH_CAPABILITY),
+            "app_auth requires channel 32 or an explicit capability advertisement"
+        );
+
         let v31_legacy = super::ChannelCapabilities::from_negotiated(super::CHANNEL_VERSION, &[]);
         assert!(
             !v31_legacy.supports(super::FILE_EDIT_WINDOW_CAPABILITY),
             "file_edit_window requires explicit capability advertisement"
         );
+        assert!(v31_legacy.supports(super::APP_AUTH_CAPABILITY));
         assert!(v31_legacy.has_missing_known());
 
         let with_future = super::ChannelCapabilities::from_negotiated(
@@ -3959,6 +4311,8 @@ mod tests {
         assert!(advertised.contains(&super::FILE_EDIT_WINDOW_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::APP_AUTH_CAPABILITY.to_owned()));
+        assert_eq!(super::KNOWN_CHANNEL_CAPABILITIES.len(), 9);
     }
 
     #[test]

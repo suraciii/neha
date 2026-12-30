@@ -21,6 +21,7 @@ mod channel_origin;
 mod computer_grants;
 mod computer_pairing;
 mod computer_policy;
+mod computer_policy_apps;
 mod computer_update_policy;
 mod computer_working_dir;
 mod entity_resolve;

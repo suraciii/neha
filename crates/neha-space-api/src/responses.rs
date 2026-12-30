@@ -154,6 +154,8 @@ macro_rules! with_command_results {
             "computer_set_update_policy" => $crate::state::ComputerView,
             "computer_apply_update" => $crate::state::ComputerView,
             "computer_execution_policy_set" => $crate::state::ComputerView,
+            "computer_app_grant_revoke" => $crate::state::ComputerView,
+            "computer_app_foreground_policy_set" => $crate::state::ComputerView,
             "computer_permission_request" => $crate::responses::ComputerPermissionRequestResult,
             "computer_mcp_config_get" => $crate::responses::ComputerMcpConfigResult,
             "computer_mcp_config_set" => $crate::responses::ComputerMcpConfigResult,

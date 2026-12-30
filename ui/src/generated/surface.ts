@@ -1151,7 +1151,23 @@ computer: string,
 /**
  * The policy the owner chose.
  */
-policy: LocalExecutionPolicy, } } | { "name": "computer_permission_request", "args": {
+policy: LocalExecutionPolicy, } } | { "name": "computer_app_grant_revoke", "args": {
+/**
+ * The Local Computer whose application grant is withdrawn.
+ */
+computer: string,
+/**
+ * The application's canonical id.
+ */
+app_id: string, } } | { "name": "computer_app_foreground_policy_set", "args": {
+/**
+ * The Local Computer whose foreground policy changes.
+ */
+computer: string,
+/**
+ * Whether foreground consent is required before an application takes focus.
+ */
+require_foreground_consent: boolean, } } | { "name": "computer_permission_request", "args": {
 /**
  * The Local Computer.
  */
@@ -5363,4 +5379,4 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;

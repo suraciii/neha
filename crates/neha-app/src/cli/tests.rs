@@ -1545,6 +1545,40 @@ fn a_local_computer_scope_reads_as_the_owner_answer() {
 }
 
 #[test]
+fn application_cards_offer_the_named_grant_even_in_a_shared_container() {
+    let scope = json!({"app_grant": {
+        "computer": Id::new(),
+        "app_id": "com.example.notes",
+        "app_name": "Notes",
+        "allow_foreground": false,
+        "also_allow_local": false,
+    }});
+    assert_eq!(
+        super::scope_text(&fixture::<ApprovalScopeDisplay>(scope.clone())).as_deref(),
+        Some("viewing and operating Notes")
+    );
+    for reason in [ApprovalReason::AppAccess, ApprovalReason::AppForeground] {
+        let view = full_approval(
+            "app_act",
+            reason,
+            json!({
+                "summary": "Notes",
+                "lasting_scope": scope,
+                "arguments": {"actions": [{"kind": "activate"}]},
+            }),
+        );
+        let mut card = ApprovalCard::from_view(&view);
+        card.group = true;
+        assert_eq!(
+            card.always_scope().as_deref(),
+            Some("viewing and operating Notes")
+        );
+        assert!(card.options().contains("[A]lways allow"), "{card:?}");
+        assert!(!card.reason_text().is_empty());
+    }
+}
+
+#[test]
 fn a_group_card_never_offers_a_lasting_allow() {
     let card = ApprovalCard {
         group: true,
@@ -4809,6 +4843,8 @@ fn cli_exposes_every_user_facing_command_call() {
             ComputerCreate(_),
             ComputerUpdate(_),
             ComputerExecutionPolicySet { .. },
+            ComputerAppGrantRevoke { .. },
+            ComputerAppForegroundPolicySet { .. },
             ComputerRename { .. },
             ComputerReset { .. },
             ComputerRevoke { .. },

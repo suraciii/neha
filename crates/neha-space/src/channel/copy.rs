@@ -870,6 +870,17 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
             ApprovalScope::Screen {} => "这个 Bot 屏幕上的所有动作".to_owned(),
             ApprovalScope::LocalComputer { .. } => "你在这台本地电脑上的所有 Bot".to_owned(),
             ApprovalScope::AppControl { .. } => "这台本地电脑的应用控制".to_owned(),
+            ApprovalScope::AppGrant {
+                app_name,
+                allow_foreground,
+                ..
+            } => {
+                if *allow_foreground {
+                    format!("允许查看、操作 {app_name} 并切到前台")
+                } else {
+                    format!("允许查看和操作 {app_name}")
+                }
+            }
             ApprovalScope::ComputerUpdate { .. } => "以后自动更新这台本地电脑".to_owned(),
             ApprovalScope::Grant { folder } => format!("写入 {folder}"),
             ApprovalScope::ReadGrant { folder } => format!("读取 {folder} 下的文件"),
@@ -891,6 +902,17 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
                 "all your Bots on this local computer".to_owned()
             }
             ApprovalScope::AppControl { .. } => "app control on this local computer".to_owned(),
+            ApprovalScope::AppGrant {
+                app_name,
+                allow_foreground,
+                ..
+            } => {
+                if *allow_foreground {
+                    format!("viewing, operating, and foregrounding {app_name}")
+                } else {
+                    format!("viewing and operating {app_name}")
+                }
+            }
             ApprovalScope::ComputerUpdate { .. } => {
                 "automatic updates of this local computer from now on".to_owned()
             }
@@ -1094,6 +1116,40 @@ pub(crate) fn missed_notices_digest(locale: ChannelLocale, summaries: &[String])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_app_grant_scope_reads_in_both_languages() {
+        let scope = ApprovalScope::AppGrant {
+            computer: neha::id::Id::new(),
+            app_id: "com.example.notes".to_owned(),
+            app_name: "Notes".to_owned(),
+            allow_foreground: false,
+            also_allow_local: false,
+        };
+        assert_eq!(
+            scope_text(ChannelLocale::Zh, &scope),
+            "允许查看和操作 Notes"
+        );
+        assert_eq!(
+            scope_text(ChannelLocale::En, &scope),
+            "viewing and operating Notes"
+        );
+        let foreground = ApprovalScope::AppGrant {
+            computer: neha::id::Id::new(),
+            app_id: "com.example.notes".to_owned(),
+            app_name: "Notes".to_owned(),
+            allow_foreground: true,
+            also_allow_local: false,
+        };
+        assert_eq!(
+            scope_text(ChannelLocale::Zh, &foreground),
+            "允许查看、操作 Notes 并切到前台"
+        );
+        assert_eq!(
+            scope_text(ChannelLocale::En, &foreground),
+            "viewing, operating, and foregrounding Notes"
+        );
+    }
 
     #[test]
     fn plugin_add_url_guidance_names_the_destination_in_both_languages() {

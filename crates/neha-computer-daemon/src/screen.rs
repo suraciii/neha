@@ -735,6 +735,7 @@ impl Desktops {
             let mut input = InputGuard::new(started.input);
             end(children).await;
             clean_display(display).await;
+            let _ = std::fs::remove_dir_all(manager_home_path(display));
             #[cfg(target_os = "linux")]
             input.discard();
             guard.disarm();
@@ -1506,6 +1507,7 @@ impl Desktops {
             // Keep the input method's display lock until its directory is
             // cleaned, so a replacement start cannot race this teardown.
             clean_display(display).await;
+            let _ = std::fs::remove_dir_all(manager_home_path(display));
             #[cfg(target_os = "linux")]
             input.discard();
             guard.disarm();
@@ -1638,6 +1640,8 @@ impl Desktops {
             wait_ready(address, self.settings.ready_limit, &mut x_server, self).await
         {
             end(vec![x_server]).await;
+            clean_display(address.display).await;
+            let _ = std::fs::remove_dir_all(manager_home_path(address.display));
             return Err(error);
         }
         #[cfg(target_os = "linux")]
@@ -1672,6 +1676,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input.discard();
                 end(children).await;
+                clean_display(address.display).await;
+                let _ = std::fs::remove_dir_all(manager_home_path(address.display));
                 return Err(error);
             }
         };
@@ -1704,6 +1710,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input.discard();
                 end(children).await;
+                clean_display(address.display).await;
+                let _ = std::fs::remove_dir_all(manager_home_path(address.display));
                 return Err(error);
             }
         };
@@ -1735,6 +1743,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input.discard();
                 end(children).await;
+                clean_display(address.display).await;
+                let _ = std::fs::remove_dir_all(manager_home_path(address.display));
                 Err(error)
             }
         }

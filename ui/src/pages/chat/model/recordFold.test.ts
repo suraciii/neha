@@ -24,6 +24,8 @@ function host(known: Bot, opened: string | null = null) {
   const refreshRules = vi.fn();
   const setRuleEvents = vi.fn();
   const setPeopleEvents = vi.fn();
+  const setComputerEvents = vi.fn();
+  const refreshComputers = vi.fn();
   const refreshApprovalPreferences = vi.fn();
   const refreshFeatureFlags = vi.fn();
   const queueAttentionRefresh = vi.fn();
@@ -32,7 +34,7 @@ function host(known: Bot, opened: string | null = null) {
     desktop: { notify: vi.fn() },
     bots: { refreshBots },
     botPage: { reloadPageBot, refreshRules },
-    computers: { refreshComputers: vi.fn() },
+    computers: { refreshComputers },
     scheduler: { queueAttentionRefresh },
     chat: { bots: [known], activeBot: known, pageBot: known },
     accountId: () => "u1",
@@ -40,6 +42,8 @@ function host(known: Bot, opened: string | null = null) {
     updateChat,
     setRuleEvents,
     setPeopleEvents,
+    setComputerEvents,
+    refreshComputers,
     refreshApprovalPreferences,
     refreshFeatureFlags,
   } as unknown as RecordHost;
@@ -51,6 +55,8 @@ function host(known: Bot, opened: string | null = null) {
     refreshRules,
     setRuleEvents,
     setPeopleEvents,
+    setComputerEvents,
+    refreshComputers,
     refreshApprovalPreferences,
     refreshFeatureFlags,
     queueAttentionRefresh,
@@ -222,6 +228,42 @@ describe("User removal events", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(world.reloadPageBot).not.toHaveBeenCalled();
+  });
+});
+
+describe("Computer app policy events", () => {
+  it("refreshes the Computer list for grants, revocations, and foreground policy changes", () => {
+    const events = [
+      {
+        kind: "neha.computer.app_grant_set",
+        data: {
+          computer: "c1",
+          app_id: "com.apple.Safari",
+          app_name: "Safari",
+          allow_foreground: false,
+        },
+      },
+      {
+        kind: "neha.computer.app_grant_revoked",
+        data: { computer: "c1", app_id: "com.apple.Safari" },
+      },
+      {
+        kind: "neha.computer.foreground_policy_set",
+        data: { computer: "c1", require_foreground_consent: false },
+      },
+    ] as const;
+    for (const event of events) {
+      const world = host(bot("Scout"));
+      handleRecordEvent(world.host, {
+        seq: "8",
+        version: 1,
+        at: "2026-01-02T10:00:00.000Z",
+        author: { kind: "user", id: "u1" },
+        ...event,
+      } as unknown as RecordEvent);
+      expect(world.setComputerEvents).toHaveBeenCalledTimes(1);
+      expect(world.refreshComputers).toHaveBeenCalledWith({ coalesce: true });
+    }
   });
 });
 

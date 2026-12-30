@@ -840,6 +840,18 @@ pub enum ApprovalReason {
     /// The card asks the User to grant it; an Allow answer lets this one call
     /// proceed and never records a lasting rule or a machine policy.
     ComputerPermission,
+    /// The owner has not allowed this application on this Local Computer yet.
+    ///
+    /// A lasting answer records a per-application grant for the machine; a
+    /// one-time answer covers only this Run. The same grant covers observing
+    /// and acting, so an application asks once rather than per call.
+    AppAccess,
+    /// An allowed application must come to the foreground before the action
+    /// can run, and the owner has not allowed that for it.
+    ///
+    /// A lasting answer records the application's grant with foreground
+    /// consent; a one-time answer covers only this Run.
+    AppForeground,
 }
 
 impl ApprovalReason {
@@ -860,6 +872,8 @@ impl ApprovalReason {
             Self::CrossComputerPivot => "cross_computer_pivot",
             Self::SshAction => "ssh_action",
             Self::ComputerPermission => "computer_permission",
+            Self::AppAccess => "app_access",
+            Self::AppForeground => "app_foreground",
         }
     }
 }
@@ -927,6 +941,29 @@ pub enum ApprovalScope {
     },
     /// All app-control tools on the named Local Computer.
     AppControl { computer: Id },
+    /// One application on one Local Computer.
+    ///
+    /// The machine owner's lasting answer to an application's first access or
+    /// to bringing it to the foreground. It records a per-application grant in
+    /// the same transaction as the decision, never a lasting Rule, so a record
+    /// written before it existed still replays. `also_allow_local` marks a
+    /// combined answer that also settles the machine's first use.
+    AppGrant {
+        /// The Local Computer.
+        computer: Id,
+        /// The application's canonical id.
+        app_id: String,
+        /// The application's name for its owner.
+        app_name: String,
+        /// Whether the grant also allows bringing the application to the
+        /// foreground.
+        #[serde(default)]
+        allow_foreground: bool,
+        /// Whether the answer also settles the machine's first use for this
+        /// Bot and User.
+        #[serde(default)]
+        also_allow_local: bool,
+    },
     /// Automatic updates of the named Local Computer.
     ///
     /// The machine owner's "update this computer automatically from now on"
@@ -1129,6 +1166,30 @@ impl PinnedMcpUrlApproval {
     }
 }
 
+/// The application an application-access or foreground approval asks about.
+///
+/// The card names the application the Bot resolved for the call, so a User
+/// answers about one application rather than a tool call. The window title is
+/// the one the card showed, when the target named one; a record written before
+/// this field existed carries no application at all.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalApp {
+    /// The application's canonical id.
+    pub app_id: String,
+    /// The application's name for its owner.
+    pub app_name: String,
+    /// The window title the card showed, when the target named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub window_title: Option<String>,
+    /// Whether the answer also settles the machine's first use for this Bot
+    /// and User.
+    #[serde(default)]
+    pub also_allow_local: bool,
+}
+
 /// The data of `neha.approval.requested`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1313,6 +1374,14 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub outgoing_draft: Option<OutgoingDraft>,
+    /// The application this card asks about, when the reason is application
+    /// access or foreground consent.
+    ///
+    /// A record written before application cards existed, and every other
+    /// card, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app: Option<ApprovalApp>,
 }
 
 /// The wire shape of `neha.approval.requested`.
@@ -1442,6 +1511,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgoing_draft: Option<OutgoingDraft>,
+    /// The application this card asks about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<ApprovalApp>,
     /// The undoability a record written before version 12 stated.
     #[serde(default)]
     pub undoable: Option<LegacyUndoability>,
@@ -1531,6 +1603,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             review_failed: wire.review_failed,
             http_fill_origin: wire.http_fill_origin,
             outgoing_draft: wire.outgoing_draft,
+            app: wire.app,
         })
     }
 }
@@ -2044,6 +2117,132 @@ mod tests {
         // names no range, so it offers no lasting answer.
         assert_eq!(scope(serde_json::json!("")), None);
         assert_eq!(scope(serde_json::json!({"legacy": ""})), None);
+    }
+
+    #[test]
+    fn an_app_approval_round_trips_its_application_and_grant_scope() {
+        use super::{ApprovalApp, ApprovalReason, ApprovalScope};
+
+        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+        let mut value = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "bot": ids[2],
+            "computer": ids[6],
+            "chat": ids[3],
+            "acting": ids[4],
+            "action": ids[5],
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "app_observe",
+            "arguments": {"app": "com.apple.notes"},
+            "summary": "查看 Notes",
+            "reason": "app_access",
+            "ambiguous": false,
+            "lasting_scope": {
+                "app_grant": {
+                    "computer": ids[6],
+                    "app_id": "com.apple.notes",
+                    "app_name": "Notes",
+                    "allow_foreground": false,
+                    "also_allow_local": true,
+                }
+            },
+            "app": {
+                "app_id": "com.apple.notes",
+                "app_name": "Notes",
+                "window_title": "Inbox",
+                "also_allow_local": true,
+            },
+            "cautions": [],
+        });
+
+        let EventData::ApprovalRequested(card) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(card.reason, ApprovalReason::AppAccess);
+        assert_eq!(ApprovalReason::AppAccess.as_str(), "app_access");
+        assert_eq!(ApprovalReason::AppForeground.as_str(), "app_foreground");
+        assert_eq!(
+            card.app,
+            Some(ApprovalApp {
+                app_id: "com.apple.notes".to_owned(),
+                app_name: "Notes".to_owned(),
+                window_title: Some("Inbox".to_owned()),
+                also_allow_local: true,
+            })
+        );
+        assert_eq!(
+            card.lasting_scope,
+            Some(ApprovalScope::AppGrant {
+                computer: ids[6],
+                app_id: "com.apple.notes".to_owned(),
+                app_name: "Notes".to_owned(),
+                allow_foreground: false,
+                also_allow_local: true,
+            })
+        );
+
+        // The card writes the application and the scope back in the same shape.
+        let encoded = serde_json::to_value(&card).unwrap();
+        assert_eq!(encoded["app"], value["app"]);
+        assert_eq!(encoded["lasting_scope"], value["lasting_scope"]);
+
+        // A foreground card names the same application with foreground consent.
+        value["reason"] = serde_json::json!("app_foreground");
+        value["lasting_scope"] = serde_json::json!({
+            "app_grant": {
+                "computer": ids[6],
+                "app_id": "com.apple.notes",
+                "app_name": "Notes",
+                "allow_foreground": true,
+                "also_allow_local": false,
+            }
+        });
+        value["app"]["also_allow_local"] = serde_json::json!(false);
+        let EventData::ApprovalRequested(card) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(card.reason, ApprovalReason::AppForeground);
+        assert!(!card.app.as_ref().unwrap().also_allow_local);
+
+        // A card written before application approvals has no application.
+        let mut old = value.clone();
+        old.as_object_mut().unwrap().remove("app");
+        old["reason"] = serde_json::json!("first_use_local");
+        old["lasting_scope"] = serde_json::Value::Null;
+        let EventData::ApprovalRequested(card) = EventKind::ApprovalRequested.decode(&old).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(card.app, None);
+        assert!(serde_json::to_value(&card).unwrap().get("app").is_none());
+
+        // An application with an unknown field or a missing name is not this card.
+        let mut unknown = value.clone();
+        unknown["app"]["extra"] = serde_json::json!(true);
+        assert!(EventKind::ApprovalRequested.decode(&unknown).is_err());
+        let mut unnamed = value.clone();
+        unnamed["app"].as_object_mut().unwrap().remove("app_name");
+        assert!(EventKind::ApprovalRequested.decode(&unnamed).is_err());
+
+        // A window title is optional.
+        let mut untitled = value.clone();
+        untitled["app"]
+            .as_object_mut()
+            .unwrap()
+            .remove("window_title");
+        let EventData::ApprovalRequested(card) =
+            EventKind::ApprovalRequested.decode(&untitled).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(card.app.unwrap().window_title, None);
     }
 
     #[test]
