@@ -9,7 +9,7 @@ import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interacti
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import type { ConsoleLinks } from "./consoleLinks";
-import Roster from "./Roster";
+import Roster from "./Roster.testkit";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 

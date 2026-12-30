@@ -1,15 +1,7 @@
 //! The Bot details panel's draft model: what the User is editing, the Model
 //! the Bot works with, and the thinking level nearest to what it held.
 
-import type {
-  Bot,
-  BotAccess,
-  Computer,
-  Model,
-  ResponseMode,
-  Rule,
-  ThinkingLevel,
-} from "@/shared/api";
+import type { Bot, Computer, Model, ResponseMode, ThinkingLevel } from "@/shared/api";
 import { isCurrentComputer } from "@/shared/lib/computers";
 import { ruleTargets } from "@/shared/lib/tools";
 
@@ -25,11 +17,6 @@ const LEGACY_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max
 // What the panel holds while the User works on it. A draft only clears when
 // another Bot is opened, so a refresh never takes what the User typed.
 export interface Draft {
-  name: string;
-  // A one-line description of what the Bot is for; empty means none.
-  description: string;
-  // The lasting instructions the owner gave the Bot; empty means none.
-  instructions: string;
   // The Model the Bot uses; empty means the Space's default.
   model: string;
   thinking: string;
@@ -48,15 +35,9 @@ export interface Draft {
   // The bound Computer lost its known authorization. The flag stays set after
   // the grant returns, so restoring access never adds the rule unconfirmed.
   ruleComputerStale: boolean;
-  effect: Rule["effect"];
-  tool: string;
-  command: string;
-  path: string;
   // The destructive action the User armed with a first press.
   armedReset: boolean;
   armedMove: boolean;
-  // The access the owner is editing toward.
-  access: BotAccess;
   // How the Bot answers unaddressed Group Messages.
   responseMode: ResponseMode;
   // The risk is on screen and waits for the User's answer.
@@ -179,9 +160,6 @@ export function draftOf(bot: Bot | null): Draft {
   // filling it in here would name a level the Bot never chose.
   const thinking = bot?.thinking ?? "";
   return {
-    name: bot?.name ?? "",
-    description: bot?.description ?? "",
-    instructions: bot?.instructions ?? "",
     model,
     thinking,
     grant: "",
@@ -190,11 +168,6 @@ export function draftOf(bot: Bot | null): Draft {
     ruleComputer: "",
     ruleHome: "",
     ruleComputerStale: false,
-    effect: "ask",
-    tool: "",
-    command: "",
-    path: "",
-    access: bot?.access ?? { kind: "owner_only" },
     responseMode: bot?.response_mode ?? "mentions",
     armedReset: false,
     armedMove: false,

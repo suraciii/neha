@@ -5,7 +5,7 @@ import type { Chat, Group } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { accountOf, botOf, chatOf } from "@/test/builders";
 import { GroupRow } from "./Groups";
-import Roster from "./Roster";
+import Roster from "./Roster.testkit";
 
 const account = accountOf();
 const bot = botOf({ picture: null });

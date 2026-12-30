@@ -141,76 +141,84 @@ function renderPanel(options: Options = {}) {
   const templateLink = typeof sourceLink === "function" ? sourceLink : () => sourceLink ?? null;
   return render(() => (
     <BotPanel
-      initialTab={options.initialTab}
-      intent={options.intent ?? null}
-      onIntentHandled={options.onIntentHandled ?? (() => {})}
-      soloLocal={options.getSoloLocal ? options.getSoloLocal() : options.soloLocal}
-      mobile={options.mobile}
-      account={space.account}
-      boards={[]}
-      commands={commands}
-      bot={bot()}
-      computer={options.computer ?? null}
-      computers={options.computers ?? []}
-      models={options.models ?? []}
-      providers={options.providers ?? []}
-      voiceConfig={options.voiceConfig}
-      deploymentCredit={options.deploymentCredit}
-      allowPersonalProviders={options.allowPersonalProviders}
-      rules={[]}
-      memories={options.memories ?? memories()}
-      users={users()}
-      skills={options.skills ?? []}
-      mcps={options.mcps ?? []}
-      packages={options.packages}
-      computeSupported={options.computeSupported}
-      status="idle"
-      activity={null}
-      busy={options.getBusy ? options.getBusy() : (options.busy ?? false)}
-      error={null}
-      onClose={() => {}}
-      onRename={options.onRename ?? answer}
-      onDescription={options.onDescription ?? answer}
-      onInstructions={options.onInstructions ?? answer}
-      onPicture={answer}
-      onAccess={options.onAccess ?? accessAnswer}
-      onResponseMode={options.onResponseMode ?? answer}
-      onToggleTools={options.onToggleTools}
-      onManagePlugins={() => {}}
-      onOpenComputerSettings={options.onOpenComputerSettings}
-      onRequestDelete={options.onRequestDelete ?? (() => {})}
-      onShareAsTemplate={options.onShareAsTemplate}
-      publicPagesEnabled={options.publicPagesEnabled}
-      tempChatEnabled={options.tempChatEnabled}
-      templateLink={templateLink()}
-      onTemplateLinkChanged={options.onTemplateLinkChanged}
-      channelsEnabled={options.channelsEnabled}
-      onOpenChannels={options.onOpenChannels}
-      onModel={options.onModel ?? answer}
-      onGrantAdd={() => {}}
-      onGrantRemove={() => {}}
-      onReadGrantAdd={() => {}}
-      onReadGrantRemove={() => {}}
-      onFullAccess={() => {}}
-      onMove={() => {}}
-      onReset={() => {}}
-      onRuleAdd={() => {}}
-      onRulesRemove={() => {}}
-      onMemoryRemove={() => {}}
-      onMemorySave={answer}
-      standing={standing}
-      onAutomationLoad={() => {}}
-      onAutomationHistory={() => {}}
-      onAutomationPause={() => {}}
-      onAutomationRun={() => {}}
-      onAutomationRemove={async () => {}}
-      onAutomationEdit={() => {}}
-      notificationBusy={() => false}
-      notificationMuted={() => (options.notificationMuted ? options.notificationMuted() : false)}
-      onNotificationMute={async (_scope, muted) =>
-        options.onNotificationMute ? options.onNotificationMute(muted) : answer()
-      }
-      groupIds={[]}
+      bot={{
+        bot: () => bot(),
+        computer: () => options.computer ?? null,
+        computers: () => options.computers ?? [],
+        rules: () => [],
+        memories: () => options.memories ?? memories(),
+        users: () => users(),
+        skills: () => options.skills ?? [],
+        mcps: () => options.mcps ?? [],
+        packages: () => options.packages,
+        computeSupported: () => options.computeSupported,
+        standing: () => standing,
+        status: () => "idle",
+        activity: () => null,
+        busy: () => (options.getBusy ? options.getBusy() : (options.busy ?? false)),
+        error: () => null,
+        voiceConfig: () => options.voiceConfig,
+        groupIds: () => [],
+        inGroup: () => undefined,
+        vaultEvents: () => undefined,
+      }}
+      workspace={{
+        account: () => space.account,
+        soloLocal: () => (options.getSoloLocal ? options.getSoloLocal() : options.soloLocal),
+        mobile: () => options.mobile,
+        boards: () => [],
+        commands,
+        models: () => options.models ?? [],
+        providers: () => options.providers ?? [],
+        deploymentCredit: () => options.deploymentCredit,
+        billingUrl: () => undefined,
+        allowPersonalProviders: () => options.allowPersonalProviders,
+        vendors: () => undefined,
+        publicPagesEnabled: () => options.publicPagesEnabled,
+        tempChatEnabled: () => options.tempChatEnabled,
+        templateLink: () => templateLink(),
+        channelsEnabled: () => options.channelsEnabled,
+        settingsOpen: () => undefined,
+      }}
+      actions={{
+        renameBot: options.onRename ?? answer,
+        saveBotDescription: options.onDescription ?? answer,
+        saveBotInstructions: options.onInstructions ?? answer,
+        saveBotPicture: answer,
+        updateBotAccess: (access) => (options.onAccess ? options.onAccess(access) : accessAnswer()),
+        setResponseMode: options.onResponseMode ?? answer,
+        setBotTools: options.onToggleTools,
+        saveBotModel: options.onModel ?? answer,
+        grantFolder: () => {},
+        dropGrant: () => {},
+        grantReadFolder: () => {},
+        dropReadGrant: () => {},
+        setFullAccess: () => {},
+        moveBotTo: () => {},
+        resetWorkspace: () => {},
+        removeRules: () => {},
+        saveMemory: answer,
+        removeMemory: () => {},
+        loadAutomations: () => {},
+      }}
+      nav={{
+        initialTab: () => options.initialTab,
+        intent: () => options.intent ?? null,
+        onIntentHandled: options.onIntentHandled ?? (() => {}),
+        onClose: () => {},
+        managePlugins: () => {},
+        requestDelete: () => options.onRequestDelete?.(),
+        shareAsTemplate: options.onShareAsTemplate,
+        templateLinkChanged: options.onTemplateLinkChanged,
+        openChannels: options.onOpenChannels,
+        openComputerSettings: options.onOpenComputerSettings,
+      }}
+      notifications={{
+        muted: () => (options.notificationMuted ? options.notificationMuted() : false),
+        busy: () => false,
+        change: async (_scope, muted) =>
+          options.onNotificationMute ? options.onNotificationMute(muted) : answer(),
+      }}
     />
   ));
 }
