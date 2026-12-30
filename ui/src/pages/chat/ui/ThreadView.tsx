@@ -1662,19 +1662,20 @@ export default function ThreadView(props: ThreadViewProps) {
                         : t("boards.task.blocked"))}
                   </span>
                 </Show>
-                <TaskStateHistory
-                  class="thread-view__task-history"
-                  history={taskHistory()}
-                  loading={taskHistoryLoading()}
-                  error={taskHistoryError()}
-                  onRetry={retryTaskHistory}
-                  bots={view.team.bots() ?? []}
-                  users={view.workspace.users()}
-                  accountId={view.workspace.account().id}
-                  open={historyOpen()}
-                  onToggle={(open) => setHistoryOpen(open)}
-                />
               </div>
+              <TaskStateHistory
+                class="thread-view__task-history"
+                history={taskHistory()}
+                loading={taskHistoryLoading()}
+                error={taskHistoryError()}
+                onRetry={retryTaskHistory}
+                bots={view.team.bots() ?? []}
+                users={view.workspace.users()}
+                deletedBots={props.group.deleted_bots}
+                accountId={view.workspace.account().id}
+                open={historyOpen()}
+                onToggle={(open) => setHistoryOpen(open)}
+              />
               <div class="thread-view__task-actions">
                 <Show
                   when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}

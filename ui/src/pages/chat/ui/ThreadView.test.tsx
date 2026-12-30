@@ -16,6 +16,7 @@ import type {
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { fileOf } from "@/test/builders";
@@ -1421,6 +1422,180 @@ describe("ThreadView Task bar and archived Group", () => {
     await waitFor(() => expect(showCalls).toBe(4));
     await waitFor(() => expect(bar.textContent).toContain("No state changes recorded yet."));
     expect(bar.textContent).not.toContain("undefined");
+  });
+
+  it("shows a timeline error and retries task_show when the reader asks", async () => {
+    const task: TaskView = {
+      task: "task-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "Align rollout",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    let showCalls = 0;
+    const view = threadView({ tasks: [task], background: [] });
+    view.command.mockImplementation(async (name: string) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_show") {
+        showCalls += 1;
+        if (showCalls === 1) throw new ProtocolError("unavailable", "timeline offline");
+        return {
+          ...task,
+          state_history: [
+            {
+              seq: "1",
+              at: "2026-01-01T09:00:00.000Z",
+              to: "ready" as const,
+              source: "runtime" as const,
+            },
+            {
+              seq: "2",
+              at: "2026-01-01T09:05:00.000Z",
+              from: "ready" as const,
+              to: "blocked" as const,
+              source: "bot" as const,
+              actor: "b1",
+              reason: "Recovered reason",
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no thread task bar");
+      return found;
+    });
+    const details = bar.querySelector<HTMLDetailsElement>("[data-task-history]");
+    const summary = details?.querySelector<HTMLElement>("summary");
+    if (!summary) throw new Error("no state history trigger");
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(showCalls).toBe(1));
+    await waitFor(() => expect(within(bar).getByRole("alert")).toBeTruthy());
+    expect(within(bar).getByRole("alert").textContent).not.toBe("");
+    expect(bar.textContent).not.toContain("Recovered reason");
+    flush(() => fireEvent.click(within(bar).getByRole("button", { name: "Retry" })));
+    await waitFor(() => expect(showCalls).toBe(2));
+    await waitFor(() => expect(bar.textContent).toContain("Recovered reason"));
+    expect(within(bar).queryByRole("alert")).toBeNull();
+  });
+
+  it("drops an in-flight timeline response after switching Threads", async () => {
+    const baseTask: TaskView = {
+      task: "task-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "First thread",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    const task2: TaskView = {
+      ...baseTask,
+      task: "task-2",
+      root_message: "t2",
+      thread: "t2",
+      title: "Second thread",
+    };
+    const historyWith = (reason: string) => [
+      {
+        seq: "1",
+        at: "2026-01-01T09:00:00.000Z",
+        to: "ready" as const,
+        source: "runtime" as const,
+      },
+      {
+        seq: "2",
+        at: "2026-01-01T09:05:00.000Z",
+        from: "ready" as const,
+        to: "blocked" as const,
+        source: "bot" as const,
+        actor: "b1",
+        reason,
+      },
+    ];
+    let resolveOld: ((value: TaskView) => void) | undefined;
+    let showCalls = 0;
+    const view = threadView({ tasks: [baseTask, task2], background: [] });
+    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") {
+        if (args?.thread === "t2") {
+          return {
+            messages: [{ ...root, id: "t2", thread_id: "t2", text: "Second thread" }],
+            has_more: false,
+          };
+        }
+        return { messages: [root], has_more: false };
+      }
+      if (name === "task_show") {
+        showCalls += 1;
+        if (args?.task === "task-1") {
+          if (showCalls === 1) {
+            return await new Promise<TaskView>((resolve) => {
+              resolveOld = resolve;
+            });
+          }
+          return { ...baseTask, state_history: historyWith("Fresh first thread reason") };
+        }
+        if (args?.task === "task-2") {
+          return { ...task2, state_history: historyWith("Second thread reason") };
+        }
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const barFor = (taskId: string) =>
+      waitFor(() => {
+        const found = view.container.querySelector<HTMLElement>(`[data-thread-task="${taskId}"]`);
+        if (!found) throw new Error(`no bar for ${taskId}`);
+        return found;
+      });
+    const bar1 = await barFor("task-1");
+    const summaryOf = (bar: HTMLElement) => {
+      const found = bar.querySelector<HTMLElement>("[data-task-history] summary");
+      if (!found) throw new Error("no state history trigger");
+      return found;
+    };
+    flush(() => fireEvent.click(summaryOf(bar1)));
+    await waitFor(() => expect(showCalls).toBe(1));
+
+    flush(() => view.setThread("t2"));
+    const bar2 = await barFor("task-2");
+    flush(() => fireEvent.click(summaryOf(bar2)));
+    await waitFor(() => expect(showCalls).toBe(2));
+    await waitFor(() => expect(bar2.textContent).toContain("Second thread reason"));
+
+    resolveOld?.({ ...baseTask, state_history: historyWith("Stale first thread reason") });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bar2.textContent).toContain("Second thread reason");
+    expect(bar2.textContent).not.toContain("Stale first thread reason");
+    expect(showCalls).toBe(2);
+
+    flush(() => view.setThread("t1"));
+    const bar1Again = await barFor("task-1");
+    flush(() => fireEvent.click(summaryOf(bar1Again)));
+    await waitFor(() => expect(showCalls).toBe(3));
+    await waitFor(() => expect(bar1Again.textContent).toContain("Fresh first thread reason"));
+    expect(bar1Again.textContent).not.toContain("Stale first thread reason");
   });
 
   it("hides composer and bubble Reply action when the Group is archived", async () => {

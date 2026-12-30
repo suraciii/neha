@@ -359,6 +359,8 @@ function renderDialog(options: Fixture = {}) {
         return { message: "m-sent", targets: [] };
       case "task_cancel":
         return { task: args.task, state: "canceled" };
+      case "task_complete":
+        return { task: args.task, state: "completed" };
       case "task_reopen":
         return { task: args.task, state: "ready" };
       case "run_stop":
@@ -583,12 +585,98 @@ describe("TaskDialog", () => {
       if (!found) throw new Error("no reopen action");
       return found;
     });
+    expect(document.querySelector('[data-task-action="complete"]')).toBeNull();
     flush(() => fireEvent.click(reopen));
     await waitFor(() =>
       expect(called(fixture.command, "task_set_state")).toEqual([
         { task: "t1", state: "in_progress" },
       ]),
     );
+  });
+
+  it("marks a Task complete from the More menu and confirms first while an active Run exists", async () => {
+    const idle = renderDialog({ tasks: [taskOf({ state: "ready" })] });
+    await waitFor(() => expect(within(document.body).getByRole("dialog")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: /More actions/ })),
+    );
+    const idleComplete = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-task-action="complete"]');
+      if (!found) throw new Error("no complete action");
+      return found;
+    });
+    expect(idleComplete.getAttribute("data-task-menu-action")).toBe("complete");
+    expect(idleComplete.textContent).toContain(t("task.complete"));
+    const idleActions = [...document.querySelectorAll<HTMLButtonElement>("[data-task-action]")].map(
+      (item) => item.dataset.taskAction,
+    );
+    expect(idleActions.indexOf("complete")).toBe(idleActions.indexOf("edit") + 1);
+    flush(() => fireEvent.click(idleComplete));
+    await waitFor(() => expect(called(idle.command, "task_complete")).toEqual([{ task: "t1" }]));
+    expect(within(document.body).queryByRole("button", { name: t("task.complete") })).toBeNull();
+    idle.view.unmount();
+
+    const running = renderDialog({
+      tasks: [taskOf({ state: "claimed", active_run: "r1" })],
+    });
+    await waitFor(() => expect(within(document.body).getByRole("dialog")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: /More actions/ })),
+    );
+    const runningComplete = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-task-action="complete"]');
+      if (!found) throw new Error("no complete action");
+      return found;
+    });
+    const runningActions = [
+      ...document.querySelectorAll<HTMLButtonElement>("[data-task-action]"),
+    ].map((item) => item.dataset.taskAction);
+    expect(runningActions.indexOf("complete")).toBe(runningActions.indexOf("edit") + 1);
+    expect(runningActions.indexOf("stop")).toBe(runningActions.indexOf("complete") + 1);
+    flush(() => fireEvent.click(runningComplete));
+    await waitFor(() =>
+      expect(within(document.body).getByRole("button", { name: t("task.complete") })).toBeTruthy(),
+    );
+    expect(called(running.command, "task_complete")).toEqual([]);
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: t("task.complete") })),
+    );
+    await waitFor(() => expect(called(running.command, "task_complete")).toEqual([{ task: "t1" }]));
+    await waitFor(() =>
+      expect(within(document.body).queryByRole("button", { name: t("task.complete") })).toBeNull(),
+    );
+    running.view.unmount();
+
+    const cancelling = renderDialog({
+      tasks: [taskOf({ state: "claimed", active_run: "r1" })],
+    });
+    await waitFor(() => expect(within(document.body).getByRole("dialog")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: /More actions/ })),
+    );
+    const cancellingComplete = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-task-action="complete"]');
+      if (!found) throw new Error("no complete action");
+      return found;
+    });
+    flush(() => fireEvent.click(cancellingComplete));
+    await waitFor(() =>
+      expect(within(document.body).getByRole("button", { name: t("task.complete") })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: t("common.cancel") })),
+    );
+    await waitFor(() =>
+      expect(within(document.body).queryByRole("button", { name: t("task.complete") })).toBeNull(),
+    );
+    expect(called(cancelling.command, "task_complete")).toEqual([]);
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: /More actions/ })),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-action="complete"]')).toBeTruthy(),
+    );
+    cancelling.view.unmount();
   });
 
   it("keeps the same dialog DOM and structure on a phone viewport", async () => {
