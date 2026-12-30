@@ -13,6 +13,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use neha::redact::SecretSet;
+use neha::vault::SecretString;
+use zeroize::Zeroize as _;
+
 use super::fs::SpillDir;
 use super::shell::is_neha_env_key;
 use super::{LocalRuntime, Mode};
@@ -28,6 +32,21 @@ const MAX_SPILL_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Longest sanitized stem in a spill file name.
 const MAX_STEM_CHARS: usize = 64;
 
+/// Runtime-injected short-lived tokens (`NEHA_BOT_TOKEN`) that must never be
+/// persisted into a spill file even when no Vault credentials are present.
+#[derive(Clone, Default)]
+pub(super) struct SpillGuard {
+    tokens: Vec<SecretString>,
+}
+
+impl std::fmt::Debug for SpillGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpillGuard")
+            .field("token_count", &self.tokens.len())
+            .finish()
+    }
+}
+
 /// Where one Bot's spill files live and how their paths are shown to the Bot.
 #[derive(Clone, Debug)]
 pub(super) struct SpillTarget {
@@ -41,11 +60,13 @@ pub(super) struct SpillTarget {
     /// `None` to show the full absolute path (used in Machine mode with an
     /// external working directory so the repo stays clean).
     relative_prefix: Option<String>,
+    /// Tokens that abort spilling if detected in plain or encoded output.
+    guard: SpillGuard,
 }
 
 impl SpillTarget {
     /// Builds one spill target for a Bot workspace.
-    pub(super) fn for_runtime(runtime: &LocalRuntime) -> Self {
+    pub(super) fn for_runtime(runtime: &LocalRuntime, guard: SpillGuard) -> Self {
         let base = runtime.base();
         match runtime.mode {
             Mode::Managed => {
@@ -63,6 +84,7 @@ impl SpillTarget {
                     relative_parent,
                     strict_ancestors: true,
                     relative_prefix: Some(OUTPUT_SPILL_DIR_NAME.to_owned()),
+                    guard,
                 }
             }
             Mode::Machine => {
@@ -77,6 +99,7 @@ impl SpillTarget {
                     relative_parent: PathBuf::new(),
                     strict_ancestors: false,
                     relative_prefix,
+                    guard,
                 }
             }
         }
@@ -112,22 +135,36 @@ impl SpillTarget {
 /// collide with Vault entries; any non-`NEHA_` environment entry or any
 /// `secret_files` entry means Vault secrets were delivered and spilling to
 /// disk is skipped.
-pub(super) fn has_vault_credentials(
-    env: &[(String, String)],
-    secret_files: &[(String, String)],
-) -> bool {
+fn has_vault_credentials(env: &[(String, String)], secret_files: &[(String, String)]) -> bool {
     !secret_files.is_empty()
         || env
             .iter()
             .any(|(key, _)| !is_neha_env_key(OsStr::new(key.as_str())))
 }
 
+/// Builds the spill guard for one shell or process start, or returns `None` to
+/// disable spilling completely when Vault credentials are present.
+pub(super) fn spill_guard(
+    env: &[(String, String)],
+    secret_files: &[(String, String)],
+) -> Option<SpillGuard> {
+    if has_vault_credentials(env, secret_files) {
+        return None;
+    }
+    let tokens = env
+        .iter()
+        .filter(|(key, value)| key.eq_ignore_ascii_case("NEHA_BOT_TOKEN") && !value.is_empty())
+        .map(|(_, value)| SecretString::from(value.as_str()))
+        .collect();
+    Some(SpillGuard { tokens })
+}
+
 /// Lazy single-stream spill writer.
 ///
 /// Performs zero filesystem I/O until [`Self::spill_initial_and_chunk`] is
-/// called on first overflow. Any write failure, symlink refusal, or cap
-/// exceedance removes the incomplete file via its pinned directory handle,
-/// disables spilling, and never interrupts stream collection.
+/// called on first overflow. Any write failure, symlink refusal, token match,
+/// or cap exceedance removes the incomplete file via its pinned directory
+/// handle, disables spilling, and never interrupts stream collection.
 pub(super) struct OutputSpill {
     target: SpillTarget,
     file_name: String,
@@ -137,6 +174,9 @@ pub(super) struct OutputSpill {
     shown_path: Option<String>,
     written: u64,
     disabled: bool,
+    secrets: Option<SecretSet>,
+    holdback: usize,
+    pending: Vec<u8>,
 }
 
 impl OutputSpill {
@@ -163,6 +203,9 @@ impl OutputSpill {
             shown_path: None,
             written: 0,
             disabled: false,
+            secrets: None,
+            holdback: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -171,7 +214,8 @@ impl OutputSpill {
         self.file.is_some() && !self.disabled
     }
 
-    /// Whether spilling was permanently disabled (cap exceeded or I/O failed).
+    /// Whether spilling was permanently disabled (cap exceeded, token detected,
+    /// or I/O failed).
     pub(super) fn is_disabled(&self) -> bool {
         self.disabled
     }
@@ -191,6 +235,63 @@ impl OutputSpill {
         let initial_bytes = (prior.len() as u64).saturating_add(chunk.len() as u64);
         if initial_bytes > self.max_bytes {
             self.disabled = true;
+            return;
+        }
+        if !self.target.guard.tokens.is_empty() {
+            let mut builder = SecretSet::builder();
+            let mut max_token_len = 0usize;
+            for token in &self.target.guard.tokens {
+                max_token_len = max_token_len.max(token.len());
+                builder.add_secret(token.as_str());
+            }
+            let secrets = builder.build();
+            let holdback = max_token_len.saturating_mul(6).clamp(64, 4096);
+            self.pending
+                .reserve(prior.len().saturating_add(chunk.len()));
+            self.pending.extend_from_slice(prior);
+            self.pending.extend_from_slice(chunk);
+            if secrets.contains_in_bytes(&self.pending) {
+                self.pending.zeroize();
+                self.pending.clear();
+                self.disabled = true;
+                return;
+            }
+            let Ok(dir) = SpillDir::open_or_create(
+                &self.target.anchor,
+                &self.target.relative_parent,
+                OUTPUT_SPILL_DIR_NAME,
+                self.target.strict_ancestors,
+            ) else {
+                self.pending.zeroize();
+                self.pending.clear();
+                self.disabled = true;
+                return;
+            };
+            dir.prune_logs(SystemTime::now(), MAX_SPILL_FILES, MAX_SPILL_AGE);
+            let Ok(mut file) = dir.create_new_file(&self.file_name) else {
+                self.pending.zeroize();
+                self.pending.clear();
+                self.disabled = true;
+                return;
+            };
+            let flush_len = self.pending.len().saturating_sub(holdback);
+            if flush_len > 0 {
+                if file.write_all(&self.pending[..flush_len]).is_err() {
+                    drop(file);
+                    dir.unlink(&self.file_name);
+                    self.pending.zeroize();
+                    self.pending.clear();
+                    self.disabled = true;
+                    return;
+                }
+                self.pending.drain(..flush_len);
+            }
+            self.written = initial_bytes;
+            self.secrets = Some(secrets);
+            self.holdback = holdback;
+            self.dir = Some(dir);
+            self.file = Some(file);
+            self.shown_path = Some(self.target.shown_path(&self.file_name));
             return;
         }
         let Ok(dir) = SpillDir::open_or_create(
@@ -221,14 +322,35 @@ impl OutputSpill {
 
     /// Appends one chunk to an already-open spill file.
     pub(super) fn push(&mut self, chunk: &[u8]) {
-        if self.disabled {
+        if self.disabled || self.file.is_none() {
             return;
         }
-        let Some(file) = self.file.as_mut() else {
-            return;
-        };
         let next = self.written.saturating_add(chunk.len() as u64);
-        if next > self.max_bytes || file.write_all(chunk).is_err() {
+        if next > self.max_bytes {
+            self.abort();
+            return;
+        }
+        if let Some(secrets) = &self.secrets {
+            self.pending.extend_from_slice(chunk);
+            if secrets.contains_in_bytes(&self.pending) {
+                self.abort();
+                return;
+            }
+            let flush_len = self.pending.len().saturating_sub(self.holdback);
+            if flush_len > 0 {
+                let Some(file) = self.file.as_mut() else {
+                    self.abort();
+                    return;
+                };
+                if file.write_all(&self.pending[..flush_len]).is_err() {
+                    self.abort();
+                    return;
+                }
+                self.pending.drain(..flush_len);
+            }
+        } else if let Some(file) = self.file.as_mut()
+            && file.write_all(chunk).is_err()
+        {
             self.abort();
             return;
         }
@@ -237,11 +359,26 @@ impl OutputSpill {
 
     /// Flushes and closes the spill handle when the stream finishes.
     pub(super) fn finish(&mut self) {
-        if let Some(mut file) = self.file.take()
-            && file.flush().is_err()
-        {
-            self.abort();
+        if self.disabled {
+            self.pending.zeroize();
+            self.pending.clear();
             return;
+        }
+        if let Some(mut file) = self.file.take() {
+            if !self.pending.is_empty() {
+                if file.write_all(&self.pending).is_err() {
+                    drop(file);
+                    self.abort();
+                    return;
+                }
+                self.pending.zeroize();
+                self.pending.clear();
+            }
+            if file.flush().is_err() {
+                drop(file);
+                self.abort();
+                return;
+            }
         }
         self.dir = None;
     }
@@ -250,9 +387,18 @@ impl OutputSpill {
         self.file = None;
         self.shown_path = None;
         self.disabled = true;
+        self.pending.zeroize();
+        self.pending.clear();
         if let Some(dir) = self.dir.take() {
             dir.unlink(&self.file_name);
         }
+    }
+}
+
+impl Drop for OutputSpill {
+    fn drop(&mut self) {
+        self.pending.zeroize();
+        self.pending.clear();
     }
 }
 
@@ -322,6 +468,7 @@ mod tests {
             relative_parent: PathBuf::new(),
             strict_ancestors: true,
             relative_prefix: Some(OUTPUT_SPILL_DIR_NAME.to_owned()),
+            guard: SpillGuard::default(),
         };
 
         // Lazy: never touches disk until overflow triggers it.
@@ -398,6 +545,7 @@ mod tests {
             relative_parent: PathBuf::new(),
             strict_ancestors: true,
             relative_prefix: Some(OUTPUT_SPILL_DIR_NAME.to_owned()),
+            guard: SpillGuard::default(),
         };
         let mut spill = OutputSpill::with_max_bytes(target, "escape-1", "stdout", 1024);
         spill.spill_initial_and_chunk(b"hello", b"world");
@@ -765,5 +913,179 @@ mod tests {
         assert!(vault_reply.stdout.lost_bytes > 0);
         assert_eq!(vault_reply.stdout.full_output_path, None);
         assert!(!vault_temp.path().join(OUTPUT_SPILL_DIR_NAME).exists());
+    }
+
+    #[test]
+    fn spill_guard_collects_bot_tokens_redacts_debug_and_disables_on_vault() {
+        let token = "bot-tok-supersecret-9876543210";
+        let neha_env = vec![
+            ("NEHA_BOT_TOKEN".to_owned(), token.to_owned()),
+            (
+                "NEHA_SPACE_URL".to_owned(),
+                "https://space.example".to_owned(),
+            ),
+        ];
+        let guard = spill_guard(&neha_env, &[]).expect("non-vault env yields a SpillGuard");
+        assert_eq!(guard.tokens.len(), 1);
+        let debug = format!("{guard:?}");
+        assert!(!debug.contains(token), "Debug must redact token: {debug}");
+
+        let vault_env = vec![
+            ("NEHA_BOT_TOKEN".to_owned(), token.to_owned()),
+            ("GH_TOKEN".to_owned(), "ghp_secret".to_owned()),
+        ];
+        assert!(spill_guard(&vault_env, &[]).is_none());
+        assert!(spill_guard(&neha_env, &[("KEY".to_owned(), "val".to_owned())]).is_none());
+    }
+
+    #[test]
+    fn output_spill_aborts_on_bot_token_initial_and_split_plain_or_base64_and_flushes_clean() {
+        use base64::Engine as _;
+
+        let token = "neha_bot_secret_token_alpha_0123456789";
+        let token_b64 = base64::engine::general_purpose::STANDARD.encode(token);
+
+        // 1. Token in initial chunk aborts BEFORE creating `.neha-outputs/`.
+        let init_dir = TempDir::new().expect("init tempdir");
+        let init_root = std::fs::canonicalize(init_dir.path()).expect("canonical");
+        let guard = SpillGuard {
+            tokens: vec![SecretString::from(token)],
+        };
+        let target = |root: PathBuf| SpillTarget {
+            anchor: root,
+            relative_parent: PathBuf::new(),
+            strict_ancestors: true,
+            relative_prefix: Some(OUTPUT_SPILL_DIR_NAME.to_owned()),
+            guard: guard.clone(),
+        };
+        let mut init_spill =
+            OutputSpill::with_max_bytes(target(init_root.clone()), "init-leak", "stdout", 4096);
+        init_spill.spill_initial_and_chunk(b"prefix ", format!("val={token}\n").as_bytes());
+        assert!(init_spill.is_disabled());
+        assert_eq!(init_spill.shown_path(), None);
+        assert!(
+            !init_root.join(OUTPUT_SPILL_DIR_NAME).exists(),
+            "token in initial overflow must never create .neha-outputs/"
+        );
+
+        // 2. Clean stream with guard flushes complete output including held-back tail.
+        let clean_dir = TempDir::new().expect("clean tempdir");
+        let clean_root = std::fs::canonicalize(clean_dir.path()).expect("canonical");
+        let mut clean =
+            OutputSpill::with_max_bytes(target(clean_root.clone()), "clean-guard", "stdout", 4096);
+        let pad_a = vec![b'A'; 512];
+        let pad_b = vec![b'B'; 512];
+        clean.spill_initial_and_chunk(&pad_a, b"mid-");
+        clean.push(&pad_b);
+        clean.push(b"-end");
+        clean.finish();
+        assert_eq!(
+            clean.shown_path(),
+            Some(".neha-outputs/clean-guard.stdout.log")
+        );
+        let disk = std::fs::read(
+            clean_root
+                .join(OUTPUT_SPILL_DIR_NAME)
+                .join("clean-guard.stdout.log"),
+        )
+        .expect("clean file");
+        assert_eq!(disk.len(), 512 + 4 + 512 + 4);
+        assert!(disk.ends_with(b"-end"));
+
+        // 3. Plain token split across two chunks aborts and unlinks spill file.
+        let split_dir = TempDir::new().expect("split tempdir");
+        let split_root = std::fs::canonicalize(split_dir.path()).expect("canonical");
+        let mut split =
+            OutputSpill::with_max_bytes(target(split_root.clone()), "split-plain", "stdout", 4096);
+        let (first_half, second_half) = token.split_at(token.len() / 2);
+        split.spill_initial_and_chunk(&pad_a, first_half.as_bytes());
+        assert!(split.is_active());
+        split.push(second_half.as_bytes());
+        assert!(split.is_disabled());
+        assert_eq!(split.shown_path(), None);
+        assert!(
+            !split_root
+                .join(OUTPUT_SPILL_DIR_NAME)
+                .join("split-plain.stdout.log")
+                .exists(),
+            "aborted spill file must be unlinked"
+        );
+
+        // 4. Base64-encoded token split across two chunks aborts and unlinks spill file.
+        let b64_dir = TempDir::new().expect("b64 tempdir");
+        let b64_root = std::fs::canonicalize(b64_dir.path()).expect("canonical");
+        let mut b64 =
+            OutputSpill::with_max_bytes(target(b64_root.clone()), "split-b64", "stdout", 4096);
+        let (b64_first, b64_second) = token_b64.split_at(token_b64.len() / 2);
+        b64.spill_initial_and_chunk(&pad_a, b64_first.as_bytes());
+        assert!(b64.is_active());
+        b64.push(b64_second.as_bytes());
+        assert!(b64.is_disabled());
+        assert_eq!(b64.shown_path(), None);
+        assert!(
+            !b64_root
+                .join(OUTPUT_SPILL_DIR_NAME)
+                .join("split-b64.stdout.log")
+                .exists(),
+            "aborted base64 spill file must be unlinked"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_suppresses_spill_when_oversized_output_echoes_neha_bot_token() {
+        use crate::action::{Action, ActionStatus, ComputerRuntime};
+        use neha::computer::{HEAD_BYTES, TAIL_BYTES};
+
+        let token = "neha_bot_live_token_998877665544332211";
+        let head_pad = HEAD_BYTES + 4096;
+        let tail_pad = TAIL_BYTES + 4096;
+
+        // Oversized output echoing `$NEHA_BOT_TOKEN` must not persist any spill file.
+        let leak_dir = TempDir::new().expect("leak tempdir");
+        let leak_runtime = LocalRuntime::new(leak_dir.path()).expect("runtime");
+        leak_runtime.set_env(vec![("NEHA_BOT_TOKEN".to_owned(), token.to_owned())]);
+        let leak_cmd = format!(
+            "head -c {head_pad} /dev/zero | tr '\\0' 'A'; printf '\\n%s\\n' \"$NEHA_BOT_TOKEN\"; head -c {tail_pad} /dev/zero | tr '\\0' 'B'"
+        );
+        let leaked = leak_runtime
+            .execute(Action::Shell { command: leak_cmd })
+            .await;
+        assert_eq!(leaked.status, ActionStatus::Succeeded);
+        assert!(leaked.output.truncated);
+        assert!(
+            !leaked.output.text.contains("[full stdout:"),
+            "spill pointer must be suppressed when output echoes NEHA_BOT_TOKEN"
+        );
+        let outputs_dir = leak_dir.path().join(OUTPUT_SPILL_DIR_NAME);
+        if outputs_dir.exists() {
+            assert!(
+                std::fs::read_dir(&outputs_dir)
+                    .expect("read .neha-outputs")
+                    .next()
+                    .is_none(),
+                "no spill file may remain on disk after NEHA_BOT_TOKEN detection"
+            );
+        }
+
+        // Clean oversized output with NEHA_BOT_TOKEN set still spills normally.
+        let clean_dir = TempDir::new().expect("clean tempdir");
+        let clean_runtime = LocalRuntime::new(clean_dir.path()).expect("runtime");
+        clean_runtime.set_env(vec![("NEHA_BOT_TOKEN".to_owned(), token.to_owned())]);
+        let clean_cmd = format!(
+            "head -c {head_pad} /dev/zero | tr '\\0' 'A'; printf '\\nCLEAN_MIDDLE_OK\\n'; head -c {tail_pad} /dev/zero | tr '\\0' 'B'"
+        );
+        let clean = clean_runtime
+            .execute(Action::Shell { command: clean_cmd })
+            .await;
+        assert_eq!(clean.status, ActionStatus::Succeeded);
+        assert!(clean.output.truncated);
+        assert!(
+            clean
+                .output
+                .text
+                .contains("[full stdout: .neha-outputs/shell-"),
+            "clean oversized output with NEHA_BOT_TOKEN set must still spill"
+        );
     }
 }

@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use crate::channel::SyncedProcessSession;
 
 use super::LocalRuntime;
-use super::output_spill::{OutputSpill, SpillTarget, has_vault_credentials};
+use super::output_spill::{OutputSpill, SpillTarget, spill_guard};
 #[cfg(target_os = "linux")]
 use super::process::IdentityProbe;
 use super::process::{BoxedRead, Identity};

@@ -549,8 +549,8 @@ impl ProcessManager {
                 0,
             )
         });
-        let spill_target = (!has_vault_credentials(request.env, request.secret_files))
-            .then(|| SpillTarget::for_runtime(runtime));
+        let spill_target = spill_guard(request.env, request.secret_files)
+            .map(|guard| SpillTarget::for_runtime(runtime, guard));
         let spill_stem = spill_target
             .as_ref()
             .map(|_| format!("proc-{}", neha::id::Id::new()));
