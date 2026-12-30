@@ -455,6 +455,22 @@ describe("TaskThread approval stack", () => {
       expect.objectContaining({ approval: "a3", allow: true, lasting: false }),
     ]);
   });
+
+  it("halts bulk approval and keeps the error banner visible when a card decision fails", async () => {
+    const run = renderThread(messages, {
+      approvals: [approvalFixture("a1"), approvalFixture("a2")],
+      decideGate: () => Promise.reject(new Error("Space offline")),
+    });
+    await waitFor(() => expect(run.view.getByRole("button", { name: "Allow all" })).toBeTruthy());
+    flush(() => fireEvent.click(run.view.getByRole("button", { name: "Allow all" })));
+    await waitFor(() => expect(run.view.getByRole("alert")).toBeTruthy());
+    expect(approvalDecisions(run.command)).toEqual([
+      expect.objectContaining({ approval: "a1", allow: true, lasting: false }),
+    ]);
+    expect(
+      (run.view.getByRole("button", { name: "Allow all" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
 });
 
 describe("TaskThread queued Hosted Computer", () => {

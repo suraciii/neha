@@ -1338,11 +1338,17 @@ function createCompanionShell({ ctx, electron, lib }) {
     const hadHistory =
       clearHistory && Array.isArray(existing.history) && existing.history.length > 0;
     const hadDictation = existing.dictation != null;
-    if (!hadHistory && !hadDictation) return false;
+    const voice = existing.voice;
+    const nextVoice =
+      voice && voice.active !== true && (voice.phase === "failed" || voice.phase === "closed")
+        ? { ...voice, phase: "idle" }
+        : voice;
+    if (!hadHistory && !hadDictation && nextVoice === voice) return false;
     snapshots.set(key, {
       ...existing,
       ...(clearHistory ? { history: [] } : {}),
       dictation: null,
+      voice: nextVoice,
     });
     return true;
   }
@@ -1599,6 +1605,21 @@ function createCompanionShell({ ctx, electron, lib }) {
     return dispatchToSpace(activeSpaceKey(), command);
   }
 
+  /** @param {string} botId */
+  function startVoiceInActiveSpace(botId) {
+    const targetKey = activeSpaceKey();
+    const entry = targetKey ? ctx.spaces.get(targetKey) : null;
+    if (!entry?.view || entry.view.webContents?.isDestroyed?.()) {
+      return false;
+    }
+    for (const spaceKey of liveVoiceSpaceKeys()) {
+      if (spaceKey !== targetKey) {
+        dispatchToSpace(spaceKey, { type: "stopVoice" });
+      }
+    }
+    return dispatchToSpace(targetKey, { type: "startVoice", botId });
+  }
+
   function openOrbContextMenu() {
     if (!orbWindow || orbWindow.isDestroyed() || typeof Menu?.buildFromTemplate !== "function") {
       return;
@@ -1615,7 +1636,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       onPointAndChat: () => openCompanionBar({ startPicker: true }),
       onStartVoice: () => {
         if (!state.activeBotId) return;
-        const sent = dispatchToActiveSpace({ type: "startVoice", botId: state.activeBotId });
+        const sent = startVoiceInActiveSpace(state.activeBotId);
         if (!sent) ctx.showMainWindow();
       },
       onSelectBot: (botId) => {
@@ -2089,7 +2110,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       const state = companionStateView();
       const botId = boundedId(action.botId) || state.activeBotId;
       if (!botId) return { ok: false };
-      const sent = dispatchToActiveSpace({ type: "startVoice", botId });
+      const sent = startVoiceInActiveSpace(botId);
       if (!sent) {
         // Keep the Bar open; without a live Space view Neha is the only place
         // the User can see why the call did not start.
