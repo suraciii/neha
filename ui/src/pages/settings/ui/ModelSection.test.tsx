@@ -302,6 +302,7 @@ describe("the default Model card", () => {
   });
 
   it("does not offer a chat configuration page for a realtime voice Model", () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({ available: false, auto: null, models: [] });
     const view = renderSection({
       models: [
         ...models,

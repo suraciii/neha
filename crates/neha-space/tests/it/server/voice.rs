@@ -408,6 +408,9 @@ async fn deepgram_nova_handler(
             .and_then(|value| value.to_str().ok()),
         Some("Token sk-voice-test")
     );
+    if state.realtime.lock().unwrap().refuse {
+        return (StatusCode::SERVICE_UNAVAILABLE, "refused").into_response();
+    }
     ws.on_upgrade(move |socket| deepgram_nova_session(socket, state))
 }
 
@@ -6493,6 +6496,85 @@ async fn empty_provider_transcript_for_non_silent_dictation_still_bills() {
     assert_eq!(stt.realtime_commits(), 1);
     assert_eq!(stt.request_count(), 1);
     assert_eq!(transcribe_rows(&running, owner).await.len(), 2);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_only_dictation_fails_fast_on_connect_error_and_multi_segment_bills_full_audio() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    // 1. Streaming-only Model (`nova-3`, no HTTP fallback) must fail right away
+    //    when its upstream WebSocket refuses the handshake instead of recording
+    //    silently until Finish.
+    stt.refuse_realtime();
+    let (dg_provider, dg_model) = add_stt_space(
+        &mut socket,
+        "Deepgram Live",
+        &stt.base_url,
+        "nova-3",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    let mut refused = connect_dictation(&running, &token).await;
+    refused
+        .send(start_frame(dg_provider, dg_model, None, None, false))
+        .await;
+    expect_ready(&mut refused, "nova-3", true).await;
+    let (code, _message, recoverable) = expect_error(&mut refused).await;
+    assert_eq!(code, "unavailable");
+    assert!(
+        recoverable,
+        "a streaming-only connect failure surfaces immediately so the client can retry or switch models"
+    );
+    assert!(refused.next().await.is_none());
+    assert_eq!(stt.request_count(), 0);
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    // 2. Multi-segment streaming dictation (early Final + final segment) must
+    //    bill the full measured recording duration rather than only the last
+    //    segment's duration.
+    stt.set_realtime("second part", "second part");
+    stt.set_realtime_early_finals(&["first part"]);
+    let (rt_provider, rt_model) = add_stt_space(
+        &mut socket,
+        "Multi Segment Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    let mut multi = connect_dictation(&running, &token).await;
+    multi
+        .send(start_frame(rt_provider, rt_model, None, None, false))
+        .await;
+    expect_ready(&mut multi, "gpt-4o-transcribe", true).await;
+    // Send 15 s of PCM (15 * 1000 ms): at 10 audio tokens/s that is 150 tokens,
+    // well above the fake provider's single-segment duration.
+    for _ in 0..15 {
+        multi.send_pcm(&dictate_pcm(1_000)).await;
+    }
+    multi.send(VoiceDictateClientFrame::Finish).await;
+    let text = loop {
+        match multi.next().await.expect("expected Final frame") {
+            VoiceDictateServerFrame::Partial { .. } => continue,
+            VoiceDictateServerFrame::Final { text, .. } => break text,
+            other => panic!("unexpected dictation frame: {other:?}"),
+        }
+    };
+    assert!(
+        text.contains("first part") && text.contains("second part"),
+        "{text}"
+    );
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].cost_micro_usd >= 250_000,
+        "multi-segment dictation (15 s at $1/min) must bill full measured_ms (>= 250_000 micro-USD): {:?}",
+        rows[0]
+    );
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

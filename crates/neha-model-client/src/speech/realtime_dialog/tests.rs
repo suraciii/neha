@@ -4051,3 +4051,159 @@ async fn response_started_tracks_tools_disabled_for_cancelled_in_flight_vs_defer
     );
     assert!(seen.closed);
 }
+
+#[tokio::test]
+async fn response_started_reports_authoritative_tools_disabled_and_ignores_image_user_items() {
+    use super::{
+        DialogControl, DialogState, PendingResponse, SecretSet, handle_control, handle_event,
+    };
+    use futures_util::StreamExt;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, connect_async};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = accept_async(stream).await.unwrap();
+        while ws.next().await.is_some() {}
+    });
+    let (client, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+    let (mut writer, _reader) = client.split();
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+    let secrets = SecretSet::default();
+    let mut state = DialogState::default();
+
+    // 1. A user response arriving while no ToolsDisabled was written reports tools_disabled = false,
+    //    and a spoken injection queued during it defers rather than setting tools_disabled_in_flight.
+    handle_event(
+        &json!({ "type": "response.created", "response": { "id": "resp_user" } }),
+        &mut writer,
+        &events_tx,
+        &mut state,
+        &secrets,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        events_rx.try_recv().unwrap(),
+        RealtimeDialogEvent::ResponseStarted { ref response_id, tools_disabled: false }
+            if response_id == "resp_user"
+    ));
+
+    handle_control(
+        Some(DialogControl::InjectContext {
+            text: "Bot finished.".to_owned(),
+            speak: true,
+        }),
+        &mut writer,
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert!(!state.tools_disabled_in_flight);
+    assert!(matches!(
+        state.pending_response,
+        Some(PendingResponse::ToolsDisabled)
+    ));
+
+    // 2. When the user response finishes, flush_pending_response sends ToolsDisabled and arms
+    //    tools_disabled_in_flight, which survives a barge-in Cancel until response.done.
+    handle_event(
+        &json!({ "type": "response.done", "response": { "id": "resp_user", "status": "completed" } }),
+        &mut writer,
+        &events_tx,
+        &mut state,
+        &secrets,
+    )
+    .await
+    .unwrap();
+    assert!(state.tools_disabled_in_flight);
+    let _ = events_rx.try_recv(); // ResponseFinished for resp_user
+
+    handle_control(Some(DialogControl::Cancel), &mut writer, &mut state)
+        .await
+        .unwrap();
+    assert!(
+        state.tools_disabled_in_flight,
+        "Cancel must not strip tools_disabled_in_flight from an already-sent ToolsDisabled create"
+    );
+
+    handle_event(
+        &json!({ "type": "response.created", "response": { "id": "resp_inj" } }),
+        &mut writer,
+        &events_tx,
+        &mut state,
+        &secrets,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        events_rx.try_recv().unwrap(),
+        RealtimeDialogEvent::ResponseStarted { ref response_id, tools_disabled: true }
+            if response_id == "resp_inj"
+    ));
+
+    handle_event(
+        &json!({ "type": "response.done", "response": { "id": "resp_inj", "status": "cancelled" } }),
+        &mut writer,
+        &events_tx,
+        &mut state,
+        &secrets,
+    )
+    .await
+    .unwrap();
+    assert!(!state.tools_disabled_in_flight);
+    let _ = events_rx.try_recv(); // ResponseFinished for resp_inj
+
+    // 3. A conversation_already_has_active_response race clears tools_disabled_in_flight.
+    handle_control(
+        Some(DialogControl::InjectContext {
+            text: "Another update.".to_owned(),
+            speak: true,
+        }),
+        &mut writer,
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert!(state.tools_disabled_in_flight);
+    handle_event(
+        &json!({ "type": "error", "error": { "code": "conversation_already_has_active_response" } }),
+        &mut writer,
+        &events_tx,
+        &mut state,
+        &secrets,
+    )
+    .await
+    .unwrap();
+    assert!(!state.tools_disabled_in_flight);
+
+    // 4. An inspect_screen role:"user" image item never poisons pending_input_item or speeches.
+    handle_event(
+        &json!({
+            "type": "conversation.item.created",
+            "item": {
+                "id": "item_img_1",
+                "type": "message",
+                "role": "user",
+                "content": [
+                    { "type": "input_text", "text": "screenshot" },
+                    { "type": "input_image", "image_url": "data:image/jpeg;base64,AA==" }
+                ]
+            }
+        }),
+        &mut writer,
+        &events_tx,
+        &mut state,
+        &secrets,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.pending_input_item, None);
+    assert!(state.speeches.is_empty());
+
+    drop(writer);
+    drop(_reader);
+    let _ = server.await;
+}

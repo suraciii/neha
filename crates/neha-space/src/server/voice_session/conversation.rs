@@ -258,10 +258,14 @@ impl Conversation {
         }
     }
 
-    /// The current Bot's Home Computer, from the Space projection.
-    fn home_computer(&self) -> Option<Id> {
+    /// The current Bot's Home Computer when it is a Local Computer (whose
+    /// physical screen is shared across Bots on that machine). Shared Hosted
+    /// Computers isolate screens per Bot, so they return `None`.
+    fn shared_local_computer(&self) -> Option<Id> {
         let state = self.server.state.read().ok()?;
-        state.bots.get(&self.bot).map(|bot| bot.computer)
+        let computer_id = state.bots.get(&self.bot)?.computer;
+        let computer = state.computers.get(&computer_id)?;
+        (computer.kind == "local").then_some(computer_id)
     }
 
     /// Returns whether the `voice_realtime` experimental feature is still
@@ -1204,9 +1208,9 @@ impl Conversation {
     /// Handles one record event of the Space, following this Chat's Runs.
     pub(super) async fn on_record_event(&mut self, event: Arc<Event>) {
         if event.kind == EventKind::ScreenControl {
-            let home_computer = self.home_computer();
+            let shared_local_computer = self.shared_local_computer();
             if let Some(change) =
-                screen_control_change(&event, self.bot, self.account.id, home_computer)
+                screen_control_change(&event, self.bot, self.account.id, shared_local_computer)
             {
                 self.apply_screen_control_change(change).await;
             }

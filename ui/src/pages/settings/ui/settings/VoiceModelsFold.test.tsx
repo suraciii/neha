@@ -661,4 +661,48 @@ describe("VoiceModelsFold", () => {
     expect(voice).toHaveBeenCalledTimes(2);
     expect(within(dialog()).queryByText("Could not read the voice models right now.")).toBeNull();
   });
+
+  it("loads and refreshes voice config when only a realtime-only Model is configured", async () => {
+    const liveModel = {
+      provider_id: "p-dashscope",
+      provider_name: "DashScope",
+      provider_scope: "space" as const,
+      model_id: "m-omni",
+      model: "qwen3.5-omni-flash-realtime",
+      display_name: "Qwen3.5 Omni Realtime",
+    };
+    const voice = vi.spyOn(api, "voiceConfig").mockResolvedValue(
+      config({
+        available: false,
+        auto: null,
+        models: [],
+        tts: { available: false, auto: null, models: [] },
+        realtime: { available: true, auto: liveModel, models: [liveModel] },
+      }),
+    );
+    const realtimeModel: Model = {
+      id: "m-omni",
+      name: "qwen3.5-omni-flash-realtime",
+      provider: "p-dashscope",
+      context_limit: 0,
+      max_output: 0,
+      reads_images: false,
+      thinks: false,
+      tools: false,
+      thinking: null,
+      thinking_levels: [],
+      is_default: false,
+      realtime: "dash_scope_qwen_omni",
+    };
+    const [models, setModels] = createSignal<Model[]>([realtimeModel]);
+    const view = render(() => (
+      <VoiceModelsFold providers={[provider("p-dashscope", "DashScope")]} models={models()} />
+    ));
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · DashScope"));
+    expect(voice).toHaveBeenCalledTimes(1);
+
+    // Toggling the realtime-only Model updates the fingerprint and refreshes voice config.
+    flush(() => setModels([{ ...realtimeModel, overrides: { enabled: false } }]));
+    await waitFor(() => expect(voice).toHaveBeenCalledTimes(2));
+  });
 });

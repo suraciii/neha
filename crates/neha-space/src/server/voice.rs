@@ -3324,6 +3324,29 @@ fn unicode_credential_ranges(text: &str) -> Vec<(usize, usize)> {
                 continue;
             }
             let mut value_start = key_end;
+            // If the keyword (or a compound key ending with it, such as
+            // `{"管理员密码": "Secret123"}` or `“登录密码”是 hunter2`) was
+            // wrapped in quotes, step past its closing quote before looking
+            // for separators or connectors so the closing quote is not
+            // mistaken for a value opener.
+            if let Some(closing @ ('"' | '\'' | '`' | '”' | '’' | '」' | '』')) =
+                peek_context_char(text, value_start)
+            {
+                let after_quote = value_start + closing.len_utf8();
+                let probe = skip_context_whitespace(text, after_quote);
+                let matched_opener = text[..start]
+                    .chars()
+                    .next_back()
+                    .and_then(credential_quote_closer)
+                    == Some(closing);
+                let followed_by_delimiter = matches!(
+                    peek_context_char(text, probe),
+                    Some(':' | '=' | '：' | '＝')
+                ) || skip_credential_connectors(text, probe).is_some();
+                if matched_opener || followed_by_delimiter {
+                    value_start = after_quote;
+                }
+            }
             loop {
                 value_start = skip_context_whitespace(text, value_start);
                 let Some(character) = peek_context_char(text, value_start) else {
@@ -3368,6 +3391,8 @@ fn credential_quote_closer(opener: char) -> Option<char> {
         '`' => Some('`'),
         '“' => Some('”'),
         '‘' => Some('’'),
+        '「' => Some('」'),
+        '『' => Some('』'),
         _ => None,
     }
 }
@@ -3407,6 +3432,8 @@ fn unicode_credential_value_end(text: &str, position: usize) -> Option<usize> {
                     | '>'
                     | '”'
                     | '’'
+                    | '」'
+                    | '』'
                     | '"'
                     | '\''
                     | '`'
@@ -4504,6 +4531,34 @@ first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path
         }
         assert!(terms.iter().any(|term| term == "voice.toml"), "{terms:?}");
         assert!(terms.iter().any(|term| term == "Bluebird"), "{terms:?}");
+
+        // Quoted JSON and CJK credential labels (including prefixed compound keys)
+        // must not leak their secret values.
+        let quoted_secrets = [
+            r#"{"密码": "Secret123", "管理员密码": "AdminPass77", "token": "Tok987654"}"#,
+            "“密码”是 hunter2，“登录密码”是 LoginKey88，‘密钥’：AbcDef99，「口令」为 TopSecret42",
+            "Keep ProjectAurora safe.",
+        ];
+        let quoted_terms = context_terms_from_history(Some(&quoted_secrets), &[]);
+        let quoted_joined = quoted_terms.join(" ");
+        for forbidden in [
+            "Secret123",
+            "AdminPass77",
+            "Tok987654",
+            "hunter2",
+            "LoginKey88",
+            "AbcDef99",
+            "TopSecret42",
+        ] {
+            assert!(
+                !quoted_joined.contains(forbidden),
+                "quoted credential value leaked ({forbidden}): {quoted_terms:?}"
+            );
+        }
+        assert!(
+            quoted_terms.iter().any(|term| term == "ProjectAurora"),
+            "{quoted_terms:?}"
+        );
     }
 
     #[test]

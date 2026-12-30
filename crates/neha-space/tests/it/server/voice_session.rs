@@ -12875,3 +12875,98 @@ async fn native_first_inspect_usage_preserves_second_in_flight_precheck() {
     );
     shutdown_image_worker_voice(fixture).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_hosted_computer_screen_control_isolates_sibling_bots() {
+    let mut fixture = worker_voice_fixture(false).await;
+    let owner = neha_space::test_support::server::authenticated(&fixture.running, &fixture.token)
+        .await
+        .account
+        .id;
+    let (bot_a, computer) = {
+        let state = fixture.running.test_fields().state.read().unwrap();
+        let chat_view = state.chats.get(&fixture.chat).unwrap();
+        let bot_id = chat_view.bot;
+        let computer_id = state.bots.get(&bot_id).unwrap().computer;
+        assert_eq!(
+            state.computers.get(&computer_id).unwrap().kind,
+            "hosted",
+            "fixture uses a Hosted computer"
+        );
+        (bot_id, computer_id)
+    };
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        add_bot("HostedSibling", Some(computer)),
+    )
+    .await;
+    let bot_b: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat_b: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "take over the screen",
+            Some(dialog_tool(
+                "tool_pause",
+                "call_pause",
+                "pause_or_stop_work",
+                json!({"action": "pause_screen"}),
+            )),
+        )],
+        vec![dialog_message("out_ack", "You have control now.", 40)],
+    );
+
+    // Bot A listens on Cascade; Bot B pauses its own screen on the shared
+    // Hosted computer. Because Hosted computers isolate screens per Bot, Bot A
+    // must NOT receive screen_control or become locked.
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["whisper-1"],
+        speech_pricing(),
+        false,
+    )
+    .await;
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["tts-1"],
+        speech_pricing(),
+        true,
+    )
+    .await;
+    let (mut voice_a, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    let (mut voice_b, _) = open_native_voice(&fixture.running, &fixture.token, chat_b).await;
+    voice_b.send_pcm(pcm(200)).await;
+    let (control_b, _) = voice_b.until("screen_control").await;
+    assert_eq!(control_b["controlled"], json!(true), "{control_b}");
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .screens
+            .holds(computer, bot_b, owner),
+        "Bot B holds its own Hosted screen"
+    );
+    assert!(
+        !fixture
+            .running
+            .test_fields()
+            .screens
+            .controlled(computer, bot_a),
+        "Bot A's Hosted screen must remain unaffected"
+    );
+
+    // Ping Bot A and ensure no `screen_control` frame arrived before its Pong.
+    voice_a.send(json!({"type": "ping"})).await;
+    let (_pong, seen) = voice_a.until("pong").await;
+    assert!(
+        seen.iter().all(|frame| frame.kind() != "screen_control"),
+        "sibling Bot A on a shared Hosted computer must not receive screen_control: {seen:?}"
+    );
+
+    voice_a.close().await;
+    voice_b.close().await;
+    shutdown_worker_voice(fixture).await;
+}

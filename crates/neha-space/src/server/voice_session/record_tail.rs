@@ -182,13 +182,17 @@ impl RecordTail {
         }
     }
 
-    /// The Bot's current Home Computer, from the Space projection when one is
-    /// attached and from the test value otherwise.
-    fn home_computer(&self) -> Option<Id> {
+    /// The Bot's Home Computer when it is a Local Computer (whose single
+    /// physical screen is shared across Bots on that machine), or the test
+    /// override when no Space server is attached. Shared Hosted Computers give
+    /// each Bot its own virtual screen, so cross-Bot events never match them.
+    fn shared_local_computer(&self) -> Option<Id> {
         self.home_computer.or_else(|| {
             let server = self.server.as_ref()?;
             let state = server.state.read().ok()?;
-            state.bots.get(&self.bot).map(|bot| bot.computer)
+            let computer_id = state.bots.get(&self.bot)?.computer;
+            let computer = state.computers.get(&computer_id)?;
+            (computer.kind == "local").then_some(computer_id)
         })
     }
 
@@ -393,8 +397,12 @@ impl RecordTail {
                 }
             }
             EventKind::ScreenControl => {
-                let change =
-                    screen_control_change(event, self.bot, self.account, self.home_computer())?;
+                let change = screen_control_change(
+                    event,
+                    self.bot,
+                    self.account,
+                    self.shared_local_computer(),
+                )?;
                 Some(TailEvent::ScreenControl {
                     controlled: change.controlled,
                     session: change.session,
@@ -472,7 +480,7 @@ pub(super) fn screen_control_change(
     event: &Event,
     bot: Id,
     account: Id,
-    home_computer: Option<Id>,
+    shared_local_computer: Option<Id>,
 ) -> Option<ScreenControlChange> {
     if event.kind != EventKind::ScreenControl {
         return None;
@@ -486,9 +494,9 @@ pub(super) fn screen_control_change(
     let belongs = if action == ScreenControlAction::Moved {
         event_bot == bot
     } else {
-        match id_at(&event.data, "computer") {
-            Some(computer) => home_computer == Some(computer),
-            None => event_bot == bot,
+        match (shared_local_computer, id_at(&event.data, "computer")) {
+            (Some(local), Some(computer)) => computer == local,
+            _ => event_bot == bot,
         }
     };
     if !belongs {

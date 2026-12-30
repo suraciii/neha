@@ -193,10 +193,18 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   // before sign-out from acting in the next session.
   let sessionToken = {};
   let dictationSeq = 0;
+  let voiceStartSeq = 0;
   let lastCompanionSnapshot: CompanionSnapshotPayload | null = null;
   let dictationAbortController: AbortController | null = null;
   const pendingCompanionStarts = new Set<() => void>();
+  const pendingVoiceStarts = new Set<() => void>();
+  function cancelPendingVoiceStarts(): void {
+    voiceStartSeq += 1;
+    for (const cancel of pendingVoiceStarts) cancel();
+    pendingVoiceStarts.clear();
+  }
   onCleanup(() => {
+    cancelPendingVoiceStarts();
     for (const cancel of pendingCompanionStarts) cancel();
     pendingCompanionStarts.clear();
   });
@@ -205,12 +213,15 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     let settled = false;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const isVoice = eventName === COMPANION_START_VOICE_EVENT;
     const cancel = () => {
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
       }
       settled = true;
+      pendingCompanionStarts.delete(cancel);
+      if (isVoice) pendingVoiceStarts.delete(cancel);
     };
     const finish = () => {
       if (settled) return;
@@ -220,8 +231,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         timer = null;
       }
       pendingCompanionStarts.delete(cancel);
+      if (isVoice) pendingVoiceStarts.delete(cancel);
     };
     pendingCompanionStarts.add(cancel);
+    if (isVoice) pendingVoiceStarts.add(cancel);
     const attempt = () => {
       if (settled) return;
       attempts += 1;
@@ -688,19 +701,36 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       }
       if (seq !== dictationSeq || controller.signal.aborted) return;
 
+      // Companion Bar dictation posts recorded blobs to `/api/voice/transcribe`,
+      // which rejects streaming-only Models (such as Deepgram Nova/Flux).
+      const httpModels = config.available
+        ? config.models.filter((model) => !model.streaming_only)
+        : [];
       let choice: VoiceModelOption | null = null;
-      if (config.available && config.models.length > 0) {
+      if (httpModels.length > 0) {
         const saved = dictationVoiceChoice();
         if (saved) {
           choice =
-            config.models.find(
+            httpModels.find(
               (model) => model.provider_id === saved.providerId && model.model_id === saved.modelId,
             ) ?? null;
-          if (!choice) setDictationVoiceChoice(null);
+          // Only clear a saved preference if it is no longer present at all;
+          // keep a valid streaming-only preference intact for the Space composer.
+          if (
+            !choice &&
+            !config.models.some(
+              (model) => model.provider_id === saved.providerId && model.model_id === saved.modelId,
+            )
+          ) {
+            setDictationVoiceChoice(null);
+          }
         }
-        if (!choice) choice = config.auto ?? config.models[0] ?? null;
+        if (!choice && config.auto && !config.auto.streaming_only) {
+          choice = config.auto;
+        }
+        if (!choice) choice = httpModels[0] ?? null;
       }
-      if (!config.available || config.models.length === 0 || choice === null) {
+      if (httpModels.length === 0 || choice === null) {
         setDictation({
           requestId: command.requestId,
           status: "error",
@@ -803,13 +833,15 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
     if (command.type === "startVoice" || command.type === "startDictation") {
-      const eventName =
-        command.type === "startVoice"
-          ? COMPANION_START_VOICE_EVENT
-          : COMPANION_START_DICTATION_EVENT;
+      const isVoice = command.type === "startVoice";
+      const eventName = isVoice ? COMPANION_START_VOICE_EVENT : COMPANION_START_DICTATION_EVENT;
+      if (isVoice) cancelPendingVoiceStarts();
+      const startSeq = isVoice ? voiceStartSeq : 0;
       void (async () => {
         const chat = await ensureChatForBot(command.botId);
+        if (isVoice && startSeq !== voiceStartSeq) return;
         if (chat) await deps.openChat(chat, null);
+        if (isVoice && startSeq !== voiceStartSeq) return;
         if (deps.shellState.account === null) return;
         dispatchCompanionStart(eventName, command.botId);
       })();
@@ -824,6 +856,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     if (command.type === "stopVoice") {
       // Stopping the call leaves the Bot's Run and any waiting Card alone;
       // the Composer closes the Dock through the session's normal onClose.
+      cancelPendingVoiceStarts();
       cancelVoicePreflight();
       stopVoiceSession();
     }
@@ -836,6 +869,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     (signedOut) => {
       if (!signedOut) return;
       sessionToken = {};
+      cancelPendingVoiceStarts();
       activeSend = null;
       inFlightSends.clear();
       trackedRunId = null;
