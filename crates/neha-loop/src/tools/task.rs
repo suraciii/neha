@@ -176,10 +176,19 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_LIST.to_owned(),
-            description: "List the Tasks in the current Group that the User may read.".to_owned(),
+            description: "List the Tasks in the current Group or Board that the User may read. \
+                          In a 1:1 Chat pass `group` (from `list_my_groups`) to read another \
+                          readable Group or Board."
+                .to_owned(),
             parameters: json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "group": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                    }
+                },
                 "additionalProperties": false
             }),
         },
@@ -264,8 +273,11 @@ pub enum TaskCall {
         /// The Tasks, in the order the Model wrote them.
         tasks: Vec<PlannedTask>,
     },
-    /// Lists the current Group's Tasks.
-    List,
+    /// Lists the current Group's Tasks, or another readable container's from a 1:1 Chat.
+    List {
+        /// A Group or Board to list from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
+    },
     /// Returns this Run's Task to ready.
     Release {
         /// The Task.
@@ -370,4 +382,12 @@ pub(super) struct TaskArguments {
     pub(super) task: Id,
     #[serde(default)]
     pub(super) reason: Option<String>,
+}
+
+/// Parses the arguments of a `task_list` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskListArguments {
+    #[serde(default)]
+    pub(super) group: Option<Id>,
 }

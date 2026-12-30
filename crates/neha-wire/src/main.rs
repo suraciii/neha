@@ -649,6 +649,8 @@ fn main() {
         neha_space_api::responses::BotTemplatePublishResult,
         neha_space_api::responses::BotTemplateRevokeResult,
         neha_space_api::responses::BotTemplateStatusResult,
+        neha_space_api::responses::BotThreadListResult,
+        neha_space_api::responses::BotThreadSummary,
         neha_space_api::responses::CatalogModelMatch,
         neha_space_api::responses::CatalogVendor,
         neha_space_api::responses::FeatureFlagDetailView,

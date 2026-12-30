@@ -1,0 +1,650 @@
+use super::*;
+
+use crate::state::{
+    AutomationView, BoardView, BotView, CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE,
+    ChatView, GroupView, NO_SUCH_READABLE_CONTAINER, RunView, SHARED_CROSS_CONTAINER_REFUSAL,
+    SOLO_CROSS_CONTAINER_REFUSAL, State, cross_container_read_allowed,
+    resolve_readable_target_container,
+};
+use neha::record::{
+    AutomationSchedule, AutomationTrigger, AutomationWatch, AutomationWebhook, BotAccess,
+    GroupMemberRef, RunOrigin,
+};
+use serde_json::json;
+
+fn bot_view(id: Id, owner: Id, access: BotAccess) -> BotView {
+    serde_json::from_value(json!({
+        "id": id,
+        "owner": owner,
+        "name": "Dev",
+        "access": access,
+        "computer": Id::new(),
+        "chat": Id::new(),
+    }))
+    .unwrap()
+}
+
+fn chat_view(id: Id, owner: Id, bot: Id) -> ChatView {
+    serde_json::from_value(json!({"id": id, "owner": owner, "bot": bot})).unwrap()
+}
+
+fn grant(principal: GroupMemberRef, role: &str) -> serde_json::Value {
+    json!({"member": principal, "role": role})
+}
+
+fn group_view(id: Id, owner: Id, members: Vec<serde_json::Value>, archived: bool) -> GroupView {
+    serde_json::from_value(json!({
+        "id": id,
+        "owner": owner,
+        "name": "Team",
+        "members": members,
+        "archived": archived,
+    }))
+    .unwrap()
+}
+
+fn board_view(id: Id, owner: Id, members: Vec<serde_json::Value>, archived: bool) -> BoardView {
+    serde_json::from_value(json!({
+        "board": id,
+        "owner": owner,
+        "name": "Board",
+        "claimants": [],
+        "tags": [],
+        "created": Timestamp::UNIX_EPOCH,
+        "standalone": true,
+        "members": members,
+        "archived": archived,
+    }))
+    .unwrap()
+}
+
+fn run_view(id: Id, chat: Id, bot: Id, acting: Id, origin: RunOrigin, attended: bool) -> RunView {
+    let mut run: RunView = serde_json::from_value(json!({
+        "id": id,
+        "chat": chat,
+        "bot": bot,
+        "acting": acting,
+        "command": Id::new(),
+        "message": Id::new(),
+        "seq": "1",
+        "status": "running",
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "cwd_writable": false,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }))
+    .unwrap();
+    run.origin = origin;
+    run.origin_attended = attended;
+    run
+}
+
+fn automation(
+    work: Id,
+    bot: Id,
+    conversation: Id,
+    creator: Id,
+    trigger: AutomationTrigger,
+) -> AutomationView {
+    AutomationView {
+        work,
+        bot,
+        conversation,
+        creator,
+        name: "Check".to_owned(),
+        trigger,
+        prompt: "check".to_owned(),
+        prompt_author: Some(creator),
+        time_zone: "UTC".to_owned(),
+        paused: false,
+        done: false,
+        next_due: None,
+        failures: 0,
+        seq: Seq::from_i64(1).unwrap(),
+        trigger_generation: 0,
+        last_failed_run: None,
+        fingerprint: None,
+        can_manage: None,
+        workday_calendar_known: None,
+        webhook_secret_configured: false,
+        webhook_queued_count: 0,
+    }
+}
+
+fn schedule() -> AutomationTrigger {
+    AutomationTrigger::Schedule(AutomationSchedule {
+        at: None,
+        every_seconds: Some(300),
+        daily: None,
+        weekly: None,
+        monthly: None,
+        workdays: None,
+    })
+}
+
+struct Space {
+    state: State,
+    owner: Id,
+    bob: Id,
+    bot: Id,
+    chat: Id,
+    group: Id,
+    board: Id,
+    archived: Id,
+    bob_group: Id,
+    owner_private: Id,
+    run: RunView,
+}
+
+fn space() -> Space {
+    let owner = Id::new();
+    let bob = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let board = Id::new();
+    let archived = Id::new();
+    let bob_group = Id::new();
+    let owner_private = Id::new();
+    let mut state = State::default();
+    state.bots.insert(
+        bot,
+        bot_view(bot, owner, BotAccess::Named { users: vec![bob] }),
+    );
+    let primary = Id::new();
+    state
+        .bots
+        .insert(primary, bot_view(primary, owner, BotAccess::OwnerOnly));
+    state.primary_bots.insert(owner, primary);
+    state.chats.insert(chat, chat_view(chat, owner, bot));
+    state.groups.insert(
+        group,
+        group_view(
+            group,
+            owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: bot }, "read"),
+                grant(GroupMemberRef::User { id: owner }, "manage"),
+                grant(GroupMemberRef::User { id: bob }, "read"),
+            ],
+            false,
+        ),
+    );
+    state.boards.insert(
+        board,
+        board_view(
+            board,
+            owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: bot }, "read"),
+                grant(GroupMemberRef::User { id: owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    state.groups.insert(
+        archived,
+        group_view(
+            archived,
+            owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: bot }, "read"),
+                grant(GroupMemberRef::User { id: owner }, "read"),
+            ],
+            true,
+        ),
+    );
+    state.groups.insert(
+        bob_group,
+        group_view(
+            bob_group,
+            owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: bot }, "read"),
+                grant(GroupMemberRef::User { id: bob }, "read"),
+            ],
+            false,
+        ),
+    );
+    state.groups.insert(
+        owner_private,
+        group_view(
+            owner_private,
+            owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: bot }, "post"),
+                grant(GroupMemberRef::User { id: owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    let run = run_view(Id::new(), chat, bot, owner, RunOrigin::User, true);
+    Space {
+        state,
+        owner,
+        bob,
+        bot,
+        chat,
+        group,
+        board,
+        archived,
+        bob_group,
+        owner_private,
+        run,
+    }
+}
+
+#[test]
+fn a_user_chat_allows_cross_container_read_only_for_its_attended_run() {
+    let mut fixture = space();
+    let state = &fixture.state;
+    assert!(cross_container_read_allowed(
+        state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &fixture.run
+    ));
+    assert_eq!(
+        resolve_readable_target_container(state, &fixture.run, None, false),
+        Err(CROSS_CONTAINER_GROUP_GUIDANCE)
+    );
+    assert_eq!(
+        resolve_readable_target_container(state, &fixture.run, None, true),
+        Ok(fixture.chat)
+    );
+    for target in [fixture.group, fixture.board, fixture.archived] {
+        assert_eq!(
+            resolve_readable_target_container(state, &fixture.run, Some(target), false),
+            Ok(target),
+            "a readable Group, Board, or archived container resolves"
+        );
+    }
+    assert_eq!(
+        resolve_readable_target_container(state, &fixture.run, Some(fixture.owner_private), false),
+        Ok(fixture.owner_private)
+    );
+
+    let mut unattended = fixture.run.clone();
+    unattended.origin_attended = false;
+    assert!(!cross_container_read_allowed(
+        state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &unattended
+    ));
+    let mut quiet = fixture.run.clone();
+    quiet.quiet = true;
+    assert!(!cross_container_read_allowed(
+        state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &quiet
+    ));
+    let mut subagent = fixture.run.clone();
+    subagent.subagent = Some(Id::new());
+    assert!(!cross_container_read_allowed(
+        state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &subagent
+    ));
+    assert!(!cross_container_read_allowed(
+        state,
+        fixture.bot,
+        fixture.bob,
+        fixture.chat,
+        &fixture.run
+    ));
+    assert!(!cross_container_read_allowed(
+        state,
+        Id::new(),
+        fixture.owner,
+        fixture.chat,
+        &fixture.run
+    ));
+
+    // A shared Bot in Bob's own Chat sees only Bob's intersection.
+    let bob_chat = Id::new();
+    fixture
+        .state
+        .chats
+        .insert(bob_chat, chat_view(bob_chat, fixture.bob, fixture.bot));
+    let bob_run = run_view(
+        Id::new(),
+        bob_chat,
+        fixture.bot,
+        fixture.bob,
+        RunOrigin::User,
+        true,
+    );
+    assert!(cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.bob,
+        bob_chat,
+        &bob_run
+    ));
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &bob_run, Some(fixture.bob_group), false),
+        Ok(fixture.bob_group)
+    );
+    assert_eq!(
+        resolve_readable_target_container(
+            &fixture.state,
+            &bob_run,
+            Some(fixture.owner_private),
+            false
+        ),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+
+    // A Bot sharing revoked closes Bob's Chat.
+    fixture.state.bots.insert(
+        fixture.bot,
+        bot_view(fixture.bot, fixture.owner, BotAccess::OwnerOnly),
+    );
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.bob,
+        bob_chat,
+        &bob_run
+    ));
+}
+
+#[test]
+fn an_owner_schedule_allows_cross_container_read_and_watchers_webhooks_process_events_do_not() {
+    let mut fixture = space();
+    let work = Id::new();
+    fixture.state.automation.insert(
+        work,
+        automation(work, fixture.bot, fixture.chat, fixture.owner, schedule()),
+    );
+    let mut scheduled = run_view(
+        Id::new(),
+        fixture.chat,
+        fixture.bot,
+        fixture.owner,
+        RunOrigin::Automation,
+        false,
+    );
+    scheduled.origin_automation = Some(work);
+    scheduled.external_taint = Some(false);
+    assert!(cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &scheduled
+    ));
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &scheduled, Some(fixture.group), false),
+        Ok(fixture.group)
+    );
+
+    let mut tainted = scheduled.clone();
+    tainted.external_taint = Some(true);
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &tainted
+    ));
+    let mut quiet = scheduled.clone();
+    quiet.quiet = true;
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &quiet
+    ));
+    let mut process_event = scheduled.clone();
+    process_event.origin = RunOrigin::ProcessEvent;
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &process_event
+    ));
+
+    for trigger in [
+        AutomationTrigger::Watch(AutomationWatch {
+            command: "true".to_owned(),
+            every_seconds: 60,
+        }),
+        AutomationTrigger::Webhook(AutomationWebhook::default()),
+    ] {
+        let other_work = Id::new();
+        fixture.state.automation.insert(
+            other_work,
+            automation(
+                other_work,
+                fixture.bot,
+                fixture.chat,
+                fixture.owner,
+                trigger,
+            ),
+        );
+        let mut other = scheduled.clone();
+        other.origin_automation = Some(other_work);
+        assert!(!cross_container_read_allowed(
+            &fixture.state,
+            fixture.bot,
+            fixture.owner,
+            fixture.chat,
+            &other
+        ));
+        assert_eq!(
+            resolve_readable_target_container(&fixture.state, &other, Some(fixture.group), false),
+            Err(NO_SUCH_READABLE_CONTAINER)
+        );
+    }
+
+    let mut edited = fixture.state.automation[&work].clone();
+    edited.prompt_author = Some(fixture.bob);
+    fixture.state.automation.insert(work, edited);
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &scheduled
+    ));
+}
+
+#[test]
+fn a_threaded_container_refuses_cross_container_reads_and_reports_why() {
+    let mut fixture = space();
+    let shared = fixture.group;
+    let solo = Id::new();
+    fixture.state.groups.insert(
+        solo,
+        group_view(
+            solo,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "post"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    let shared_run = run_view(
+        Id::new(),
+        shared,
+        fixture.bot,
+        fixture.owner,
+        RunOrigin::User,
+        true,
+    );
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &shared_run, None, false),
+        Ok(shared)
+    );
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &shared_run, Some(shared), false),
+        Ok(shared)
+    );
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &shared_run, Some(solo), false),
+        Err(SHARED_CROSS_CONTAINER_REFUSAL)
+    );
+
+    let solo_run = run_view(
+        Id::new(),
+        solo,
+        fixture.bot,
+        fixture.owner,
+        RunOrigin::User,
+        true,
+    );
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &solo_run, Some(shared), false),
+        Err(SOLO_CROSS_CONTAINER_REFUSAL)
+    );
+
+    // Revoking the Bot's role closes even the current container.
+    let mut revoked = fixture.state.groups[&solo].clone();
+    revoked
+        .members
+        .retain(|member| member.member != GroupMemberRef::Bot { id: fixture.bot });
+    fixture.state.groups.insert(solo, revoked);
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &solo_run, None, false),
+        Err(CONTAINER_CLOSED_REFUSAL)
+    );
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &solo_run, Some(solo), false),
+        Err(CONTAINER_CLOSED_REFUSAL)
+    );
+}
+
+#[test]
+fn cross_container_targets_honor_the_read_intersection_primary_management_and_archives() {
+    let mut fixture = space();
+    let read_group = fixture.group;
+    let run = fixture.run.clone();
+    // The Bot's Read role is enough; the acting User's Grant is required too.
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &run, Some(read_group), false),
+        Ok(read_group)
+    );
+    // A target Group owned by another User without an acting-User Grant is
+    // unreadable even when the Bot holds a role.
+    let bob_group = Id::new();
+    fixture.state.groups.insert(
+        bob_group,
+        group_view(
+            bob_group,
+            fixture.bob,
+            vec![grant(GroupMemberRef::Bot { id: fixture.bot }, "read")],
+            false,
+        ),
+    );
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &run, Some(bob_group), false),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+    fixture.state.groups.insert(
+        read_group,
+        group_view(
+            read_group,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "read"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    let mut without_bot = fixture.state.groups[&read_group].clone();
+    without_bot
+        .members
+        .retain(|member| member.member != GroupMemberRef::Bot { id: fixture.bot });
+    fixture.state.groups.insert(read_group, without_bot);
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &run, Some(read_group), false),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+    fixture.state.groups.insert(
+        read_group,
+        group_view(
+            read_group,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "read"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    // Archived containers stay readable.
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &run, Some(fixture.archived), false),
+        Ok(fixture.archived)
+    );
+
+    // A Primary Bot reaches a Group it is not a member of while the acting
+    // User reads it.
+    let primary = fixture.state.primary_bots[&fixture.owner];
+    let primary_chat = Id::new();
+    fixture.state.chats.insert(
+        primary_chat,
+        chat_view(primary_chat, fixture.owner, primary),
+    );
+    let primary_run = run_view(
+        Id::new(),
+        primary_chat,
+        primary,
+        fixture.owner,
+        RunOrigin::User,
+        true,
+    );
+    assert_eq!(
+        resolve_readable_target_container(
+            &fixture.state,
+            &primary_run,
+            Some(fixture.owner_private),
+            false
+        ),
+        Ok(fixture.owner_private)
+    );
+    // A Subagent Run never crosses containers even when its parent could.
+    let mut subagent = fixture.run.clone();
+    subagent.subagent = Some(Id::new());
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &subagent, Some(read_group), false),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+    // A task listing of a Board with a Read role resolves as well.
+    let board = fixture.board;
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &run, Some(board), false),
+        Ok(board)
+    );
+}
+
+#[test]
+fn a_closed_1to1_chat_refuses_its_own_library_read_as_closed() {
+    let mut fixture = space();
+    fixture.state.chats.remove(&fixture.chat);
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &fixture.run, None, true),
+        Err(CONTAINER_CLOSED_REFUSAL)
+    );
+}

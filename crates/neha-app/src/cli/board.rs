@@ -329,7 +329,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             TaskCommand::List { group, board, json } => {
                 if group.is_some() || board.is_some() {
                     bail!(
-                        "a Bot's shell lists the Tasks of its own Container; omit --group and --board"
+                        "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in task_list or group_read tool in a 1:1 Chat"
                     );
                 }
                 let result = bot.task_list().await?;

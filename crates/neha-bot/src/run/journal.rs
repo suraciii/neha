@@ -66,7 +66,7 @@ pub use mcp::{
 };
 pub use mcp_url::check_mcp_url_for_log;
 #[cfg(feature = "test-support")]
-pub use pause::{memory_pause, subagent_pause};
+pub use pause::{memory_pause, replay_pause, subagent_pause};
 pub use preflight::PAYMENT_CARD_HTTP_REFUSAL;
 pub use recorder::{DEFAULT_STEER_PREEMPT_DEBOUNCE, RunRecorder, deliveries_in_thread};
 pub use state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};

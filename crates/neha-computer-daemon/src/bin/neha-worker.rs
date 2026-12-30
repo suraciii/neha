@@ -8,6 +8,7 @@
 //! accepted too), plus the read-only pull
 //! commands `neha board read [--json] [--no-canvas]`,
 //! `neha task list [--json]`, `neha task get <id> [--tail <n>] [--json]`, and
+//! `neha thread list [--limit <n>] [--before-seq <seq>] [--json]` and
 //! `neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]` (see
 //! `specs/client/cli.md` for the scoped Bot shell boundary), plus
 //! `neha guide [<name-or-reference>]`, which prints the read-only guides
@@ -145,6 +146,12 @@ enum Command {
     TaskList { json: bool },
     /// `neha task get <id> [--tail <n>] [--json]`.
     TaskGet { task: Id, tail: usize, json: bool },
+    /// `neha thread list [--limit <n>] [--before-seq <seq>] [--json]`.
+    ThreadList {
+        limit: usize,
+        before_seq: Option<Seq>,
+        json: bool,
+    },
     /// `neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]`.
     ThreadRead {
         thread: Id,
@@ -249,6 +256,18 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::TaskGet { task, tail, json } => {
             diag::init(Mode::Cli)?;
             block_on(async { BotSession::from_env()?.task_get(task, tail, json).await })?;
+        }
+        Command::ThreadList {
+            limit,
+            before_seq,
+            json,
+        } => {
+            diag::init(Mode::Cli)?;
+            block_on(async {
+                BotSession::from_env()?
+                    .thread_list(limit, before_seq, json)
+                    .await
+            })?;
         }
         Command::ThreadRead {
             thread,
@@ -525,15 +544,22 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             }
         },
         "thread" => match args.get(1).map(String::as_str) {
+            Some("list") => thread_list(&args[2..]),
             Some("read") => thread_read(&args[2..]),
             Some(word) if is_help_word(word) => {
                 print_thread_help();
                 Ok(Command::Help)
             }
             Some(other) => {
-                bail!("unknown thread command {other:?}; a Bot's shell runs `thread read <id>`")
+                bail!(
+                    "unknown thread command {other:?}; a Bot's shell runs `thread list` or `thread read <id>`"
+                )
             }
-            None => bail!("`thread` needs a command; a Bot's shell runs `thread read <id>`"),
+            None => {
+                bail!(
+                    "`thread` needs a command; a Bot's shell runs `thread list` or `thread read <id>`"
+                )
+            }
         },
         "help" | "--help" | "-h" => {
             print_help();
@@ -544,7 +570,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         }
         other => bail!(
-            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `audio transcribe`, `chat send --file`, `chat export`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
+            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `audio transcribe`, `chat send --file`, `chat export`, `page get`, `page save`, `board read`, `task list`, `task get`, `thread list`, and `thread read`"
         ),
     }
 }
@@ -883,6 +909,13 @@ fn task_list(args: &[String]) -> Result<Command> {
     for arg in args {
         if arg == "--json" {
             json = true;
+        } else if matches!(arg.as_str(), "--group" | "--board")
+            || arg.starts_with("--group=")
+            || arg.starts_with("--board=")
+        {
+            bail!(
+                "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in task_list or group_read tool in a 1:1 Chat"
+            );
         } else {
             bail!("unexpected argument {arg:?} for `task list`");
         }
@@ -910,6 +943,57 @@ fn thread_read(args: &[String]) -> Result<Command> {
     Ok(Command::ThreadRead {
         thread,
         tail,
+        before_seq,
+        json,
+    })
+}
+
+/// Parses `thread list [--limit <n>] [--before-seq <seq>] [--json]`.
+fn thread_list(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_thread_help();
+        return Ok(Command::Help);
+    }
+    let mut limit = 20usize;
+    let mut before_seq = None;
+    let mut json = false;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg == "--" {
+            bail!("unexpected argument {arg:?} for `thread list`");
+        }
+        if let Some((name, inline)) = long_flag(arg) {
+            match name {
+                "limit" => {
+                    let value = take_value(args, &mut index, inline, "limit")?;
+                    limit = value
+                        .parse::<usize>()
+                        .with_context(|| format!("--limit needs a number, not {value:?}"))?
+                        .clamp(1, 100);
+                }
+                "before-seq" => {
+                    let value = take_value(args, &mut index, inline, "before-seq")?;
+                    before_seq = Some(value.parse::<Seq>().with_context(|| {
+                        format!("--before-seq needs a sequence number, not {value:?}")
+                    })?);
+                }
+                "json" if inline.is_none() => json = true,
+                "group" | "board" => bail!(
+                    "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in group_read tool in a 1:1 Chat"
+                ),
+                _ => bail!("unknown option `--{name}` for `thread list`"),
+            }
+        } else if arg.starts_with('-') {
+            bail!("unknown option {arg} for `thread list`");
+        } else {
+            bail!(
+                "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in group_read tool in a 1:1 Chat"
+            );
+        }
+        index += 1;
+    }
+    Ok(Command::ThreadList {
+        limit,
         before_seq,
         json,
     })
@@ -1194,8 +1278,10 @@ fn print_task_help() {
 
 /// Prints the `thread` command's syntax.
 fn print_thread_help() {
+    println!("neha thread list [--limit <n>] [--before-seq <seq>] [--json]");
     println!("neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]");
     println!();
+    println!("  --limit N         how many Threads to list (default 20, at most 100)");
     println!("  <id>              the Thread to read");
     println!("  --tail N          how many Messages to read (default 20, at most 100)");
     println!("  --before-seq SEQ  read Messages before this sequence number instead");
@@ -1631,6 +1717,56 @@ mod tests {
             parse("neha-worker", &args("task list --json")).unwrap(),
             Command::TaskList { json: true }
         ));
+        assert!(matches!(
+            parse("neha-worker", &args("thread list")).unwrap(),
+            Command::ThreadList {
+                limit: 20,
+                before_seq: None,
+                json: false,
+            }
+        ));
+        let Command::ThreadList {
+            limit,
+            before_seq,
+            json,
+        } = parse(
+            "neha-worker",
+            &args("thread list --limit 5 --before-seq 42 --json"),
+        )
+        .unwrap()
+        else {
+            panic!("a thread list");
+        };
+        assert_eq!(limit, 5);
+        assert_eq!(before_seq, Some(neha::seq::Seq::from_i64(42).unwrap()));
+        assert!(json);
+        for line in [
+            "thread list --group 0190a5d0-0000-7000-8000-000000000005",
+            "thread list --board 0190a5d0-0000-7000-8000-000000000005",
+            "thread list 0190a5d0-0000-7000-8000-000000000005",
+        ] {
+            let error = parse("neha-worker", &args(line))
+                .err()
+                .expect("group and board are refused")
+                .to_string();
+            assert!(error.contains("built-in group_read"), "{line}: {error}");
+        }
+        for line in [
+            "task list --group 0190a5d0-0000-7000-8000-000000000005",
+            "task list --board 0190a5d0-0000-7000-8000-000000000005",
+        ] {
+            let error = parse("neha-worker", &args(line))
+                .err()
+                .expect("group and board are refused")
+                .to_string();
+            assert!(
+                error.contains("built-in task_list or group_read"),
+                "{line}: {error}"
+            );
+        }
+        for line in ["thread list --unknown", "thread list --before-seq 007"] {
+            assert!(parse("neha-worker", &args(line)).is_err(), "{line}");
+        }
 
         let task = neha::id::Id::new();
         let Command::TaskGet {

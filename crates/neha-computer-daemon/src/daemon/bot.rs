@@ -7,7 +7,7 @@
 //! the read-only built-in guides, `library list`, `file get`, `file put`,
 //! `audio transcribe`, `chat send --file`, `chat export`, `page get`,
 //! `page save --file`, and the read-only pulls `board read`, `task list`,
-//! `task get`, and `thread read` (with `--before-seq` paging) — so a Worker
+//! `task get`, `thread list`, and `thread read` (with `--before-seq` paging) — so a Worker
 //! image can leave the whole Space, database, and HTTP server stack out.
 //!
 //! The contracts are the same as `neha-app`'s Bot session: the same endpoints,
@@ -85,12 +85,12 @@ pub const BOT_CLI_FAMILIES: &[BotCliFamily] = &[
     },
     BotCliFamily {
         name: "thread",
-        subcommands: &["read"],
+        subcommands: &["list", "read"],
         aliases: &[],
     },
 ];
 
-/// Authoritative one-line syntax summary for the 13 Bot shell commands.
+/// Authoritative one-line syntax summary for the 14 Bot shell commands.
 ///
 /// Shared by `neha-worker --help` and `NEHA_BOT_TOKEN=... neha --help`.
 pub const BOT_CLI_SYNTAX_LINES: &[&str] = &[
@@ -106,6 +106,7 @@ pub const BOT_CLI_SYNTAX_LINES: &[&str] = &[
     "neha board read [--json] [--no-canvas]",
     "neha task list [--json]",
     "neha task get <id> [--tail <n>] [--json]",
+    "neha thread list [--limit <n>] [--before-seq <seq>] [--json]",
     "neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]",
 ];
 
@@ -329,6 +330,21 @@ impl BotSession {
             )
             .await?;
         print_answer(&value, json_output, |value| format_task_lines(value, tail))
+    }
+
+    /// Lists the Threads in the Container this Bot's shell is bound to.
+    pub async fn thread_list(
+        &self,
+        limit: usize,
+        before_seq: Option<Seq>,
+        json_output: bool,
+    ) -> Result<()> {
+        let mut query = vec![("limit", limit.to_string())];
+        if let Some(seq) = before_seq {
+            query.push(("before_seq", seq.to_string()));
+        }
+        let value = self.get_json(endpoints::BOT_THREADS, &query).await?;
+        print_answer(&value, json_output, format_thread_list_lines)
     }
 
     /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
@@ -914,6 +930,48 @@ fn format_thread_lines(value: &Value, tail: usize) -> Vec<String> {
     lines
 }
 
+/// Formats the text lines for `thread list`.
+fn format_thread_list_lines(value: &Value) -> Vec<String> {
+    let threads = value["threads"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if threads.is_empty() {
+        return vec!["No Threads.".to_owned()];
+    }
+    let mut lines = Vec::with_capacity(threads.len() + 1);
+    for thread in threads {
+        let mut line = format!(
+            "{}  {} replies  author {}",
+            escape_text(thread["thread"].as_str().unwrap_or("-")),
+            thread["reply_count"].as_u64().unwrap_or(0),
+            escape_text(thread["author_name"].as_str().unwrap_or("-"))
+        );
+        if let Some(task) = thread["task"].as_str() {
+            line.push_str(&format!("  task {task}"));
+            if let Some(state) = thread["task_state"].as_str() {
+                line.push_str(&format!(" ({state})"));
+            }
+            if let Some(title) = thread["task_title"].as_str() {
+                line.push_str(&format!(" {}", escape_text(title)));
+            }
+        }
+        line.push_str(&format!(
+            "  {}",
+            escape_text(thread["preview"].as_str().unwrap_or(""))
+        ));
+        lines.push(line);
+    }
+    if value["has_more"].as_bool() == Some(true) {
+        if let Some(next) = value["next_before_seq"].as_i64() {
+            lines.push(format!("more Threads available; pass --before-seq {next}"));
+        } else {
+            lines.push("more Threads available".to_owned());
+        }
+    }
+    lines
+}
+
 /// The notice a text answer prints when a pull dropped part of a Thread.
 ///
 /// The Space keeps the newest `tail` Messages before it applies the answer's
@@ -1318,8 +1376,8 @@ mod tests {
 
     use super::{
         default_download_dir_from, disposition_name, file_put_line, format_library_lines,
-        format_task_lines, format_thread_lines, is_one_component, space_file_name,
-        truncation_notice,
+        format_task_lines, format_thread_lines, format_thread_list_lines, is_one_component,
+        space_file_name, truncation_notice,
     };
 
     /// One Message in the shape a pull endpoint returns.
@@ -1414,6 +1472,44 @@ mod tests {
         let task = json!({"task": {}, "truncated": true, "messages": []});
         let lines = format_task_lines(&task, 20);
         assert!(lines.last().unwrap().contains("byte bound"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_thread_list_formats_task_titles_and_escapes_untrusted_text() {
+        let answer = json!({
+            "threads": [
+                {
+                    "thread": "0190a5d0-0000-7000-8000-000000000005",
+                    "preview": "hello\n\u{1b}[31mworld",
+                    "reply_count": 2,
+                    "last_activity": "2026-01-01T00:00:00Z",
+                    "last_activity_seq": "4",
+                    "author_kind": "user",
+                    "author_name": "Ada",
+                    "created": "2026-01-01T00:00:00Z",
+                    "task": "0190a5d0-0000-7000-8000-000000000006",
+                    "task_state": "ready",
+                    "task_title": "Ship release",
+                }
+            ],
+            "has_more": true,
+            "next_before_seq": 4,
+        });
+        let lines = format_thread_list_lines(&answer);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("2 replies"), "{lines:?}");
+        assert!(
+            lines[0].contains("task 0190a5d0-0000-7000-8000-000000000006"),
+            "{lines:?}"
+        );
+        assert!(lines[0].contains("(ready)"), "{lines:?}");
+        assert!(lines[0].contains("Ship release"), "{lines:?}");
+        assert!(lines[0].contains("hello\\n\\u{001b}[31mworld"), "{lines:?}");
+        assert!(lines[1].contains("--before-seq 4"), "{lines:?}");
+        assert_eq!(
+            format_thread_list_lines(&json!({"threads": [], "has_more": false})),
+            vec!["No Threads.".to_owned()]
+        );
     }
 
     #[test]

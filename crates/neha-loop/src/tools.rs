@@ -117,7 +117,7 @@ pub use self_containers::{
     CREATE_BOARD, CREATE_GROUP, CREATE_TASK, LIST_MY_GROUPS, SELF_CONTAINER_NAMES,
     SelfContainerCall, SelfCreateBoardArguments, SelfCreateGroupArguments, SelfCreateTaskArguments,
     create_board_spec, create_group_spec, create_task_spec, is_self_container, list_my_groups_spec,
-    parse_self_container, self_container_specs,
+    parse_self_container, self_container_specs, self_container_write_specs,
 };
 pub use skill_save::{
     SKILL_SAVE, SkillSaveCall, SkillSaveScript, parse_skill_save, skill_save_spec,
@@ -161,8 +161,8 @@ pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 use self::automation::{AutomationArguments, AutomationCreateArguments};
 use self::memory::{
-    canvas_edit, forget, group_read, group_search, library_search, list, memory_specs, plan,
-    read_history, remember, search_history,
+    canvas_edit, canvas_read, forget, group_read, group_search, library_search, list, memory_specs,
+    plan, read_history, remember, search_history,
 };
 use self::process::{process_call, process_specs};
 #[cfg(test)]
@@ -172,7 +172,7 @@ use self::subagent::{
     SubagentListArguments, SubagentSendArguments, SubagentSpawnArguments, SubagentStopArguments,
 };
 use self::task::{
-    TaskArguments, TaskAttachArguments, TaskCreateArguments, TaskPlanArguments,
+    TaskArguments, TaskAttachArguments, TaskCreateArguments, TaskListArguments, TaskPlanArguments,
     TaskSetStateArguments, check_draft_or_ready, normalize_task_title, task_specs,
 };
 use self::vault::vault_specs;
@@ -1617,8 +1617,11 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             })))
         }
         TASK_LIST => {
-            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::Task(TaskCall::List)))
+            let arguments: TaskListArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::List {
+                group: arguments.group,
+            })))
         }
         TASK_RELEASE => {
             let arguments: TaskArguments =
@@ -1743,10 +1746,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         GROUP_READ => Ok(Call::Memory(group_read(arguments)?)),
         GROUP_SEARCH => Ok(Call::Memory(group_search(arguments)?)),
         LIBRARY_SEARCH => Ok(Call::Memory(library_search(arguments)?)),
-        CANVAS_READ => {
-            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Memory(MemoryCall::CanvasRead))
-        }
+        CANVAS_READ => Ok(Call::Memory(canvas_read(arguments)?)),
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         SCREEN_ACT => Ok(Call::Space(SpaceCall::ScreenAct(screen_batch(arguments)?))),

@@ -209,9 +209,10 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     let log = log(&space);
 
     let read_call = call("call-1", "canvas_read");
-    let read = neha_bot::run::canvas::answer(&log, 1, &read_call, &MemoryCall::CanvasRead)
-        .await
-        .unwrap();
+    let read =
+        neha_bot::run::canvas::answer(&log, 1, &read_call, &MemoryCall::CanvasRead { group: None })
+            .await
+            .unwrap();
     let read_text = read.text.clone();
     let read: Value = serde_json::from_str(&read.text).unwrap();
     assert_eq!(read["revision"], 0);

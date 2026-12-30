@@ -50,3 +50,22 @@ pub mod subagent_pause {
         SUBAGENT_PAUSES.hit(&bot).await;
     }
 }
+
+/// A test seam: a test pauses one Bot's history read after its query finished
+/// and before the write-lock recheck, so a Grant can be revoked in between.
+#[cfg(feature = "test-support")]
+pub mod replay_pause {
+    use neha::id::Id;
+
+    static REPLAY_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
+
+    /// Installs a pause for one Bot's next history read before its recheck.
+    pub fn pause_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+        REPLAY_PAUSES.arm(bot)
+    }
+
+    /// Waits before the history answer's write-lock recheck.
+    pub async fn before_recheck(bot: Id) {
+        REPLAY_PAUSES.hit(&bot).await;
+    }
+}

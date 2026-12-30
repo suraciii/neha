@@ -29,11 +29,12 @@ pub use bots::{
 };
 pub use collaboration::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotCanvas,
-    BotContainerKind, BotTaskListResult, BotTaskReadResult, BotTaskView, BotThreadReadResult,
-    ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCanvasSaveResult,
-    GroupCreateResult, GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult,
-    GroupLeaveResult, GroupMemberResult, GroupUpdateResult, LibraryPinSetResult, PageDeleteResult,
-    PageWriteResult, TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
+    BotContainerKind, BotTaskListResult, BotTaskReadResult, BotTaskView, BotThreadListResult,
+    BotThreadReadResult, BotThreadSummary, ChatOpenResult, GroupArchiveResult,
+    GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult, GroupDeleteResult,
+    GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult, GroupMemberResult,
+    GroupUpdateResult, LibraryPinSetResult, PageDeleteResult, PageWriteResult, TaskCreateResult,
+    TaskPromoteResult, TaskStateResult, TaskUpdateResult,
 };
 pub use mcp::{
     BotMcpResult, McpAddResult, McpAppAuthStatus, McpAppCallResult, McpAppConfirmationStatus,
