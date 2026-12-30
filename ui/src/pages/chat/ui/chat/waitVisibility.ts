@@ -12,7 +12,29 @@ interface WaitVisibilityOptions {
   revision: () => unknown;
 }
 
-// Tracks which L1 waiting cards are fully visible inside one scroll container.
+export const WAIT_VISIBILITY_THRESHOLDS = [
+  0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.75, 0.9, 0.99, 1,
+] as const;
+
+// A card counts as visible when fully inside the scroll container, or — when
+// the card itself is taller than the container — when it occupies at least
+// half the visible viewport height.
+export function isWaitCardVisible(entry: IntersectionObserverEntry): boolean {
+  const root = entry.rootBounds;
+  const rect = entry.boundingClientRect;
+  const measurable =
+    (root === null || (root.width > 0 && root.height > 0)) && (rect.width > 0 || rect.height > 0);
+  if (!measurable || !entry.isIntersecting) return false;
+  if (entry.intersectionRatio >= 0.99) return true;
+  if (root === null || rect.height < root.height) return false;
+  const visibleHeight =
+    entry.intersectionRect !== undefined
+      ? entry.intersectionRect.height
+      : entry.intersectionRatio * rect.height;
+  return visibleHeight >= root.height * 0.5;
+}
+
+// Tracks which L1 waiting cards are visible inside one scroll container.
 // Cards that are absent, hidden in another view, or only partially on screen
 // are not in the visible set, so the header treats them as off-screen. When
 // IntersectionObserver is unavailable (tests or an old engine), no card counts
@@ -65,18 +87,11 @@ export function createWaitCardVisibility(
             for (const entry of entries) {
               const id = (entry.target as HTMLElement).dataset.waitCard;
               if (!id) continue;
-              const root = entry.rootBounds;
-              const measurable =
-                (root === null || (root.width > 0 && root.height > 0)) &&
-                (entry.boundingClientRect.width > 0 || entry.boundingClientRect.height > 0);
-              onScreen.set(
-                id,
-                measurable && entry.isIntersecting && entry.intersectionRatio >= 0.99,
-              );
+              onScreen.set(id, isWaitCardVisible(entry));
             }
             publish();
           },
-          { root: container, threshold: [0, 0.5, 0.99, 1] },
+          { root: container, threshold: [...WAIT_VISIBILITY_THRESHOLDS] },
         );
         for (const [id, element] of elements) {
           onScreen.set(id, false);

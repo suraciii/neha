@@ -234,6 +234,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       event.kind === "neha.group.grant_revoked" ||
       event.kind === "neha.group.member_added" ||
       event.kind === "neha.group.member_removed" ||
+      event.kind === "neha.group.archived" ||
       event.kind === "neha.group.deleted" ||
       event.kind === "neha.board.grant_set" ||
       event.kind === "neha.board.grant_revoked" ||
@@ -337,6 +338,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     host.setPeopleEvents((count) => count + 1);
     if (event.kind === "neha.user.removed") {
+      host.scheduler.queueAttentionRefresh();
       // A departed User can still be named by a Bot until the Space's cleanup
       // reaches it. The roster and an open Bot page both read the authoritative
       // access and Users again; the page read also replaces `pageUsers`, which

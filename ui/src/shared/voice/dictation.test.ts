@@ -13,6 +13,7 @@ import {
   type DictationOptions,
   hasActiveDictation,
 } from "./dictation";
+import { dictationFailureMessageKey } from "./messages";
 import type { StreamingDictationSocket } from "./streamingDictation";
 
 const recorderMocks = vi.hoisted(() => ({
@@ -395,6 +396,9 @@ describe("the dictation controller", () => {
     for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
     expect(second.dictation.phase()).toBe("failed");
     expect(second.dictation.failure()).toMatchObject({ kind: "recording", retryable: true });
+    expect(dictationFailureMessageKey({ kind: "recording", retryable: true })).toBe(
+      "chatActions.dictation.failed.recording",
+    );
   });
 
   it("intercepts a silent take locally with zero transcription requests", async () => {
