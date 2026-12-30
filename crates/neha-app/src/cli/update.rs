@@ -10,7 +10,7 @@
 use anyhow::{Result, bail};
 use clap::Args;
 use neha::computer::{ComputerUpdateCapability, UpdateStage, UpdateUnavailableReason};
-use neha_computer::daemon::{
+use neha_computer_daemon::daemon::{
     self, CheckReport, Progress, ProgressSink, SpaceSource, TrustPolicy, UpdateEngine, UpdateError,
     UpdateRequest,
 };
@@ -222,7 +222,7 @@ mod tests {
     use super::{check_text, manual, source_kind};
     use crate::cli::Cli;
     use neha::computer::UpdateUnavailableReason;
-    use neha_computer::daemon::CheckReport;
+    use neha_computer_daemon::daemon::CheckReport;
     use neha_crypto::release_manifest::UpdateSourceKind;
 
     fn report(source_kind: UpdateSourceKind, update_needed: bool) -> CheckReport {
@@ -315,8 +315,9 @@ mod tests {
     fn running_daemon_guard_refuses_install_when_a_daemon_lock_is_held() {
         let home = tempfile::tempdir().unwrap();
         super::ensure_no_running_daemon(home.path()).unwrap();
-        let lock = neha_computer::daemon::DaemonLock::acquire(home.path(), "https://space.example")
-            .expect("acquires daemon lock");
+        let lock =
+            neha_computer_daemon::daemon::DaemonLock::acquire(home.path(), "https://space.example")
+                .expect("acquires daemon lock");
         let error = super::ensure_no_running_daemon(home.path())
             .unwrap_err()
             .to_string();

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use neha::computer::ScreenCommand;
 use neha::id::Id;
-use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, HostFrame, Picture, ToolOutput,
 };

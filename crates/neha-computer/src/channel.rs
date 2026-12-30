@@ -1461,7 +1461,7 @@ pub enum WireAction {
     /// Reads the Bot's screen, or touches it.
     Screen {
         /// What to do on the screen.
-        command: crate::screen_driver::ScreenCommand,
+        command: crate::ScreenCommand,
     },
     /// Runs a script the Space delivered.
     ///
@@ -1991,10 +1991,10 @@ mod tests {
 
     #[test]
     fn secret_screen_commands_redact_their_text_in_debug() {
-        let hosted = crate::screen_driver::ScreenCommand::TypeSecret {
+        let hosted = crate::ScreenCommand::TypeSecret {
             text: "super-secret-password".into(),
         };
-        let local = crate::screen_driver::ScreenCommand::AppTypeSecret {
+        let local = crate::ScreenCommand::AppTypeSecret {
             target: "w1:r2".to_owned(),
             text: "another-secret-otp".into(),
         };
@@ -2008,15 +2008,15 @@ mod tests {
 
     #[test]
     fn a_horizontal_scroll_axis_is_optional_on_the_wire() {
-        let vertical: crate::screen_driver::ScreenCommand = serde_json::from_value(json!({
+        let vertical: crate::ScreenCommand = serde_json::from_value(json!({
             "kind": "pointer",
             "pointer": {"kind": "scroll", "x": 3, "y": 4, "delta": -2}
         }))
         .expect("an old vertical scroll still decodes");
         assert_eq!(
             vertical,
-            crate::screen_driver::ScreenCommand::Pointer {
-                pointer: crate::screen_driver::Pointer::Scroll {
+            crate::ScreenCommand::Pointer {
+                pointer: crate::Pointer::Scroll {
                     x: 3,
                     y: 4,
                     delta: -2,
@@ -2029,8 +2029,8 @@ mod tests {
             wire["pointer"].get("dx").is_none(),
             "an old peer sees its exact wire shape: {wire}"
         );
-        let horizontal = crate::screen_driver::ScreenCommand::Pointer {
-            pointer: crate::screen_driver::Pointer::Scroll {
+        let horizontal = crate::ScreenCommand::Pointer {
+            pointer: crate::Pointer::Scroll {
                 x: 3,
                 y: 4,
                 delta: 0,
@@ -2041,7 +2041,7 @@ mod tests {
         assert!(!vertical.has_horizontal_scroll());
         let wire = serde_json::to_value(&horizontal).expect("a horizontal scroll serializes");
         assert_eq!(wire["pointer"]["dx"], 3);
-        let parsed: crate::screen_driver::ScreenCommand =
+        let parsed: crate::ScreenCommand =
             serde_json::from_value(wire).expect("a horizontal scroll decodes");
         assert_eq!(parsed, horizontal);
     }
@@ -2279,8 +2279,8 @@ mod tests {
                     bot_folder: None,
                     ensure_shared: false,
                     action: WireAction::Screen {
-                        command: crate::screen_driver::ScreenCommand::Pointer {
-                            pointer: crate::screen_driver::Pointer::Click {
+                        command: crate::ScreenCommand::Pointer {
+                            pointer: crate::Pointer::Click {
                                 x: 10,
                                 y: 20,
                                 button: 1,
@@ -2606,8 +2606,8 @@ mod tests {
                     bot_folder: None,
                     ensure_shared: false,
                     action: WireAction::Screen {
-                        command: crate::screen_driver::ScreenCommand::Pointer {
-                            pointer: crate::screen_driver::Pointer::Click {
+                        command: crate::ScreenCommand::Pointer {
+                            pointer: crate::Pointer::Click {
                                 x: 100,
                                 y: 50,
                                 button: 1,

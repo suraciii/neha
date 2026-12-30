@@ -186,6 +186,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         {
             "neha-host",
             "neha-host-api",
+            "neha-computer-daemon",
             "neha-gateway",
             "neha-deployment",
             "neha-relay",
@@ -209,13 +210,18 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-mcp",
             "neha-channel",
             "neha-computer",
+            "neha-computer-daemon",
             "neha-loop",
         },
         "keep `neha-host` the pure Control Plane; the Deployment runtime lives in `neha-deployment`",
     ),
     "neha-computer": (
         {"neha-vault"},
-        "keep `neha-computer` an infra adapter below the Vault domain; wire credential lookups through its port",
+        "keep `neha-computer` a shared runtime below the Vault domain; wire credential lookups through its port",
+    ),
+    "neha-computer-daemon": (
+        {"neha-vault"},
+        "keep `neha-computer-daemon` an infra adapter below the Vault domain; wire credential lookups through its port",
     ),
     "neha-ssh": (
         {"neha-vault"},

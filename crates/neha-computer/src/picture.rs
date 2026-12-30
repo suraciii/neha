@@ -282,18 +282,18 @@ pub fn encode_picture_owned(
 /// A caller that needs [`is_black`] checks the raw RGB frame before encoding,
 /// instead of decoding the whole JPEG afterwards.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CapturedPicture {
+pub struct CapturedPicture {
     /// The bounded JPEG picture made from the pixels.
-    pub(crate) picture: Picture,
+    pub picture: Picture,
     /// Every raw pixel was black before encoding.
-    pub(crate) black: bool,
+    pub black: bool,
 }
 
 /// Encodes a captured RGB frame and records whether its raw pixels were black.
 ///
 /// The raw check reads the pixels in place before [`encode_picture_owned`]
 /// consumes the frame.
-pub(crate) fn encode_captured(
+pub fn encode_captured(
     rgb: Vec<u8>,
     width: u32,
     height: u32,

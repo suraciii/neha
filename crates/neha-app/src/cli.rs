@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::client;
 use crate::client::Credential;
-use neha_computer::daemon::diag;
+use neha_computer_daemon::daemon::diag;
 
 mod account;
 mod approvals;
@@ -472,7 +472,7 @@ pub fn run() -> Result<()> {
     // These synchronous, disposable helpers need neither the daemon's command
     // future (larger than a Windows main thread's stack) nor a Tokio runtime.
     use computer::ComputerCommand::{CaptureScreen, PickDesktop, ProbeScreen};
-    use neha_computer::screen_backend::LocalScreen;
+    use neha_computer_daemon::screen_backend::LocalScreen;
     match cli.command {
         Top::Computer {
             command: ProbeScreen,
@@ -487,7 +487,7 @@ pub fn run() -> Result<()> {
         } => Ok(LocalScreen::from_environment().capture_requested_pictures()?),
         Top::Computer {
             command: PickDesktop,
-        } => Ok(neha_computer::desktop_picker::run_stdio()?),
+        } => Ok(neha_computer_daemon::desktop_picker::run_stdio()?),
         // The guides are compiled in, so this needs neither runtime.
         Top::Guide(command) => guide::run(command),
         _ => run_command(cli, bot_shell),

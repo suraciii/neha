@@ -91,7 +91,8 @@ crates/
   neha-sandbox/            infra (base): local sandbox runtime and process isolation
   neha-blob/               infra: File blob store (OpenDAL)
   neha-channel/            infra: external Chat channel protocol clients
-  neha-computer/           infra: resident Computer (`daemon` feature builds `neha-worker`)
+  neha-computer/           infra (base): in-process Computer runtime, channel vocabulary, and picture encoding
+  neha-computer-daemon/    infra: resident Computer daemon, desktop/screen drivers, browser tools, and `neha-worker`
   neha-mcp/                infra: MCP clients, plugins, package indexes, skills, secret scrubbing
   neha-model-client/       infra: Model provider clients, catalogs, and SSE streaming
   neha-p2p/                infra: self-hosted peer-to-peer transport and rendezvous adapter (`iroh`)
@@ -125,7 +126,7 @@ app (composition root, delivery shells, wire contracts *-api, binaries)
  └── wires ─────────► infra  (heavy I/O & protocol adapters; implement domain ports)
 ```
 
-The workspace has 32 crates: 5 domain, 5 `infra(base)` capability crates, 10 `infra` adapters, and 12 `app` crates. The domain layer contains `neha`, `neha-loop`, `neha-record`, `neha-vault`, and `neha-bot`. The infra base capability crates are `neha-sql`, `neha-crypto`, `neha-net`, `neha-telemetry`, and `neha-sandbox`; the infra adapters are `neha-blob`, `neha-channel`, `neha-computer`, `neha-mcp`, `neha-model-client`, `neha-p2p`, `neha-push-relay`, `neha-record-sql`, `neha-ssh`, and `neha-supervisor-client`. The app layer contains `neha-space`, `neha-host`, `neha-deployment`, `neha-p2p-ffi`, `neha-relay`, `neha-gateway`, `neha-supervisor-docker`, `neha-supervisor-k8s`, `neha-app`, `neha-wire`, and the two `*-api` wire crates.
+The workspace has 33 crates: 5 domain, 6 `infra(base)` capability crates, 10 `infra` adapters, and 12 `app` crates. The domain layer contains `neha`, `neha-loop`, `neha-record`, `neha-vault`, and `neha-bot`. The infra base capability crates are `neha-sql`, `neha-crypto`, `neha-net`, `neha-telemetry`, `neha-sandbox`, and `neha-computer`; the infra adapters are `neha-blob`, `neha-channel`, `neha-computer-daemon`, `neha-mcp`, `neha-model-client`, `neha-p2p`, `neha-push-relay`, `neha-record-sql`, `neha-ssh`, and `neha-supervisor-client`. The app layer contains `neha-space`, `neha-host`, `neha-deployment`, `neha-p2p-ffi`, `neha-relay`, `neha-gateway`, `neha-supervisor-docker`, `neha-supervisor-k8s`, `neha-app`, `neha-wire`, and the two `*-api` wire crates.
 
 Four rules govern layer boundaries and crate dependencies:
 

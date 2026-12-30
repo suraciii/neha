@@ -13,7 +13,7 @@ name: Cross-platform
 # The macOS and Windows jobs always run their platform workspace compile and
 # tests when selected; the headless frame probe runs only when the classifier's
 # `platform_runtime` output is true, using the lightweight
-# `headless_screen_probe` example from `neha-computer` (`nightly.yml` owns full
+# `headless_screen_probe` example from `neha-computer-daemon` (`nightly.yml` owns full
 # macOS/Windows `neha` binary builds and packaging).
 # Keeping this in its own workflow and concurrency group means those runners
 # never stall main's Linux checks, Tests, or Cargo cache updates in ci.yml.
@@ -198,7 +198,7 @@ jobs:
         if: needs.preflight.outputs.platform_runtime == 'true'
         run: |
           set -euo pipefail
-          cargo build --locked -p neha-computer --example headless_screen_probe
+          cargo build --locked -p neha-computer-daemon --example headless_screen_probe
           binary=target/debug/examples/headless_screen_probe
           dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
           chmod 755 "$dir"
@@ -271,13 +271,13 @@ jobs:
 
       - name: Test the Windows runtime
         if: needs.preflight.outputs.platform == 'true'
-        run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
+        run: cargo nextest run --locked -p neha-computer-daemon --test it --all-features --no-tests=fail
 
       - name: Probe and request a frame in noninteractive Session 0
         if: needs.preflight.outputs.platform == 'true' && needs.preflight.outputs.platform_runtime == 'true'
         shell: pwsh
         run: |
-          cargo build --locked -p neha-computer --example headless_screen_probe
+          cargo build --locked -p neha-computer-daemon --example headless_screen_probe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $binary = 'target/debug/examples/headless_screen_probe.exe'
           $log = Join-Path $env:RUNNER_TEMP 'headless-watch.log'

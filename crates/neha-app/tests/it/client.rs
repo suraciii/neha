@@ -894,7 +894,7 @@ async fn download_file_streams_response_to_disk_and_cleans_up_truncated_streams(
         .await
         .expect("download_file opens stream");
     assert_eq!(name.as_deref(), Some("sample.txt"));
-    neha_computer::daemon::bot::write_response_stream(
+    neha_computer_daemon::daemon::bot::write_response_stream(
         response,
         name.as_deref(),
         None,
@@ -913,7 +913,7 @@ async fn download_file_streams_response_to_disk_and_cleans_up_truncated_streams(
         .await
         .expect("download_file opens stream");
     let partial = dir.path().join("cut.bin");
-    let err = neha_computer::daemon::bot::write_response_stream(
+    let err = neha_computer_daemon::daemon::bot::write_response_stream(
         response,
         name.as_deref(),
         Some(&partial),

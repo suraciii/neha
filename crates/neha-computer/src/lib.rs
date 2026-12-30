@@ -23,36 +23,16 @@
 //! machine needs no probe and no sandbox binary to serve a Local Computer.
 //!
 //! [`channel`] holds the JSON frames a real Computer and its Space exchange.
-//! [`screen`] owns the desktop a Hosted Computer keeps for each Bot.
-//! [`resident`] owns runtime selection and File transfers for the daemon.
-//!
-//! The default-off `daemon` feature adds the `daemon` module: the outbound
-//! Computer channel, the Worker runtime, the Worker diagnostics, the
-//! multicall `neha-worker` binary, and [`archive`], the Supervisor's internal
-//! Workspace transfer commands. It stays off so `neha-space` links the runtime
-//! seam without a WebSocket and TLS client stack; `neha-loop` depends only on
-//! the `neha::computer` vocabulary. The `signals` module is the one
-//! Ctrl-C/SIGTERM stop every daemon in the workspace installs.
+//! The resident Computer daemon, its desktop, and the `neha-worker` binary
+//! live in `neha-computer-daemon`, so `neha-space` links this runtime seam
+//! without a WebSocket/TLS client stack or the GUI platform libraries; the
+//! `neha-loop` crate depends only on the `neha::computer` vocabulary.
 
 pub mod action;
-#[cfg(feature = "daemon")]
-pub mod archive;
-#[cfg(feature = "daemon")]
-pub mod browser;
 pub mod channel;
-#[cfg(feature = "daemon")]
-pub mod daemon;
-pub mod desktop_picker;
-#[cfg(target_os = "linux")]
-pub(crate) mod ibus_input;
 pub mod local;
 pub mod output;
 pub mod picture;
-pub mod resident;
-pub mod screen;
-pub mod screen_backend;
-pub mod screen_driver;
-pub mod signals;
 
 // The Computer vocabulary is defined in `neha::computer`; re-export it here so
 // every historical `neha_computer::*` path keeps working.
@@ -89,8 +69,6 @@ pub use picture::{
     MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, encode_picture_owned, fit,
     is_rgb_black, is_rgb_blank,
 };
-pub use screen::{DesktopSettings, DesktopStream, Desktops, ScreenAddress, ScreenError};
-pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

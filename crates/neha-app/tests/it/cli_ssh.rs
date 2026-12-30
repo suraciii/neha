@@ -557,7 +557,7 @@ fn connect_daemon(
                 .parse()
                 .expect("a Computer Bearer header"),
         );
-        let (mut socket, _) = neha_computer::daemon::connect_websocket(request, None, true)
+        let (mut socket, _) = neha_computer_daemon::daemon::connect_websocket(request, None, true)
             .await
             .expect("the fake daemon connects");
         let hello = serde_json::json!({

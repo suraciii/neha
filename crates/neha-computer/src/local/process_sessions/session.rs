@@ -129,7 +129,6 @@ pub(super) struct Session {
     /// The manager commits the next cursor before the daemon queues the reply;
     /// without this lock two in-flight answers could be queued in the opposite
     /// order, leaving the Space on a boundary the daemon has already passed.
-    #[cfg(feature = "daemon")]
     pub(super) answer_lock: Arc<tokio::sync::Mutex<()>>,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]

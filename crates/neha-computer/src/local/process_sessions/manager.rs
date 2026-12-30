@@ -592,7 +592,6 @@ impl ProcessManager {
             exit_pending: AtomicBool::new(false),
             discarded: AtomicBool::new(false),
             read_lock: tokio::sync::Mutex::new(()),
-            #[cfg(feature = "daemon")]
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(unix)]
             pid: spawned.pid,
@@ -916,8 +915,8 @@ impl ProcessManager {
     }
 
     /// How many starts still owe their answer, for the tests.
-    #[cfg(test)]
-    pub(crate) fn starts_in_flight(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn starts_in_flight(&self) -> usize {
         let registry = self
             .registry
             .lock()
@@ -1605,8 +1604,7 @@ impl ProcessManager {
     /// while waiting for output or exit; triggering `session.kill()` up front wakes
     /// that read as soon as the process exits so `ProcessStop` does not stall
     /// behind a long wait while still preserving commit/enqueue order.
-    #[cfg(feature = "daemon")]
-    pub(crate) fn request_stop<'a>(&self, owner: impl Into<SessionOwner<'a>>, session: &str) {
+    pub fn request_stop<'a>(&self, owner: impl Into<SessionOwner<'a>>, session: &str) {
         if let Ok(session) = self.session(owner.into(), session) {
             session.kill();
         }
@@ -1618,8 +1616,7 @@ impl ProcessManager {
     /// then queues the reply. Holding this guard across both keeps the queue
     /// order equal to the commit order, so a stale reply can never overwrite
     /// the Space's newer boundary.
-    #[cfg(feature = "daemon")]
-    pub(crate) async fn answer_guard<'a>(
+    pub async fn answer_guard<'a>(
         &self,
         owner: impl Into<SessionOwner<'a>>,
         session: &str,

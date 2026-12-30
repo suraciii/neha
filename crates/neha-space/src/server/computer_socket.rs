@@ -546,9 +546,9 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
         frame,
         HostFrame::Action {
             action: neha_computer::channel::WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::TypeSecret { .. }
-                    | neha_computer::screen_driver::ScreenCommand::AppTypeSecret { .. }
-                    | neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                command: neha::computer::ScreenCommand::TypeSecret { .. }
+                    | neha::computer::ScreenCommand::AppTypeSecret { .. }
+                    | neha::computer::ScreenCommand::BrowserAct {
                         action: neha::computer::BrowserAction::FillSecret { .. }
                     },
             },
@@ -572,9 +572,9 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
         action:
             neha_computer::channel::WireAction::Screen {
                 command:
-                    neha_computer::screen_driver::ScreenCommand::TypeSecret { text }
-                    | neha_computer::screen_driver::ScreenCommand::AppTypeSecret { text, .. }
-                    | neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                    neha::computer::ScreenCommand::TypeSecret { text }
+                    | neha::computer::ScreenCommand::AppTypeSecret { text, .. }
+                    | neha::computer::ScreenCommand::BrowserAct {
                         action: neha::computer::BrowserAction::FillSecret { text, .. },
                     },
             },
@@ -2660,7 +2660,7 @@ mod wire_tests {
             id: 7,
             bot: "b".to_owned(),
             action: WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                command: neha::computer::ScreenCommand::BrowserAct {
                     action: neha::computer::BrowserAction::FillSecret {
                         target: "@e1".to_owned(),
                         text: "vault-secret".into(),
@@ -2689,7 +2689,7 @@ mod wire_tests {
             action:
                 WireAction::Screen {
                     command:
-                        neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                        neha::computer::ScreenCommand::BrowserAct {
                             action: neha::computer::BrowserAction::FillSecret { text, .. },
                         },
                 },

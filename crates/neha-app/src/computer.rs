@@ -30,13 +30,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
-pub(crate) use neha_computer::daemon::{is_loopback_space_url, normalized_any_space_url};
+use neha_computer_daemon::daemon::{
+    self, Config, MachineControls, config_directory, refused_credential,
+};
+pub(crate) use neha_computer_daemon::daemon::{is_loopback_space_url, normalized_any_space_url};
 
 use anyhow::{Context as _, Result, bail};
 use neha::diagnostics::scrub_error;
 
-use neha_computer::signals;
+use neha_computer_daemon::signals;
 
 /// One write the desktop shell asks the CLI to apply to the pairing table.
 ///
@@ -1109,7 +1111,7 @@ fn space_outcome(
         Ok(Err(error)) => {
             // A channel this daemon asked to stop is not a failure; a tree it
             // could not confirm ended still is.
-            if neha_computer::daemon::stopped_by_request(&error) {
+            if neha_computer_daemon::daemon::stopped_by_request(&error) {
                 return SpaceOutcome::Stopped;
             }
             let outcome = if refused_credential(&error) {

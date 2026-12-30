@@ -98,8 +98,8 @@ pub(super) async fn run(command: Bridge) -> Result<()> {
             command.descriptor_file.display()
         )
     })?;
-    let mut stop =
-        neha_computer::signals::Stop::install().context("cannot listen for a stop signal")?;
+    let mut stop = neha_computer_daemon::signals::Stop::install()
+        .context("cannot listen for a stop signal")?;
     // A stop signal (Ctrl-C, SIGTERM) ends the bridge. The desktop shell kills
     // the child; no secret is printed to stdout.
     let _ = stop.wait().await;

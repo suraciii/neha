@@ -2398,7 +2398,7 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
                 } else {
                     None
                 };
-                neha_computer::daemon::bot::write_response_stream(
+                neha_computer_daemon::daemon::bot::write_response_stream(
                     response,
                     name.as_deref(),
                     out.as_deref(),
@@ -2410,7 +2410,7 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
             // Card can show the File without a second bare copy in the Chat.
             FileCommand::Put { path, json } => {
                 let uploaded = bot.upload(&path).await?;
-                neha_computer::daemon::bot::print_file_put(&uploaded, json)?;
+                neha_computer_daemon::daemon::bot::print_file_put(&uploaded, json)?;
             }
         }
 
@@ -2423,7 +2423,7 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
     };
     let credential = Credential::load()?;
     let (name, response) = client::download_file(&credential, file).await?;
-    neha_computer::daemon::bot::write_response_stream(
+    neha_computer_daemon::daemon::bot::write_response_stream(
         response,
         name.as_deref(),
         out.as_deref(),

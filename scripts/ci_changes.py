@@ -104,6 +104,7 @@ ARCH_SCRIPTS = {
 PLATFORM_RUNTIME_CRATE_PREFIXES = (
     "crates/neha/",
     "crates/neha-computer/",
+    "crates/neha-computer-daemon/",
     "crates/neha-sandbox/",
     "crates/neha-mcp/",
     "crates/neha-app/",
