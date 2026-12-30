@@ -1,287 +1,295 @@
 // The Electron preload bridge and the UI's typed bridge interfaces are one
-// contract. This test reads the UI types from `../../ui` (never the reverse:
+// contract. This test reads the UI sources from `../../ui` (never the reverse:
 // the ui-build Docker stage does not copy `apps/`) and checks two sets:
 //   - every page kind exposes exactly the members of its UI interface;
 //   - every refusal code the shell emits has a UI entry, and no entry is dead.
+//
+// The readers parse TypeScript/JavaScript with the TypeScript compiler's AST
+// and fail closed on syntax they do not understand, so a new generic method,
+// quoted/spread bridge key, template-literal code, or dynamic code expression
+// cannot slip past the gate silently.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
+const { after, test } = require("node:test");
+const { BridgeContract, ContractSyntaxError } = require("./support/bridge-contract");
 
 const DESKTOP_ROOT = path.resolve(__dirname, "..");
 const SRC = path.join(DESKTOP_ROOT, "src");
 const UI_DESKTOP = path.resolve(DESKTOP_ROOT, "../../ui/src/shared/desktop");
 
-const read = (file) => fs.readFileSync(file, "utf8");
-const preload = read(path.join(SRC, "preload.js"));
-const spaces = read(path.join(UI_DESKTOP, "spaces.ts"));
-const companion = read(path.join(UI_DESKTOP, "companion.ts"));
-const updater = read(path.join(UI_DESKTOP, "updater.ts"));
-const errors = read(path.join(UI_DESKTOP, "errors.ts"));
-
-/** The top-level member names of one exported TypeScript interface. */
-function interfaceKeys(source, name) {
-  const lines = source.split("\n");
-  const start = lines.findIndex((line) => line.startsWith(`export interface ${name} {`));
-  assert.notEqual(start, -1, `missing UI interface ${name}`);
-  const keys = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line === "}") break;
-    const match = /^ {2}([A-Za-z_$][\w$]*)\??\s*[(:]/.exec(line);
-    if (match) keys.push(match[1]);
-  }
-  return keys.sort();
-}
-
-/** The top-level keys of the object literal starting at `open`. */
-function objectKeys(source, open) {
-  const keys = [];
-  let depth = 0;
-  let parenDepth = 0;
-  let atKey = false;
-  let i = open;
-  while (i < source.length) {
-    const c = source[i];
-    if (c === '"' || c === "'") {
-      i += 1;
-      while (i < source.length) {
-        if (source[i] === "\\") i += 2;
-        else if (source[i] === c) {
-          i += 1;
-          break;
-        } else i += 1;
-      }
-      atKey = false;
-      continue;
-    }
-    if (c === "/" && source[i + 1] === "/") {
-      const newline = source.indexOf("\n", i + 2);
-      i = newline === -1 ? source.length : newline;
-      continue;
-    }
-    if (c === "/" && source[i + 1] === "*") {
-      const close = source.indexOf("*/", i + 2);
-      i = close === -1 ? source.length : close + 2;
-      continue;
-    }
-    if (c === "{") {
-      depth += 1;
-      atKey = depth === 1;
-      i += 1;
-      continue;
-    }
-    if (c === "}") {
-      depth -= 1;
-      if (depth === 0) break;
-      i += 1;
-      continue;
-    }
-    if (depth === 1 && parenDepth === 0 && c === ",") {
-      atKey = true;
-      i += 1;
-      continue;
-    }
-    if (depth === 1 && parenDepth === 0 && atKey) {
-      while (i < source.length) {
-        if (/\s/.test(source[i])) {
-          i += 1;
-          continue;
-        }
-        if (source[i] === "/" && source[i + 1] === "/") {
-          const newline = source.indexOf("\n", i + 2);
-          i = newline === -1 ? source.length : newline;
-          continue;
-        }
-        if (source[i] === "/" && source[i + 1] === "*") {
-          const close = source.indexOf("*/", i + 2);
-          i = close === -1 ? source.length : close + 2;
-          continue;
-        }
-        break;
-      }
-      const match = /^([A-Za-z_$][\w$]*)\s*:/.exec(source.slice(i));
-      if (match) {
-        keys.push(match[1]);
-        i += match[0].length;
-      } else {
-        const shorthand = /^([A-Za-z_$][\w$]*)\s*(?=,|\})/.exec(source.slice(i));
-        if (shorthand) {
-          keys.push(shorthand[1]);
-          i += shorthand[1].length;
-        }
-      }
-      atKey = false;
-      continue;
-    }
-    if (c === "(" || c === "[") parenDepth += 1;
-    else if (c === ")" || c === "]") parenDepth = Math.max(0, parenDepth - 1);
-    i += 1;
-  }
-  return keys.sort();
-}
-
-/** The exposed bridge objects of every `pageKind` branch in preload.js. */
-function exposedBridges(source) {
-  const branches = new Map();
-  const kinds = [...source.matchAll(/pageKind === "([a-z]+)"/g)];
-  const expose =
-    /contextBridge\.exposeInMainWorld\(\s*"([A-Za-z]+)",\s*\/\*\* @type \{[A-Za-z]+\} \*\/\s*\(\{/g;
-  for (let index = 0; index < kinds.length; index += 1) {
-    const start = kinds[index].index;
-    const end = index + 1 < kinds.length ? kinds[index + 1].index : source.length;
-    const slice = source.slice(start, end);
-    const exposed = {};
-    for (const match of slice.matchAll(expose)) {
-      const open = match.index + match[0].length - 1;
-      exposed[match[1]] = objectKeys(slice, open);
-    }
-    branches.set(kinds[index][1], exposed);
-  }
-  return branches;
-}
-
-/** Blank JS comments while keeping string and template literals intact. */
-function stripComments(source) {
-  let out = "";
-  let i = 0;
-  let mode = "code";
-  const templateBraces = [];
-  let braceDepth = 0;
-  while (i < source.length) {
-    const c = source[i];
-    if (mode === "template") {
-      if (c === "\\") {
-        out += source.slice(i, i + 2);
-        i += 2;
-        continue;
-      }
-      if (c === "`") {
-        out += c;
-        i += 1;
-        mode = "code";
-        continue;
-      }
-      if (c === "$" && source[i + 1] === "{") {
-        out += "${";
-        i += 2;
-        templateBraces.push(braceDepth);
-        mode = "code";
-        continue;
-      }
-      out += c;
-      i += 1;
-      continue;
-    }
-    if (c === "/" && source[i + 1] === "/") {
-      const newline = source.indexOf("\n", i + 2);
-      i = newline === -1 ? source.length : newline;
-      continue;
-    }
-    if (c === "/" && source[i + 1] === "*") {
-      const close = source.indexOf("*/", i + 2);
-      i = close === -1 ? source.length : close + 2;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      let j = i + 1;
-      while (j < source.length) {
-        if (source[j] === "\\") j += 2;
-        else if (source[j] === c) {
-          j += 1;
-          break;
-        } else j += 1;
-      }
-      out += source.slice(i, j);
-      i = j;
-      continue;
-    }
-    if (c === "`") {
-      out += c;
-      i += 1;
-      mode = "template";
-      continue;
-    }
-    if (c === "{") braceDepth += 1;
-    else if (c === "}") {
-      if (templateBraces.length > 0 && braceDepth === templateBraces[templateBraces.length - 1]) {
-        templateBraces.pop();
-        out += c;
-        i += 1;
-        mode = "template";
-        continue;
-      }
-      braceDepth -= 1;
-    }
-    out += c;
-    i += 1;
-  }
-  return out;
-}
-
-/** The keys of one `const NAME = { ... }` table in errors.ts. */
-function errorTableKeys(name) {
-  const start = errors.indexOf(`const ${name}`);
-  assert.notEqual(start, -1, `missing ${name} in errors.ts`);
-  const end = errors.indexOf("\n};", start);
-  return new Set(
-    [...errors.slice(start, end).matchAll(/^\s*"([^"]+)":/gm)].map((match) => match[1]),
-  );
-}
+const contract = new BridgeContract();
+after(() => contract.close());
 
 // Codes the page reads directly instead of mapping through `errors.ts`.
+// `capture_failed` is read by CompanionBar's picker state and surfaced by the
+// fail-closed scan when it resolves `code: errorCode`.
 const WHITELIST = new Set([
   "local.start_failed",
   "invalid_shortcut",
   "password_protected",
   "screen_recording_denied",
+  "capture_failed",
 ]);
-const ERROR_KEYS = errorTableKeys("ERROR_KEYS");
-const WARNING_KEYS = errorTableKeys("WARNING_KEYS");
+const ERROR_KEYS = new Set(
+  contract.errorTableKeys(path.join(UI_DESKTOP, "errors.ts"), "ERROR_KEYS"),
+);
+const WARNING_KEYS = new Set(
+  contract.errorTableKeys(path.join(UI_DESKTOP, "errors.ts"), "WARNING_KEYS"),
+);
 const KNOWN_CODES = new Set([...ERROR_KEYS, ...WARNING_KEYS, ...WHITELIST]);
 
-/** Every bridge refusal/warning code the desktop shell can emit. */
 function desktopBridgeCodes() {
-  const families = new Set(
-    [...KNOWN_CODES].filter((code) => code.includes(".")).map((code) => code.split(".")[0]),
-  );
-  const bridgeShape = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/;
-  const fileNames = /\.(?:html|js|json|png|ico|exe|gz|py|sqlite3|tgz|db)$/;
   const codes = new Set();
-  for (const name of fs.readdirSync(SRC)) {
-    if (!name.endsWith(".js")) continue;
-    const source = stripComments(read(path.join(SRC, name)));
-    for (const match of source.matchAll(/\b(?:code|warningCode)\s*[:=]\s*"([^"\n]+)"/g)) {
-      // Internal `Error.code` and CLI diagnostic codes are not bridge codes.
-      if (bridgeShape.test(match[1]) || WHITELIST.has(match[1])) codes.add(match[1]);
-    }
-    // Recovery helpers and ternaries pass their codes as plain strings.
-    for (const match of source.matchAll(/"([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)"/g)) {
-      const value = match[1];
-      if (!fileNames.test(value) && families.has(value.split(".")[0])) codes.add(value);
-    }
+  for (const name of fs
+    .readdirSync(SRC)
+    .filter((entry) => entry.endsWith(".js"))
+    .sort()) {
+    for (const code of contract.bridgeCodes(path.join(SRC, name))) codes.add(code);
   }
   return codes;
 }
 
 test("preload exposes exactly the UI bridge interfaces for every page kind", () => {
-  const branches = exposedBridges(preload);
+  const branches = contract.preloadExposures(path.join(SRC, "preload.js"));
   assert.deepEqual([...branches.keys()], ["companion", "trusted", "space"]);
   // The fourth page kind (`root`) matches no branch and exposes no bridge.
-  assert.equal([...preload.matchAll(/contextBridge\.exposeInMainWorld\(/g)].length, 5);
   assert.deepEqual(branches.get("companion"), {
-    nehaCompanion: interfaceKeys(companion, "CompanionBridge"),
+    nehaCompanion: contract.interfaceMembers(
+      path.join(UI_DESKTOP, "companion.ts"),
+      "CompanionBridge",
+    ),
   });
   assert.deepEqual(branches.get("trusted"), {
-    nehaDesktop: interfaceKeys(spaces, "LauncherBridge"),
-    nehaSpaces: interfaceKeys(spaces, "SpacesBridge"),
-    nehaUpdater: interfaceKeys(updater, "DesktopUpdaterBridge"),
+    nehaDesktop: contract.interfaceMembers(path.join(UI_DESKTOP, "spaces.ts"), "LauncherBridge"),
+    nehaSpaces: contract.interfaceMembers(path.join(UI_DESKTOP, "spaces.ts"), "SpacesBridge"),
+    nehaUpdater: contract.interfaceMembers(
+      path.join(UI_DESKTOP, "updater.ts"),
+      "DesktopUpdaterBridge",
+    ),
   });
   assert.deepEqual(branches.get("space"), {
-    nehaDesktop: interfaceKeys(spaces, "SpacePageBridge"),
+    nehaDesktop: contract.interfaceMembers(path.join(UI_DESKTOP, "spaces.ts"), "SpacePageBridge"),
   });
 });
 
 test("desktop refusal codes match the UI's localized tables exactly", () => {
   const emitted = desktopBridgeCodes();
   assert.deepEqual([...emitted].sort(), [...KNOWN_CODES].sort());
+});
+
+test("interface reader counts generic members and rejects unsupported syntax", () => {
+  const members = contract.interfaceMembersFromSource(
+    "fixture.ts",
+    [
+      "export interface Demo {",
+      "  plain: string;",
+      "  generic<T>(value: T): T;",
+      "  optional?(): void;",
+      '  "quoted-name": number;',
+      "}",
+    ].join("\n"),
+    "Demo",
+  );
+  assert.deepEqual(members, ["generic", "optional", "plain", "quoted-name"]);
+  assert.throws(
+    () =>
+      contract.interfaceMembersFromSource(
+        "fixture.ts",
+        "export interface Demo { [key: string]: unknown; }",
+        "Demo",
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.interfaceMembersFromSource(
+        "fixture.ts",
+        "export interface Demo extends Base { x: number; }",
+        "Demo",
+      ),
+    ContractSyntaxError,
+  );
+});
+
+test("preload reader counts quoted keys and rejects spread or computed keys", () => {
+  const branches = contract.preloadExposuresFromSource(
+    "fixture-preload.js",
+    [
+      'if (pageKind === "trusted") {',
+      '  contextBridge.exposeInMainWorld("nehaDesktop", /** @type {X} */ ({',
+      '    "quoted-key": () => 1,',
+      "    ok: () => 2,",
+      "  }));",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(branches.get("trusted"), { nehaDesktop: ["ok", "quoted-key"] });
+  assert.throws(
+    () =>
+      contract.preloadExposuresFromSource(
+        "fixture-preload.js",
+        'if (pageKind === "trusted") { contextBridge.exposeInMainWorld("nehaDesktop", ({ ...other, ok: () => 1 })); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.preloadExposuresFromSource(
+        "fixture-preload.js",
+        'if (pageKind === "trusted") { contextBridge.exposeInMainWorld("nehaDesktop", ({ [name]: () => 1 })); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.preloadExposuresFromSource(
+        "fixture-preload.js",
+        'contextBridge.exposeInMainWorld("nehaDesktop", ({ ok: () => 1 }));',
+      ),
+    ContractSyntaxError,
+  );
+});
+
+test("code reader follows templates, static literals, and resolved dynamic codes", () => {
+  const staticTemplate = contract.bridgeCodesFromSource(
+    "fixture.js",
+    "function build() { return { ok: false, code: `spaces.add.failed` }; }",
+  );
+  assert.deepEqual([...staticTemplate], ["spaces.add.failed"]);
+
+  const singleQuoted = contract.bridgeCodesFromSource(
+    "fixture.js",
+    "function build() { return { ok: false, code: 'spaces.add.failed' }; }",
+  );
+  assert.deepEqual([...singleQuoted], ["spaces.add.failed"]);
+
+  // A `//` inside a template literal must not hide the code that follows it.
+  const afterTemplateComment = contract.bridgeCodesFromSource(
+    "fixture.js",
+    [
+      "const label = `see // docs`;",
+      'function build() { return { ok: false, code: "spaces.add.failed" }; }',
+    ].join("\n"),
+  );
+  assert.deepEqual([...afterTemplateComment], ["spaces.add.failed"]);
+
+  // The same for an unterminated block-comment opener inside a template.
+  const afterTemplateBlockComment = contract.bridgeCodesFromSource(
+    "fixture.js",
+    [
+      "const label = `see /* docs`;",
+      'function build() { return { ok: false, code: "spaces.add.failed" }; }',
+    ].join("\n"),
+  );
+  assert.deepEqual([...afterTemplateBlockComment], ["spaces.add.failed"]);
+
+  const resolved = contract.bridgeCodesFromSource(
+    "fixture.js",
+    [
+      "function build(flag) {",
+      "  let errorCode = null;",
+      '  errorCode = flag ? "capture_failed" : "screen_recording_denied";',
+      "  return { ok: false, code: errorCode };",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual([...resolved].sort(), ["capture_failed", "screen_recording_denied"]);
+
+  const throughHelper = contract.bridgeCodesFromSource(
+    "fixture.js",
+    [
+      "function failed(fallback, code) { return { ok: false, code }; }",
+      'function build() { return failed({}, "local_recovery.no_backup"); }',
+    ].join("\n"),
+  );
+  assert.deepEqual([...throughHelper], ["local_recovery.no_backup"]);
+
+  const warning = contract.bridgeCodesFromSource(
+    "fixture.js",
+    [
+      "let warningCode;",
+      "function build() {",
+      '  warningCode = "remote_access.start_warning_failed";',
+      "  return { ok: true, warningCode };",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual([...warning], ["remote_access.start_warning_failed"]);
+
+  // A pairing code beside `ok: true` is not a refusal code.
+  const pairingCode = contract.bridgeCodesFromSource(
+    "fixture.js",
+    "function build(started) { return { ok: true, code: started.code }; }",
+  );
+  assert.deepEqual([...pairingCode], []);
+});
+
+test("code reader fails closed on interpolated, dynamic, or overriding codes", () => {
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        `function build(part) { return { ok: false, code: \`spaces.\${part}.failed\` }; }`,
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        "function build(code) { return { ok: false, code }; }",
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build(extra) { return { ok: false, code: "spaces.add.failed", ...extra }; }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build(key) { return { ok: false, [key]: "spaces.add.failed" }; }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        `let warningCode; function build(part) { warningCode = \`remote_access.\${part}\`; return { ok: true, warningCode }; }`,
+      ),
+    ContractSyntaxError,
+  );
+  // A harmless spread before an explicit code is allowed.
+  const spreadBeforeCode = contract.bridgeCodesFromSource(
+    "fixture.js",
+    'function build(extra) { return { ...extra, ok: false, code: "spaces.add.failed" }; }',
+  );
+  assert.deepEqual([...spreadBeforeCode], ["spaces.add.failed"]);
+  // A spread can carry `ok: false` even when the object does not spell it out.
+  const spreadCarriesRefusal = contract.bridgeCodesFromSource(
+    "fixture.js",
+    'function build(result) { return { ...result, code: "spaces.add.failed" }; }',
+  );
+  assert.deepEqual([...spreadCarriesRefusal], ["spaces.add.failed"]);
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build(result, extra) { return { ...result, code: "spaces.add.failed", ...extra }; }',
+      ),
+    ContractSyntaxError,
+  );
+  // A spread that cannot carry a code (the `paired` flag pattern) is allowed.
+  const harmlessSpread = contract.bridgeCodesFromSource(
+    "fixture.js",
+    "function build(paired) { return { ok: false, ...(paired ? { paired: true } : {}) }; }",
+  );
+  assert.deepEqual([...harmlessSpread], []);
 });

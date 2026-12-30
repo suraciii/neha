@@ -15,7 +15,7 @@
       "!**/dist",
       "!src/preload.js",
       "!src/preload.template.js",
-      "!src/generated/**",
+      "!src/generated",
       "!**/*.svg"
     ]
   },
