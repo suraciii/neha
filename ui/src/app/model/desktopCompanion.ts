@@ -908,50 +908,46 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     voicePreflightGranted = false;
     reportInactiveVoice();
   };
-  setDesktopVoicePreflight(
-    (botId) => {
-      const bridge = spacePageBridge();
-      const report = bridge?.reportCompanionSnapshot;
-      if (typeof report !== "function") return null;
-      if (lastCompanionSnapshot === null) return null;
-      cancelVoicePreflight(false);
-      const base = lastCompanionSnapshot;
-      const snapshot = cloneForIpc({
-        ...base,
-        voiceStart: true,
-        voice: {
-          active: true,
-          botId: botId || base.voice?.botId || null,
-          phase: "starting",
-          muted: false,
-          canVoice: base.voice?.canVoice ?? true,
-          canDictate: base.voice?.canDictate ?? true,
-        },
-      });
-      return new Promise<boolean>((resolve) => {
-        const pending = { resolve };
-        pendingVoicePreflight = pending;
-        const settle = (allowed: boolean) => {
-          if (pendingVoicePreflight !== pending) return;
-          settleVoicePreflight(allowed);
-        };
-        try {
-          Promise.resolve(report.call(bridge, snapshot)).then(
-            () => settle(true),
-            () => {
-              settle(false);
-              reportInactiveVoice();
-            },
-          );
-        } catch {
-          settle(false);
-          reportInactiveVoice();
-        }
-      });
-    },
-    releaseVoicePreflight,
-    cancelVoicePreflight,
-  );
+  setDesktopVoicePreflight((botId) => {
+    const bridge = spacePageBridge();
+    const report = bridge?.reportCompanionSnapshot;
+    if (typeof report !== "function") return null;
+    if (lastCompanionSnapshot === null) return null;
+    cancelVoicePreflight(false);
+    const base = lastCompanionSnapshot;
+    const snapshot = cloneForIpc({
+      ...base,
+      voiceStart: true,
+      voice: {
+        active: true,
+        botId: botId || base.voice?.botId || null,
+        phase: "starting",
+        muted: false,
+        canVoice: base.voice?.canVoice ?? true,
+        canDictate: base.voice?.canDictate ?? true,
+      },
+    });
+    return new Promise<boolean>((resolve) => {
+      const pending = { resolve };
+      pendingVoicePreflight = pending;
+      const settle = (allowed: boolean) => {
+        if (pendingVoicePreflight !== pending) return;
+        settleVoicePreflight(allowed);
+      };
+      try {
+        Promise.resolve(report.call(bridge, snapshot)).then(
+          () => settle(true),
+          () => {
+            settle(false);
+            reportInactiveVoice();
+          },
+        );
+      } catch {
+        settle(false);
+        reportInactiveVoice();
+      }
+    });
+  }, releaseVoicePreflight);
   onCleanup(() => {
     cancelVoicePreflight();
     setDesktopVoicePreflight(null);

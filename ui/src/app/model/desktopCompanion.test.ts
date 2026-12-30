@@ -2098,7 +2098,9 @@ describe("desktop companion voice state and stopVoice", () => {
     });
     const [chatState] = createStore<ChatState>({
       ...emptyChatState(),
-      bots: [{ id: "b1", name: "Grader", primary: true, chat: "c1" }] as unknown as ChatState["bots"],
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
       chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
     });
     const [shellState, setShellState] = createStore<ShellState>({
@@ -2168,4 +2170,4 @@ describe("desktop companion voice state and stopVoice", () => {
       Reflect.deleteProperty(window, "nehaDesktop");
     }
   });
-})
+});

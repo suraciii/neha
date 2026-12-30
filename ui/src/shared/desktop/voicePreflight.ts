@@ -7,16 +7,13 @@ export type DesktopVoicePreflight = (botId: string) => Promise<boolean> | null;
 
 let preflight: DesktopVoicePreflight | null = null;
 let release: (() => void) | null = null;
-let cancel: (() => void) | null = null;
 
 export function setDesktopVoicePreflight(
   handler: DesktopVoicePreflight | null,
   onRelease: (() => void) | null = null,
-  onCancel: (() => void) | null = null,
 ): void {
   preflight = handler;
   release = onRelease;
-  cancel = onCancel;
 }
 
 /**

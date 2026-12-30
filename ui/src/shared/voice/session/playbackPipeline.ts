@@ -95,6 +95,7 @@ export interface PlaybackPipeline {
   handleAudioEnd(seq: number): void;
   handleBinary(bytes: Uint8Array): void;
   setAudioFormat(format: PlaybackAudioFormat): void;
+  flushPlaybackReport(): void;
   clearPlayback(): void;
 }
 
@@ -653,6 +654,7 @@ export function createPlaybackPipeline(deps: PlaybackPipelineDeps): PlaybackPipe
     handleAudioEnd,
     handleBinary,
     setAudioFormat,
+    flushPlaybackReport,
     clearPlayback,
   };
 }
