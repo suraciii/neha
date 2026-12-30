@@ -356,6 +356,40 @@ describe("the fields a screen can blind fill", () => {
     expect(vaultFillEntries(undefined)).toEqual([]);
     expect(vaultFillEntries([])).toEqual([]);
   });
+
+  it("offers a custom entry's single-line public and secret fields in schema order", () => {
+    const schema: VaultSchema = {
+      type: "object",
+      fields: [
+        { key: "name", title: "Name", type: "string", format: null },
+        { key: "phone", title: "Phone", type: "string", format: null },
+        { key: "id_number", title: "ID number", type: "string", format: null, "x-secret": true },
+        { key: "notes", title: "Notes", type: "string", format: "multiline" },
+        { key: "vip", title: "VIP", type: "boolean", format: null },
+        { key: "age", title: "Age", type: "integer", format: null },
+      ],
+      required: [],
+    };
+    const custom = entry({
+      entry: "e-custom",
+      name: "patient",
+      label: "Patient",
+      template: "custom",
+      schema,
+      values: { name: "Ada", phone: "", age: 42 },
+    });
+    expect(vaultFillFields(custom)).toEqual([
+      { key: "name", title: "Name" },
+      { key: "id_number", title: "ID number" },
+      { key: "age", title: "Age" },
+    ]);
+    expect(vaultFillEntries([custom]).map((item) => item.entry)).toEqual(["e-custom"]);
+    expect(
+      vaultFillFields(
+        entry({ template: "custom", schema, values: { name: "Ada", age: Number.NaN } }),
+      ).map((field) => field.key),
+    ).toEqual(["name", "id_number"]);
+  });
 });
 
 describe("payment card formatting and validation helpers", () => {

@@ -1386,6 +1386,10 @@ const app = {
   "chat.credential.declined": "Declined",
   "chat.credential.entry": "Vault entry",
   "chat.credential.ephemeral": "Used for this Run only. Nothing is saved or shown in Chat.",
+  "chat.credential.ephemeral.mixed":
+    "Used for this Run only and not saved. Locked fields stay hidden from Chat; other fields are readable by {name} for this Run only.",
+  "chat.credential.ephemeral.public":
+    "Used for this Run only and not saved. Readable by {name} for this Run only.",
   "chat.credential.expired": "Expired",
   "chat.credential.grant.duration": "Access",
   "chat.credential.grant.once": "This Run only",
@@ -1407,6 +1411,7 @@ const app = {
   "chat.credential.replace.action": "Update and continue",
   "chat.credential.requester.signIn": "wants to sign in to",
   "chat.credential.save": "Securely save to your Vault",
+  "chat.credential.saveReadable": "Save to your Vault",
   "chat.credential.saveAndProvide": "Save and provide",
   "chat.credential.saved": "Saved",
   "chat.credential.submitted": "Submitted",
@@ -1415,6 +1420,10 @@ const app = {
   "chat.credential.value": "Value",
   "chat.credential.warning":
     "Encrypted in your Vault and hidden from Chat. Only {name} can use it, until you revoke that in the Vault.",
+  "chat.credential.warning.mixed":
+    "Locked fields stay encrypted and hidden from {name}. Other fields can be read and reused by {name} until you edit or revoke access in the Vault.",
+  "chat.credential.warning.public":
+    "Saved as readable details without encryption. Only {name} can read them, and you can edit or remove them in the Vault.",
   "chat.audio.play": "Play {name}",
   "chat.audio.pause": "Pause {name}",
   "chat.audio.seek": "Seek {name}",
@@ -2893,8 +2902,8 @@ const app = {
   "screen.touch.trackpad": "Trackpad",
   "screen.vault": "Vault",
   "screen.vault.field": "Fill {field} from {entry}",
-  "screen.vault.filter": "Filter logins",
-  "screen.vault.noMatch": "No saved login matches.",
+  "screen.vault.filter": "Filter entries",
+  "screen.vault.noMatch": "No saved entry matches.",
   "screen.vault.title": "Fill from Vault",
   "screen.workbench.close": "Back to screen",
   "screen.workbench.files": "Chat files",
@@ -4588,12 +4597,12 @@ const app = {
   "vault.custom.error.secretType": "Only a text field can be secret.",
   "vault.custom.error.title": "Name the field for the form.",
   "vault.custom.fieldTitle": "Title",
-  "vault.custom.hint": "Declare the fields this credential holds. At least one is secret.",
+  "vault.custom.hint":
+    "Declare the fields this entry holds. Fields marked Secret stay encrypted and hidden; other fields are readable by allowed Bots.",
   "vault.custom.key": "Key",
   "vault.custom.limit": "Up to {max} fields.",
   "vault.custom.multiline": "Multi-line",
   "vault.custom.problem.count": "Declare between 1 and {max} fields.",
-  "vault.custom.problem.secret": "Declare at least one secret field.",
   "vault.custom.remove": "Remove field",
   "vault.custom.required": "Required",
   "vault.custom.row": "Field {number}",

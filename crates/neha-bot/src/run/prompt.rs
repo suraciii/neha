@@ -780,7 +780,7 @@ fn memory_tool_prompt(
 ///
 /// Parameter details (`defaults`, `ephemeral_only`, `one_time_code`, `x-secret`)
 /// live once on `request_credential`'s tool schema.
-const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a login, payment card, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, card numbers, security codes, tokens, or verification codes as plain Chat messages—always call `request_credential`. Payment cards (`card` template) never enter shell environments and always require a one-time User confirmation before blind fill.";
+const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: call `list_credentials` for a login, card, key, or contact. Never ask for passwords, card numbers, security codes, tokens, or verification codes in Chat—call `request_credential`. Use the `contact` template for plain contact info; in custom forms keep ordinary details public and mark only secrets, codes, and government IDs secret. Payment cards (`card` template) never enter shell environments and always require a one-time confirmation before blind fill.";
 
 /// Builds the Vault guidance tailored to the interactive tools actually offered
 /// to this Run, so the prompt never names tools absent from the tool list.
@@ -12457,6 +12457,8 @@ mod tests {
         assert!(text.contains("`list_credentials`"));
         assert!(text.contains("`request_credential`"));
         assert!(text.contains("Payment cards (`card` template)"));
+        assert!(text.contains("`contact` template"));
+        assert!(text.contains("keep ordinary details"));
         assert!(!text.contains("ephemeral_only"));
         assert!(!text.contains("one_time_code"));
         assert!(!text.contains("x-secret"));
