@@ -528,6 +528,8 @@ struct FakeRuntime {
     /// The results scripted for Space-served calls, in order; once they run
     /// out, a served call succeeds with its default body.
     served_results: Mutex<VecDeque<ActionResult>>,
+    /// The results scripted for managed process calls, in order.
+    process_results: Mutex<VecDeque<ActionResult>>,
     fail_writes: bool,
     lost: bool,
     slow_writes: bool,
@@ -637,6 +639,19 @@ impl ComputerRuntime for FakeRuntime {
 }
 
 impl Runtime for FakeRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn process_on(
+        &self,
+        _computer: Option<Id>,
+        _call: neha::computer::ProcessCall,
+    ) -> impl Future<Output = ActionResult> + Send {
+        let scripted = self.process_results.lock().unwrap().pop_front();
+        async move {
+            scripted.unwrap_or_else(|| {
+                ActionResult::succeeded(ToolOutput::full(r#"{"session":"sess-1"}"#))
+            })
+        }
+    }
     #[allow(clippy::manual_async_fn)]
     fn serve(
         &self,
@@ -8704,4 +8719,172 @@ async fn answered_question_resets_refused_question_failure_streak() {
         requests.iter().all(|req| !req.disable_tools),
         "interleaved answered question must clear the failure streak before 6"
     );
+}
+
+#[test]
+fn history_started_background_process_requires_succeeded_background_start() {
+    let fg_call = call("fg", "process_start", json!({"command": "echo hi"}));
+    let mut fg_msg = Message::assistant("");
+    fg_msg.tool_calls.push(fg_call);
+    assert!(
+        !super::history_started_background_process(&[
+            fg_msg,
+            Message::tool_result("fg", r#"{"session":"sess-fg"}"#),
+        ]),
+        "foreground process_start must not latch background delegation"
+    );
+
+    let failed_bg = call(
+        "bg-fail",
+        "process_start",
+        json!({"command": "agy -p hi", "background": true}),
+    );
+    let mut failed_msg = Message::assistant("");
+    failed_msg.tool_calls.push(failed_bg);
+    assert!(
+        !super::history_started_background_process(&[
+            failed_msg,
+            Message::tool_result("bg-fail", "this Bot already runs 6 background sessions"),
+        ]),
+        "failed or refused background process_start must not latch"
+    );
+
+    let explicit_bg = call(
+        "bg-ok",
+        "process_start",
+        json!({"command": "agy -p hi", "background": true}),
+    );
+    let mut explicit_msg = Message::assistant("");
+    explicit_msg.tool_calls.push(explicit_bg);
+    assert!(
+        super::history_started_background_process(&[
+            explicit_msg,
+            Message::tool_result("bg-ok", r#"{"session":"sess-bg"}"#),
+        ]),
+        "succeeded explicit background process_start must latch"
+    );
+
+    let inferred_bg = call(
+        "bg-watch",
+        "process_start",
+        json!({"command": "agy -p hi", "watch_idle_secs": 180}),
+    );
+    let mut inferred_msg = Message::assistant("");
+    inferred_msg.tool_calls.push(inferred_bg);
+    assert!(
+        super::history_started_background_process(&[
+            inferred_msg,
+            Message::tool_result("bg-watch", r#"{"session":"sess-watch"}"#),
+        ]),
+        "succeeded process_start with background inferred from watch_idle_secs must latch"
+    );
+}
+
+#[tokio::test]
+async fn background_process_start_latch_handles_foreground_failed_and_compacted_runs() {
+    let checkpoint_for = |start_args: serde_json::Value,
+                          process_result: ActionResult,
+                          compact_at_step_15: bool| async move {
+        let mut replies = vec![Ok(calls_reply_plain(vec![call(
+            "ps-1",
+            "process_start",
+            start_args,
+        )]))];
+        if compact_at_step_15 {
+            // Trigger passive overflow compaction at step 15, wiping step 14's
+            // assistant `tool_calls` from `messages` before rebuilding step 15.
+            replies.push(too_large());
+        }
+        replies.push(Ok(ModelReply {
+            content: Some("done".to_owned()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+            continuation: None,
+            web_activities: Vec::new(),
+        }));
+        let model = FakeModel::with(replies);
+        let runtime = FakeRuntime {
+            process_results: Mutex::new(VecDeque::from([process_result])),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+        let mut request =
+            RunRequest::new("system", vec![Message::user("investigate")], 100).with_start_step(14);
+        if compact_at_step_15 {
+            request = request.with_context_window(1_000_000);
+            recorder.compactions = VecDeque::from([Some(Compaction {
+                system: None,
+                messages: vec![Message::user("[Compacted summary]")],
+            })]);
+        }
+        let (_text, _usage, succeeded) =
+            reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+        assert!(succeeded);
+        let requests = model.requests.lock().unwrap();
+        let final_req = requests.last().expect("final step 15 request");
+        if compact_at_step_15 {
+            assert_eq!(recorder.compacted.len(), 1);
+            assert!(
+                final_req
+                    .messages
+                    .iter()
+                    .all(|msg| msg.tool_calls.is_empty()),
+                "overflow compaction must have wiped step 14's tool_calls before step 15 retry"
+            );
+        }
+        final_req
+            .messages
+            .last()
+            .and_then(|msg| msg.content.clone())
+            .unwrap_or_default()
+    };
+
+    let fg_hint = checkpoint_for(
+        json!({"command": "echo hi"}),
+        ActionResult::succeeded(ToolOutput::full(r#"{"session":"sess-fg"}"#)),
+        false,
+    )
+    .await;
+    assert!(
+        fg_hint.contains("stop extended local fact-finding"),
+        "foreground process_start must still trigger delegation reminder: {fg_hint}"
+    );
+
+    let failed_hint = checkpoint_for(
+        json!({"command": "agy -p hi", "background": true}),
+        ActionResult::failed("denied"),
+        false,
+    )
+    .await;
+    assert!(
+        failed_hint.contains("stop extended local fact-finding"),
+        "failed background process_start must still trigger delegation reminder: {failed_hint}"
+    );
+
+    let compacted_bg_hint = checkpoint_for(
+        json!({"command": "agy -p hi", "background": true}),
+        ActionResult::succeeded(ToolOutput::full(r#"{"session":"sess-bg"}"#)),
+        true,
+    )
+    .await;
+    assert!(
+        compacted_bg_hint.contains("notify_on_exit"),
+        "succeeded background process_start must stay latched across compaction: {compacted_bg_hint}"
+    );
+    assert!(
+        !compacted_bg_hint.contains("stop extended local fact-finding"),
+        "compacted run must not re-ask to start a background process: {compacted_bg_hint}"
+    );
+}
+
+fn calls_reply_plain(tool_calls: Vec<ToolCall>) -> ModelReply {
+    ModelReply {
+        content: None,
+        reasoning: None,
+        tool_calls,
+        usage: Usage::default(),
+        continuation: None,
+        web_activities: Vec::new(),
+    }
 }
