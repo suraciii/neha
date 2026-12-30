@@ -114,13 +114,12 @@ mod tests {
 
     #[test]
     fn the_official_alias_uses_the_single_official_constant() {
-        assert_eq!(
-            parse_relay_url("official"),
-            match OFFICIAL_RELAY_URL {
-                Some(url) => Ok(parse_relay_url(url).unwrap()),
-                None => Err(RelayUrlError::OfficialUnavailable),
-            }
-        );
+        let expected = match OFFICIAL_RELAY_URL {
+            Some(url) => Ok(parse_relay_url(url).unwrap()),
+            None => Err(RelayUrlError::OfficialUnavailable),
+        };
+        assert_eq!(parse_relay_url("official"), expected);
+        assert_eq!(parse_relay_url("OFFICIAL"), expected);
     }
 
     #[test]

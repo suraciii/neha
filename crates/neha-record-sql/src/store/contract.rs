@@ -6294,9 +6294,12 @@ async fn digest_watermarks_round_trip_forward_only_and_user_removal<F: ContractF
     first.rebuild_projections().await;
     // Remove the User through a live projection, as a command does: the
     // projection writer cascades the auxiliary row beside the record.
-    let projected = neha_record::store::ProjectedStore::open(first.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        first.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -6489,9 +6492,12 @@ async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user
         .await
         .unwrap();
     first.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(first.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        first.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -6600,9 +6606,12 @@ async fn read_watermarks_cap_ordinary_threads_and_cascade_permanent_deletes<F: C
         .await
         .unwrap();
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     let reader = fixture.store.reader();
 
     // Seed baseline + conversation marks + 1 old manually-unread thread + 2,005
@@ -8806,6 +8815,10 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
     let listed_act = Id::new();
     let process_start_act = Id::new();
     let process_read_act = Id::new();
+    let app_windows_act = Id::new();
+    let app_observe_act = Id::new();
+    let app_act_act = Id::new();
+    let browser_act_act = Id::new();
     let mcp_server = Id::new();
     let skill_id = Id::new();
     let large_listing = (0..1500)
@@ -8963,6 +8976,56 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
                         json!({"run": summary_run, "step": 4, "action": process_read_act, "tool": "process_read", "status": "succeeded", "output": "ok"}),
                     )
                     .acting(owner),
+                    // App and browser tools carry their intent summary into
+                    // `RunActionTool.intent` like the other broad tools.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_windows_act, "tool": "app_windows", "arguments": {"query": "notes", "summary": "find the log window"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_windows_act, "tool": "app_windows", "status": "succeeded", "output": "[]"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_observe_act, "tool": "app_observe", "arguments": {"app": "app-1", "summary": "observe the log window"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_observe_act, "tool": "app_observe", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_act_act, "tool": "app_act", "arguments": {"app": "app-1", "actions": [{"kind": "click", "target": "@obs-1:e2"}], "summary": "click refresh"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_act_act, "tool": "app_act", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": browser_act_act, "tool": "browser_act", "arguments": {"actions": [{"kind": "click", "target": "@e1"}], "summary": "open the report"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": browser_act_act, "tool": "browser_act", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
                     EventDraft::new(
                         EventKind::RunFinished,
                         Author::Bot(bot),
@@ -8978,7 +9041,7 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
     fixture.rebuild_projections().await;
     let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
     let summary_tools = &summary_by_id.runs[0].action_tools;
-    assert_eq!(summary_tools.len(), 9);
+    assert_eq!(summary_tools.len(), 13);
     assert_eq!(summary_tools[4].instructions_bot, Some(bot));
     assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
     assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
@@ -9043,6 +9106,22 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
         Some("sess-1"),
         "follow-up actions keep their session_id argument"
     );
+    for (index, (tool, intent)) in [
+        ("app_windows", "find the log window"),
+        ("app_observe", "observe the log window"),
+        ("app_act", "click refresh"),
+        ("browser_act", "open the report"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(summary_tools[9 + index].tool, tool);
+        assert_eq!(
+            summary_tools[9 + index].intent.as_deref(),
+            Some(intent),
+            "{tool} carries its summary as intent"
+        );
+    }
 }
 
 /// INT4-decoding projection reads, routing, cold read, projection metadata,
@@ -12357,9 +12436,12 @@ async fn finished_run_preserves_decided_question_answer_app_context<F: ContractF
 
     // Append the finish batch through a live projection over the rows rebuilt
     // for the decide batch, matching two separate production appends.
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -12867,9 +12949,12 @@ async fn user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_
     let (oc, group, og, board) = (Id::new(), Id::new(), Id::new(), Id::new());
     append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
 
     // Real parents for the other User's Chat, another Group, and a standalone
     // Board whose Grants let both members post.
@@ -12988,9 +13073,12 @@ async fn backfill_memory_tombstones_excludes_solo_group_and_board_deleted_by_use
     let (solo_group, solo_board) = (Id::new(), Id::new());
     append_keyset_scope(&fixture, owner, bot, computer, chat, shared_group).await;
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
 
     projected
         .append(AppendRequest::new(
@@ -13174,9 +13262,12 @@ async fn user_removed_memories_survives_deep_history_cross_bot_deletions_and_rea
     let (oc, obc, group, board) = (Id::new(), Id::new(), Id::new(), Id::new());
     append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
 
     // Real parents for the other Bot, the other User, the main Group's members,
     // and the standalone Board holding the Board-scope tombstone.
@@ -15669,9 +15760,12 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
 /// `State` after planned writes, without replaying `events`.
 async fn hydrate_matches_live_state_after_writes<F: ContractFixture>() {
     let fixture = F::open().await;
-    let projected = crate::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = crate::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();

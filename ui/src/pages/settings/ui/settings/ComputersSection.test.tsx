@@ -18,7 +18,7 @@ import type { LocalComputerState } from "@/shared/desktop";
 import { api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import { requestComputerAdd, requestComputerDetail } from "../../model/route";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";

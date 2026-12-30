@@ -1,8 +1,8 @@
 //! Remote control of an owner's Local Computer.
 
 use super::*;
+use neha::computer::ScreenCommand;
 use neha::record::ApprovalMode;
-use neha_computer::screen_driver::ScreenCommand;
 
 /// Connects a Local daemon with the screen capabilities a test names.
 async fn local_daemon(
@@ -652,7 +652,7 @@ async fn a_local_control_pauses_other_bots_on_the_same_computer_until_release() 
     assert!(matches!(
         action,
         WireAction::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. }
+            command: neha::computer::ScreenCommand::AppWindows { .. }
         }
     ));
     reply_action(&mut device, id, ActionStatus::Succeeded, "one window").await;
@@ -990,7 +990,7 @@ async fn an_explicit_app_ask_asks_again_after_a_first_consent() {
     assert!(matches!(
         screen,
         WireAction::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. }
+            command: neha::computer::ScreenCommand::AppWindows { .. }
         }
     ));
     reply_action(&mut device, action, ActionStatus::Succeeded, "one window").await;
@@ -1101,7 +1101,7 @@ async fn deleting_a_bot_resumes_another_bot_on_the_same_local_computer() {
     assert!(matches!(
         action,
         WireAction::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. }
+            command: neha::computer::ScreenCommand::AppWindows { .. }
         }
     ));
     reply_action(&mut device, id, ActionStatus::Succeeded, "one window").await;
@@ -1265,7 +1265,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
     assert!(matches!(
         action,
         WireAction::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. }
+            command: neha::computer::ScreenCommand::AppWindows { .. }
         }
     ));
     reply_action(&mut device, id, ActionStatus::Succeeded, "one window").await;
@@ -1463,7 +1463,7 @@ async fn a_local_control_does_not_pause_a_bot_on_another_computer() {
     assert!(matches!(
         action,
         WireAction::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. }
+            command: neha::computer::ScreenCommand::AppWindows { .. }
         }
     ));
     reply_action(
@@ -1771,9 +1771,7 @@ fn offered_tool_names(recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>) -
         .collect()
 }
 
-async fn next_screen_command(
-    device: &mut Socket,
-) -> (u64, neha_computer::screen_driver::ScreenCommand) {
+async fn next_screen_command(device: &mut Socket) -> (u64, neha::computer::ScreenCommand) {
     loop {
         match next_host_frame(device).await {
             HostFrame::Action {

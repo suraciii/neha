@@ -119,7 +119,7 @@ fn recorded_model(
             Some(mapping) => mapping.is_thinking(),
             None => model.thinks,
         },
-        tools: model.tools && realtime.is_none(),
+        tools: model.tools && realtime.is_none() && speech.is_none(),
         thinking,
         thinking_levels,
         source: Some(model.source.unwrap_or(source)),

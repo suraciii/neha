@@ -16,7 +16,7 @@ const SELF = "test/test-architecture.test.js";
 // Permanent exceptions with explicit rationale:
 // - Preload scripts execute in Electron's isolated renderer preload context and
 //   run inside a sandboxed VM in tests to verify the contextBridge boundary.
-const PERMANENT_PRELOAD_VM_FILES = ["test/preload-channels.test.js", "test/preload.test.js"];
+const PERMANENT_PRELOAD_VM_FILES = ["test/preload.test.js"];
 // - `updater-nsis.test.js` imports third-party `electron-updater/out/NsisUpdater`,
 //   which calls `require("electron")` internally without a DI seam.
 const PERMANENT_MODULE_LOAD_FILES = ["test/updater-nsis.test.js"];
@@ -31,6 +31,185 @@ const LEGACY_VM_FILES = [];
 const LEGACY_LOAD_MAIN_FILES = [];
 
 const LEGACY_MONKEYPATCH_FILES = [];
+
+// Every `ctx.<field> = ...` write belongs to one domain module. `main.js`
+// initializes every field and is always allowed; any other file must match the
+// field's owner exactly, or be the one writer inside the owner directory when
+// the value ends with `/` (W4-D2 splits `windows.js` into `windows/`). The map
+// is asserted against the scanned write set, so a new field requires an
+// explicit owner.
+const SHELL_CONTEXT_OWNERS = {
+  COMPUTER_CONNECT_TIMEOUT_MS: "main.js",
+  COMPUTER_RESTART_BASE_MS: "main.js",
+  COMPUTER_RESTART_MAX_MS: "main.js",
+  DEEP_LINK_SCHEME: "main.js",
+  DIRECT_BRIDGE_TIMEOUT_MS: "main.js",
+  DIRECT_DESCRIPTOR_POLL_MS: "main.js",
+  DIRECT_STOP_TIMEOUT_MS: "main.js",
+  LAUNCHER_KEY: "main.js",
+  LAUNCHER_URL: "main.js",
+  MAX_RESIDENT: "main.js",
+  PICKER_GAP: "main.js",
+  PICKER_HEIGHT: "main.js",
+  PICKER_MARGIN: "main.js",
+  PICKER_WIDTH: "main.js",
+  QUIESCE_MAX_ROUNDS: "main.js",
+  READY_GRACE_MS: "main.js",
+  REMOTE_ACTION_ACTIVE_MS: "main.js",
+  REPO_ROOT: "main.js",
+  SPACES_URL: "main.js",
+  SPACE_STOP_TIMEOUT_MS: "main.js",
+  START_TIMEOUT_MS: "main.js",
+  UI_SCHEME: "main.js",
+  activeKey: "windows/",
+  appIdentity: "main.js",
+  catalogSync: "space-store.js",
+  cleanupDone: "lifecycle.js",
+  cleanupGeneration: "lifecycle.js",
+  cleanupTask: "lifecycle.js",
+  computerControllers: "main.js",
+  confirmingInstall: "tray.js",
+  desktopLog: "main.js",
+  desktopUpdater: "lifecycle.js",
+  detectedMachineName: "main.js",
+  driverTask: "computer.js",
+  driverTasksRunning: "computer.js",
+  errorTarget: "windows/",
+  errorView: "windows/",
+  lastCatalogSync: "space-store.js",
+  lastSystemLocale: "space-store.js",
+  launcherView: "windows/",
+  localListening: "local-space.js",
+  localOrigin: "local-space.js",
+  localRecoveryTask: "local-space.js",
+  localSpaceNeedsStart: "local-space.js",
+  localSpaceRecovery: "local-space.js",
+  localSpaceRestoreTask: "local-space-recovery.js",
+  localUrl: "local-space.js",
+  mainWindow: "windows/",
+  model: "space-store.js",
+  officeTask: "computer.js",
+  officeTasksRunning: "computer.js",
+  pairingSessions: "main.js",
+  pickerAnchor: "windows/",
+  pickerGeneration: "windows/",
+  pickerLocale: "windows/",
+  pickerOpen: "windows/",
+  pickerView: "windows/",
+  quitting: "lifecycle.js",
+  relayReporter: "remote-access.js",
+  removingSpaces: "main.js",
+  rootActive: "windows/",
+  rootLoadError: "windows/",
+  rootOrigin: "windows/",
+  rootReturnKey: "windows/",
+  rootView: "windows/",
+  server: "local-space.js",
+  sleepBlocker: "remote-access.js",
+  spaceMonitor: "main.js",
+  spaceStopTask: "local-space.js",
+  spaces: "main.js",
+  tray: "tray.js",
+  userQuitting: "lifecycle.js",
+  voiceSleepBlocker: "companion.js",
+};
+
+// Assignment, compound assignment (including bitwise), prefix/postfix `++`/`--`,
+// and `delete` on a direct ctx field (nested mutations like `++ctx.nested.count`
+// or `delete ctx.nested.prop` do not reassign `ctx.nested`). Horizontal-only
+// whitespace around `++`/`--` prevents ASI line breaks from false-matching.
+const SHELL_CONTEXT_WRITE_PATTERN =
+  /(?<![A-Za-z0-9_$.\]+-])(?:\+\+|--)[ \t]*ctx\.([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$]|\s*(?:\.|\[))|(?<![A-Za-z0-9_$.])ctx\.([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:\+\+|--)|(?<![A-Za-z0-9_$.])ctx\.([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\+=|-=|\*=|\/=|%=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>=|&=|\|=|\^=|=)(?![=>])|(?<![A-Za-z0-9_$.])delete\s+ctx\.([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$]|\s*(?:\.|\[))/g;
+
+// Indirect mutations of `ctx` itself that bypass dot-property syntax
+// (`Object.assign(ctx, ...)`, `Object.defineProperty(ctx, ...)`,
+// `Reflect.set(ctx, ...)`, `Reflect.deleteProperty(ctx, ...)`, computed
+// `ctx[key] = ...`, `++ctx[key]`, `ctx[key]++`, `delete ctx[key]`). Only
+// `src/main.js` may compose `ctx` with `Object.assign`.
+const SHELL_CONTEXT_INDIRECT_WRITE_PATTERN =
+  /(?<![A-Za-z0-9_$.])(?:Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|deleteProperty))\s*\(\s*ctx(?![A-Za-z0-9_$.[])|(?<![A-Za-z0-9_$.\]+-])(?:\+\+|--)[ \t]*ctx\s*\[[^\]\n]+\](?!\s*(?:\.|\[))|(?<![A-Za-z0-9_$.])delete\s+ctx\s*\[[^\]\n]+\](?!\s*(?:\.|\[))|(?<![A-Za-z0-9_$.])ctx\s*\[[^\]\n]+\][ \t]*(?:\+\+|--)|(?<![A-Za-z0-9_$.])ctx\s*\[[^\]\n]+\]\s*(?:\+=|-=|\*=|\/=|%=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>=|&=|\|=|\^=|=)(?![=>])/g;
+
+function contextWrites(code) {
+  const writes = [];
+  SHELL_CONTEXT_WRITE_PATTERN.lastIndex = 0;
+  for (const match of code.matchAll(SHELL_CONTEXT_WRITE_PATTERN)) {
+    const field = match[1] ?? match[2] ?? match[3] ?? match[4];
+    const line = code.slice(0, match.index).split("\n").length;
+    writes.push({ field, line });
+  }
+  return writes;
+}
+
+function indirectContextWrites(code) {
+  const writes = [];
+  SHELL_CONTEXT_INDIRECT_WRITE_PATTERN.lastIndex = 0;
+  for (const match of code.matchAll(SHELL_CONTEXT_INDIRECT_WRITE_PATTERN)) {
+    const line = code.slice(0, match.index).split("\n").length;
+    writes.push({ line, snippet: match[0].trim() });
+  }
+  return writes;
+}
+
+function ownerAllows(owner, file) {
+  if (owner.endsWith("/")) return file.startsWith(`src/${owner}`);
+  return file === `src/${owner}`;
+}
+
+/**
+ * Returns every ShellContext write that is not owned by its field's module.
+ * A directory owner covers the files inside it, but only one file in that
+ * directory may write the field; two writers are both violations.
+ * @param {{ file: string, code: string }[]} entries
+ * @param {Record<string, string>} owners
+ */
+function shellContextOwnershipViolations(entries, owners = SHELL_CONTEXT_OWNERS) {
+  /** @type {{ file: string, field: string, line: number }[]} */
+  const writes = [];
+  for (const { file, code } of entries) {
+    if (!file.startsWith("src/")) continue;
+    for (const { field, line } of contextWrites(code)) writes.push({ file, field, line });
+  }
+  /** @type {Map<string, Set<string>>} */
+  const filesByField = new Map();
+  for (const { file, field } of writes) {
+    let files = filesByField.get(field);
+    if (files === undefined) {
+      files = new Set();
+      filesByField.set(field, files);
+    }
+    files.add(file);
+  }
+  const violations = [];
+  for (const { file, code } of entries) {
+    if (!file.startsWith("src/") || file === "src/main.js") continue;
+    for (const { line, snippet } of indirectContextWrites(code)) {
+      violations.push(`${file}:${line} mutates ctx indirectly (${snippet})`);
+    }
+  }
+  for (const { file, field, line } of writes) {
+    const owner = owners[field];
+    if (owner === undefined) {
+      violations.push(`${file}:${line} writes undeclared ctx.${field}`);
+      continue;
+    }
+    if (file === "src/main.js") continue;
+    if (!ownerAllows(owner, file)) {
+      violations.push(`${file}:${line} writes ctx.${field}, owned by ${owner}`);
+      continue;
+    }
+    if (owner.endsWith("/")) {
+      const writers = [...(filesByField.get(field) ?? [])]
+        .filter((candidate) => ownerAllows(owner, candidate))
+        .sort();
+      if (writers.length > 1) {
+        violations.push(
+          `${file}:${line} writes ctx.${field} in ${owner}, which has multiple writers: ${writers.join(", ")}`,
+        );
+      }
+    }
+  }
+  return violations;
+}
 
 const REGEX_BEFORE_KEYWORDS = new Set([
   "await",
@@ -459,5 +638,188 @@ test("desktop test architecture ratchets reject new legacy harness patterns and 
     ),
     [...LEGACY_MONKEYPATCH_FILES].sort(),
     "require.cache and global process.kill / spawnSync / fetch monkey-patching must not be reintroduced",
+  );
+});
+
+test("every ShellContext write has exactly one owning module", () => {
+  const entries = scanDesktopFiles();
+  assert.deepEqual(
+    shellContextOwnershipViolations(entries),
+    [],
+    "ctx fields may only be written by their owner module (or initialized in main.js)",
+  );
+
+  // A field that stops being written must lose its mapping in the same change,
+  // so the table stays the exact write set rather than a growing allowlist.
+  const written = new Set();
+  for (const { file, code } of entries) {
+    if (!file.startsWith("src/")) continue;
+    for (const { field } of contextWrites(code)) written.add(field);
+  }
+  assert.deepEqual(
+    Object.keys(SHELL_CONTEXT_OWNERS).sort(),
+    [...written].sort(),
+    "SHELL_CONTEXT_OWNERS must match the exact set of written ctx fields",
+  );
+
+  for (const owner of new Set(Object.values(SHELL_CONTEXT_OWNERS))) {
+    const target = path.join(DESKTOP_ROOT, "src", owner.replace(/\/$/, ""));
+    assert.equal(fs.existsSync(target), true, `owner ${owner} must exist`);
+  }
+});
+
+test("ShellContext ownership gate rejects cross-file writes, undeclared fields, and ambiguous owner directories", () => {
+  const owners = {
+    activeKey: "windows/state.js",
+    model: "space-store.js",
+    localOrigin: "local-space.js",
+    tray: "tray.js",
+    rootView: "windows/",
+  };
+
+  // A field written only by its owner (or initialized in main.js) passes.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [
+        { file: "src/main.js", code: "ctx.activeKey = null;" },
+        { file: "src/windows/state.js", code: "ctx.activeKey = key;" },
+        { file: "src/windows/show.js", code: "ctx.rootView = view;" },
+      ],
+      owners,
+    ),
+    [],
+  );
+
+  // A write from another module fails, including compound assignment, prefix
+  // and postfix update expressions, bitwise assignment, delete, and indirect
+  // mutations outside main.js.
+  const violations = shellContextOwnershipViolations(
+    [
+      { file: "src/local-space.js", code: "ctx.activeKey = null;" },
+      { file: "src/remote-access.js", code: "ctx.result += 1;" },
+      { file: "src/ipc.js", code: "ctx.count++;" },
+      { file: "src/ipc.js", code: "++ctx.count;" },
+      { file: "src/ipc.js", code: "--ctx.count;" },
+      { file: "src/ipc.js", code: "ctx.flags |= 1;" },
+      { file: "src/lifecycle.js", code: "delete ctx.tray;" },
+      { file: "src/ipc.js", code: "Object.assign(ctx, { activeKey: null });" },
+      { file: "src/ipc.js", code: 'ctx["activeKey"] = null;' },
+      { file: "src/ipc.js", code: 'Reflect.set(ctx, "activeKey", null);' },
+    ],
+    { ...owners, result: "windows/", count: "windows/", flags: "windows/" },
+  );
+  assert.equal(violations.length, 10);
+  assert.equal(
+    violations.some((v) => v.startsWith("src/local-space.js:1 writes ctx.activeKey")),
+    true,
+  );
+  assert.equal(
+    violations.some((v) => v.startsWith("src/remote-access.js:1 writes ctx.result")),
+    true,
+  );
+  assert.equal(violations.filter((v) => v.startsWith("src/ipc.js:1 writes ctx.count")).length, 3);
+  assert.equal(
+    violations.some((v) => v.startsWith("src/ipc.js:1 writes ctx.flags")),
+    true,
+  );
+  assert.equal(
+    violations.some((v) => v.startsWith("src/lifecycle.js:1 writes ctx.tray")),
+    true,
+  );
+  assert.equal(
+    violations.filter((v) => v.startsWith("src/ipc.js:1 mutates ctx indirectly")).length,
+    3,
+  );
+
+  // Composition in main.js, nested mutations on a ctx sub-object, ASI line
+  // breaks, and computed reads like Number(ctx[name]) stay legal.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [
+        { file: "src/main.js", code: "Object.assign(ctx, windows);" },
+        { file: "src/direct.js", code: "const n = Number(ctx[name]);" },
+        { file: "src/ipc.js", code: "Object.assign(ctx.state, patch);" },
+        { file: "src/ipc.js", code: "Object.defineProperty(ctx.obj, 'k', {});" },
+        { file: "src/ipc.js", code: "++ctx.nested.count;\ndelete ctx.nested.prop;" },
+        {
+          file: "src/ipc.js",
+          code: "arr[i]++\nctx.activeKey.toString();\nconst x = ctx.model\n++bar;",
+        },
+      ],
+      owners,
+    ),
+    [],
+  );
+
+  // An exact-file owner rejects a sibling in the same directory.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [{ file: "src/windows/shell.js", code: "ctx.activeKey = key;" }],
+      owners,
+    ),
+    ["src/windows/shell.js:1 writes ctx.activeKey, owned by windows/state.js"],
+  );
+
+  // A field missing from the table is rejected, never silently allowed.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [{ file: "src/space-store.js", code: "ctx.model = next;" }],
+      {},
+    ),
+    ["src/space-store.js:1 writes undeclared ctx.model"],
+  );
+
+  // A directory owner covers files in that directory but not siblings.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [{ file: "src/windows2.js", code: "ctx.rootView = view;" }],
+      owners,
+    ),
+    ["src/windows2.js:1 writes ctx.rootView, owned by windows/"],
+  );
+
+  // A directory owner admits exactly one writer file inside it. A second
+  // writer in the same directory is ambiguous and every one of its writes is
+  // reported, not silently folded into the directory owner.
+  const ambiguous = shellContextOwnershipViolations(
+    [
+      { file: "src/windows/views.js", code: "ctx.rootView = view;" },
+      { file: "src/windows/shell.js", code: "ctx.rootView = view;" },
+    ],
+    owners,
+  );
+  assert.equal(ambiguous.length, 2);
+  assert.equal(
+    ambiguous[0],
+    "src/windows/views.js:1 writes ctx.rootView in windows/, which has multiple writers: src/windows/shell.js, src/windows/views.js",
+  );
+  assert.equal(
+    ambiguous[1],
+    "src/windows/shell.js:1 writes ctx.rootView in windows/, which has multiple writers: src/windows/shell.js, src/windows/views.js",
+  );
+
+  // Reads, comparisons, arrow functions, method calls, comments, and other
+  // objects' ctx fields are not writes and never trigger the gate.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [
+        {
+          file: "src/ipc.js",
+          code: stripComments(
+            [
+              "if (ctx.activeKey === key) return;",
+              "const same = ctx.model == other;",
+              "const arrow = () => ctx.tray;",
+              "ctx.showLauncher();",
+              "// ctx.activeKey = null;",
+              "/* ctx.model = next; */",
+              "other.ctx.activeKey = null;",
+            ].join("\n"),
+          ),
+        },
+      ],
+      owners,
+    ),
+    [],
   );
 });

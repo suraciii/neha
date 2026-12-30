@@ -2393,6 +2393,8 @@ async fn a_group_approval_is_visible_to_group_writers_and_only_the_machine_owner
     assert_eq!(audience.len(), 1);
     assert_eq!(audience[0]["conversation"], fixture.group.to_string());
     assert_eq!(audience[0]["waiting_on"], fixture.owner_id.to_string());
+    assert_eq!(audience[0]["owner_only"], true);
+    assert!(audience[0].get("direct").is_none());
     assert_eq!(
         audience[0]["can_answer"], false,
         "another Group writer sees the Local Computer card but only its owner answers"

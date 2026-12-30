@@ -63,9 +63,11 @@ explains what is missing instead of hiding the feature.
 
 ## Choose a speech-to-text Model
 
-The Space uses the acting User's usable speech-to-text Models through an
-OpenAI-compatible `POST {base_url}/audio/transcriptions` endpoint. The audio
-bytes leave the Space exactly as recorded. The Space never transcodes them.
+The Space uses the acting User's usable speech-to-text Models. An
+OpenAI-compatible Model transcribes a finished recording through
+`POST {base_url}/audio/transcriptions`, while a streaming Model can transcribe
+over its Provider's live session. The audio bytes leave the Space exactly as
+recorded. The Space never transcodes them.
 
 Models that serve speech-to-text are recognized from an explicit speech role
 first: a role set by an Admin in **Settings → Models → model → Speech role**
@@ -106,12 +108,13 @@ configure the Model's pricing if the Space enforces monthly spending limits.
 Hold-to-talk and dictation send a manual commit (`Finalize`) with endpointing
 disabled, while Hands-free uses Deepgram server-side VAD and endpointing.
 Deepgram finalizes long speech in `is_final` segments; Neha accumulates those
-segments and emits one utterance final when `speech_final` or a `Finalize`
-response (`from_finalize`) arrives. A speech end with no recognized words still
-finalizes as an empty transcript, so the utterance is released instead of
-waiting for the fallback timeout. The protocol paths are covered by
-fake-WebSocket tests; a real Deepgram API key is required to verify live
-TLS/authentication, VAD, `Finalize`, and transcripts, and is not verified here.
+segments and emits one utterance final when `speech_final`, an `UtteranceEnd`
+marker, or a `Finalize` response (`from_finalize`) arrives. A speech end with
+no recognized words still finalizes as an empty transcript, so the utterance
+is released instead of waiting for the fallback timeout. The protocol paths are
+covered by fake-WebSocket tests; a real Deepgram API key is required to verify
+live TLS/authentication, VAD, `Finalize`, and transcripts, and is not verified
+here.
 
 ### Deepgram Flux streaming
 
@@ -140,8 +143,10 @@ with WebSocket Ping frames. A `ForceEndTurn` that arrives with no active turn
 is answered by a `FORCE_END_TURN_NO_ACTIVE_TURN` warning rather than an
 `EndOfTurn`; Neha treats that warning as an empty final so a noisy or
 very-short push-to-talk utterance is released immediately instead of timing
-out. `EagerEndOfTurn` and `TurnResumed` are only predictions and never end an
-utterance; only `EndOfTurn` produces the final transcript, and an empty
+out. A finalized segment that arrives before a manual turn closes is kept and
+joined with the closing transcript, so a long dictation does not lose earlier
+words. `EagerEndOfTurn` and `TurnResumed` are only predictions and never end
+an utterance; only `EndOfTurn` produces the final transcript, and an empty
 `EndOfTurn` releases the utterance as an empty final.
 The protocol paths are covered by fake-WebSocket tests; a real Deepgram API
 key is required to verify live TLS/authentication, Flux turn detection,
@@ -166,16 +171,22 @@ Anthropic Messages Providers are skipped.
 
 Open **Settings → Models → Voice models**. Choose a Model for dictation and
 another for read-aloud, or leave either choice on Auto. Check the Provider
-name when several connections offer the same Model.
+name when several connections offer the same Model. Streaming-only
+speech-to-text Models such as Deepgram Nova and Flux carry a **Streaming only**
+tag; they serve live dictation and conversations only, so a finished recording
+needs a separate HTTP-capable Model. When a native live voice Model is
+available, the section also shows the **Live voice** Model the Space selects
+automatically; that row is read-only.
 
 The override is stored in this browser or app profile on this device, like the
 language, theme, and time zone preferences. It does not change another device's
 choice. If a Model is unavailable, check that both the Model and its Provider
 are enabled.
 
-A live voice conversation uses the same two choices on this device: the
-speech-to-text Model chosen for dictation listens, and the synthesis Model
-chosen for read-aloud speaks.
+The cascade engine uses the same two choices on this device: the speech-to-text
+Model chosen for dictation listens, and the synthesis Model chosen for
+read-aloud speaks. The native engine uses the Realtime Model shown under
+**Live voice** for both directions instead.
 
 The Space validates every override. A dictation request names the Provider and
 Model it wants; the Space refuses a Model the acting User cannot use.
@@ -240,8 +251,9 @@ copy action. Selecting it turns the reply into speech:
    playback. A calm status line under the reply explains a failure; the
    **Read aloud** button remains available for another attempt.
 
-Inline audio files, read-aloud, and a live voice conversation share the
-speakers: starting one silences the others.
+Inline audio files, read-aloud, a live voice conversation, and dictation share
+one audio channel: starting one stops the others, and a dictation in progress
+is cancelled if another one starts.
 
 The Space asks the Provider for 24 kHz 16-bit mono PCM and streams the audio
 back without storing it as a file. When the browser cannot use an
@@ -315,7 +327,7 @@ Preferences → Experimental features** (or run `neha feature enable
 voice_realtime`) first. Once enabled, it is available in one-to-one Chats when
 the Space advertises it. It is not offered in Groups or Board Task threads.
 
-On Neha Desktop for macOS and Windows, the Quick Ask companion bar can start and control a hands-free voice conversation without showing the main window: its **Voice** button becomes a compact strip with the Bot, its phase, **Mute**/**Unmute**, and **Hang up**. Keep the main window hidden; the Space keeps audio and power awake while the call is active. The bar returns to its start button when the call ends, and hanging up leaves the task and any waiting card untouched. See [Desktop](desktop.md).
+On Neha Desktop for macOS and Windows, the Quick Ask companion bar can start and control a hands-free voice conversation without showing the main window: its **Voice** button becomes a compact strip with the Bot, the Space that owns the call, its phase, **Mute**/**Unmute**, and **Hang up**. Keep the main window hidden; the Space keeps audio and power awake while the call is active. The bar returns to its start button when the call ends, and hanging up leaves the task and any waiting card untouched. See [Desktop](desktop.md).
 
 The optional native engine (`voice_live_talker`, also off by default) uses an
 OpenAI `gpt-realtime` Model over the OpenAI Realtime WebSocket or a
@@ -335,9 +347,10 @@ for workspace-scoped Alibaba Model Studio endpoints). Turning **Live voice** off
 call and switches to cascade; turning **Real-time voice conversation** off
 still ends the call. The native engine is Hands-free only. During a native call
 you can ask about the Bot's current Screen, take control of it, give control
-back, or stop the current work by voice; Companion-bar control is not part of
-this release yet. Screen questions require the Bot owner's account, an online
-Computer with a Screen, and either an open Watch for that Bot or an active Run;
+back, or stop the current work by voice. The Quick Ask companion bar can mute
+or hang up the call while it is live, and the tray menu can hang it up. Screen
+questions require the Bot owner's account, an online Computer with a Screen,
+and either an open Watch for that Bot or an active Run;
 the Screens are not captured in cold start. A screen capture is sent to the
 Realtime Model for that one answer and is not written to the Chat or Blob
 store. Local consent and Ask rules are respected, and a pending approval,
@@ -385,19 +398,20 @@ and barge-in acceptance and are not verified here.
    same records you see when typing.
 4. Select **Hang up** or **Switch to keyboard** to end voice and return to
    typing. Neither stops work or answers a pending card. To stop the task,
-   use **Stop** above the composer. Switching Chat or Bot or leaving the view
-   also releases the microphone and stops playback. Hiding the tab or window
-   does not end an active voice conversation: the call keeps listening and
-   speaking in the background while its connection is alive, and **Hang up**
-   is the way to end it. Read-aloud and dictation still stop when the page is
-   hidden.
+   select **Stop** in the Dock while the Bot is thinking or working, or
+   **Stop** above the composer. Switching Chat or Bot or leaving the view also
+   releases the microphone and stops playback. Hiding the tab or window does
+   not end an active voice conversation: the call keeps listening and speaking
+   in the background while its connection is alive, and **Hang up** is the way
+   to end it. Read-aloud and dictation still stop when the page is hidden.
 
 The Dock shows **Connecting…**, **Scout is listening**, **Scout is thinking**,
 **Scout is speaking**, **Scout is working in the background**, **Ready to talk**
 while **Hold to talk** waits, **Muted**, or **Voice conversation ended**. In
 **Hands-free** listening it adds **Sent when you finish speaking**. While the
 Bot thinks, speaks, or works, it adds **Speak to add to or redirect this task;
-use Stop to end it.**
+use Stop to end it.** While the Bot is thinking or working, the Dock also
+offers **Stop** to stop the current work.
 **Muted** adds **You can still hear replies**. A long tool that runs for more
 than a moment is announced as **Scout is working in the background**, and the
 Bot says a short spoken note that it is still working. During speech, starting
@@ -405,9 +419,9 @@ to talk (or pressing the hold-to-talk control) stops the Bot's speech; the
 active task keeps running, and what you say next is added to it as a steering
 follow-up. If you say nothing, the Dock returns to listening while the task
 keeps running; later replies from that task are still read aloud. To stop the
-work itself, use **Stop** above the composer; hanging up only releases the
-conversation. A long-running tool also gets one short spoken note per user
-message that the Bot is still on it.
+work itself, use **Stop** in the Dock or above the composer; hanging up only
+releases the conversation. A long-running tool also gets one short spoken note
+per user message that the Bot is still on it.
 
 While the live conversation owns the composer, the single Chat's jobline keeps
 **Stop** and turns active work into a short **View process** entry for the Run
@@ -506,21 +520,28 @@ tray names the Bot when it knows it and adds **Hang up voice** (or the localized
 equivalent) to the menu. Hanging up from the tray uses the same companion
 command as **Switch to keyboard** and **Hang up** in the Dock: it ends the call
 without stopping the Bot's work or answering a pending card. With no call
-active, the tray menu is unchanged. The Companion Bar receives the live voice
-snapshot for its existing voice and dictation availability, but it does not
-itself show a call indicator or a separate hang-up control.
+active, the tray menu is unchanged. While a call is live, the Quick Ask
+companion bar shows the Bot, the Space that owns the call, the call phase,
+**Mute**/**Unmute**, and **Hang up**; it reads the same live voice snapshot as
+the tray and keeps its existing start-voice and dictation availability when no
+call is active. The call stays visible and controllable from the bar and the
+tray after you switch to another Space, and starting a call in another Space
+first ends the one already running, so at most one call is live at a time.
 
 In the Neha Android app, a live voice call starts a microphone foreground service
 with an ongoing call notification and a **Hang up** action on it. The
 service keeps the WebView's capture and connection running when the app is
-backgrounded or the screen is locked, and the notification action ends the call
-through the same close path as the in-app Hang up. The WebView is given only a
-write-only, origin-limited voice signal channel; it receives no native file,
-system, or token capability. If Android refuses the foreground service (for
-example, a background-start restriction or a denied microphone permission), the
-call stays in the foreground and background continuation is not guaranteed.
-Android 13+ also requires notification permission for the call notification and
-its Hang up action to be visible.
+backgrounded or the screen is locked, and the notification action hangs up
+silently, without opening the app, through the same close path as the in-app
+Hang up. The WebView is given only a write-only, origin-limited voice signal
+channel; it receives no native file, system, or token capability. If Android
+refuses the foreground service (for example, a background-start restriction or
+a denied microphone permission), the call stays in the foreground and
+background continuation is not guaranteed. Android 13+ also requires
+notification permission for the call notification and its Hang up action to be
+visible, and starting a call does not ask for it; without the permission the
+service still keeps the call alive and the in-app Hang up still ends it. Allow
+it in Android's app settings, or turn on notifications for a Space.
 
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
@@ -611,9 +632,13 @@ Live conversation is not part of spaces that do not advertise the capability.
   playback but keeps that ledger row.
 - A voice conversation writes the same `transcribe` and `speech` usage rows as
   dictation and read-aloud. Each turn's speech-to-text call is recorded when
-  the utterance ends; each sentence the synthesis Provider accepts is recorded
-  as its own `speech` row, attributed to the acting User and the Bot. No extra
-  record is written for the conversation itself.
+  the utterance ends; a continuous hands-free transcription stream holds one
+  quota reservation for a lookahead of streamed audio, renews it about every
+  minute while audio is sent, and records any streamed audio no finished
+  utterance row covered when the stream closes or fails. Each sentence the
+  synthesis Provider accepts is recorded as its own `speech` row, attributed
+  to the acting User and the Bot. No extra record is written for the
+  conversation itself.
 - Provider admission follows the usual rules: a Personal Model is not metered
   against Space limits; a Space Model passes Space monthly limits and is
   refused when the acting User's limit is exhausted or the Model is unpriced

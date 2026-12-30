@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Card, Message } from "@/shared/api";
-import { fileOf } from "@/test/fakeSpace";
+import { fileOf } from "@/test/builders";
 import type { LibraryItem } from "./library";
 import { messageHasLocateTarget, resolveLibraryOrigin } from "./libraryOrigin";
 

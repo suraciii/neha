@@ -14,7 +14,7 @@ import type {
   RunActivity,
   VaultRequest,
 } from "@/shared/api";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import { createRunRegistry } from "./runRegistry";
 import {
   createChatSelectors,
@@ -350,9 +350,9 @@ describe("chat selectors", () => {
               q1: question("q1"),
               q2: question("q2", { acting: "u2" }),
               q3: question("q3", { closed: true }),
-              // Another member's Group Question counts only when the Space's
-              // authoritative attention table lists it for this viewer.
-              q4: question("q4", { chat: "g1", acting: "u2" }),
+              // Another member's Group Question is L2 even when a stale
+              // attention table still names it.
+              q4: question("q4", { chat: "g1", acting: "u2", direct: false }),
               q5: question("q5", { chat: "g1", acting: "u2" }),
             },
             pending: {
@@ -367,6 +367,7 @@ describe("chat selectors", () => {
                   conversation: "g1",
                   waiting_on: "u2",
                   can_answer: true,
+                  direct: false,
                 },
               ],
             },
@@ -397,13 +398,11 @@ describe("chat selectors", () => {
         ),
       ({ selectors }) => {
         const entries = selectors.attentionEntries();
-        expect(entries.map(attentionId)).toEqual(["a1", "a2", "a3", "a4", "q1", "q4", "t1", "v1"]);
+        expect(entries.map(attentionId)).toEqual(["a1", "a2", "a3", "q1", "t1", "v1"]);
         expect(entries.map((entry) => entry.kind)).toEqual([
           "approval",
           "approval",
           "approval",
-          "approval",
-          "question",
           "question",
           "control_request",
           "credential",
@@ -415,8 +414,6 @@ describe("chat selectors", () => {
           "One",
           "One",
           "One",
-          "One",
-          "One",
         ]);
         // A Chat Conversation and a Group both place their entries; the
         // unplaceable approval keeps a null Conversation but its Bot still
@@ -425,14 +422,12 @@ describe("chat selectors", () => {
           "h1",
           "h2",
           null,
-          "g1",
           "h1",
-          "g1",
           "h1",
           "h1",
         ]);
-        // The Group's own approval and the other member's answerable Question
-        // count the same as a Chat's.
+        // L2 entries stay out of the global identity while their Bots still
+        // appear from the L1 waits.
         expect(selectors.waitingBots()).toBe(3);
       },
     );
@@ -444,7 +439,7 @@ describe("chat selectors", () => {
         setup({
           groups: [group("g1")],
           questions: {
-            "q-a-other": question("q-a-other", { chat: "g1", acting: "u2" }),
+            "q-a-other": question("q-a-other", { chat: "g1", acting: "u2", direct: false }),
             "q-z-mine": question("q-z-mine", { chat: "g1", acting: "u1" }),
           },
           attention: {
@@ -455,10 +450,101 @@ describe("chat selectors", () => {
           },
         }),
       ({ selectors }) => {
-        // The other member's wait sorts first; the old first-entry rule would
-        // report it, while the row must prefer this User's own wait.
-        expect(selectors.attentionEntries().map(attentionId)).toEqual(["q-a-other", "q-z-mine"]);
-        expect(selectors.groupWaitingOn(group("g1"))).toBe("u1");
+        // Another member's Question is L2 and stays out of the L1 attention
+        // entries; the Group's own wait is the one direct entry.
+        expect(selectors.attentionEntries().map(attentionId)).toEqual(["q-z-mine"]);
+        expect(selectors.groupWaitingForMe(group("g1"))?.targetEntry.waitingOn).toBe("u1");
+      },
+    );
+  });
+
+  it("keeps local-owner, management-owner, and orphan-escalated L1 waits while excluding L2 and L3", () => {
+    const localOwner = {
+      ...approval("a-local", { chat: "g1", bot: "b1" }),
+      conversation: "g1",
+      waiting_on: "u1",
+      can_answer: true,
+      direct: true,
+      owner_only: true,
+    };
+    const managementOwner = {
+      ...approval("a-manage", { chat: "g1", bot: "b1" }),
+      conversation: "g1",
+      waiting_on: "u2",
+      can_answer: true,
+      direct: true,
+      reason: "space_management",
+    };
+    const l2 = {
+      ...approval("a-l2", { chat: "g1", bot: "b1" }),
+      conversation: "g1",
+      waiting_on: "u2",
+      can_answer: true,
+      direct: false,
+    };
+    const l3 = {
+      ...approval("a-l3", { chat: "g1", bot: "b1" }),
+      conversation: "g1",
+      waiting_on: "u2",
+      can_answer: false,
+      direct: false,
+      owner_only: true,
+    };
+    inRoot(
+      () =>
+        setup({
+          groups: [group("g1")],
+          questions: {
+            "q-orphan": question("q-orphan", {
+              chat: "g1",
+              acting: "u2",
+              direct: true,
+              can_answer: true,
+              waiting_on: "u2",
+            }),
+            "q-l2": question("q-l2", {
+              chat: "g1",
+              acting: "u2",
+              direct: false,
+              can_answer: true,
+              waiting_on: "u2",
+            }),
+            "q-l3": question("q-l3", {
+              chat: "g1",
+              acting: "u2",
+              direct: false,
+              can_answer: false,
+              waiting_on: "u2",
+            }),
+          },
+          groupApprovals: {
+            g1: [localOwner, managementOwner, l2, l3] as ChatState["groupApprovals"][string],
+          },
+          attention: {
+            questions: { "q-orphan": "g1", "q-l2": "g1", "q-l3": "g1" },
+            approvals: {
+              "a-local": "g1",
+              "a-manage": "g1",
+              "a-l2": "g1",
+              "a-l3": "g1",
+            },
+            requests: {},
+            takeovers: {},
+          },
+        }),
+      ({ selectors }) => {
+        const entries = selectors.attentionEntries();
+        expect(entries.map(attentionId).sort()).toEqual(["a-local", "a-manage", "q-orphan"]);
+        const waiting = selectors.groupWaitingForMe(group("g1"));
+        expect(waiting?.count).toBe(3);
+        expect(waiting?.primaryKind).toBe("question");
+        expect(waiting?.targetEntry.waitingOn).toBe("u2");
+        expect(
+          entries.find(
+            (entry) => entry.kind === "approval" && entry.approval.approval === "a-local",
+          )?.waitingOn,
+        ).toBe("u1");
+        expect(selectors.waitingBots()).toBe(1);
       },
     );
   });
@@ -588,6 +674,7 @@ describe("chat selectors", () => {
                 waiting_on: "u2",
                 decided: null,
                 can_answer: true,
+                direct: true,
               } as unknown as ChatState["groupApprovals"][string][number],
             ],
           },

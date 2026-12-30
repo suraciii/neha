@@ -1226,6 +1226,49 @@ describe("CompanionBar", () => {
     expect(actions).toContainEqual({ type: "openMain" });
   });
 
+  it("shows the owning Space and Bot name for a live call from another Space", async () => {
+    const actions: CompanionAction[] = [];
+    installBridge(
+      sampleState({
+        multiSpace: true,
+        activeSpaceKey: "local",
+        spaces: [
+          { key: "local", label: "This computer", active: true },
+          { key: "space-b", label: "Study", active: false },
+        ],
+        bots: [
+          {
+            id: "b1",
+            name: "Neha",
+            state: "idle",
+            waiting: 0,
+            primary: true,
+            chatId: "c1",
+          },
+        ],
+        voice: {
+          active: true,
+          botId: "b2",
+          botName: "Planner",
+          spaceKey: "space-b",
+          spaceLabel: "Study",
+          phase: "listening",
+          muted: false,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+      actions,
+    );
+    const view = render(() => <CompanionBar />);
+    await waitFor(() => expect(view.getByText("Planner")).toBeTruthy());
+    expect(view.getByText("In Study")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Hang up" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Start voice chat" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Hang up" }));
+    expect(actions).toContainEqual({ type: "stopVoice" });
+  });
+
   it("localizes the live call status and controls", async () => {
     flush(() => setLocale("zh-CN"));
     try {
@@ -1279,6 +1322,114 @@ describe("CompanionBar", () => {
       expect(view.getByRole("button", { name: "Mute" })).toBeTruthy();
       expect(view.getByRole("button", { name: "Hang up" })).toBeTruthy();
       view.unmount();
+    }
+  });
+
+  it("exits in-bar dictation cleanly on microphone unplug or MediaRecorder error", async () => {
+    const actions: CompanionAction[] = [];
+    installBridge(sampleState({ barVisible: true }), actions);
+
+    type TrackListener = () => void;
+    const refs: {
+      trackEnded: TrackListener | null;
+      recorder: {
+        onerror: ((event: Event) => void) | null;
+        onstop: (() => void) | null;
+        ondataavailable: ((event: { data: Blob }) => void) | null;
+        state: string;
+        stop: () => void;
+      } | null;
+    } = { trackEnded: null, recorder: null };
+
+    const origMediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    const origMediaRecorder = globalThis.MediaRecorder;
+    const origAudioContext = globalThis.AudioContext;
+
+    class StubMediaRecorder {
+      static isTypeSupported = () => true;
+      mimeType = "audio/webm;codecs=opus";
+      state = "inactive";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      constructor() {
+        refs.recorder = this;
+      }
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["voice"], { type: "audio/webm" }) });
+        this.onstop?.();
+      }
+    }
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(async () => ({
+          getTracks: () => [
+            {
+              stop: vi.fn(),
+              addEventListener: (event: string, listener: TrackListener) => {
+                if (event === "ended") refs.trackEnded = listener;
+              },
+              removeEventListener: vi.fn(),
+            },
+          ],
+        })),
+      },
+    });
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: StubMediaRecorder,
+    });
+    Object.defineProperty(globalThis, "AudioContext", {
+      configurable: true,
+      value: undefined,
+    });
+
+    try {
+      const view = render(() => <CompanionBar />);
+      // Wait for initial companion state to hydrate so activeBot() is ready.
+      await view.findByRole("button", { name: "Switch Bot (Neha)" });
+      const micBtn = await view.findByRole("button", { name: "Voice input" });
+
+      // 1. Track ended (mic unplugged) finishes the recording and submits it for transcription.
+      fireEvent.click(micBtn);
+      await waitFor(() => expect(refs.recorder?.state).toBe("recording"));
+      refs.trackEnded?.();
+      await waitFor(() =>
+        expect(actions.some((action) => action.type === "transcribeDictation")).toBe(true),
+      );
+
+      // Cancel transcribing to return to idle, then test MediaRecorder.onerror.
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(view.getByRole("button", { name: "Voice input" })).toBeTruthy());
+
+      // 2. MediaRecorder error exits recording cleanly with a failure notice instead of hanging.
+      fireEvent.click(view.getByRole("button", { name: "Voice input" }));
+      await waitFor(() => expect(refs.recorder?.state).toBe("recording"));
+      refs.recorder?.onerror?.(new Event("error"));
+      await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
+      expect(view.getByRole("button", { name: "Voice input" })).toBeTruthy();
+      view.unmount();
+    } finally {
+      if (origMediaDevices) {
+        Object.defineProperty(navigator, "mediaDevices", origMediaDevices);
+      } else {
+        Reflect.deleteProperty(navigator, "mediaDevices");
+      }
+      Object.defineProperty(globalThis, "MediaRecorder", {
+        configurable: true,
+        value: origMediaRecorder,
+      });
+      Object.defineProperty(globalThis, "AudioContext", {
+        configurable: true,
+        value: origAudioContext,
+      });
     }
   });
 });

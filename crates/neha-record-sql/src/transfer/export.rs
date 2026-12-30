@@ -17,7 +17,8 @@ use sqlx::Row as _;
 use sqlx::{Connection as _, SqliteConnection};
 
 use super::{
-    ColumnKind, ColumnSpec, EXPORT_TABLES, SnapshotTablePlan, TransferSqlError, quote_ident,
+    ColumnKind, ColumnSpec, EXPORT_TABLES, MIN_TRANSFER_READER_VERSION, SnapshotTablePlan,
+    TransferSqlError, quote_ident,
 };
 use crate::schema::SCHEMA_VERSION;
 use crate::store::SqlError;
@@ -112,6 +113,26 @@ fn validate_sensitive_columns(
                 "source table {table} is missing required column {column}"
             )));
         }
+    }
+    Ok(())
+}
+
+/// Refuses a source whose saved reader floor is older than the fallbacks this
+/// build still carries, before any projection trust marker is consulted.
+pub(super) fn validate_source_reader_floor(raw: Option<&str>) -> Result<(), TransferSqlError> {
+    let Some(raw) = raw else {
+        return Ok(());
+    };
+    let version: i64 = raw.parse().map_err(|_| {
+        TransferSqlError::source(format!(
+            "source meta.min_reader_version is not an integer: {raw:?}"
+        ))
+    })?;
+    if !(MIN_TRANSFER_READER_VERSION..=SCHEMA_VERSION).contains(&version) {
+        return Err(TransferSqlError::source(format!(
+            "source meta.min_reader_version {version} is outside \
+             {MIN_TRANSFER_READER_VERSION}..={SCHEMA_VERSION}"
+        )));
     }
     Ok(())
 }
@@ -223,6 +244,12 @@ impl SqliteSnapshot {
                 "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
             )));
         }
+        let reader_raw: Option<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(TransferSqlError::database)?;
+        validate_source_reader_floor(reader_raw.as_deref())?;
         {
             let mut exec = crate::db::DbExec::Sqlite(&mut *connection);
             validate_source_projection_trust(&mut exec).await?;

@@ -293,6 +293,19 @@ class ManifestTests(unittest.TestCase):
             self.manifest, self.apk, version="2026.12.0", min_sdk=24
         )
 
+    def test_cross_runtime_manifest_golden_matches_the_generated_contract(self) -> None:
+        fixture = (
+            Path(__file__).resolve().parent.parent
+            / "crates"
+            / "neha"
+            / "fixtures"
+            / "cross-runtime-parity.json"
+        )
+        payloads = json.loads(fixture.read_text(encoding="utf-8"))["json_payloads"]
+        golden = json.loads(payloads["update_manifest"])
+        generated = release.build_manifest("2026.12.0", 24, self.apk)
+        self.assertEqual(golden, generated)
+
     def test_a_beta_manifest_names_its_beta_apk(self) -> None:
         beta = release.build_manifest("2026.12.0-beta.2", 24, self.apk)
         self.assertEqual(beta["version"], "2026.12.0-beta.2")

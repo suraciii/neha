@@ -156,6 +156,9 @@ export default function AudioPlayer(props: {
       claimAudioChannelForPlayer();
       const id = props.id;
       void audio.play().catch((error: unknown) => {
+        // A refused play never became an audio channel owner; release it so a
+        // later reader or dictation does not pause an already-failed player.
+        releaseAudioChannel();
         // Changing File or leaving the player can abort a pending play. That
         // is the expected cancellation, not an undecodable audio File.
         if (id === props.id && !isAbortError(error)) setFailed(true);

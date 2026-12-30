@@ -29,6 +29,9 @@ use neha_record_sql::schema::SCHEMA_VERSION;
 /// The archive format identifier written into and required from the manifest.
 pub const EXPORT_FORMAT: &str = "neha-space-export/1";
 
+/// The oldest reader floor a Transfer archive may carry.
+pub use neha_record_sql::transfer::MIN_TRANSFER_READER_VERSION;
+
 /// The ordered whitelist of business tables carried by an export archive.
 ///
 /// The whitelist authority lives in `neha_record_sql::transfer`; this re-export
@@ -557,9 +560,12 @@ pub fn validate_manifest(manifest: &ExportManifest) -> Result<(), TransferError>
             manifest.meta.schema_version
         )));
     }
-    if manifest.meta.min_reader_version < 0 || manifest.meta.min_reader_version > SCHEMA_VERSION {
+    if manifest.meta.min_reader_version < MIN_TRANSFER_READER_VERSION
+        || manifest.meta.min_reader_version > SCHEMA_VERSION
+    {
         return Err(TransferError::archive(format!(
-            "manifest min_reader_version {} is outside 0..={SCHEMA_VERSION}",
+            "manifest min_reader_version {} is outside \
+             {MIN_TRANSFER_READER_VERSION}..={SCHEMA_VERSION}",
             manifest.meta.min_reader_version
         )));
     }
@@ -1990,6 +1996,15 @@ mod tests {
         let mut wrong_format = valid.clone();
         wrong_format.format = "neha-space-export/2".to_owned();
         assert!(validate_manifest(&wrong_format).is_err());
+
+        let mut pre_floor = valid.clone();
+        pre_floor.meta.min_reader_version = MIN_TRANSFER_READER_VERSION - 1;
+        let error = validate_manifest(&pre_floor).unwrap_err();
+        assert!(error.to_string().contains("min_reader_version"), "{error}");
+
+        let mut at_floor = valid.clone();
+        at_floor.meta.min_reader_version = MIN_TRANSFER_READER_VERSION;
+        validate_manifest(&at_floor).unwrap();
 
         let mut wrong_order = valid.clone();
         wrong_order.tables.swap(0, 1);

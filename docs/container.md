@@ -1,5 +1,7 @@
 # Run a Space in containers
 
+[English](container.md) | [简体中文](zh-CN/container.md)
+
 This guide deploys a **Hosted Space** with Docker Compose on one Linux host or one Apple Silicon Mac. Users reach it through Caddy on a public HTTPS domain; the Space and its Hosted Computers run in containers that publish no port.
 
 A **Local Space** is different: the desktop app starts it on your computer and it keeps its Hosted Computers in its own process. Use this guide when you want a server that other people reach over the network.
@@ -34,14 +36,16 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 `compose.yml` pulls `ghcr.io/suraciii/neha-space`, `neha-supervisor`, and
 `neha-worker` at `NEHA_IMAGE_TAG`. Set it in `deploy/.env`:
 
-| `NEHA_IMAGE_TAG` | Channel |
-| --- | --- |
-| `latest` | Stable |
-| `beta` | Beta preview |
-| `nightly` | Nightly build from `main` (development preview) |
-| `2026.12.0`, `2026.12.0-beta.1`, or `nightly-YYYYMMDD-g<sha>` | One exact release or Nightly snapshot |
+| Channel | Tags | Architectures | Retention |
+| --- | --- | --- | --- |
+| Release | Immutable `:<version>` such as `2026.12.3`, plus rolling `:latest` | `linux/amd64` and `linux/arm64` | Kept permanently |
+| Nightly | Immutable `:nightly-YYYYMMDD-g<sha7>`, plus rolling `:nightly` | `linux/amd64` only | Snapshots kept for 14 days and at least the newest 3 versions |
 
-Use `latest` for Stable, `beta` for Beta previews, `nightly` for daily development builds from `main`, or pin an exact tag when a deployment should not move until an Operator upgrades it.
+Use `latest` for the current Release, pin an exact Release tag such as
+`2026.12.3` for production, or use `nightly` for daily builds from `main`.
+Nightly images run on `linux/amd64`; use a Release image on `linux/arm64`
+hosts. `deploy/.env.example` defaults `NEHA_IMAGE_TAG` to `latest`. Keep every
+image in the stack on the same tag, including `neha-worker`.
 
 ```bash
 cd deploy
@@ -50,10 +54,8 @@ docker compose up -d
 ```
 
 `NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; override it only for a
-mirror. A `:beta` image is never older than `:latest`: a Stable release moves
-`:beta` forward only while no newer Beta exists, and an older Beta tag keeps
-its immutable `:<version>` image without moving `:beta` back. Pin an exact
-version when a deployment must not change until an Operator upgrades it.
+mirror. Pin an exact version when a deployment must not change until an
+Operator upgrades it.
 
 The release publishes `neha-space`, `neha-supervisor`, `neha-worker`,
 `neha-worker-bin` for optional binary injection, `neha-supervisor-k8s` for the Kubernetes Supervisor, and
@@ -72,7 +74,7 @@ REGISTRY= TAG=dev PLATFORMS="linux/$(uname -m)" \
   docker buildx bake -f deploy/docker-bake.hcl --load
 ```
 
-The default bake builds `neha-space:dev`, `neha-supervisor:dev`, `neha-worker:dev`, and `neha-worker-bin:dev` in parallel with `release-fast`. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. `PLATFORMS="linux/$(uname -m)"` with `--load` builds for this machine and loads the images into the local Docker daemon. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+The default bake builds `neha-space:dev`, `neha-supervisor:dev`, `neha-worker:dev`, and `neha-worker-bin:dev` in parallel with `release-fast`. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `latest` or `nightly`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. `PLATFORMS="linux/$(uname -m)"` with `--load` builds for this machine and loads the images into the local Docker daemon. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
@@ -119,7 +121,7 @@ Edit `.env`:
 | `NEHA_DATABASE_URL` | Optional external PostgreSQL runtime URL (`NOSUPERUSER NOBYPASSRLS`); defaults to the bundled `postgres` service |
 | `NEHA_PG_INIT_DATABASE_URL` | Optional external PostgreSQL schema-owner URL; defaults to the bundled `postgres` service, or set empty (`=`) to skip owner-side initialization when schema setup runs out of band |
 | `NEHA_IMAGE_REGISTRY` | The image registry, `ghcr.io/suraciii` by default; change it only for a mirror |
-| `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, `nightly` for daily `main` builds, or one exact release or Nightly snapshot tag |
+| `NEHA_IMAGE_TAG` | `latest` for Release, `nightly` for daily `main` builds, or one exact Release (`2026.12.3`) or Nightly (`nightly-YYYYMMDD-g<sha7>`) snapshot tag |
 | `NEHA_WORKER_IMAGE` | Optional worker image override; it defaults to the registry, tag, and `neha-worker`, or `neha-worker:dev` in the dev override |
 | `NEHA_WORKER_PULL_MISSING` | `true` by default in `compose.yml`: the Supervisor pulls a missing Worker image when a Hosted Computer wakes. Set `false` only when every Worker image is pre-pulled |
 | `NEHA_HOSTED_COMPUTERS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
@@ -695,7 +697,7 @@ Pull the release the deployment should run, then recreate the services:
 ```bash
 cd deploy
 docker compose pull
-(set -a && . ./.env && set +a && docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-beta}")
+(set -a && . ./.env && set +a && docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}")
 docker compose up -d
 ```
 
@@ -714,10 +716,25 @@ as above so an upgrade does not depend on the Supervisor's on-demand pull, and
 remove the old Workers described under [Every upgrade](#every-upgrade)
 so the next wake starts from the new image.
 
+Containers never update themselves. Do not run Watchtower or another automatic
+updater against `:latest` in production:
+
+- Watchtower replaces the Space without stopping the stack for `pg_dump` or `neha deployment backup`.
+- Watchtower does not see `neha-worker`, which is not a Compose service, so the Worker can stay on an older image.
+- If the new Space migrates the database, changing the image tag back does not revert the schema; restore the backup instead.
+
+For Kubernetes, pin every image in the Kustomize overlays to an immutable
+Release tag such as `2026.12.3`; the shipped overlays use `:dev` placeholders.
+Follow [Expand-and-contract schema rollouts](cluster.md#expand-and-contract-schema-rollouts)
+and [Roll out a release](cluster.md#roll-out-a-release): run the expand Job,
+roll out the new Pods, then run the contract Job. After contract completes,
+changing the image tag back does not restore the old schema; restore the
+backup instead.
+
 Set `NEHA_IMAGE_TAG` before pulling when the deployment follows a channel
-(`latest` or `beta`) or when it must stay on one exact version. A stack on
-`beta` follows the next published Beta; a stack on `latest` follows Stable. An
-older Beta keeps its immutable version tag instead of moving `:beta` back.
+(`latest` or `nightly`) or when it must stay on one exact version. A stack on
+`latest` follows Release; a stack on `nightly` follows daily builds from `main`
+on `linux/amd64`. Pin an exact Release version for production.
 
 For a source-built stack, rebuild with the dev override instead. From the
 repository root:

@@ -11,11 +11,15 @@ mod cache;
 pub(crate) use self::cache::{CachedTool, McpToolsCache, cached_tool};
 
 use neha::id::Id;
-use neha::record::McpTransport;
+use neha::record::{EventDraft, McpTransport};
 use serde_json::Value;
 
+use crate::config::OAuthClientConfig;
+use crate::error::ApiError;
 use crate::mcp::{McpCredentialError, ResolvedMcpCredential, resolve_mcp_bearer};
 use crate::secrets::Secrets;
+use neha_record::state::McpServerView;
+use neha_record_sql::store::SecretWrite;
 
 /// The credential a call by `acting` would find for one server.
 ///
@@ -371,4 +375,51 @@ pub(crate) async fn discover_server_tools(
         // of its tools.
         McpTransport::Stdio => Err(McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)),
     }
+}
+
+/// What applying one capability request contributes to its caller's append.
+pub(crate) struct AppliedCapabilities {
+    /// Official package install events, before the Bot's own events.
+    pub(crate) install_drafts: Vec<EventDraft>,
+    /// The Bot's component enablement and disablement events.
+    pub(crate) component_drafts: Vec<EventDraft>,
+    /// Credentials that leave atomically with replaced servers.
+    pub(crate) secret_writes: Vec<SecretWrite>,
+    /// The capability fields the command's answer carries.
+    pub(crate) result: Value,
+    /// Whether the call installed an official package.
+    pub(crate) installed_any: bool,
+    /// The Bot's enabled Skills after this call.
+    pub(crate) skills: Vec<Id>,
+    /// The Bot's enabled MCP servers after this call.
+    pub(crate) mcps: Vec<Id>,
+}
+
+/// Returns whether one MCP server already has what it needs to be reached.
+///
+/// A server that needs no sign-in is connected; one that declares a sign-in or
+/// has a configured OAuth client is connected once the Space or the acting
+/// User holds a credential for it. When the Deployment snapshot could not be
+/// read, an unproven server is reported unconnected unless a credential is
+/// stored, so a failed read never claims a sign-in server is ready.
+pub(crate) async fn mcp_connected(
+    secrets: &crate::secrets::Secrets,
+    server: &McpServerView,
+    acting: Id,
+    oauth_clients: Option<&[OAuthClientConfig]>,
+) -> Result<bool, ApiError> {
+    if let Some(oauth_clients) = oauth_clients
+        && !crate::mcp::anonymous_requires_sign_in(server, oauth_clients)
+    {
+        return Ok(true);
+    }
+    let personal = secrets
+        .has_mcp_credential(server.server, Some(acting))
+        .await
+        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+    let space = secrets
+        .has_mcp_credential(server.server, None)
+        .await
+        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+    Ok(personal || space)
 }

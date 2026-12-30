@@ -20,7 +20,7 @@ use super::{TERM_DEFAULT, WindowsSpawnSpec};
 #[cfg(windows)]
 use crate::action::ActionResult;
 
-#[cfg(all(feature = "daemon", not(windows)))]
+#[cfg(not(windows))]
 use neha::computer::{
     WORKER_HAS_BROWSER_CAPABILITY, WORKER_HAS_LIBREOFFICE_CAPABILITY,
     WORKER_HAS_OFFICE_PYTHON_CAPABILITY, WORKER_HAS_SCREEN_CAPABILITY,
@@ -344,7 +344,7 @@ impl LocalRuntime {
     /// started with a minimal service `PATH`. `cli_dir` stays first and
     /// deduplicated.
     #[cfg(windows)]
-    pub(super) fn windows_shell_path(&self, inherited: &OsStr) -> String {
+    pub(in super::super) fn windows_shell_path(&self, inherited: &OsStr) -> String {
         self.windows_shell_path_for(
             inherited,
             super::super::toolchain_path::machine_home().as_deref(),
@@ -407,7 +407,7 @@ impl LocalRuntime {
     /// when the daemon started under systemd, launchd, or a desktop bundle with
     /// a minimal `PATH`.
     #[cfg(not(windows))]
-    pub(super) fn unix_shell_path(&self, inherited: &OsStr) -> String {
+    pub(in super::super) fn unix_shell_path(&self, inherited: &OsStr) -> String {
         self.unix_shell_path_for(
             inherited,
             super::super::toolchain_path::machine_home().as_deref(),
@@ -572,7 +572,7 @@ const CONTAINER_OFFICE_PYTHON: &str = "/usr/bin/python3";
 /// stripped with every other `NEHA_*` entry, then the verified interpreter is
 /// set from [`super::super::office_runtime::managed_office_python`] after the
 /// request environment.
-pub(super) fn is_neha_env_key(key: &OsStr) -> bool {
+pub(in super::super) fn is_neha_env_key(key: &OsStr) -> bool {
     key.as_encoded_bytes()
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"NEHA_"))
@@ -600,8 +600,8 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 /// Report tools, not protocol features. An old image can omit every name.
-#[cfg(all(feature = "daemon", not(windows)))]
-pub(crate) fn worker_tool_capabilities() -> Vec<&'static str> {
+#[cfg(not(windows))]
+pub fn worker_tool_capabilities() -> Vec<&'static str> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let directories = worker_tool_search_path_for(&path);
     worker_tool_capabilities_in(&directories, container_office_python().is_some())
@@ -611,7 +611,7 @@ pub(crate) fn worker_tool_capabilities() -> Vec<&'static str> {
 ///
 /// The writable `/workspace` mount and relative entries are excluded so a Bot
 /// cannot make an image tool look present by planting a file there.
-#[cfg(all(feature = "daemon", not(windows)))]
+#[cfg(not(windows))]
 pub(super) fn worker_tool_search_path_for(inherited: &OsStr) -> Vec<PathBuf> {
     LocalRuntime::unrestricted_shell_path(inherited, &[])
         .into_iter()
@@ -621,7 +621,7 @@ pub(super) fn worker_tool_search_path_for(inherited: &OsStr) -> Vec<PathBuf> {
 
 /// Reports the tools found in `directories`, with the office Python result
 /// supplied separately by the image's interpreter resolution.
-#[cfg(all(feature = "daemon", not(windows)))]
+#[cfg(not(windows))]
 pub(super) fn worker_tool_capabilities_in(
     directories: &[PathBuf],
     office_python: bool,
@@ -646,8 +646,8 @@ pub(super) fn worker_tool_capabilities_in(
 }
 
 /// Hosted Workers run Linux images; a Windows daemon has no image tools.
-#[cfg(all(feature = "daemon", windows))]
-pub(crate) fn worker_tool_capabilities() -> Vec<&'static str> {
+#[cfg(windows)]
+pub fn worker_tool_capabilities() -> Vec<&'static str> {
     Vec::new()
 }
 

@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha_computer::daemon::config_directory;
+use neha_computer_daemon::daemon::config_directory;
 use neha_host_api::HostAccount;
 use neha_host_api::endpoints as host_api;
 use neha_host_api::routes::DirectRenewGrantResponse;

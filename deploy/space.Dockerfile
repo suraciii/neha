@@ -40,7 +40,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
     if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
-    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer --bin neha-worker --features daemon; \
+    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer-daemon --bin neha-worker; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
     mkdir -p /out; \
@@ -60,7 +60,7 @@ RUN --mount=type=cache,id=neha-musl-registry-${TARGETARCH},target=/usr/local/car
     --mount=type=cache,id=neha-musl-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
     if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
-    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer --bin neha-worker --features daemon; \
+    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer-daemon --bin neha-worker; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = dev ]; then profile_dir=debug; fi; \
     mkdir -p /out; \

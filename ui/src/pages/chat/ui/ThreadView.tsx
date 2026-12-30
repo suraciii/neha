@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { FileLightbox, fileThumbUrl, isSafeRasterImage } from "@/entities/file";
 import type {
+  AttentionEntry,
   Group,
   GroupApproval,
   InFlightMode,
@@ -21,6 +22,8 @@ import { type CodingScope, createProcessList } from "@/shared/lib/computers";
 import {
   assignableBots,
   cleanTaskTitleText,
+  compareWaitingEntries,
+  groupWaitingForMe,
   inferThreadTaskTitle,
   planPlainGroupReady,
   taskBotOwner,
@@ -39,16 +42,22 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { appContextKey } from "../model/appContext";
+import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { maxSeq } from "../model/readState";
+import { threadForEntry } from "../model/threadWaiting";
 import { SubagentPanel } from "./chat/ChatHeader";
 import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
+import { ChatViewProvider, useChatView } from "./chat/context";
 import GroupMentionText from "./chat/GroupMentionText";
 import { createChatIdentity } from "./chat/identity";
-import MessageTimeline from "./chat/MessageTimeline";
+import MessageTimeline, {
+  type MessageTimelineActions,
+  type MessageTimelineView,
+} from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import {
@@ -58,10 +67,12 @@ import {
   isAttachmentSizeError,
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
+import { WaitJumpButton, type WaitJumpSummary } from "./chat/WaitJump";
+import { createWaitCardVisibility } from "./chat/waitVisibility";
 import QuestionDock from "./QuestionDock";
 import "./ThreadView.css";
 
-type ThreadViewProps = ChatViewProps & {
+type ThreadViewProps = {
   group: Group;
   thread: string;
   summaries: ThreadSummary[];
@@ -84,6 +95,15 @@ type ThreadViewProps = ChatViewProps & {
   // from the Group view).
   locateMessage?: { thread: string; message: string; seq: number } | null;
   onLocateMessageHandled?: (seq: number) => void;
+  // A Group-row or attention-list jump into this Thread: reveal the approval
+  // stack entry, then scroll and focus the Card container.
+  focusWait?: {
+    thread: string;
+    id: string;
+    kind: AttentionEntry["kind"];
+    seq: number;
+  } | null;
+  onFocusWaitHandled?: (seq: number) => void;
   // Stacked full-width Thread layout (phone or narrow desktop container):
   // replaces beside-Group chrome (expand/close buttons, inline Track button)
   // with Back navigation and overflow actions, without activating phone-only
@@ -108,6 +128,7 @@ type ThreadViewProps = ChatViewProps & {
 // the Chat's own timeline and composer so Files, Pages, Apps, Cards, Approvals,
 // Questions, identities, and Handoffs keep the same rendering and authority.
 export default function ThreadView(props: ThreadViewProps) {
+  const view = useChatView();
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [hasEarlier, setHasEarlier] = createSignal(false);
   const [olderCursor, setOlderCursor] = createSignal<string | null>(null);
@@ -132,17 +153,36 @@ export default function ThreadView(props: ThreadViewProps) {
   let visitGeneration = 0;
   let disposed = false;
   let reloadPending = false;
-  const identity = createChatIdentity(props);
+  const identity = createChatIdentity({
+    get account() {
+      return view.workspace.account();
+    },
+    get bot() {
+      return view.team.bot();
+    },
+    get chat() {
+      return view.team.chat();
+    },
+    get group() {
+      return props.group;
+    },
+    get bots() {
+      return view.team.bots();
+    },
+    get users() {
+      return view.workspace.users();
+    },
+  });
   const summary = createMemo(() =>
     props.summaries.find((known) => known.thread.id === props.thread),
   );
   const background = () => summary()?.background ?? [];
-  const draft = () => props.threadDrafts?.[props.thread] ?? fallbackDraft();
-  const edits = () => props.threadDraftEdits?.[props.thread] ?? fallbackEdits();
+  const draft = () => view.session.threadDrafts()?.[props.thread] ?? fallbackDraft();
+  const edits = () => view.session.threadDraftEdits()?.[props.thread] ?? fallbackEdits();
   function writeDraft(text: string, edited = false) {
-    if (props.threadDrafts !== undefined) {
-      if (edited) props.onThreadEdit?.(props.thread, text);
-      else props.onThreadDraft?.(props.thread, text);
+    if (view.session.threadDrafts() !== undefined) {
+      if (edited) view.session.onThreadEdit?.(props.thread, text);
+      else view.session.onThreadDraft?.(props.thread, text);
       return;
     }
     setFallbackDraft(text);
@@ -162,15 +202,15 @@ export default function ThreadView(props: ThreadViewProps) {
       kind: "group",
       group: props.group,
       task,
-      account: props.account,
-      botOwner: taskBotOwner(task, props.bots ?? []),
+      account: view.workspace.account(),
+      botOwner: taskBotOwner(task, view.team.bots() ?? []),
     });
   });
 
   const canQuickTrackThread = () =>
     boundTask() === null &&
     props.group.archived !== true &&
-    canPostGroup(props.group, props.account);
+    canPostGroup(props.group, view.workspace.account());
 
   createEffect(
     () => `${boundTask()?.task ?? ""}\0${boundTaskPermissions()?.canCancel === true}`,
@@ -187,15 +227,15 @@ export default function ThreadView(props: ThreadViewProps) {
     try {
       const root =
         messages().find((message) => message.id === props.thread) ??
-        props.messages.find((message) => message.id === props.thread);
+        view.session.messages().find((message) => message.id === props.thread);
       const inferred =
         root !== undefined
           ? inferThreadTaskTitle(root, messages(), t("task.fromAttachment"))
           : cleanTaskTitleText(summary()?.thread.preview ?? "") ||
             inferThreadTaskTitle(undefined, messages(), t("task.fromAttachment"));
-      const groupBots = assignableBots(props.group, props.bots ?? []);
+      const groupBots = assignableBots(props.group, view.team.bots() ?? []);
       const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
-      await props.commands.command("task_promote", {
+      await view.workspace.commands.command("task_promote", {
         message: props.thread,
         state: "draft",
         ...(inferred !== "" ? { title: inferred } : {}),
@@ -216,7 +256,7 @@ export default function ThreadView(props: ThreadViewProps) {
     if (!task || taskBusy()) return;
     const plan =
       state === "ready"
-        ? planPlainGroupReady(props.group, task, props.bots ?? [])
+        ? planPlainGroupReady(props.group, task, view.team.bots() ?? [])
         : ({ kind: "ready" } as const);
     if (plan.kind === "no_assignee") {
       setTaskActionError(t("task.create.noAssignee"));
@@ -233,13 +273,13 @@ export default function ThreadView(props: ThreadViewProps) {
     setTaskActionError(null);
     try {
       if (plan.kind === "assign_sole") {
-        await props.commands.command("task_update", {
+        await view.workspace.commands.command("task_update", {
           task: task.task,
           assignee: plan.botId,
         });
         updatedAssignee = true;
       }
-      await props.commands.command("task_set_state", { task: task.task, state });
+      await view.workspace.commands.command("task_set_state", { task: task.task, state });
       if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
     } catch (reason) {
       if (!disposed && currentVisit === visitGeneration) {
@@ -258,7 +298,7 @@ export default function ThreadView(props: ThreadViewProps) {
     setTaskBusy(true);
     setTaskActionError(null);
     try {
-      await props.commands.command("task_reopen", { task: task.task });
+      await view.workspace.commands.command("task_reopen", { task: task.task });
       if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
     } catch (reason) {
       if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
@@ -274,7 +314,7 @@ export default function ThreadView(props: ThreadViewProps) {
     setTaskBusy(true);
     setTaskActionError(null);
     try {
-      await props.commands.command("task_cancel", { task: task.task });
+      await view.workspace.commands.command("task_cancel", { task: task.task });
       if (!disposed && currentVisit === visitGeneration) {
         setArmedCancelTask(false);
         props.onTaskChanged();
@@ -307,7 +347,11 @@ export default function ThreadView(props: ThreadViewProps) {
     const cleanedRoot = stripLeadingMentions(rootLine);
     return cleanedRoot || rootLine || t("group.threads.label");
   };
-  async function load(thread: string, conversation = props.group.id, commands = props.commands) {
+  async function load(
+    thread: string,
+    conversation = props.group.id,
+    commands = view.workspace.commands,
+  ) {
     const current = ++generation;
     setLoading(true);
     setError(null);
@@ -320,7 +364,7 @@ export default function ThreadView(props: ThreadViewProps) {
       if (current !== generation) return;
       const page = unpackMessagePage(answer);
       const next = mergeRefreshedMessages(untrack(messages), page.messages, page.has_more);
-      props.onNoteThreads?.(next);
+      view.session.onNoteThreads()?.(next);
       setMessages(next);
       if (next.length === page.messages.length) {
         setHasEarlier(page.has_more);
@@ -341,7 +385,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const currentVisit = visitGeneration;
     setLoadingEarlier(true);
     try {
-      const answer = await props.commands.command("conversation_read", {
+      const answer = await view.workspace.commands.command("conversation_read", {
         conversation: props.group.id,
         thread: props.thread,
         before_seq: cursor,
@@ -349,7 +393,7 @@ export default function ThreadView(props: ThreadViewProps) {
       });
       if (currentVisit !== visitGeneration) return false;
       const page = unpackMessagePage(answer);
-      props.onNoteThreads?.(page.messages);
+      view.session.onNoteThreads()?.(page.messages);
       setMessages((previous) => prependEarlierMessages(previous, page.messages));
       setHasEarlier(page.has_more);
       setOlderCursor(page.older_cursor ?? null);
@@ -382,9 +426,12 @@ export default function ThreadView(props: ThreadViewProps) {
       setInitialReadSeq(
         untrack(() => {
           const threadKey = `${group}/${thread}`;
-          const wasUnread = Boolean(props.unreadThreads?.[thread]);
+          const wasUnread = Boolean(view.session.unreadThreads()?.[thread]);
           if (!wasUnread) return null;
-          const seq = maxSeq(props.readSeqs?.[threadKey], props.readBaselineSeq ?? undefined);
+          const seq = maxSeq(
+            view.session.readSeqs()?.[threadKey],
+            view.session.readBaselineSeq() ?? undefined,
+          );
           return seq !== "0" ? seq : null;
         }),
       );
@@ -399,7 +446,7 @@ export default function ThreadView(props: ThreadViewProps) {
       void load(
         thread,
         group,
-        untrack(() => props.commands),
+        untrack(() => view.workspace.commands),
       );
     },
   );
@@ -417,13 +464,13 @@ export default function ThreadView(props: ThreadViewProps) {
     const key = `${groupId}\0${threadId}\0${newestSeq ?? ""}`;
     if (key === lastMarkedKey) return;
     lastMarkedKey = key;
-    props.onMarkThreadRead?.(groupId, threadId, newestSeq);
+    view.session.onMarkThreadRead()?.(groupId, threadId, newestSeq);
   }
   createEffect(
     () => ({
       group: props.group.id,
       thread: props.thread,
-      ready: loaded() && error() === null && props.retiring !== true,
+      ready: loaded() && error() === null && view.chrome.retiring() !== true,
       list: messages(),
     }),
     ({ group, thread, ready, list }) => {
@@ -434,7 +481,7 @@ export default function ThreadView(props: ThreadViewProps) {
   if (typeof document !== "undefined") {
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      if (!untrack(loaded) || untrack(error) !== null || props.retiring === true) return;
+      if (!untrack(loaded) || untrack(error) !== null || view.chrome.retiring() === true) return;
       markCurrentThreadRead(props.group.id, props.thread, untrack(messages));
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -443,7 +490,7 @@ export default function ThreadView(props: ThreadViewProps) {
   // The Group record remains authoritative while this Thread is open. A new
   // Message anywhere in the Group is a cheap cue to read this Thread again.
   createEffect(
-    () => `${props.messages.at(-1)?.id ?? ""}\0${props.groupMessageVersion ?? 0}`,
+    () => `${view.session.messages().at(-1)?.id ?? ""}\0${view.session.groupMessageVersion() ?? 0}`,
     (signal, previous) => {
       if (previous === undefined || signal === previous) return;
       if (untrack(loading)) {
@@ -451,7 +498,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return;
       }
       reloadPending = false;
-      void untrack(() => load(props.thread, props.group.id, props.commands));
+      void untrack(() => load(props.thread, props.group.id, view.workspace.commands));
     },
   );
   onCleanup(() => {
@@ -481,15 +528,15 @@ export default function ThreadView(props: ThreadViewProps) {
         ids.add(summary.run);
       }
     }
-    if (props.runThreadOf) {
-      for (const activity of props.activities ?? []) {
-        if (props.runThreadOf(activity.run) === props.thread) ids.add(activity.run);
+    if (view.session.runThreadOf) {
+      for (const activity of view.session.activities() ?? []) {
+        if (view.session.runThreadOf(activity.run) === props.thread) ids.add(activity.run);
       }
-      for (const request of props.credentials ?? []) {
-        if (props.runThreadOf(request.run) === props.thread) ids.add(request.run);
+      for (const request of view.session.credentials() ?? []) {
+        if (view.session.runThreadOf(request.run) === props.thread) ids.add(request.run);
       }
-      for (const approval of props.groupApprovals ?? []) {
-        if ("run" in approval && props.runThreadOf(approval.run) === props.thread) {
+      for (const approval of view.session.groupApprovals() ?? []) {
+        if ("run" in approval && view.session.runThreadOf(approval.run) === props.thread) {
           ids.add(approval.run);
         }
       }
@@ -513,7 +560,7 @@ export default function ThreadView(props: ThreadViewProps) {
     return new Set(known);
   });
   const threadApprovals = (): GroupApproval[] =>
-    (props.groupApprovals ?? []).filter((approval) => {
+    (view.session.groupApprovals() ?? []).filter((approval) => {
       if ("run" in approval) {
         if (approval.thread) return approval.thread === props.thread;
         // The Acting User's complete Card belongs to the Thread its Run works
@@ -539,7 +586,7 @@ export default function ThreadView(props: ThreadViewProps) {
     });
   const threadQuestions = (): Record<string, QuestionView> => {
     const known: Record<string, QuestionView> = {};
-    for (const question of Object.values(props.questions)) {
+    for (const question of Object.values(view.session.questions())) {
       if (messageIds().has(question.message)) {
         known[question.question] = question;
         continue;
@@ -547,7 +594,9 @@ export default function ThreadView(props: ThreadViewProps) {
       // The Group record may know the carrying Message before this Thread's
       // read answers, or after that read fails. Keep the Question addressable
       // so an ordinary reply can never slip past as its answer.
-      const message = props.messages.find((candidate) => candidate.id === question.message);
+      const message = view.session
+        .messages()
+        .find((candidate) => candidate.id === question.message);
       if (message && (message.id === props.thread || message.thread_id === props.thread)) {
         known[question.question] = question;
       }
@@ -565,12 +614,12 @@ export default function ThreadView(props: ThreadViewProps) {
   // replies blocked until the Space answers or the reader retries.
   const unknownQuestion = () => {
     const seen = new Set<string>();
-    for (const message of [...props.messages, ...messages()]) {
+    for (const message of [...view.session.messages(), ...messages()]) {
       if (message.card?.kind !== "question" || !message.card.question) continue;
       if (message.id !== props.thread && message.thread_id !== props.thread) continue;
       if (seen.has(message.card.question)) continue;
       seen.add(message.card.question);
-      if (props.questions[message.card.question] === undefined) return true;
+      if (view.session.questions()[message.card.question] === undefined) return true;
     }
     return false;
   };
@@ -578,11 +627,12 @@ export default function ThreadView(props: ThreadViewProps) {
   // the Thread. Their Message stays in the history as a row, but its inline
   // Card is withheld while the dock owns the answer controls.
   const pendingQuestions = createMemo(() => {
-    if (!canPostGroup(props.group, props.account)) return [];
+    const answerable = view.session.answerableQuestions();
+    const canPost = canPostGroup(props.group, view.workspace.account());
     return pendingQuestionList().filter(
       (question) =>
-        props.answerableQuestions === undefined ||
-        props.answerableQuestions[question.question] !== undefined,
+        question.can_answer ??
+        (canPost && (answerable === undefined || answerable[question.question] !== undefined)),
     );
   });
   const dockQuestion = () => pendingQuestions()[0] ?? null;
@@ -590,14 +640,14 @@ export default function ThreadView(props: ThreadViewProps) {
     const waiting = waitingQuestion();
     return waiting && dockQuestion() === null ? waiting : null;
   });
-  const compact = () => props.compact === true || props.mobile === true;
+  const compact = () => props.compact === true || view.chrome.mobile() === true;
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const questionWait = () => waitingQuestion() !== null || unknownQuestion();
   const threadReady = () => loaded() && error() === null;
   const threadRootMessage = createMemo(
     () =>
       messages().find((message) => message.id === props.thread) ??
-      props.messages.find((message) => message.id === props.thread) ??
+      view.session.messages().find((message) => message.id === props.thread) ??
       null,
   );
   // A root that carries a Card (Page, App, Task, Question, ...) or any
@@ -608,7 +658,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const root = threadRootMessage();
     if (root === null || root.card) return false;
     return messageFiles(root).every((id) => {
-      const file = props.files[id];
+      const file = view.session.files()[id];
       return file !== undefined && isSafeRasterImage(file.media_type);
     });
   };
@@ -627,7 +677,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const root = threadRootMessage();
     if (!root) return [];
     return messageFiles(root)
-      .map((id) => props.files[id])
+      .map((id) => view.session.files()[id])
       .filter((file): file is NonNullable<typeof file> => Boolean(file))
       .filter((file) => isSafeRasterImage(file.media_type));
   });
@@ -645,26 +695,26 @@ export default function ThreadView(props: ThreadViewProps) {
         !(message.card?.kind === "question" && dockMessageIds().has(message.id)) &&
         // A phone shows a plain text/image root in its compact origin bar
         // instead of repeating it as the first bubble of the reply stream.
-        !(props.mobile === true && rootCollapsible() && message.id === props.thread),
+        !(view.chrome.mobile() === true && rootCollapsible() && message.id === props.thread),
     );
   // The credential request Cards of this Thread. Prefer the Space's
   // authoritative `thread` when present, falling back to Run/Subagent matching
   // for older Spaces or unattributed live events.
   const threadCredentials = (): VaultRequest[] =>
-    (props.credentials ?? []).filter((request) =>
+    (view.session.credentials() ?? []).filter((request) =>
       request.thread != null
         ? request.thread === props.thread
         : threadRunIds().has(request.run) || threadSubagentRuns().has(request.run),
     );
   const threadActivities = (): RunActivity[] =>
-    (props.activities ?? []).filter(
+    (view.session.activities() ?? []).filter(
       (activity) => threadRunIds().has(activity.run) || activity.threadId === props.thread,
     );
 
   const status = createChatStatus(
     {
       get account() {
-        return props.account;
+        return view.workspace.account();
       },
       get group() {
         return props.group;
@@ -696,9 +746,6 @@ export default function ThreadView(props: ThreadViewProps) {
       get waitingRun() {
         return null;
       },
-      get groupWaitingOn() {
-        return null;
-      },
     },
     identity,
   );
@@ -718,16 +765,146 @@ export default function ThreadView(props: ThreadViewProps) {
   const statusTone = () => (summary()?.status === "failed" ? "failed" : state().tone);
   const statusLabel = () => {
     if (summary()?.status === "failed") return t("chat.failed");
-    // A Thread names a group-level wait, which may belong to another member,
-    // so it keeps the neutral word rather than the Bot row's "on you" line.
-    if (state().tone === "attention") return t("chat.waiting.short");
+    // L1 waits are named by the jump capsule; L2/L3 never draw an isolated
+    // "Waiting" label in the Thread head.
+    if (state().tone === "attention") return null;
     return state().text ?? t("group.threads.status.idle");
   };
+
+  // L1 waits that belong to this Thread. The Thread head names them only when
+  // their Card is off-screen; the Group header counts the whole Group.
+  const threadWaitingEntries = createMemo(() => {
+    const group = props.group;
+    const waiting = groupWaitingForMe(group.id, view.workspace.attentionEntries() ?? []);
+    if (!waiting) return [];
+    const all = [...view.session.messages(), ...messages()];
+    const questions = threadQuestions();
+    const approvals = threadApprovals();
+    const credentials = threadCredentials();
+    return waiting.entries
+      .filter((entry) => {
+        switch (entry.kind) {
+          case "question":
+            return (
+              questions[entry.question.question] !== undefined ||
+              threadForEntry(entry, group, all) === props.thread
+            );
+          case "approval":
+            return approvals.some((card) => card.approval === entry.approval.approval);
+          case "credential":
+            return credentials.some((request) => request.request === entry.request.request);
+          case "control_request":
+            return threadForEntry(entry, group, all) === props.thread;
+          default:
+            return false;
+        }
+      })
+      .sort(compareWaitingEntries);
+  });
+  const threadWaitIds = createMemo(() => threadWaitingEntries().map((entry) => attentionId(entry)));
+  const threadVisibleWaits = createWaitCardVisibility({
+    // The Question dock sits beside the Thread's scroll container, so the
+    // whole Thread is the visibility surface; clipping ancestors still bound
+    // a scrolled-out card.
+    container: () => threadRoot,
+    ids: threadWaitIds,
+    active: () => view.chrome.retiring() !== true && !loading(),
+    revision: () =>
+      `${visibleMessages().length}|${messages().length}|${threadApprovals().length}|${pendingQuestionList().length}|${threadCredentials().length}|${loading() ? 1 : 0}|${summary()?.status ?? ""}`,
+  });
+  const threadOffscreenWaits = createMemo(() => {
+    const visible = threadVisibleWaits();
+    return threadWaitingEntries().filter((entry) => !visible.has(attentionId(entry)));
+  });
+  const threadWaitJump = createMemo<WaitJumpSummary | null>(() => {
+    const entries = threadWaitingEntries();
+    const offscreen = threadOffscreenWaits();
+    if (entries.length === 0 || offscreen.length === 0) return null;
+    return {
+      total: entries.length,
+      offscreen: offscreen.length,
+      kind: offscreen[0]?.kind ?? entries[0]?.kind ?? "question",
+    };
+  });
+  function jumpThreadWait() {
+    const target = threadOffscreenWaits()[0] ?? threadWaitingEntries()[0];
+    if (!target) return;
+    const id = attentionId(target);
+    if (target.kind === "approval") {
+      const index = status
+        .waiting()
+        .findIndex((card) => card.approval === target.approval.approval);
+      if (index !== -1) timeline.show(index);
+    }
+    const find = () => {
+      for (const element of threadRoot?.querySelectorAll<HTMLElement>("[data-wait-card]") ?? []) {
+        if (element.dataset.waitCard === id && element.isConnected) return element;
+      }
+      return null;
+    };
+    const focus = (remaining: number) => {
+      if (disposed || view.chrome.retiring() === true) return;
+      const card = find();
+      if (card) {
+        const reduce =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        card.scrollIntoView?.({
+          block: "center",
+          inline: "nearest",
+          behavior: reduce ? "auto" : "smooth",
+        });
+        card.focus({ preventScroll: true });
+        return;
+      }
+      if (remaining > 0) window.setTimeout(() => focus(remaining - 1), 25);
+    };
+    focus(80);
+  }
+
+  let handledWaitFocusSeq = 0;
+  createEffect(
+    () => {
+      const request = props.focusWait;
+      if (!request || request.thread !== props.thread || !loaded()) return null;
+      return request;
+    },
+    (request) => {
+      if (!request || request.seq === handledWaitFocusSeq) return;
+      handledWaitFocusSeq = request.seq;
+      untrack(() => {
+        if (request.kind === "approval") {
+          const index = status.waiting().findIndex((card) => card.approval === request.id);
+          if (index !== -1) timeline.show(index);
+        }
+        const find = () => {
+          for (const element of threadRoot?.querySelectorAll<HTMLElement>("[data-wait-card]") ??
+            []) {
+            if (element.dataset.waitCard === request.id && element.isConnected) return element;
+          }
+          return null;
+        };
+        const focus = (remaining: number) => {
+          if (disposed || view.chrome.retiring() === true) return;
+          const card = find();
+          if (card) {
+            card.scrollIntoView?.({ block: "center", inline: "nearest" });
+            card.focus({ preventScroll: true });
+            props.onFocusWaitHandled?.(request.seq);
+            return;
+          }
+          if (remaining > 0) window.setTimeout(() => focus(remaining - 1), 25);
+          else props.onFocusWaitHandled?.(request.seq);
+        };
+        focus(80);
+      });
+    },
+  );
 
   const timeline = createMessageTimeline(
     {
       get account() {
-        return props.account;
+        return view.workspace.account();
       },
       get activity() {
         return null;
@@ -754,10 +931,10 @@ export default function ThreadView(props: ThreadViewProps) {
         return null;
       },
       get focusMessage() {
-        return props.focusMessage;
+        return view.session.focusMessage();
       },
       get onFocused() {
-        return props.onFocused;
+        return view.session.onFocused;
       },
       get credentials() {
         return threadCredentials();
@@ -766,10 +943,10 @@ export default function ThreadView(props: ThreadViewProps) {
         return threadQuestions();
       },
       get retiring() {
-        return props.retiring;
+        return view.chrome.retiring();
       },
       get onRetired() {
-        return props.onRetired;
+        return view.chrome.onRetired;
       },
       get stopped() {
         return null;
@@ -781,7 +958,7 @@ export default function ThreadView(props: ThreadViewProps) {
     status,
   );
 
-  const busySubmitting = () => sending() || props.submitting;
+  const busySubmitting = () => sending() || view.session.submitting();
 
   async function send(
     text: string,
@@ -799,7 +976,7 @@ export default function ThreadView(props: ThreadViewProps) {
     setSending(true);
     setSendError(null);
     try {
-      const outcome = await props.onSend(
+      const outcome = await view.session.onSend(
         text,
         files,
         { ...route, replyTo: route?.replyTo ?? thread, thread },
@@ -810,7 +987,7 @@ export default function ThreadView(props: ThreadViewProps) {
       if (
         outcome === "failed" &&
         !options?.signal?.aborted &&
-        !(files.length > 0 && isAttachmentSizeError(props.error, files))
+        !(files.length > 0 && isAttachmentSizeError(view.workspace.error(), files))
       ) {
         setSendError(t("group.threads.sendFailed"));
       }
@@ -831,7 +1008,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return null;
       },
       get localComputerId() {
-        return props.localComputerId;
+        return view.session.localComputerId();
       },
       get submitting() {
         return busySubmitting();
@@ -843,10 +1020,10 @@ export default function ThreadView(props: ThreadViewProps) {
         return edits();
       },
       get retiring() {
-        return props.retiring;
+        return view.chrome.retiring();
       },
       get error() {
-        return props.error;
+        return view.workspace.error();
       },
       onDraft: (text) => writeDraft(text),
       onEdit: (text) => {
@@ -870,7 +1047,7 @@ export default function ThreadView(props: ThreadViewProps) {
     () =>
       composer.uploading() ||
       composer.sendFailure() === "file_too_large" ||
-      (props.error != null && composer.dismissedError() === props.error),
+      (view.workspace.error() != null && composer.dismissedError() === view.workspace.error()),
     (owned) => {
       props.onComposerErrorOwned?.(owned);
     },
@@ -879,7 +1056,7 @@ export default function ThreadView(props: ThreadViewProps) {
   // The Thread's own process list and coding-conversation layers. A reader
   // opened here keeps the Thread scope for switching and returns to the
   // Thread's own messages without touching the Group stream behind it.
-  const processList = createProcessList(props.commands, () => ({
+  const processList = createProcessList(view.workspace.commands, () => ({
     chat: props.group.id,
     thread: props.thread,
   }));
@@ -888,8 +1065,8 @@ export default function ThreadView(props: ThreadViewProps) {
       chat: props.group.id,
       group: true,
       bot: null,
-      bots: props.bots,
-      computers: props.computers,
+      bots: view.team.bots(),
+      computers: view.session.computers(),
       messages: messages(),
       summaries: props.summaries,
       tasks: props.tasks,
@@ -949,7 +1126,7 @@ export default function ThreadView(props: ThreadViewProps) {
     },
   });
   const botPicture = (botId: string) =>
-    props.bots?.find((bot) => bot.id === botId)?.picture ?? null;
+    view.team.bots()?.find((bot) => bot.id === botId)?.picture ?? null;
   const codingActionForThreadMessage = (message: Message) => {
     const hits = coding.hostDirectory().byOrigin.get(message.id) ?? [];
     if (hits.length === 0) return null;
@@ -1065,495 +1242,574 @@ export default function ThreadView(props: ThreadViewProps) {
     },
   );
 
-  const messageProps = (): ChatViewProps => ({
-    ...props,
-    conversationId: appContextKey(props.group.id, props.thread),
-    conversationLoaded: !loading() && error() === null,
-    hasEarlierMessages: hasEarlier(),
-    loadingEarlierMessages: loadingEarlier(),
-    onLoadEarlierMessages: loadEarlier,
-    bot: null,
-    messages: visibleMessages(),
-    groupApprovals: threadApprovals(),
-    questions: threadQuestions(),
-    credentials: threadCredentials(),
-    activities: threadActivities(),
-    status: summary()?.status ?? "idle",
-    queue: null,
-    submitting: busySubmitting() || !threadReady() || questionWait(),
-    busy: summary()?.status === "working" || summary()?.status === "waiting",
-    canStop: false,
-    activity: null,
-    stopped: null,
-    focus: null,
-    waiting: null,
-    waitingRun: null,
+  // A Group Thread reads the page's shared state through the Chat context and
+  // overrides only its own Conversation: its Messages, Cards, status, drafts,
+  // and send path. The stream and composer below read this nested value.
+  const threadContext: ChatViewProps = {
+    ...view,
+    session: {
+      ...view.session,
+      conversationId: () => appContextKey(props.group.id, props.thread),
+      conversationLoaded: () => !loading() && error() === null,
+      hasEarlierMessages: () => hasEarlier(),
+      loadingEarlierMessages: () => loadingEarlier(),
+      onLoadEarlierMessages: () => loadEarlier,
+      messages: () => visibleMessages(),
+      groupApprovals: () => threadApprovals(),
+      questions: () => threadQuestions(),
+      credentials: () => threadCredentials(),
+      activities: () => threadActivities(),
+      status: () => summary()?.status ?? "idle",
+      queue: () => null,
+      submitting: () => busySubmitting() || !threadReady() || questionWait(),
+      busy: () => summary()?.status === "working" || summary()?.status === "waiting",
+      canStop: () => false,
+      activity: () => null,
+      stopped: () => null,
+      focus: () => null,
+      waiting: () => null,
+      waitingRun: () => null,
+      draft: () => draft(),
+      edits: () => edits(),
+      onDraft: (text) => writeDraft(text),
+      onEdit: (text) => writeDraft(text, true),
+      onSend: send,
+    },
+    team: {
+      ...view.team,
+      bot: () => null,
+    },
+  };
+
+  // The stream's view port as one stable object of getters, so reading one
+  // field never evaluates the others.
+  const timelineView: MessageTimelineView = {
+    get activities() {
+      return threadActivities();
+    },
+    get thread() {
+      return props.thread;
+    },
+    get unreadAfterSeq() {
+      return initialReadSeq();
+    },
+    get tasks() {
+      return props.tasks;
+    },
+    get titles() {
+      return props.titles;
+    },
+    get hideEmpty() {
+      return view.chrome.mobile() === true && rootCollapsible();
+    },
+    get hideReply() {
+      return questionWait() || props.group.archived === true;
+    },
+    get codingAction() {
+      return codingActionForThreadMessage;
+    },
+  };
+
+  // The stream's action port as one stable object so reading an unrelated
+  // callback never re-allocates or subscribes to thread readiness signals.
+  const timelineActions: MessageTimelineActions = {
     onSend: send,
-  });
+    onPromoteTask: () => void quickTrackThread(),
+    get onEditTask() {
+      return props.onEditTask;
+    },
+    get onTaskChanged() {
+      return props.onTaskChanged;
+    },
+    get onOpenPage() {
+      return props.onOpenPage;
+    },
+    get onSuggest() {
+      return threadReady() && !questionWait() && canPostGroup(props.group, view.workspace.account())
+        ? (text: string) => {
+            composer.edit(text);
+            composer.focus();
+          }
+        : undefined;
+    },
+    get onPrompt() {
+      return threadReady() && !questionWait() && canPostGroup(props.group, view.workspace.account())
+        ? composer.appendPrompt
+        : undefined;
+    },
+    onReply: composer.replyTo,
+  };
 
   return (
-    <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
-      <header class="thread-view__head">
-        <Show when={!compact()}>
-          <IconButton
-            icon="columns"
-            label={props.wide ? t("group.thread.besideAria") : t("group.thread.expand")}
-            title={props.wide ? t("group.thread.beside") : t("group.thread.expand")}
-            ariaPressed={props.wide}
-            class="thread-view__layout"
-            onClick={() => props.onToggleWide?.()}
-          />
-        </Show>
-        <Show when={compact()}>
-          <IconButton
-            icon="chevron-left"
-            label={props.openedFromBoard ? t("group.thread.backToBoard") : t("chat.back")}
-            class="page__back thread-view__back"
-            onClick={props.onClose}
-          />
-        </Show>
-        <Show when={props.mobile} fallback={<h2>{title()}</h2>}>
-          <span class="thread-view__group-name">{props.group.name}</span>
-          <Show when={summary()}>
-            <span class="thread-view__reply-count">
-              ·{" "}
-              {t(
-                (summary()?.thread.reply_count ?? 0) === 1
-                  ? "group.threads.reply.one"
-                  : "group.threads.reply.other",
-                { count: summary()?.thread.reply_count ?? 0 },
-              )}
-            </span>
-          </Show>
-        </Show>
-        <Show when={!props.mobile}>
-          <Show when={summary()}>
-            <span class={`thread-view__status thread-view__status--${statusTone()}`}>
-              {statusLabel()}
-            </span>
-          </Show>
-          {/* The Thread's own processes: the Group container plus this Thread, so
-              another Thread's command never shows in this head. */}
-          <BackgroundProcessPill
-            items={processList.running()}
-            commands={props.commands}
-            resetKey={`${props.group.id}/${props.thread}`}
-            onOpen={processList.refresh}
-            onChanged={processList.refresh}
-          />
-          <Show when={background().length > 0}>
-            <SubagentPanel
-              items={background()}
-              commands={props.commands}
-              accountId={props.account.id}
-              conversationKey={() => `${props.group.id}/${props.thread}`}
-            />
-          </Show>
-        </Show>
-        <Show when={!compact() && canQuickTrackThread()}>
-          <Button
-            variant="quiet"
-            size="sm"
-            icon="kanban"
-            class="thread-view__track"
-            disabled={taskBusy()}
-            onClick={() => void quickTrackThread()}
-          >
-            {t("task.trackOnBoard")}
-          </Button>
-        </Show>
-        {/* The overflow trigger exists only while at least one Thread menu
-            action is available, so it never opens an empty MenuPanel. */}
-        <Show when={threadMenuActions()}>
-          <div class="thread-view__menu-wrap">
+    <ChatViewProvider value={threadContext}>
+      <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
+        <header class="thread-view__head">
+          <Show when={!compact()}>
             <IconButton
-              icon="more"
-              label={t("chat.more")}
-              size="sm"
-              class="thread-view__more"
-              ariaHasPopup="menu"
-              ariaExpanded={threadMenuOpen()}
-              ref={(element) => setThreadMenuTrigger(element)}
-              onClick={() => setThreadMenuOpen((open) => !open)}
+              icon="columns"
+              label={props.wide ? t("group.thread.besideAria") : t("group.thread.expand")}
+              title={props.wide ? t("group.thread.beside") : t("group.thread.expand")}
+              ariaPressed={props.wide}
+              class="thread-view__layout"
+              onClick={() => props.onToggleWide?.()}
             />
-            <MenuPanel
-              anchor={threadMenuTrigger()}
-              open={threadMenuOpen()}
-              onClose={() => setThreadMenuOpen(false)}
-              align="end"
-              minWidth={160}
-              maxWidth={240}
-              label={t("chat.more")}
-            >
-              <Show when={compact() && canQuickTrackThread()}>
-                <MenuItem
-                  icon="kanban"
-                  label={t("task.trackOnBoard")}
-                  disabled={taskBusy()}
-                  data-thread-action="track-on-board"
-                  onSelect={() => {
-                    setThreadMenuOpen(false);
-                    void quickTrackThread();
-                  }}
-                />
-              </Show>
-              <Show when={coding.hostDirectory().entries.length > 0}>
-                <MenuItem
-                  icon="coding"
-                  label={t("chat.coding.entry")}
-                  data-thread-action="coding"
-                  onSelect={() => {
-                    setThreadMenuOpen(false);
-                    coding.openHostDirectory();
-                  }}
-                />
-              </Show>
-            </MenuPanel>
-          </div>
-        </Show>
-        <Show when={!compact()}>
-          <IconButton
-            icon="x"
-            label={props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")}
-            class="thread-view__close"
-            onClick={props.onClose}
-          />
-        </Show>
-      </header>
-      <Show when={props.mobile && rootCollapsible() && threadRootMessage()}>
-        {(root) => (
-          <section
-            class="thread-root"
-            data-expanded={rootExpanded() ? "true" : "false"}
-            aria-label={t("group.threads.label")}
-          >
-            <button
-              type="button"
-              class="thread-root__toggle"
-              aria-expanded={rootExpanded() ? "true" : "false"}
-              onClick={() => setRootExpanded((open) => !open)}
-            >
-              <span class="thread-root__copy">
-                <span class="thread-root__text">
-                  <Show when={rootPreview()} fallback={cardSummary(root().card) || title()}>
-                    <GroupMentionText
-                      text={rootPreview()}
-                      bots={rootMentionBots(root())}
-                      allBots={root().all_bots === true}
-                    />
-                  </Show>
-                </span>
-                <span class="thread-root__meta">
-                  {root().author.kind === "bot"
-                    ? identity.botNameOf(root().author.id)
-                    : identity.userNameOf(root().author.id)}{" "}
-                  · {timeOfDay(root().at)}
-                </span>
+          </Show>
+          <Show when={compact()}>
+            <IconButton
+              icon="chevron-left"
+              label={props.openedFromBoard ? t("group.thread.backToBoard") : t("chat.back")}
+              class="page__back thread-view__back"
+              onClick={props.onClose}
+            />
+          </Show>
+          <Show when={view.chrome.mobile()} fallback={<h2>{title()}</h2>}>
+            <span class="thread-view__group-name">{props.group.name}</span>
+            <Show when={summary()}>
+              <span class="thread-view__reply-count">
+                ·{" "}
+                {t(
+                  (summary()?.thread.reply_count ?? 0) === 1
+                    ? "group.threads.reply.one"
+                    : "group.threads.reply.other",
+                  { count: summary()?.thread.reply_count ?? 0 },
+                )}
               </span>
-              <Show when={rootImageFiles()[0]}>
-                {(file) => (
-                  <span class="thread-root__thumb" aria-hidden="true">
-                    <img src={fileThumbUrl(file().id, "sm")} alt="" />
+            </Show>
+          </Show>
+          <Show when={!view.chrome.mobile()}>
+            <Show when={threadWaitJump()}>
+              {(summary) => <WaitJumpButton summary={summary()} onJump={jumpThreadWait} />}
+            </Show>
+            <Show when={summary()}>
+              <Show when={statusLabel()}>
+                {(label) => (
+                  <span class={`thread-view__status thread-view__status--${statusTone()}`}>
+                    {label()}
                   </span>
                 )}
               </Show>
-              <Icon
-                name={rootExpanded() ? "chevron-up" : "chevron-down"}
-                size="sm"
-                class="thread-root__chev"
+            </Show>
+            {/* The Thread's own processes: the Group container plus this Thread, so
+              another Thread's command never shows in this head. */}
+            <BackgroundProcessPill
+              items={processList.running()}
+              commands={view.workspace.commands}
+              resetKey={`${props.group.id}/${props.thread}`}
+              onOpen={processList.refresh}
+              onChanged={processList.refresh}
+            />
+            <Show when={background().length > 0}>
+              <SubagentPanel
+                items={background()}
+                commands={view.workspace.commands}
+                accountId={view.workspace.account().id}
+                conversationKey={() => `${props.group.id}/${props.thread}`}
               />
-            </button>
-            <Show when={rootExpanded() && rootImageFiles().length > 0}>
-              <div class="thread-root__images">
-                <For each={rootImageFiles()}>
-                  {(file, index) => (
-                    <button
-                      type="button"
-                      class="thread-root__image"
-                      aria-label={t("chat.file.view", { name: file.name })}
-                      onClick={(event) =>
-                        setRootLightbox({ index: index(), trigger: event.currentTarget })
-                      }
-                    >
-                      <img src={fileThumbUrl(file.id, "md")} alt={file.name} />
-                    </button>
-                  )}
-                </For>
-              </div>
             </Show>
-            <Show when={rootLightbox()} keyed>
-              {(lightbox) => (
-                <FileLightbox
-                  images={rootImageFiles().map((file) => ({
-                    id: file.id,
-                    name: file.name,
-                  }))}
-                  index={lightbox.index}
-                  restoreFocus={lightbox.trigger}
-                  onClose={() => setRootLightbox(null)}
-                />
-              )}
-            </Show>
-          </section>
-        )}
-      </Show>
-      <Show when={boundTask()}>
-        {(task) => (
-          <div class="thread-view__task-bar" data-thread-task={task().task}>
-            <div class="thread-view__task-status">
-              <Badge
-                tone={
-                  task().state === "failed" || task().state === "blocked"
-                    ? "danger"
-                    : task().state === "completed"
-                      ? "success"
-                      : undefined
-                }
-                class={`thread-view__task-state thread-view__task-state--${task().state}`}
+          </Show>
+          <Show when={!compact() && canQuickTrackThread()}>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="kanban"
+              class="thread-view__track"
+              disabled={taskBusy()}
+              onClick={() => void quickTrackThread()}
+            >
+              {t("task.trackOnBoard")}
+            </Button>
+          </Show>
+          {/* The overflow trigger exists only while at least one Thread menu
+            action is available, so it never opens an empty MenuPanel. */}
+          <Show when={threadMenuActions()}>
+            <div class="thread-view__menu-wrap">
+              <IconButton
+                icon="more"
+                label={t("chat.more")}
+                size="sm"
+                class="thread-view__more"
+                ariaHasPopup="menu"
+                ariaExpanded={threadMenuOpen()}
+                ref={(element) => setThreadMenuTrigger(element)}
+                onClick={() => setThreadMenuOpen((open) => !open)}
+              />
+              <MenuPanel
+                anchor={threadMenuTrigger()}
+                open={threadMenuOpen()}
+                onClose={() => setThreadMenuOpen(false)}
+                align="end"
+                minWidth={160}
+                maxWidth={240}
+                label={t("chat.more")}
               >
-                {t(`task.state.${task().state}` as MessageKey)}
-              </Badge>
-              <Show when={task().state === "failed" || task().state === "blocked"}>
-                <span class="thread-view__task-note">
-                  {task().state === "failed" ? t("boards.task.failed") : t("boards.task.blocked")}
-                </span>
-              </Show>
+                <Show when={compact() && canQuickTrackThread()}>
+                  <MenuItem
+                    icon="kanban"
+                    label={t("task.trackOnBoard")}
+                    disabled={taskBusy()}
+                    data-thread-action="track-on-board"
+                    onSelect={() => {
+                      setThreadMenuOpen(false);
+                      void quickTrackThread();
+                    }}
+                  />
+                </Show>
+                <Show when={coding.hostDirectory().entries.length > 0}>
+                  <MenuItem
+                    icon="coding"
+                    label={t("chat.coding.entry")}
+                    data-thread-action="coding"
+                    onSelect={() => {
+                      setThreadMenuOpen(false);
+                      coding.openHostDirectory();
+                    }}
+                  />
+                </Show>
+              </MenuPanel>
             </div>
-            <div class="thread-view__task-actions">
-              <Show when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}>
-                <Button
-                  variant="primary"
+          </Show>
+          <Show when={!compact()}>
+            <IconButton
+              icon="x"
+              label={
+                props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")
+              }
+              class="thread-view__close"
+              onClick={props.onClose}
+            />
+          </Show>
+        </header>
+        <Show when={view.chrome.mobile() && rootCollapsible() && threadRootMessage()}>
+          {(root) => (
+            <section
+              class="thread-root"
+              data-expanded={rootExpanded() ? "true" : "false"}
+              aria-label={t("group.threads.label")}
+            >
+              <button
+                type="button"
+                class="thread-root__toggle"
+                aria-expanded={rootExpanded() ? "true" : "false"}
+                onClick={() => setRootExpanded((open) => !open)}
+              >
+                <span class="thread-root__copy">
+                  <span class="thread-root__text">
+                    <Show when={rootPreview()} fallback={cardSummary(root().card) || title()}>
+                      <GroupMentionText
+                        text={rootPreview()}
+                        bots={rootMentionBots(root())}
+                        allBots={root().all_bots === true}
+                      />
+                    </Show>
+                  </span>
+                  <span class="thread-root__meta">
+                    {root().author.kind === "bot"
+                      ? identity.botNameOf(root().author.id)
+                      : identity.userNameOf(root().author.id)}{" "}
+                    · {timeOfDay(root().at)}
+                  </span>
+                </span>
+                <Show when={rootImageFiles()[0]}>
+                  {(file) => (
+                    <span class="thread-root__thumb" aria-hidden="true">
+                      <img src={fileThumbUrl(file().id, "sm")} alt="" />
+                    </span>
+                  )}
+                </Show>
+                <Icon
+                  name={rootExpanded() ? "chevron-up" : "chevron-down"}
                   size="sm"
-                  disabled={taskBusy()}
-                  onClick={() => void changeBoundTaskState("ready")}
+                  class="thread-root__chev"
+                />
+              </button>
+              <Show when={rootExpanded() && rootImageFiles().length > 0}>
+                <div class="thread-root__images">
+                  <For each={rootImageFiles()}>
+                    {(file, index) => (
+                      <button
+                        type="button"
+                        class="thread-root__image"
+                        aria-label={t("chat.file.view", { name: file.name })}
+                        onClick={(event) =>
+                          setRootLightbox({ index: index(), trigger: event.currentTarget })
+                        }
+                      >
+                        <img src={fileThumbUrl(file.id, "md")} alt={file.name} />
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={rootLightbox()} keyed>
+                {(lightbox) => (
+                  <FileLightbox
+                    images={rootImageFiles().map((file) => ({
+                      id: file.id,
+                      name: file.name,
+                    }))}
+                    index={lightbox.index}
+                    restoreFocus={lightbox.trigger}
+                    onClose={() => setRootLightbox(null)}
+                  />
+                )}
+              </Show>
+            </section>
+          )}
+        </Show>
+        <Show when={boundTask()}>
+          {(task) => (
+            <div class="thread-view__task-bar" data-thread-task={task().task}>
+              <div class="thread-view__task-status">
+                <Badge
+                  tone={
+                    task().state === "failed" || task().state === "blocked"
+                      ? "danger"
+                      : task().state === "completed"
+                        ? "success"
+                        : undefined
+                  }
+                  class={`thread-view__task-state thread-view__task-state--${task().state}`}
                 >
-                  {t("task.setState.toReady")}
+                  {t(`task.state.${task().state}` as MessageKey)}
+                </Badge>
+                <Show when={task().state === "failed" || task().state === "blocked"}>
+                  <span class="thread-view__task-note">
+                    {task().state === "failed" ? t("boards.task.failed") : t("boards.task.blocked")}
+                  </span>
+                </Show>
+              </div>
+              <div class="thread-view__task-actions">
+                <Show
+                  when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}
+                >
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={taskBusy()}
+                    onClick={() => void changeBoundTaskState("ready")}
+                  >
+                    {t("task.setState.toReady")}
+                  </Button>
+                </Show>
+                <Show when={boundTaskPermissions()?.canReopen === true}>
+                  <Button
+                    variant={task().state === "failed" ? "primary" : "quiet"}
+                    size="sm"
+                    disabled={taskBusy()}
+                    onClick={() => void retryBoundTask()}
+                  >
+                    {task().state === "failed" ? t("task.retry") : t("task.reopen")}
+                  </Button>
+                </Show>
+                <Show
+                  when={
+                    boundTaskPermissions()?.canSetState === true &&
+                    task().state !== "draft" &&
+                    task().state !== "canceled"
+                  }
+                >
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={taskBusy()}
+                    onClick={() => void changeBoundTaskState("draft")}
+                  >
+                    {t("task.setState.toDraft")}
+                  </Button>
+                </Show>
+                <Show when={boundTaskPermissions()?.canManageTask === true}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={taskBusy()}
+                    onClick={() => props.onEditTask(task())}
+                  >
+                    {t("task.edit")}
+                  </Button>
+                </Show>
+                <Show when={boundTaskPermissions()?.canCancel === true}>
+                  <InlineConfirm
+                    armed={armedCancelTask()}
+                    actionVariant="danger"
+                    actionSize="sm"
+                    label={t("task.cancel")}
+                    confirmLabel={t("task.cancel")}
+                    hint={t("approval.caution.notUndoable")}
+                    disabled={taskBusy()}
+                    onArm={() => setArmedCancelTask(true)}
+                    onCancel={() => setArmedCancelTask(false)}
+                    onConfirm={cancelBoundTask}
+                  />
+                </Show>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={taskActionError()}>
+          {(said) => (
+            <Banner tone="error" class="banner--inchat">
+              {said()}
+            </Banner>
+          )}
+        </Show>
+        <Show when={props.group.archived === true}>
+          <Banner
+            tone={props.restoreGroupError ? "error" : "info"}
+            role={props.restoreGroupError ? "alert" : "status"}
+            class="banner--inchat"
+            action={
+              <Show
+                when={canManageGroup(props.group, view.workspace.account()) && props.onRestoreGroup}
+              >
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  loading={props.restoringGroup === true}
+                  disabled={props.restoringGroup === true}
+                  onClick={() => void props.onRestoreGroup?.()}
+                >
+                  {t("group.archived.restore")}
                 </Button>
               </Show>
-              <Show when={boundTaskPermissions()?.canReopen === true}>
-                <Button
-                  variant={task().state === "failed" ? "primary" : "quiet"}
-                  size="sm"
-                  disabled={taskBusy()}
-                  onClick={() => void retryBoundTask()}
-                >
-                  {task().state === "failed" ? t("task.retry") : t("task.reopen")}
-                </Button>
-              </Show>
+            }
+          >
+            {props.restoreGroupError ?? t("group.archived.banner")}
+          </Banner>
+        </Show>
+        <Show when={!groupPhone() && coding.hostDirectory().active.length > 0}>
+          <div
+            class="chat__coding-bar"
+            ref={(element) => {
+              threadCodingBarEl = element;
+            }}
+          >
+            <CodingSummaryBar
+              entries={coding.hostDirectory().active}
+              onOpen={() => coding.openHostDirectory()}
+              onOpenEntry={(entry) => coding.openHostEntry(entry)}
+            />
+          </div>
+        </Show>
+        <Show when={error()}>
+          {(said) => (
+            <div class="group-threads__empty">
+              <p role="alert">{said()}</p>
+              <Button onClick={() => void load(props.thread)}>{t("group.threads.retry")}</Button>
+            </div>
+          )}
+        </Show>
+        <Show when={sendError()}>
+          {(said) => (
+            <Banner tone="error" class="banner--inchat">
+              {said()}
+            </Banner>
+          )}
+        </Show>
+        <MessageTimeline
+          timeline={timeline}
+          identity={identity}
+          status={status}
+          view={timelineView}
+          actions={timelineActions}
+        />
+        <Show when={props.group.archived !== true}>
+          <div
+            class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
+            inert={questionWait()}
+          >
+            <Composer
+              identity={identity}
+              status={status}
+              composer={composer}
+              submitting={busySubmitting()}
+              placeholder={t(
+                view.chrome.mobile() ? "group.threads.replyPlaceholder" : "group.threads.reply",
+              )}
+              allowPersonalProviders={view.workspace.allowPersonalProviders()}
+            />
+          </div>
+        </Show>
+        <Show when={blockedQuestion()} keyed>
+          {(question) => (
+            <div class="thread-view__question-wait" role="status">
+              <p>
+                {question.acting === view.workspace.account().id
+                  ? t("chat.waiting.question")
+                  : t("chat.question.waiting", { name: identity.userNameOf(question.acting) })}
+              </p>
               <Show
                 when={
-                  boundTaskPermissions()?.canSetState === true &&
-                  task().state !== "draft" &&
-                  task().state !== "canceled"
+                  canPostGroup(props.group, view.workspace.account()) &&
+                  view.session.onRetryQuestions
                 }
               >
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  disabled={taskBusy()}
-                  onClick={() => void changeBoundTaskState("draft")}
-                >
-                  {t("task.setState.toDraft")}
+                <Button onClick={() => view.session.onRetryQuestions?.()}>
+                  {t("group.threads.retry")}
                 </Button>
-              </Show>
-              <Show when={boundTaskPermissions()?.canManageTask === true}>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  disabled={taskBusy()}
-                  onClick={() => props.onEditTask(task())}
-                >
-                  {t("task.edit")}
-                </Button>
-              </Show>
-              <Show when={boundTaskPermissions()?.canCancel === true}>
-                <InlineConfirm
-                  armed={armedCancelTask()}
-                  actionVariant="danger"
-                  actionSize="sm"
-                  label={t("task.cancel")}
-                  confirmLabel={t("task.cancel")}
-                  hint={t("approval.caution.notUndoable")}
-                  disabled={taskBusy()}
-                  onArm={() => setArmedCancelTask(true)}
-                  onCancel={() => setArmedCancelTask(false)}
-                  onConfirm={cancelBoundTask}
-                />
               </Show>
             </div>
-          </div>
-        )}
-      </Show>
-      <Show when={taskActionError()}>
-        {(said) => (
-          <Banner tone="error" class="banner--inchat">
-            {said()}
-          </Banner>
-        )}
-      </Show>
-      <Show when={props.group.archived === true}>
-        <Banner
-          tone={props.restoreGroupError ? "error" : "info"}
-          role={props.restoreGroupError ? "alert" : "status"}
-          class="banner--inchat"
-          action={
-            <Show when={canManageGroup(props.group, props.account) && props.onRestoreGroup}>
-              <Button
-                variant="quiet"
-                size="sm"
-                loading={props.restoringGroup === true}
-                disabled={props.restoringGroup === true}
-                onClick={() => void props.onRestoreGroup?.()}
-              >
-                {t("group.archived.restore")}
+          )}
+        </Show>
+        <Show when={unknownQuestion() && dockQuestion() === null && blockedQuestion() === null}>
+          <div class="thread-view__question-wait" role="status">
+            <p>{t("chat.waiting.question")}</p>
+            <Show
+              when={
+                canPostGroup(props.group, view.workspace.account()) && view.session.onRetryQuestions
+              }
+            >
+              <Button onClick={() => view.session.onRetryQuestions?.()}>
+                {t("group.threads.retry")}
               </Button>
             </Show>
-          }
-        >
-          {props.restoreGroupError ?? t("group.archived.banner")}
-        </Banner>
-      </Show>
-      <Show when={!groupPhone() && coding.hostDirectory().active.length > 0}>
-        <div
-          class="chat__coding-bar"
-          ref={(element) => {
-            threadCodingBarEl = element;
-          }}
-        >
-          <CodingSummaryBar
-            entries={coding.hostDirectory().active}
-            onOpen={() => coding.openHostDirectory()}
-            onOpenEntry={(entry) => coding.openHostEntry(entry)}
-          />
-        </div>
-      </Show>
-      <Show when={error()}>
-        {(said) => (
-          <div class="group-threads__empty">
-            <p role="alert">{said()}</p>
-            <Button onClick={() => void load(props.thread)}>{t("group.threads.retry")}</Button>
           </div>
-        )}
-      </Show>
-      <Show when={sendError()}>
-        {(said) => (
-          <Banner tone="error" class="banner--inchat">
-            {said()}
-          </Banner>
-        )}
-      </Show>
-      <MessageTimeline
-        {...messageProps()}
-        thread={props.thread}
-        unreadAfterSeq={initialReadSeq()}
-        identity={identity}
-        status={status}
-        timeline={timeline}
-        tasks={props.tasks}
-        titles={props.titles}
-        onPromoteTask={() => void quickTrackThread()}
-        onEditTask={props.onEditTask}
-        onTaskChanged={props.onTaskChanged}
-        onOpenPage={props.onOpenPage}
-        onSuggest={
-          threadReady() && !questionWait() && canPostGroup(props.group, props.account)
-            ? (text) => {
-                composer.edit(text);
-                composer.focus();
+        </Show>
+        <Show when={dockQuestion()} keyed>
+          {(question) => (
+            <QuestionDock
+              question={question}
+              viewer={view.workspace.account().id}
+              heading={
+                messages().find((message) => message.id === question.message)?.text ||
+                question.input.text
               }
-            : undefined
-        }
-        onPrompt={
-          threadReady() && !questionWait() && canPostGroup(props.group, props.account)
-            ? composer.appendPrompt
-            : undefined
-        }
-        onReply={composer.replyTo}
-        hideReply={questionWait() || props.group.archived === true}
-        hideEmpty={props.mobile === true && rootCollapsible()}
-        codingAction={codingActionForThreadMessage}
-      />
-      <Show when={props.group.archived !== true}>
-        <div
-          class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
-          inert={questionWait()}
-        >
-          <Composer
-            {...messageProps()}
-            draft={draft()}
-            submitting={busySubmitting()}
-            identity={identity}
-            status={status}
-            composer={composer}
-            placeholder={t(props.mobile ? "group.threads.replyPlaceholder" : "group.threads.reply")}
-          />
-        </div>
-      </Show>
-      <Show when={blockedQuestion()} keyed>
-        {(question) => (
-          <div class="thread-view__question-wait" role="status">
-            <p>
-              {question.acting === props.account.id
-                ? t("chat.waiting.question")
-                : t("chat.question.waiting", { name: identity.userNameOf(question.acting) })}
-            </p>
-            <Show when={canPostGroup(props.group, props.account) && props.onRetryQuestions}>
-              <Button onClick={() => props.onRetryQuestions?.()}>{t("group.threads.retry")}</Button>
-            </Show>
-          </div>
-        )}
-      </Show>
-      <Show when={unknownQuestion() && dockQuestion() === null && blockedQuestion() === null}>
-        <div class="thread-view__question-wait" role="status">
-          <p>{t("chat.waiting.question")}</p>
-          <Show when={canPostGroup(props.group, props.account) && props.onRetryQuestions}>
-            <Button onClick={() => props.onRetryQuestions?.()}>{t("group.threads.retry")}</Button>
-          </Show>
-        </div>
-      </Show>
-      <Show when={dockQuestion()} keyed>
-        {(question) => (
-          <QuestionDock
-            question={question}
-            heading={
-              messages().find((message) => message.id === question.message)?.text ||
-              question.input.text
-            }
-            authorName={identity.botNameOf(question.bot)}
-            authorPicture={identity.botOf(question.bot)?.picture}
-            count={pendingQuestions().length}
-            pending={props.decidingQuestion !== null}
-            error={compact() || props.wide ? props.error : null}
-            onDecide={props.onDecideQuestion}
-            initialDraft={props.questionDrafts?.[question.question]}
-            onDraftChange={(draft) =>
-              props.onQuestionDraft?.(
-                untrack(() => question.question),
-                draft,
-              )
-            }
-          />
-        )}
-      </Show>
-      <CodingOverlays
-        state={coding}
-        commands={props.commands}
-        group
-        mobile={props.mobile === true}
-        botPicture={botPicture}
-        loading={processList.loading}
-        failure={processList.failure}
-        onRetry={processList.refresh}
-        onChanged={processList.refresh}
-        fallbackFocus={focusThreadControl}
-      />
-      <Show when={threadCodingNote()}>
-        {(text) => (
-          <div class="chat__coding-note" role="status">
-            {text()}
-          </div>
-        )}
-      </Show>
-    </section>
+              authorName={identity.botNameOf(question.bot)}
+              actingName={identity.userNameOf(question.acting)}
+              authorPicture={identity.botOf(question.bot)?.picture}
+              count={pendingQuestions().length}
+              pending={view.session.decidingQuestion() !== null}
+              error={compact() || props.wide ? view.workspace.error() : null}
+              onDecide={view.session.onDecideQuestion}
+              initialDraft={view.session.questionDrafts()?.[question.question]}
+              onDraftChange={(draft) =>
+                view.session.onQuestionDraft?.(
+                  untrack(() => question.question),
+                  draft,
+                )
+              }
+            />
+          )}
+        </Show>
+        <CodingOverlays
+          state={coding}
+          commands={view.workspace.commands}
+          group
+          mobile={view.chrome.mobile() === true}
+          botPicture={botPicture}
+          loading={processList.loading}
+          failure={processList.failure}
+          onRetry={processList.refresh}
+          onChanged={processList.refresh}
+          fallbackFocus={focusThreadControl}
+        />
+        <Show when={threadCodingNote()}>
+          {(text) => (
+            <div class="chat__coding-note" role="status">
+              {text()}
+            </div>
+          )}
+        </Show>
+      </section>
+    </ChatViewProvider>
   );
 }

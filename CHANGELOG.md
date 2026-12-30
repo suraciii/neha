@@ -6,11 +6,28 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## Unreleased
 
-### Changed
+## 2026.12.4 - 2026-12-30
 
-- Docker and Kubernetes can run Hosted Computers in an Operator's tools image using a separate read-only Worker binary. Before upgrading, set `NEHA_WORKER_IMAGE_ALLOWLIST` on the Supervisor if Spaces request images other than `NEHA_WORKER_IMAGE`; other overrides are now refused by default.
-- Hosted Computers can archive larger working directories with S3 multipart uploads on Kubernetes and Docker. Grant the Space `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` before upgrading. Interrupted restores can resume on stores that support byte ranges.
-- Wayland Local screen viewing uses a portal screen-sharing stream when one is available and falls back to portal screenshots, closing the stream when it is idle; viewing and control remain separate portal grants.
+This release overhauls live voice (Companion Bar calls, new voice providers, and voice screen control), adds Local app control, streamlines Group views with inline entity references, and introduces automatic Local Space backup recovery on Desktop.
+
+### Upgrade Notes
+
+- **Data consistency protection**: A Space now verifies saved state against recorded history on startup and refuses to open if inconsistent instead of clearing data or replaying from scratch. The Desktop app automatically backs up Local Spaces before updating; for server or CLI deployments, back up with `neha deployment backup` (or your PostgreSQL backup) before upgrading.
+- **Hosted Computer operator settings (Docker / Kubernetes)**: Set `NEHA_WORKER_IMAGE_ALLOWLIST` on the Supervisor before upgrading if Spaces request images other than `NEHA_WORKER_IMAGE` (other overrides are now refused by default), and grant the Space `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` for S3 multipart workspace archiving.
+
+### Highlights
+
+- **Upgraded live voice**: Start live voice calls directly from the Desktop Companion Bar with OpenAI Realtime, Qwen-Omni, Deepgram Nova, Cartesia, and CosyVoice support, plus barge-in steering, hold-to-talk, microphone selection, background call keep-alive with tray/Android hang-up, and voice screen control.
+- **Local app control and Wayland capture**: Inspect and control native desktop apps on granted Local Computers, with streaming Wayland capture and portal screenshot fallback on Linux.
+- **Streamlined Group views and inline entity links**: Simplified Groups into Chat, Threads, and Board views, added inline internal entity references in conversation, and upgraded interactive widget styling.
+- **Local Space recovery and Web Push setup**: Recover a Desktop Local Space from automatic backups if it fails to open, and follow guided PWA and Web Push opt-in on Web.
+- **Faster long conversations and Hosted Workspaces**: Added background pre-compaction with lighter history recall, plus custom operator tools images, multipart streaming workspace archives, resumable restores, and cache-skipping for faster Hosted Computer wakes.
+
+### Fixes & Improvements
+
+- **Client and voice reliability**: Fixed Windows floating-orb clicks and Point-and-Chat crop alignment, microphone unplug and sticky Companion Bar voice state, and Desktop/Android background call edge cases.
+- **Performance and storage**: Removed runtime replay in favor of canonical tables and reduced live Run and session read/write overhead.
+- **Security boundaries and dependencies**: Hardened ControlPlane isolation, Local app control gates, and background wake lineage, and updated `zbus` to resolve `RUSTSEC-2026-0740`.
 
 ## 2026.12.3 - 2026-12-29
 

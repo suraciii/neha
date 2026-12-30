@@ -1,40 +1,22 @@
-import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
   createSignal,
   createTrackedEffect,
-  For,
   Loading,
   lazy,
   onCleanup,
   onSettled,
   Show,
-  untrack,
 } from "solid-js";
-import { BotAvatar, MemberPictures } from "@/entities/bot";
-import { type BoardMenuAction, boardMenuItems } from "@/pages/boards";
-import type { GroupAction } from "@/pages/chat";
+import type { BoardMenuAction } from "@/pages/boards";
 import type {
-  Account,
-  AccountCreditSummary,
   AttentionEntry,
   BoardView,
   Bot,
-  BotPicture,
   Chat,
-  ChatStatus,
-  Commands,
-  Computer,
-  ComputerUpdateNotice,
-  DeploymentConfig,
   Group,
-  Model,
   NotificationScope,
-  PlanProgress,
-  Preview,
-  Provider,
-  RelevantPreview,
   User,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
@@ -56,31 +38,33 @@ import {
 } from "@/shared/lib/browser";
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
-  type AttentionGroups,
-  canManageGroup,
   compareBotIds,
+  compareWaitingEntries,
+  type GroupWaiting,
+  groupWaitingForMe,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
 import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness, deploymentCreditGateOf } from "@/shared/lib/models";
-import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
-import Popover, { type PopoverPoint } from "@/shared/ui/Popover";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
+import type { MenuCloseReason } from "@/shared/ui/Menu";
+import type { PopoverPoint } from "@/shared/ui/Popover";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
-import type { ConsoleLinks } from "./consoleLinks";
-import { GroupRow, NewGroupSheet } from "./Groups";
+import { NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import RosterAccountMenu from "./RosterAccountMenu";
 import RosterAppsMenu from "./RosterAppsMenu";
 import RosterBoardsSection from "./RosterBoardsSection";
+import RosterBotsSection, { type RosterBotsRows } from "./RosterBotsSection";
+import RosterGroupsSection, { type RosterGroupsRows } from "./RosterGroupsSection";
 import RosterNewMenu from "./RosterNewMenu";
+import { RosterBoardMenu, RosterBotMenu, RosterGroupMenu } from "./RosterRowMenu";
+import type { RosterPorts } from "./rosterPorts";
 import { createRowPressScope } from "./rowPress";
 import "./Roster.css";
 
@@ -107,208 +91,7 @@ interface RowMenuState {
   point: PopoverPoint | null;
 }
 
-interface RosterProps {
-  account: Account;
-  // A one-person Local Deployment has no other people to add to a new Group.
-  soloLocal?: boolean;
-  // Signing out this Desktop client would lock the User out of a personal
-  // Local Space, so the account menu withholds Sign out.
-  lockedOutIfSignedOut?: boolean;
-  // Every Bot the User owns or may use, in record order.
-  bots: Bot[];
-  // The Space's Users, so a row names the owner of a Bot this User does not
-  // own. A Space can be read by a User who does not read the People list, so an
-  // unknown owner keeps a plain shared mark. A page that hands none in still
-  // draws the shared mark.
-  users?: User[];
-  // The Chats this page knows, one per Bot at most.
-  chats: Chat[];
-  groups?: Group[];
-  // The Chat on screen, so its row reads as the one open.
-  activeChat: Chat | null;
-  activeGroup?: Group | null;
-  // What each Chat's latest Message says, and when it landed.
-  previews: Record<string, Preview>;
-  // Unfinished composer text by Conversation, shown as a draft preview.
-  drafts?: Record<string, string>;
-  // What each Chat is doing right now, from the Space and the record's events.
-  statuses: Record<string, ChatStatus>;
-  // A shell-owned note above the list, such as the home-screen hint a phone
-  // gets after its first browser connect.
-  homeBanner?: JSX.Element;
-  // How many entries of each working Chat's plan are done, when the page knows
-  // the plan.
-  progress: Record<string, PlanProgress>;
-  groupStatuses?: Record<string, ChatStatus>;
-  groupProgress?: Record<string, PlanProgress>;
-  groupWaitingOn?: (group: Group) => string | null | undefined;
-  // The Chats, Groups, and Boards with direct (L2) unread activity or a
-  // manual-unread mark.
-  unread: Record<string, boolean>;
-  // Conversations with an unread `@mention` of the signed-in User.
-  mentionUnread?: Record<string, boolean>;
-  // Latest relevant unread Message preview per Conversation (e.g. a Group
-  // Thread reply or `@mention`).
-  relevantPreviews?: Record<string, RelevantPreview>;
-  // Explicitly marks a Conversation unread or read from its row menu.
-  onMarkUnread?: (conversationId: string, unread: boolean) => void;
-  // Every approval and credential request that waits for the User. A row whose
-  // Chat holds one says what waits.
-  attention: AttentionEntry[];
-  // Local Computers the Space says need an update or have one available.
-  // Only UpdateRequired can add the inbox entry on its own; UpdateAvailable
-  // stays quiet until the sheet is open.
-  computerUpdates?: ComputerUpdateNotice[];
-  // The one shared action projection for the roster entry, the waiting sheet,
-  // and the Primary Bot's digest card. When a caller only supplies the older
-  // attention lists, the roster derives the same counts itself.
-  attentionGroups?: AttentionGroups;
-  // Whether the workspace's lists read at all, so an empty roster never claims
-  // the Space has no Bots.
-  workspaceFailed: boolean;
-  // Whether the last workspace read failed after an earlier one succeeded.
-  readFailed: boolean;
-  // Reads the workspace again.
-  onRetryWorkspace: () => void;
-  // The Plugins row reads as the one open while a library view is on screen.
-  libraryOpen: boolean;
-  // The readable Boards, so the roster lists them beside Chats and Groups.
-  boards?: BoardView[];
-  archivedBoards?: BoardView[];
-  // Per-Board working state and open Task count for Roster rows.
-  boardSummaries?: Record<string, { working: boolean; openCount: number }>;
-  // The Board on screen, so its row reads as the one open.
-  activeBoardId?: string | null;
-  boardsOpen?: boolean;
-  onCreateBoard?: () => void;
-  allTasksOpen?: boolean;
-  automationsOpen?: boolean;
-  // The Computers a new Bot may work on.
-  computers: Computer[];
-  // The Space's Models and Providers once the workspace read has landed, so a
-  // row whose Bot has no usable Model shows a quiet readiness line instead of a
-  // normal preview. Omitted while the workspace is still opening.
-  models?: Model[];
-  providers?: Provider[];
-  // The Account's Deployment credit status from the shared workspace snapshot,
-  // so blocked paid Deployment Models match the Chat readiness state while Free
-  // Deployment Models stay ready at zero credits.
-  deploymentCredit?: AccountCreditSummary | null;
-  // The live Space policy allowing Personal Models. Absent keeps the
-  // pre-policy reading, where a private Bot may use one.
-  allowPersonalProviders?: boolean;
-  // Whether the Space has a Model a new Bot can run with: the client creates
-  // no Bot before one exists.
-  canCreateBot: boolean;
-  // The Personal Model a new Bot binds to when the Space has no default Model,
-  // named in the New Bot form so the binding is never silent.
-  defaultPersonalModelLabel?: string;
-  // Whether the viewport shows one surface at a time, so the New Bot form
-  // rises from the bottom as a sheet.
-  mobile: boolean;
-  // The reader folded the desktop roster to its 88px avatar rail.
-  collapsed?: boolean;
-  onExpand?: () => void;
-  // Opens the Bot's Chat and then its details panel.
-  onDetails: (bot: Bot) => void;
-  // Asks the App to confirm deletion of this Bot.
-  onDelete: (bot: Bot) => void;
-  // Creates a Bot, and answers what the Space said when it made none.
-  onCreateBot: (
-    name: string,
-    computer?: string,
-    picture?: BotPicture,
-    instructions?: string,
-    description?: string,
-  ) => Promise<string | null>;
-  // The command transport the New Bot form's template preview reads.
-  commands?: Commands;
-  // Creates a Bot from a `.neha-bot` digest the New Bot form uploaded and
-  // previewed, and opens its Chat. Answers a refusal for the form to show.
-  onCreateFromTemplate?: (
-    file: string,
-    name: string,
-    computer?: string,
-    plugins?: string[],
-  ) => Promise<string | null>;
-  onTemplatePreview?: (preview: import("@/pages/chat").BotTemplatePreviewResult) => void;
-  // Opens the Chat a row's Bot names.
-  onChat: (chat: Chat, waiting?: AttentionEntry) => void;
-  onGroup?: (group: Group, waiting?: AttentionEntry) => void;
-  onCreateGroup?: (
-    name: string,
-    users: string[],
-    bots: string[],
-    isPublic: boolean,
-    description?: string,
-  ) => Promise<string | null>;
-  // Opens the one Group's settings sheet: its name and description.
-  onGroupSettings?: (group: Group) => void;
-  // Asks the shell to confirm leaving, archiving, or deleting this Group.
-  onGroupAction?: (group: Group, action: GroupAction) => void;
-  // Restores an archived Group directly from its row menu.
-  onGroupRestore?: (group: Group) => Promise<string | null>;
-  // Opens the Chat a Bot names when this page has not read it yet.
-  onStart: (bot: Bot) => void;
-  // Reads the Computers the roster's forms describe, before they offer them.
-  onNameBot: () => void;
-  // Opens the search surface over the client.
-  onSearch: () => void;
-  // Whether the search surface is open, so the entry reads as the one open.
-  searchOpen: boolean;
-  // How many times the New Bot shortcut asked for the form. The roster owns
-  // the form, so the shortcut only counts requests.
-  newBotRequest: number;
-  onPlugins: () => void;
-  onBoards?: () => void;
-  onBoard?: (board: BoardView) => void;
-  // Board row actions open the shell's sheets and confirmations, so a Board
-  // that is not on screen still shares, archives, restores, or deletes in
-  // place.
-  onBoardSettings?: (board: BoardView, tab: "settings" | "share") => void;
-  onBoardInfo?: (board: BoardView) => void;
-  onBoardArchive?: (board: BoardView) => void;
-  onBoardRestore?: (board: BoardView) => Promise<string | null>;
-  onBoardDelete?: (board: BoardView) => void;
-  // Opens the Space-wide waiting sheet from the quiet inbox in the head.
-  onOpenAttention?: () => void;
-  onAllTasks?: () => void;
-  onAutomations?: () => void;
-  onSettings: () => void;
-  // Opens Settings on this device's notification settings, from the Get the
-  // app dialog an already installed Home Screen app opens.
-  onOpenNotifications?: () => void;
-  // Opens Settings on the Connect phone view, where an installed Android app pairs.
-  onOpenConnect?: () => void;
-  // Opens the desktop shell's Remote Access view for a Local Space on this computer.
-  onOpenRemoteAccess?: () => void;
-  // Opens Settings → Computers in its pairing-add flow. The empty 0-Bot state
-  // offers it on every viewport, including the phone's Roster home.
-  onOpenComputers?: () => void;
-  // The Hosted Space this browser serves, when its deployment gave the client
-  // a Your Spaces page. Absent in the desktop shell, which reads its own list,
-  // and in a Local Space, which has no deployment.
-  hostedSpace?: { name: string | null; yourSpacesUrl: string } | null;
-  // Opens Settings on this Space's Space group, from the Hosted chip.
-  onSpaceSettings?: () => void;
-  // The Console pages the account menu links to on a Hosted Space; null on a
-  // Local Space, whose account menu keeps Settings and Sign out alone.
-  consoleLinks?: ConsoleLinks | null;
-  // The Deployment this page resolved, which names the installers the account
-  // menu's Get the app item offers. Absent keeps the menu without the item.
-  deployment?: DeploymentConfig | null;
-  // The Space greeted with a newer compatible client release; shows a quiet
-  // monochrome update row above the account footer.
-  updateAvailable?: boolean;
-  // Optional reload callback override for tests; defaults to resetAndReloadApp.
-  onReloadApp?: () => Promise<boolean>;
-  onSignOut: () => void;
-  notificationBusy: (scope: NotificationScope) => boolean;
-  notificationMuted: (scope: NotificationScope) => boolean;
-  onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-}
-
-export default function Roster(props: RosterProps) {
+export default function Roster(props: RosterPorts) {
   // The shortcut starts typing immediately. Opening the sheet from the menu
   // on a phone leaves the soft keyboard closed until the User taps a field.
   const [naming, setNaming] = createSignal<"menu" | "shortcut" | null>(null);
@@ -325,9 +108,9 @@ export default function Roster(props: RosterProps) {
     hostname: window.location.hostname,
     href: window.location.href,
   });
-  const appDownloads = createMemo(() => appDownloadStateFrom(props.deployment));
+  const appDownloads = createMemo(() => appDownloadStateFrom(props.chrome.deployment()));
   const appGuide = createMemo<AppGuide | null>(() => {
-    const deployment = props.deployment;
+    const deployment = props.chrome.deployment();
     return deployment === null || deployment === undefined
       ? null
       : resolveAppGuide({
@@ -344,7 +127,7 @@ export default function Roster(props: RosterProps) {
   // Ambient desktop-browser footer trigger: stays quiet on phones, inside the
   // Desktop or Android shell, and once the page is already installed as a PWA.
   const footerAppEntry = createMemo(() =>
-    !props.mobile &&
+    !props.chrome.mobile() &&
     !clientEnv.inNehaDesktopApp &&
     !clientEnv.inNehaAndroidApp &&
     !clientEnv.standalone &&
@@ -366,10 +149,10 @@ export default function Roster(props: RosterProps) {
   // It is a read-only look at the Chat's latest Message: opening it neither
   // switches the Chat nor clears its unread mark.
   const [peek, setPeek] = createSignal<HTMLButtonElement | null>(null);
-  let peekPanel: HTMLDivElement | undefined;
+  const [peekPanelEl, setPeekPanelEl] = createSignal<HTMLDivElement>();
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
   let peekHideTimer: ReturnType<typeof setTimeout> | undefined;
-  let suppressPeekFocus = false;
+  const [suppressPeekFocus, setSuppressPeekFocus] = createSignal(false);
   let list: HTMLDivElement | undefined;
   // The props the roster draws, indexed once per change instead of scanning a
   // list for every row on every render. A map keeps the first entry for a key,
@@ -377,7 +160,7 @@ export default function Roster(props: RosterProps) {
   const botsById = createMemo(() => {
     const map = new Map<string, Bot>();
     let primaryId: string | null = null;
-    for (const bot of props.bots) {
+    for (const bot of props.data.bots()) {
       if (!map.has(bot.id)) map.set(bot.id, bot);
       if (primaryId === null && bot.primary) primaryId = bot.id;
     }
@@ -385,52 +168,63 @@ export default function Roster(props: RosterProps) {
   });
   const chatsByBot = createMemo(() => {
     const map = new Map<string, Chat>();
-    for (const chat of props.chats) {
+    for (const chat of props.data.chats()) {
       if (!map.has(chat.bot)) map.set(chat.bot, chat);
     }
     return map;
   });
   const usersById = createMemo(() => {
     const map = new Map<string, User>();
-    for (const user of props.users ?? []) {
+    for (const user of props.data.users() ?? []) {
       if (!map.has(user.id)) map.set(user.id, user);
     }
     return map;
   });
   const groupsById = createMemo(() => {
     const map = new Map<string, Group>();
-    for (const group of props.groups ?? []) {
+    for (const group of props.data.groups() ?? []) {
       if (!map.has(group.id)) map.set(group.id, group);
     }
     return map;
   });
   const attentionByConversation = createMemo(() => {
     const map = new Map<string, AttentionEntry>();
-    for (const entry of props.attention) {
-      const id = entry.conversation?.id;
-      if (id !== undefined && !map.has(id)) map.set(id, entry);
+    for (const entry of props.data.attention()) {
+      const id = entry.conversation?.id ?? entry.conversationId;
+      if (!id) continue;
+      const existing = map.get(id);
+      if (!existing || compareWaitingEntries(entry, existing) < 0) map.set(id, entry);
     }
     return map;
   });
   const attentionByBotGroup = createMemo(() => {
     const map = new Map<string, AttentionEntry>();
-    for (const entry of props.attention) {
+    for (const entry of props.data.attention()) {
       if (entry.bot === null || entry.conversation === null) continue;
-      if (!isGroup(entry.conversation) || map.has(entry.bot)) continue;
-      map.set(entry.bot, entry);
+      if (!isGroup(entry.conversation)) continue;
+      const existing = map.get(entry.bot);
+      if (!existing || compareWaitingEntries(entry, existing) < 0) map.set(entry.bot, entry);
+    }
+    return map;
+  });
+  const groupWaitingByConversation = createMemo(() => {
+    const map = new Map<string, GroupWaiting>();
+    for (const group of props.data.groups() ?? []) {
+      const waiting = groupWaitingForMe(group.id, props.data.attention());
+      if (waiting) map.set(group.id, waiting);
     }
     return map;
   });
   const boardsById = createMemo(() => {
     const map = new Map<string, BoardView>();
-    for (const board of [...(props.boards ?? []), ...(props.archivedBoards ?? [])]) {
+    for (const board of [...(props.data.boards() ?? []), ...(props.data.archivedBoards() ?? [])]) {
       if (!map.has(board.board)) map.set(board.board, board);
     }
     return map;
   });
   const boardWaiting = createMemo(() => {
     const waiting: Record<string, boolean> = {};
-    for (const entry of props.attention) {
+    for (const entry of props.data.attention()) {
       const id = entry.conversationId ?? entry.conversation?.id;
       if (id && boardsById().has(id)) waiting[id] = true;
     }
@@ -439,21 +233,22 @@ export default function Roster(props: RosterProps) {
   // A Chat whose Bot is no longer usable keeps its place after the Bot rows.
   // The identifier order is the same ordinal order the Bot rows use.
   const unavailableChats = createMemo(() =>
-    props.chats
+    props.data
+      .chats()
       .filter((chat) => chat.bot_usable === false)
       .sort((left, right) => compareBotIds(left.id, right.id)),
   );
   // The shared action projection, so the roster entry and the sheet agree on
   // what waits.
   const attentionCounts = () => {
-    const groups = props.attentionGroups;
+    const groups = props.data.attentionGroups();
     if (groups !== undefined) return groups.counts;
     return projectAttentionGroups({
-      entries: props.attention,
+      entries: props.data.attention(),
       outcomes: [],
-      boards: [...(props.boards ?? []), ...(props.archivedBoards ?? [])],
-      groups: props.groups ?? [],
-      account: props.account,
+      boards: [...(props.data.boards() ?? []), ...(props.data.archivedBoards() ?? [])],
+      groups: props.data.groups() ?? [],
+      account: props.chrome.account(),
     }).counts;
   };
   // The inbox entry appears only for work the reader can act on: waiting
@@ -463,7 +258,7 @@ export default function Roster(props: RosterProps) {
     const counts = attentionCounts();
     if (counts.waiting > 0) return t("attention.section.waiting");
     if (counts.retryable > 0) return t("attention.section.retryable");
-    const blockingUpdates = (props.computerUpdates ?? []).filter((notice) =>
+    const blockingUpdates = (props.data.computerUpdates() ?? []).filter((notice) =>
       computerUpdateBlocksConnection(notice.status),
     );
     if (blockingUpdates.length === 0) return null;
@@ -489,63 +284,27 @@ export default function Roster(props: RosterProps) {
   const [restoringBoard, setRestoringBoard] = createSignal<string | null>(null);
   const [restoringGroup, setRestoringGroup] = createSignal<string | null>(null);
   async function restoreGroupFromMenu(group: Group) {
-    if (restoringGroup() === group.id || !props.onGroupRestore) return;
+    if (restoringGroup() === group.id || !props.actions.onGroupRestore) return;
     setRestoringGroup(group.id);
     setRowMenuError(null);
-    const refused = await props.onGroupRestore(group);
+    const refused = await props.actions.onGroupRestore(group);
     setRestoringGroup(null);
     if (refused === null) closeRowMenu();
     else setRowMenuError(refused);
   }
 
-  // The Board row menu's single panel keeps its data hooks in step when the
-  // reader opens another Board's menu without closing the first.
-  let boardMenuPanel: HTMLDivElement | undefined;
-  createEffect(
-    () => rowMenu(),
-    (menu) => {
-      if (boardMenuPanel === undefined) return;
-      if (menu?.kind === "board") {
-        boardMenuPanel.dataset.boardMenu = menu.id;
-        boardMenuPanel.dataset.boardMenuPanel = menu.id;
-      } else {
-        delete boardMenuPanel.dataset.boardMenu;
-        delete boardMenuPanel.dataset.boardMenuPanel;
-      }
-    },
-  );
-
   function noteResidentMenu(open: boolean) {
     setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
   }
-  // Which Group list the roster shows: active Groups by default, archived ones
-  // on request when any exist.
-  const [showArchivedGroups, setShowArchivedGroups] = createSignal(false);
-  const activeGroups = createMemo(() =>
-    (props.groups ?? []).filter((group) => group.archived !== true),
-  );
-  const archivedGroups = createMemo(() =>
-    (props.groups ?? []).filter((group) => group.archived === true),
-  );
-  const hasArchivedGroups = () => archivedGroups().length > 0;
-  const visibleGroups = createMemo(() =>
-    showArchivedGroups() && hasArchivedGroups() ? archivedGroups() : activeGroups(),
-  );
-  createEffect(
-    () => hasArchivedGroups(),
-    (archived) => {
-      if (!archived) setShowArchivedGroups(false);
-    },
-  );
   // Which Board list the roster shows: the active Boards by default, the
   // archived ones on request. The Board section renders it; the scroll effect
   // below also needs to know whether the active Board is listed.
   const [showArchivedBoards, setShowArchivedBoards] = createSignal(false);
-  const hasArchivedBoards = () => (props.archivedBoards ?? []).length > 0;
+  const hasArchivedBoards = () => (props.data.archivedBoards() ?? []).length > 0;
   const visibleBoards = createMemo(() =>
     showArchivedBoards() && hasArchivedBoards()
-      ? (props.archivedBoards ?? [])
-      : (props.boards ?? []),
+      ? (props.data.archivedBoards() ?? [])
+      : (props.data.boards() ?? []),
   );
   const visibleBoardIds = createMemo(() => new Set(visibleBoards().map((known) => known.board)));
   createEffect(
@@ -561,18 +320,18 @@ export default function Roster(props: RosterProps) {
   // search result, or creation opened is the row the reader needs to see.
   createEffect(
     () => {
-      const boardId = props.activeBoardId;
+      const boardId = props.selection.activeBoardId();
       if (boardId) {
         const listed = visibleBoardIds().has(boardId);
         return listed ? `board:${boardId}` : null;
       }
-      const groupId = props.activeGroup?.id;
-      const chatId = props.activeChat?.id;
+      const groupId = props.selection.activeGroup()?.id;
+      const chatId = props.selection.activeChat()?.id;
       const id = groupId ?? chatId;
       const listed = groupId
         ? groupsById().has(groupId)
         : chatId !== null && chatId !== undefined
-          ? props.bots.length > 0 || unavailableChats().length > 0
+          ? props.data.bots().length > 0 || unavailableChats().length > 0
           : false;
       return listed ? id : null;
     },
@@ -606,12 +365,12 @@ export default function Roster(props: RosterProps) {
   const updateTip = useTooltip({
     content: () => (updateFailed() ? t("outdated.failed") : t("roster.updateTooltip")),
     anchor: updateButton,
-    disabled: () => !props.collapsed || !props.updateAvailable,
+    disabled: () => !props.chrome.collapsed() || !props.chrome.updateAvailable(),
     describe: () => false,
     keyboardFocusOnly: true,
   });
   createEffect(
-    () => props.updateAvailable === true,
+    () => props.chrome.updateAvailable() === true,
     (available) => {
       if (!available) {
         setUpdatingApp(false);
@@ -623,7 +382,7 @@ export default function Roster(props: RosterProps) {
     if (updatingApp()) return;
     setUpdatingApp(true);
     setUpdateFailed(false);
-    const started = await (props.onReloadApp ?? resetAndReloadApp)();
+    const started = await (props.chrome.onReloadApp ?? resetAndReloadApp)();
     if (!started) {
       setUpdatingApp(false);
       setUpdateFailed(true);
@@ -677,9 +436,9 @@ export default function Roster(props: RosterProps) {
   // The role the account holds, in the User's words.
   const roleLabel = () =>
     t(
-      props.account.role === "owner"
+      props.chrome.account().role === "owner"
         ? "roster.role.owner"
-        : props.account.role === "admin"
+        : props.chrome.account().role === "admin"
           ? "roster.role.admin"
           : "roster.role.member",
     );
@@ -687,14 +446,17 @@ export default function Roster(props: RosterProps) {
   // The Chat this page holds for one Bot. A Bot's Chat exists for as long as
   // the Bot does, so a Chat the page has not read yet is still named by it.
   function chatOf(bot: Bot): Chat | null {
-    return chatsByBot().get(bot.id) ?? (props.activeChat?.bot === bot.id ? props.activeChat : null);
+    return (
+      chatsByBot().get(bot.id) ??
+      (props.selection.activeChat()?.bot === bot.id ? props.selection.activeChat() : null)
+    );
   }
 
   // The owner of a Bot this User does not own, by the name the Space lists. An
   // owner the page cannot name keeps a plain shared mark rather than a made-up
   // name.
   function ownerOf(bot: Bot): string | null {
-    if (bot.owner === props.account.id) return null;
+    if (bot.owner === props.chrome.account().id) return null;
     return usersById().get(bot.owner)?.display_name ?? t("roster.shared");
   }
 
@@ -710,27 +472,28 @@ export default function Roster(props: RosterProps) {
         // entry, not the Chat's own status, is what the row reads.
         return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
       }
-      const status = props.statuses[chat.id] ?? null;
+      const status = props.data.statuses()[chat.id] ?? null;
       return botStateOf({
-        status,
-        waiting:
-          entry !== undefined ||
-          status === "waiting" ||
-          (chat.background ?? []).some((item) => item.status === "waiting"),
-        unread: props.unread[chat.id] === true,
+        // A Bot row marks waiting only for its own L1 entry; the coarse Chat
+        // status also reflects another member's shared wait and must not tint
+        // this list.
+        status: status === "waiting" ? null : status,
+        waiting: entry !== undefined,
+        unread: props.data.unread()[chat.id] === true,
         detail: entry?.detail ?? null,
-        progress: props.progress[chat.id] ?? null,
+        progress: props.data.progress()[chat.id] ?? null,
       });
     })();
-    if (base.text !== null || props.models === undefined || chat?.bot_usable === false) {
+    const models = props.data.models();
+    if (base.text !== null || models === undefined || chat?.bot_usable === false) {
       return base;
     }
     const readiness = botModelReadiness(
       bot,
-      props.models,
-      props.providers ?? [],
-      props.allowPersonalProviders,
-      deploymentCreditGateOf(props.deploymentCredit),
+      models,
+      props.data.providers() ?? [],
+      props.data.allowPersonalProviders(),
+      deploymentCreditGateOf(props.data.deploymentCredit()),
     );
     if (readiness === "needs_setup") {
       return { tone: "attention" as const, mark: "waiting" as const, text: t("roster.needsModel") };
@@ -757,7 +520,7 @@ export default function Roster(props: RosterProps) {
   // Message, or what the Chat would say once it holds one.
   function previewOf(bot: Bot, chat: Chat | null): string {
     if (chat === null) return t("roster.start");
-    const recorded = props.previews[chat.id];
+    const recorded = props.data.previews()[chat.id];
     if (recorded && "text" in recorded) {
       if (recorded.text) {
         const code = failureCodeOf(undefined, recorded.text);
@@ -779,7 +542,7 @@ export default function Roster(props: RosterProps) {
   // preview. Empty text is no draft.
   function draftOf(conversationId: string | null): string {
     if (conversationId === null) return "";
-    const raw = props.drafts?.[conversationId];
+    const raw = props.data.drafts()?.[conversationId];
     if (raw === undefined || raw.trim() === "") return "";
     return plainPreview(raw);
   }
@@ -787,26 +550,26 @@ export default function Roster(props: RosterProps) {
   // When the latest Message landed, as the record wrote the time.
   function timeOf(chat: Chat | null): string | null {
     if (chat === null) return null;
-    const recorded = props.previews[chat.id];
+    const recorded = props.data.previews()[chat.id];
     if (!recorded || !("text" in recorded) || recorded.at === undefined) return null;
     return timeOfDay(recorded.at);
   }
 
   // A workspace view replaces the conversation and owns the selected mark.
   const chatSurfaceActive = () =>
-    !props.libraryOpen &&
-    !props.boardsOpen &&
-    !props.activeBoardId &&
-    !props.allTasksOpen &&
-    !props.automationsOpen;
+    !props.selection.libraryOpen() &&
+    !props.selection.boardsOpen() &&
+    !props.selection.activeBoardId() &&
+    !props.selection.allTasksOpen() &&
+    !props.selection.automationsOpen();
 
   // The account row's Workspace entry owns the selected mark while a Boards,
   // All Tasks, Automations, or Plugins surface is on screen.
   const workspaceOpen = () =>
-    props.libraryOpen ||
-    props.boardsOpen === true ||
-    props.allTasksOpen === true ||
-    props.automationsOpen === true;
+    props.selection.libraryOpen() ||
+    props.selection.boardsOpen() === true ||
+    props.selection.allTasksOpen() === true ||
+    props.selection.automationsOpen() === true;
 
   function clearPeekTimers() {
     clearTimeout(peekTimer);
@@ -815,13 +578,17 @@ export default function Roster(props: RosterProps) {
     peekHideTimer = undefined;
   }
 
+  function schedulePeek(run: () => void) {
+    peekTimer = setTimeout(run, PEEK_DELAY_MS);
+  }
+
   function closePeek() {
     clearPeekTimers();
     setPeek(null);
   }
 
   function openPeek(row: HTMLButtonElement) {
-    if (props.mobile || peek() === row || !row.isConnected) return;
+    if (props.chrome.mobile() || peek() === row || !row.isConnected) return;
     // Another surface owns the keyboard or the screen; the preview waits.
     if (rowMenu() !== null || residentMenuCount() > 0) return;
     const box = row.getBoundingClientRect();
@@ -843,8 +610,8 @@ export default function Roster(props: RosterProps) {
       peekHideTimer = undefined;
       if (peek() === null) return;
       const active = document.activeElement;
-      if (peek()?.parentElement?.contains(active) || peekPanel?.contains(active)) return;
-      if (peekPanel?.matches(":hover")) return;
+      if (peek()?.parentElement?.contains(active) || peekPanelEl()?.contains(active)) return;
+      if (peekPanelEl()?.matches(":hover")) return;
       closePeek();
     }, PEEK_HIDE_MS);
   }
@@ -853,10 +620,10 @@ export default function Roster(props: RosterProps) {
   // request to preview: only a reader's own click or Tab is.
   function focusQuiet(element: HTMLElement | null | undefined) {
     if (!element) return;
-    suppressPeekFocus = true;
+    setSuppressPeekFocus(true);
     element.focus();
     queueMicrotask(() => {
-      suppressPeekFocus = false;
+      setSuppressPeekFocus(false);
     });
   }
 
@@ -876,10 +643,10 @@ export default function Roster(props: RosterProps) {
   createEffect(
     () =>
       [
-        props.activeChat?.id,
-        props.activeGroup?.id,
+        props.selection.activeChat()?.id,
+        props.selection.activeGroup()?.id,
         workspaceOpen(),
-        props.mobile,
+        props.chrome.mobile(),
         botsById().primaryId,
       ] as const,
     () => closePeek(),
@@ -892,10 +659,10 @@ export default function Roster(props: RosterProps) {
   function open(bot: Bot, chat: Chat | null, waiting?: AttentionEntry) {
     // A Bot can be waiting for this reader in a Group even if they have never
     // opened a private Chat. Follow the row's request, not a new empty Chat.
-    if (waiting?.conversation && isGroup(waiting.conversation) && props.onGroup) {
-      props.onGroup(waiting.conversation, waiting);
-    } else if (chat === null) props.onStart(bot);
-    else props.onChat(chat, waiting);
+    if (waiting?.conversation && isGroup(waiting.conversation) && props.actions.onGroup) {
+      props.actions.onGroup(waiting.conversation, waiting);
+    } else if (chat === null) props.actions.onStart(bot);
+    else props.actions.onChat(chat, waiting);
   }
 
   function rowMenuFor(kind: RowMenuKind, id: string) {
@@ -953,9 +720,12 @@ export default function Roster(props: RosterProps) {
 
   async function toggleBotMute(bot: Bot) {
     const scope: NotificationScope = { kind: "bot", bot: bot.id };
-    if (props.notificationBusy(scope)) return;
+    if (props.chrome.notifications.busy(scope)) return;
     setRowMenuError(null);
-    const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
+    const saved = await props.chrome.notifications.change(
+      scope,
+      !props.chrome.notifications.muted(scope),
+    );
     if (rowMenu()?.kind !== "bot" || rowMenu()?.id !== bot.id) return;
     if (saved) closeRowMenu();
     else setRowMenuError(t("notify.error"));
@@ -963,9 +733,12 @@ export default function Roster(props: RosterProps) {
 
   async function toggleGroupMute(group: Group) {
     const scope: NotificationScope = { kind: "group", group: group.id };
-    if (props.notificationBusy(scope)) return;
+    if (props.chrome.notifications.busy(scope)) return;
     setRowMenuError(null);
-    const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
+    const saved = await props.chrome.notifications.change(
+      scope,
+      !props.chrome.notifications.muted(scope),
+    );
     if (rowMenu()?.kind !== "group" || rowMenu()?.id !== group.id) return;
     if (saved) closeRowMenu();
     else setRowMenuError(t("notify.error"));
@@ -973,21 +746,24 @@ export default function Roster(props: RosterProps) {
 
   async function toggleBoardMute(board: BoardView) {
     const scope: NotificationScope = { kind: "board", board: board.board };
-    if (props.notificationBusy(scope)) return;
+    if (props.chrome.notifications.busy(scope)) return;
     setRowMenuError(null);
-    const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
+    const saved = await props.chrome.notifications.change(
+      scope,
+      !props.chrome.notifications.muted(scope),
+    );
     if (rowMenu()?.kind !== "board" || rowMenu()?.id !== board.board) return;
     if (saved) closeRowMenu();
     else setRowMenuError(t("notify.error"));
   }
 
   async function restoreBoardFromMenu(board: BoardView) {
-    if (props.onBoardRestore === undefined || restoringBoard() !== null) return;
+    if (props.actions.onBoardRestore === undefined || restoringBoard() !== null) return;
     setRowMenuError(null);
     setRestoringBoard(board.board);
     let refused: string | null;
     try {
-      refused = await props.onBoardRestore(board);
+      refused = await props.actions.onBoardRestore(board);
     } finally {
       setRestoringBoard((current) => (current === board.board ? null : current));
     }
@@ -1003,6 +779,18 @@ export default function Roster(props: RosterProps) {
     if (menu?.kind !== "board") return null;
     return boardsById().get(menu.id) ?? null;
   };
+  const botMenuBot = () => {
+    const menu = rowMenu();
+    return menu?.kind === "bot" ? (botsById().map.get(menu.id) ?? null) : null;
+  };
+  const botMenuChat = () => {
+    const known = botMenuBot();
+    return known === null ? null : chatOf(known);
+  };
+  const groupMenuGroup = () => {
+    const menu = rowMenu();
+    return menu?.kind === "group" ? (groupsById().get(menu.id) ?? null) : null;
+  };
   // A Bot, Group, or Board removed by another client while its row menu is
   // open closes the menu instead of leaving a dead anchor and stranded state.
   createEffect(
@@ -1010,8 +798,8 @@ export default function Roster(props: RosterProps) {
       const menu = rowMenu();
       if (menu === null) return false;
       if (menu.kind === "board") return boardMenuBoard() === null;
-      if (menu.kind === "bot") return !props.bots.some((bot) => bot.id === menu.id);
-      return !(props.groups ?? []).some((group) => group.id === menu.id);
+      if (menu.kind === "bot") return !props.data.bots().some((bot) => bot.id === menu.id);
+      return !(props.data.groups() ?? []).some((group) => group.id === menu.id);
     },
     (orphaned) => {
       if (orphaned) {
@@ -1025,35 +813,35 @@ export default function Roster(props: RosterProps) {
     switch (action) {
       case "share":
         closeRowMenu();
-        props.onBoardSettings?.(board, "share");
+        props.actions.onBoardSettings?.(board, "share");
         return;
       case "settings":
         closeRowMenu();
-        props.onBoardSettings?.(board, "settings");
+        props.actions.onBoardSettings?.(board, "settings");
         return;
       case "info":
         closeRowMenu();
-        props.onBoardInfo?.(board);
+        props.actions.onBoardInfo?.(board);
         return;
       case "mute":
         void toggleBoardMute(board);
         return;
       case "archive":
         closeRowMenu();
-        props.onBoardArchive?.(board);
+        props.actions.onBoardArchive?.(board);
         return;
       case "restore":
         void restoreBoardFromMenu(board);
         return;
       case "delete":
         closeRowMenu();
-        props.onBoardDelete?.(board);
+        props.actions.onBoardDelete?.(board);
         return;
     }
   }
 
   function nameBot(from: "menu" | "shortcut") {
-    props.onNameBot();
+    props.actions.onNameBot();
     setNaming(from);
   }
 
@@ -1071,7 +859,7 @@ export default function Roster(props: RosterProps) {
   }
 
   function openNewGroup() {
-    props.onNameBot();
+    props.actions.onNameBot();
     setNewGroupOpen(true);
   }
 
@@ -1083,30 +871,76 @@ export default function Roster(props: RosterProps) {
   // The New Bot shortcut asks the roster for the form it owns.
   let requestedNewBot = 0;
   createTrackedEffect(() => {
-    const request = props.newBotRequest;
+    const request = props.chrome.newBotRequest();
     if (request === requestedNewBot) return;
     requestedNewBot = request;
-    if (!props.canCreateBot || naming()) return;
+    if (!props.data.canCreateBot() || naming()) return;
     nameBot("shortcut");
   });
 
   // A row menu names one Chat. Leaving that Chat clears any refusal the menu
   // showed, so the next Bot's menu never opens on the previous Chat's error.
   createEffect(
-    () => props.activeChat?.id ?? props.activeGroup?.id ?? null,
+    () => props.selection.activeChat()?.id ?? props.selection.activeGroup()?.id ?? null,
     () => {
       setRowMenuError(null);
     },
   );
 
+  // What the Bot rows read from the roster: the shared row menu and peek
+  // state, and the helpers that name a row's state and preview.
+  const botsRows: RosterBotsRows = {
+    attentionByConversation,
+    attentionByBotGroup,
+    unavailableChats,
+    chatOf,
+    ownerOf,
+    stateOf,
+    previewOf,
+    draftOf,
+    timeOf,
+    chatBotName,
+    backgroundLabel,
+    chatSurfaceActive,
+    open,
+    rowPressHandlers,
+    rowMenuFor,
+    openRowMenu,
+    closeRowMenu,
+    peek,
+    openPeek,
+    closePeek,
+    hidePeekSoon,
+    cancelPeekHide,
+    focusQuiet,
+    peekPanel: peekPanelEl,
+    setPeekPanel: setPeekPanelEl,
+    suppressPeekFocus,
+    clearPeekTimers,
+    schedulePeek,
+  };
+
+  // What the Group rows read from the roster: the shared row menu and press
+  // scope, and the draft preview helper.
+  const groupsRows: RosterGroupsRows = {
+    attentionByConversation,
+    groupWaitingByConversation,
+    chatSurfaceActive,
+    rowPressHandlers,
+    rowMenuFor,
+    openRowMenu,
+    closeRowMenu,
+    draftOf,
+  };
+
   return (
     <aside
       id="bot-roster"
-      class={`roster${props.collapsed ? " roster--collapsed" : ""}`}
+      class={`roster${props.chrome.collapsed() ? " roster--collapsed" : ""}`}
       aria-label={t("roster.list")}
     >
       <header class="roster__head">
-        <Show when={props.collapsed}>
+        <Show when={props.chrome.collapsed()}>
           <IconButton
             class="roster__expand"
             icon="columns"
@@ -1114,7 +948,7 @@ export default function Roster(props: RosterProps) {
             size="sm"
             shape="circle"
             variant="quiet"
-            onClick={() => props.onExpand?.()}
+            onClick={() => props.chrome.onExpand?.()}
           />
         </Show>
         <Show when={spaces}>
@@ -1149,13 +983,13 @@ export default function Roster(props: RosterProps) {
             onClose={spaceChipTip.hide}
           />
         </Show>
-        <Show when={!spaces && props.hostedSpace}>
+        <Show when={!spaces && props.chrome.hostedSpace()}>
           {(hosted) => (
             <HostedSpaceChip
               name={hosted().name}
               yourSpacesUrl={hosted().yourSpacesUrl}
               role={roleLabel()}
-              onSettings={() => props.onSpaceSettings?.()}
+              onSettings={() => props.nav.onSpaceSettings?.()}
             />
           )}
         </Show>
@@ -1170,7 +1004,7 @@ export default function Roster(props: RosterProps) {
               class="roster__inbox"
               data-attention-inbox
               ariaHasPopup="dialog"
-              onClick={() => props.onOpenAttention?.()}
+              onClick={() => props.nav.onOpenAttention?.()}
             />
           )}
         </Show>
@@ -1182,23 +1016,27 @@ export default function Roster(props: RosterProps) {
           shape="circle"
           variant="quiet"
           ariaHasPopup="dialog"
-          ariaExpanded={Boolean(props.searchOpen)}
+          ariaExpanded={Boolean(props.selection.searchOpen())}
           ariaKeyshortcuts="Meta+K Control+K"
           onClick={() => {
-            if (props.collapsed) props.onExpand?.();
-            props.onSearch();
+            if (props.chrome.collapsed()) props.chrome.onExpand?.();
+            props.nav.onSearch();
           }}
         />
         <RosterNewMenu
-          canCreateBot={props.canCreateBot}
-          modelsLoaded={props.models !== undefined}
+          canCreateBot={props.data.canCreateBot()}
+          modelsLoaded={props.data.models() !== undefined}
           createBotBlockedReason={
-            props.models === undefined || props.canCreateBot
+            props.data.models() === undefined || props.data.canCreateBot()
               ? undefined
-              : t(props.account.is_admin ? "roster.new.blocked.admin" : "roster.new.blocked.member")
+              : t(
+                  props.chrome.account().is_admin
+                    ? "roster.new.blocked.admin"
+                    : "roster.new.blocked.member",
+                )
           }
-          onCreateGroup={props.onCreateGroup ? openNewGroup : undefined}
-          onCreateBoard={props.onCreateBoard}
+          onCreateGroup={props.actions.onCreateGroup ? openNewGroup : undefined}
+          onCreateBoard={props.actions.onCreateBoard}
           naming={naming() !== null}
           onNewBot={() => nameBot("menu")}
           onTrigger={(button) => {
@@ -1208,17 +1046,17 @@ export default function Roster(props: RosterProps) {
         />
       </header>
 
-      {props.homeBanner}
+      {props.chrome.homeBanner()}
 
       <nav class="roster__nav" aria-label={t("roster.nav")}>
         <div class="roster__list" ref={list} onScroll={closePeek}>
           <Show
             when={
-              props.readFailed &&
-              !props.workspaceFailed &&
-              (props.bots.length > 0 || (props.groups ?? []).length > 0) &&
-              props.activeChat === null &&
-              (props.activeGroup ?? null) === null
+              props.data.readFailed() &&
+              !props.data.workspaceFailed() &&
+              (props.data.bots().length > 0 || (props.data.groups() ?? []).length > 0) &&
+              props.selection.activeChat() === null &&
+              (props.selection.activeGroup() ?? null) === null
             }
           >
             <EmptyState
@@ -1228,7 +1066,7 @@ export default function Roster(props: RosterProps) {
               class="roster__empty"
               title={t("roster.readFailed")}
               action={
-                <Button size="sm" onClick={props.onRetryWorkspace}>
+                <Button size="sm" onClick={props.actions.onRetryWorkspace}>
                   {t("boot.retry")}
                 </Button>
               }
@@ -1245,19 +1083,19 @@ export default function Roster(props: RosterProps) {
               <Loading fallback={null}>
                 <NewBotForm
                   fromShortcut={naming() === "shortcut"}
-                  computers={props.computers}
-                  commands={props.commands}
-                  defaultPersonalModelLabel={props.defaultPersonalModelLabel}
+                  computers={props.data.computers()}
+                  commands={props.data.commands()}
+                  defaultPersonalModelLabel={props.data.defaultPersonalModelLabel()}
                   onCreate={(name, computer, picture, instructions, description) =>
-                    props.onCreateBot(name, computer, picture, instructions, description)
+                    props.actions.onCreateBot(name, computer, picture, instructions, description)
                   }
-                  onCreateFromTemplate={props.onCreateFromTemplate}
-                  onTemplatePreview={props.onTemplatePreview}
+                  onCreateFromTemplate={props.actions.onCreateFromTemplate}
+                  onTemplatePreview={props.actions.onTemplatePreview}
                   onOpenComputers={
-                    props.onOpenComputers
+                    props.nav.onOpenComputers
                       ? () => {
                           setNaming(null);
-                          props.onOpenComputers?.();
+                          props.nav.onOpenComputers?.();
                         }
                       : undefined
                   }
@@ -1271,762 +1109,38 @@ export default function Roster(props: RosterProps) {
             </FaultBoundary>
           </Show>
           <div class="roster__entries">
-            <Show
-              when={props.bots.length > 0}
-              fallback={
-                (props.groups ?? []).length === 0 && unavailableChats().length === 0 ? (
-                  <EmptyState
-                    size="sm"
-                    align="start"
-                    live={Boolean(props.workspaceFailed || props.readFailed)}
-                    class="roster__empty"
-                    title={
-                      props.workspaceFailed || props.readFailed
-                        ? t("roster.failed.title")
-                        : t("roster.empty.title")
-                    }
-                    description={
-                      props.workspaceFailed || props.readFailed
-                        ? t("roster.failed.text")
-                        : t("roster.empty.text")
-                    }
-                    action={
-                      props.workspaceFailed || props.readFailed ? (
-                        <Button size="sm" onClick={props.onRetryWorkspace}>
-                          {t("boot.retry")}
-                        </Button>
-                      ) : props.onOpenComputers ? (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          data-open-computers
-                          onClick={() => props.onOpenComputers?.()}
-                        >
-                          {t("chat.pairing.action")}
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                ) : null
-              }
-            >
-              <For each={props.bots}>
-                {(bot) => {
-                  const chat = () => chatOf(bot);
-                  const entry = () => {
-                    const known = chat();
-                    const own = known ? attentionByConversation().get(known.id) : undefined;
-                    if (own) return own;
-                    // A request may wait in a Group this Bot works in. The
-                    // authoritative entry's bot names the row, so a Group
-                    // Question, credential request, or takeover still marks it.
-                    return attentionByBotGroup().get(bot.id);
-                  };
-                  const state = () => stateOf(bot, chat(), entry());
-                  // A working Bot's answer can also be unread; the row still
-                  // reads as working and keeps its running pulse.
-                  const stateKey = () => (state().tone === "running" ? "working" : state().mark);
-                  const active = () =>
-                    chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
-                  const preview = () => previewOf(bot, chat());
-                  const draft = () => draftOf(chat()?.id ?? null);
-                  const time = () => timeOf(chat());
-                  const trailDot = () =>
-                    state().mark === "waiting"
-                      ? "waiting"
-                      : state().mark === "unread"
-                        ? "unread"
-                        : null;
-                  const press = rowPressHandlers(
-                    "bot",
-                    () => bot.id,
-                    () => open(bot, chat(), entry()),
-                  );
-                  onCleanup(press.cancel);
-                  const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
-                  const previewHidden = () =>
-                    isPrimary() && !(props.mobile && (state().mark === "unread" || draft() !== ""));
-                  let primaryRow: HTMLButtonElement | undefined;
-                  const [rowEl, setRowEl] = createSignal<HTMLButtonElement>();
-                  const peeked = () => isPrimary() && peek() === primaryRow;
-                  const collapsedLabel = () =>
-                    props.collapsed
-                      ? `${bot.name}${ownerOf(bot) ? ` · ${ownerOf(bot)}` : ""}${
-                          state().text ? ` · ${state().text}` : ""
-                        }`
-                      : undefined;
-                  const rowTip = useTooltip({
-                    content: collapsedLabel,
-                    anchor: rowEl,
-                    disabled: () => !props.collapsed || peeked(),
-                    describe: () => false,
-                    keyboardFocusOnly: true,
-                  });
-                  const peekFocusable = () => [
-                    ...(peekPanel?.querySelectorAll<HTMLElement>(
-                      "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
-                    ) ?? []),
-                  ];
-                  const previewPrimary = () => {
-                    if (primaryRow && isPrimary() && !active()) openPeek(primaryRow);
-                  };
-                  onSettled(() => () => {
-                    if (primaryRow && untrack(peek) === primaryRow) closePeek();
-                  });
-                  return (
-                    <div
-                      class={`roster__item${isPrimary() ? " roster__item--primary" : ""}${peeked() ? " is-peeking" : ""}`}
-                      data-bot-item={bot.id}
-                      onPointerEnter={(event) => {
-                        if (!isPrimary() || props.mobile) return;
-                        if (event.pointerType === "touch" || event.pointerType === "pen") return;
-                        clearPeekTimers();
-                        if (!peeked()) peekTimer = setTimeout(previewPrimary, PEEK_DELAY_MS);
-                      }}
-                      onPointerLeave={() => {
-                        if (isPrimary()) hidePeekSoon();
-                      }}
-                      onFocusIn={(event) => {
-                        // A reverse Tab can land on More first. Do not replace
-                        // that button with the preview while it owns focus.
-                        if (
-                          event.target === primaryRow &&
-                          !suppressPeekFocus &&
-                          primaryRow?.matches(":focus-visible")
-                        )
-                          previewPrimary();
-                      }}
-                      onFocusOut={(event) => {
-                        if (!isPrimary()) return;
-                        const next = event.relatedTarget;
-                        if (
-                          next instanceof Node &&
-                          (event.currentTarget.contains(next) || peekPanel?.contains(next))
-                        )
-                          return;
-                        closePeek();
-                      }}
-                    >
-                      <button
-                        class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}${chat() !== null && props.unread[chat()!.id] === true && state().mark !== "waiting" ? " is-unread" : ""}${props.notificationMuted({ kind: "bot", bot: bot.id }) ? " is-muted" : ""}`}
-                        type="button"
-                        ref={(element) => {
-                          primaryRow = element;
-                          setRowEl(element);
-                        }}
-                        aria-current={active() ? "page" : undefined}
-                        aria-keyshortcuts="ContextMenu Shift+F10"
-                        data-bot-row={bot.id}
-                        data-unread={
-                          chat() !== null && props.unread[chat()!.id] === true ? "true" : undefined
-                        }
-                        onMouseEnter={rowTip.onMouseEnter}
-                        onMouseLeave={rowTip.onMouseLeave}
-                        onFocus={rowTip.onFocusIn}
-                        onBlur={rowTip.onFocusOut}
-                        onClick={press.handlers.onClick}
-                        onMouseDown={press.handlers.onMouseDown}
-                        onPointerDown={(event) => {
-                          rowTip.onPointerDown();
-                          press.handlers.onPointerDown(event);
-                        }}
-                        onPointerMove={press.handlers.onPointerMove}
-                        onPointerUp={press.handlers.onPointerUp}
-                        onPointerCancel={press.handlers.onPointerCancel}
-                        onPointerLeave={press.handlers.onPointerLeave}
-                        onContextMenu={press.handlers.onContextMenu}
-                        onKeyDown={(event) => {
-                          // The preview is portaled to the end of the body, so
-                          // Tab from the row steps into it instead of skipping
-                          // past the controls only a pointer could otherwise
-                          // reach.
-                          if (
-                            event.key === "Tab" &&
-                            !event.shiftKey &&
-                            peeked() &&
-                            event.target === event.currentTarget
-                          ) {
-                            const first = peekFocusable()[0];
-                            if (first) {
-                              event.preventDefault();
-                              first.focus();
-                              return;
-                            }
-                          }
-                          press.handlers.onKeyDown(event);
-                        }}
-                      >
-                        <span class="roster__avatar">
-                          <BotAvatar
-                            name={bot.name}
-                            size={isPrimary() ? "lg" : "md"}
-                            state={state().mark}
-                            showDot={isPrimary() || !props.mobile}
-                            picture={bot.picture}
-                          />
-                          <Show when={isPrimary()}>
-                            <span class="sr-only" data-primary-bot={bot.id}>
-                              {t("roster.primary")}
-                            </span>
-                          </Show>
-                        </span>
-                        <span class="roster__text">
-                          <span class="roster__top">
-                            <span class="roster__name">{bot.name}</span>
-                            <Show when={props.notificationMuted({ kind: "bot", bot: bot.id })}>
-                              <span
-                                class="roster__muted-icon"
-                                role="img"
-                                aria-label={t("roster.mutedLabel")}
-                              >
-                                <Icon name="bell-off" size="xs" />
-                              </span>
-                            </Show>
-                            {/* A Bot the reader does not own names its owner, so a
-                                shared Bot is not mistaken for one of theirs. The
-                                badge stands beside the ellipsised name rather
-                                than inside it, so a long name still truncates. */}
-                            <Show when={ownerOf(bot)}>
-                              {(owner) => (
-                                <Badge
-                                  class="roster__badge"
-                                  note
-                                  ariaLabel={t("roster.sharedBy", { name: owner() })}
-                                >
-                                  {owner()}
-                                </Badge>
-                              )}
-                            </Show>
-                            <Show when={!props.mobile}>
-                              <Show when={time()}>
-                                {(at) => <span class="roster__time">{at()}</span>}
-                              </Show>
-                            </Show>
-                          </span>
-                          <Show
-                            when={state().mark === "waiting"}
-                            fallback={
-                              <Show
-                                when={draft() !== ""}
-                                fallback={
-                                  <Show
-                                    when={state().text !== null}
-                                    fallback={
-                                      backgroundLabel(chat()) ? (
-                                        <span class="roster__preview">
-                                          {backgroundLabel(chat())}
-                                        </span>
-                                      ) : (
-                                        <span
-                                          class={
-                                            previewHidden()
-                                              ? "roster__preview sr-only"
-                                              : "roster__preview"
-                                          }
-                                        >
-                                          {preview()}
-                                        </span>
-                                      )
-                                    }
-                                  >
-                                    <span
-                                      class={`roster__state roster__state--${stateKey()}`}
-                                      data-roster-state={stateKey()}
-                                    >
-                                      {state().text}
-                                    </span>
-                                  </Show>
-                                }
-                              >
-                                <span
-                                  class={
-                                    previewHidden() ? "roster__preview sr-only" : "roster__preview"
-                                  }
-                                >
-                                  <span class="roster__draft-prefix" data-roster-draft>
-                                    {t("roster.draftPrefix")}
-                                  </span>
-                                  {draft()}
-                                </span>
-                              </Show>
-                            }
-                          >
-                            <span
-                              class="roster__state roster__state--waiting"
-                              data-roster-state="waiting"
-                            >
-                              {state().text}
-                            </span>
-                          </Show>
-                        </span>
-                        <Show when={props.mobile && !isPrimary()}>
-                          <Show when={time() || trailDot()}>
-                            <span class="roster__trail" data-roster-trail>
-                              <Show when={time()}>
-                                {(at) => <span class="roster__time">{at()}</span>}
-                              </Show>
-                              <Show when={trailDot()}>
-                                {(kind) => (
-                                  <span
-                                    class={`roster__dot roster__dot--trail roster__dot--${kind()}`}
-                                    data-roster-dot={kind()}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </Show>
-                            </span>
-                          </Show>
-                        </Show>
-                      </button>
-                      <Popover
-                        anchor={primaryRow}
-                        open={peeked()}
-                        onClose={(reason) => {
-                          if (reason === "escape" && peekPanel?.contains(document.activeElement)) {
-                            focusQuiet(primaryRow);
-                          }
-                          closePeek();
-                        }}
-                        align="start"
-                        minWidth={274}
-                        maxWidth={274}
-                        role="dialog"
-                        label={bot.name}
-                        class="roster__peek"
-                        panelRef={(element) => {
-                          peekPanel = element;
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== "Tab") return;
-                          const controls = peekFocusable();
-                          const first = controls[0];
-                          const last = controls[controls.length - 1];
-                          const active = document.activeElement;
-                          if (event.shiftKey && active === first) {
-                            event.preventDefault();
-                            focusQuiet(primaryRow);
-                            return;
-                          }
-                          if (!event.shiftKey && active === last) {
-                            event.preventDefault();
-                            closePeek();
-                            focusQuiet(primaryRow);
-                          }
-                        }}
-                      >
-                        <div
-                          class="roster__peek-inner"
-                          onPointerEnter={cancelPeekHide}
-                          onPointerLeave={hidePeekSoon}
-                        >
-                          <button
-                            class="roster__peek-body"
-                            type="button"
-                            aria-label={t("chat.createdBot.open", { name: bot.name })}
-                            onClick={() => {
-                              closePeek();
-                              // The preview shows the private Chat, even when
-                              // the row itself leads to a waiting Group card.
-                              open(bot, chat());
-                            }}
-                          >
-                            <span class="roster__peek-head">
-                              <span class="roster__peek-avatar">
-                                <BotAvatar
-                                  name={bot.name}
-                                  size="sm"
-                                  state={state().mark}
-                                  picture={bot.picture}
-                                />
-                              </span>
-                              <span class="roster__peek-name">{bot.name}</span>
-                              <Show when={time()}>
-                                {(at) => <span class="roster__peek-time">{at()}</span>}
-                              </Show>
-                            </span>
-                            <span class="roster__peek-text">{preview()}</span>
-                          </button>
-                          <IconButton
-                            icon="more"
-                            label={t("notify.rowMenu", { name: bot.name })}
-                            size="xs"
-                            class="roster__row-more roster__peek-more"
-                            data-bot-menu={bot.id}
-                            ariaHasPopup="menu"
-                            ariaExpanded={rowMenuFor("bot", bot.id) !== null}
-                            onClick={() => {
-                              const row = primaryRow;
-                              if (row) openRowMenu("bot", bot.id, row, null);
-                            }}
-                          />
-                        </div>
-                      </Popover>
-                      <Show when={!peeked()}>
-                        <IconButton
-                          icon="more"
-                          label={t("notify.rowMenu", { name: bot.name })}
-                          size="xs"
-                          class="roster__row-more"
-                          data-bot-menu={bot.id}
-                          ariaHasPopup="menu"
-                          ariaExpanded={rowMenuFor("bot", bot.id) !== null}
-                          onClick={(event) => {
-                            if (rowMenuFor("bot", bot.id) !== null) {
-                              closeRowMenu();
-                              return;
-                            }
-                            openRowMenu("bot", bot.id, event.currentTarget, null);
-                          }}
-                        />
-                      </Show>
-                      <MenuPanel
-                        anchor={rowMenuFor("bot", bot.id)?.anchor}
-                        point={rowMenuFor("bot", bot.id)?.point ?? null}
-                        open={rowMenuFor("bot", bot.id) !== null}
-                        sheet={props.mobile}
-                        onClose={onRowMenuClose}
-                        retainFocusOnSelect
-                        align="start"
-                        minWidth={200}
-                        maxWidth={248}
-                        label={t("notify.rowMenu", { name: bot.name })}
-                        class={props.mobile ? "roster-sheet" : undefined}
-                        panelRef={(element) => {
-                          element.id = `bot-menu-${bot.id}`;
-                          element.dataset.botMenu = bot.id;
-                          element.dataset.botMenuPanel = bot.id;
-                        }}
-                      >
-                        <Show when={props.mobile}>
-                          <span class="roster-sheet__head" role="presentation">
-                            <BotAvatar name={bot.name} size="sm" picture={bot.picture} />
-                            <span class="roster-sheet__name">{bot.name}</span>
-                          </span>
-                        </Show>
-                        <MenuItem
-                          icon="gear"
-                          label={t(
-                            bot.owner === props.account.id
-                              ? "roster.menu.details"
-                              : "roster.menu.viewDetails",
-                          )}
-                          ariaLabel={t(
-                            bot.owner === props.account.id
-                              ? "roster.menu.detailsFor"
-                              : "roster.menu.detailsFor",
-                            { name: bot.name },
-                          )}
-                          onSelect={() => {
-                            closeRowMenu();
-                            props.onDetails(bot);
-                          }}
-                        />
-                        <Show when={chat() !== null && props.onMarkUnread !== undefined}>
-                          <MenuItem
-                            icon="message"
-                            label={
-                              props.unread[chat()!.id] === true
-                                ? t("roster.menu.markRead")
-                                : t("roster.menu.markUnread")
-                            }
-                            data-unread-action={bot.id}
-                            onSelect={() => {
-                              const target = chat();
-                              if (!target) return;
-                              props.onMarkUnread?.(target.id, props.unread[target.id] !== true);
-                              closeRowMenu();
-                            }}
-                          />
-                        </Show>
-                        <MenuItem
-                          icon="bell"
-                          label={
-                            props.notificationMuted({ kind: "bot", bot: bot.id })
-                              ? t("notify.bot.unmute", { name: bot.name })
-                              : t("notify.bot.mute", { name: bot.name })
-                          }
-                          data-mute-action={bot.id}
-                          ariaDisabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
-                          onSelect={() => {
-                            if (props.notificationBusy({ kind: "bot", bot: bot.id })) return;
-                            void toggleBotMute(bot);
-                          }}
-                        />
-                        <Show when={rowMenuError()}>
-                          <p class="field__error" role="alert">
-                            {rowMenuError()}
-                          </p>
-                        </Show>
-                        <Show when={bot.owner === props.account.id && bot.primary !== true}>
-                          <MenuSeparator />
-                          <MenuItem
-                            icon="trash"
-                            danger
-                            label={t("roster.menu.delete", { name: bot.name })}
-                            data-delete-action={bot.id}
-                            onSelect={() => {
-                              closeRowMenu();
-                              props.onDelete(bot);
-                            }}
-                          />
-                        </Show>
-                      </MenuPanel>
-                      <TooltipPopover
-                        anchor={rowEl()}
-                        open={rowTip.open()}
-                        tooltipId={rowTip.tooltipId}
-                        content={collapsedLabel()}
-                        onClose={rowTip.hide}
-                      />
-                    </div>
-                  );
-                }}
-              </For>
-            </Show>
-            <For each={unavailableChats()}>
-              {(chat) => {
-                const active = () => chatSurfaceActive() && props.activeChat?.id === chat.id;
-                const name = () => chatBotName(chat);
-                return (
-                  <div class="roster__item" data-chat-item={chat.id}>
-                    <button
-                      class={`roster__row${active() ? " is-active" : ""}`}
-                      type="button"
-                      aria-current={active() ? "page" : undefined}
-                      data-chat-row={chat.id}
-                      onClick={() => props.onChat(chat)}
-                    >
-                      <span class="roster__avatar">
-                        <BotAvatar name={name()} picture={chat.bot_picture} />
-                      </span>
-                      <span class="roster__text">
-                        <span class="roster__top">
-                          <span class="roster__name">{name()}</span>
-                          <Show when={timeOf(chat)}>
-                            {(at) => <span class="roster__time">{at()}</span>}
-                          </Show>
-                        </span>
-                        <span class="roster__state">{t("roster.noLongerAvailable")}</span>
-                      </span>
-                    </button>
-                  </div>
-                );
-              }}
-            </For>
-            <Show when={(props.groups ?? []).length > 0}>
-              <Show when={props.bots.length > 0 || hasArchivedGroups()}>
-                <div class="roster__groups-head">
-                  <h2 class="roster__group-heading">{t("roster.groups")}</h2>
-                  <Show when={hasArchivedGroups() && !props.collapsed}>
-                    <SegmentedControl<"active" | "archived">
-                      label={t("roster.groups")}
-                      value={showArchivedGroups() ? "archived" : "active"}
-                      items={[
-                        { value: "active", label: t("boards.active") },
-                        { value: "archived", label: t("boards.archived") },
-                      ]}
-                      onChange={(next) => setShowArchivedGroups(next === "archived")}
-                    />
-                  </Show>
-                </div>
-              </Show>
-              <Show
-                when={visibleGroups().length > 0}
-                fallback={
-                  <Show when={!props.collapsed && hasArchivedGroups() && !showArchivedGroups()}>
-                    <p class="roster__boards-empty">{t("group.archived.activeEmpty")}</p>
-                  </Show>
-                }
-              >
-                <For each={visibleGroups()}>
-                  {(group) => {
-                    const entry = () => attentionByConversation().get(group.id);
-                    const press = rowPressHandlers(
-                      "group",
-                      () => group.id,
-                      () => props.onGroup?.(group, entry()),
-                    );
-                    onCleanup(press.cancel);
-                    const menu = () => rowMenuFor("group", group.id);
-                    const scope = (): NotificationScope => ({ kind: "group", group: group.id });
-                    return (
-                      <div class="roster__item" data-group-item={group.id}>
-                        <GroupRow
-                          group={group}
-                          collapsed={props.collapsed}
-                          account={props.account}
-                          soloLocal={props.soloLocal}
-                          bots={props.bots}
-                          users={props.users ?? []}
-                          active={chatSurfaceActive() && props.activeGroup?.id === group.id}
-                          status={props.groupStatuses?.[group.id] ?? "idle"}
-                          progress={props.groupProgress?.[group.id]}
-                          preview={props.previews[group.id]}
-                          relevantPreview={props.relevantPreviews?.[group.id]}
-                          hasMention={props.mentionUnread?.[group.id] === true}
-                          muted={props.notificationMuted(scope())}
-                          unread={props.unread[group.id] === true}
-                          waitingOn={props.groupWaitingOn?.(group)}
-                          onOpen={() => props.onGroup?.(group, entry())}
-                          triggers={press.handlers}
-                          mobile={props.mobile}
-                          draft={group.archived === true ? "" : draftOf(group.id)}
-                        />
-                        <IconButton
-                          icon="more"
-                          label={t("group.more", { name: group.name })}
-                          size="xs"
-                          class="roster__row-more"
-                          data-group-menu={group.id}
-                          ariaHasPopup="menu"
-                          ariaExpanded={menu() !== null}
-                          onClick={(event) => {
-                            if (menu() !== null) {
-                              closeRowMenu();
-                              return;
-                            }
-                            openRowMenu("group", group.id, event.currentTarget, null);
-                          }}
-                        />
-                        <MenuPanel
-                          anchor={menu()?.anchor}
-                          point={menu()?.point ?? null}
-                          open={menu() !== null}
-                          sheet={props.mobile}
-                          onClose={onRowMenuClose}
-                          retainFocusOnSelect
-                          align="start"
-                          minWidth={200}
-                          maxWidth={248}
-                          label={t("group.more", { name: group.name })}
-                          class={props.mobile ? "roster-sheet" : undefined}
-                          panelRef={(element) => {
-                            element.dataset.groupMenu = group.id;
-                            element.dataset.groupMenuPanel = group.id;
-                          }}
-                        >
-                          <Show when={props.mobile}>
-                            <span class="roster-sheet__head" role="presentation">
-                              <MemberPictures
-                                group={group}
-                                bots={props.bots}
-                                users={props.users ?? []}
-                                size="sm"
-                              />
-                              <span class="roster-sheet__name">{group.name}</span>
-                            </span>
-                          </Show>
-                          <Show when={canManageGroup(group, props.account)}>
-                            <MenuItem
-                              icon="gear"
-                              label={t("group.settings.open")}
-                              data-group-settings={group.id}
-                              onSelect={() => {
-                                closeRowMenu();
-                                props.onGroupSettings?.(group);
-                              }}
-                            />
-                            <MenuItem
-                              icon={group.archived === true ? "repeat" : "inbox"}
-                              label={
-                                group.archived === true
-                                  ? t("group.archived.restore")
-                                  : t("group.archive.action")
-                              }
-                              data-group-archive={group.id}
-                              ariaDisabled={restoringGroup() === group.id}
-                              onSelect={() => {
-                                if (group.archived === true) {
-                                  void restoreGroupFromMenu(group);
-                                } else {
-                                  closeRowMenu();
-                                  props.onGroupAction?.(group, "archive");
-                                }
-                              }}
-                            />
-                          </Show>
-                          <Show when={props.onMarkUnread !== undefined}>
-                            <MenuItem
-                              icon="message"
-                              label={
-                                props.unread[group.id] === true
-                                  ? t("roster.menu.markRead")
-                                  : t("roster.menu.markUnread")
-                              }
-                              data-group-unread={group.id}
-                              onSelect={() => {
-                                props.onMarkUnread?.(group.id, props.unread[group.id] !== true);
-                                closeRowMenu();
-                              }}
-                            />
-                          </Show>
-                          <MenuItem
-                            icon="bell"
-                            label={
-                              props.notificationMuted(scope())
-                                ? t("notify.group.unmute", { name: group.name })
-                                : t("notify.group.mute", { name: group.name })
-                            }
-                            data-group-mute={group.id}
-                            ariaDisabled={props.notificationBusy(scope())}
-                            onSelect={() => void toggleGroupMute(group)}
-                          />
-                          <Show when={rowMenuError()}>
-                            <p class="field__error" role="alert">
-                              {rowMenuError()}
-                            </p>
-                          </Show>
-                          <Show
-                            when={group.owner === props.account.id || group.everyone === undefined}
-                          >
-                            <MenuSeparator />
-                            <Show when={group.owner === props.account.id}>
-                              <MenuItem
-                                icon="trash"
-                                danger
-                                label={t("group.delete.action")}
-                                data-group-delete={group.id}
-                                onSelect={() => {
-                                  closeRowMenu();
-                                  props.onGroupAction?.(group, "delete");
-                                }}
-                              />
-                            </Show>
-                            <Show when={group.owner !== props.account.id}>
-                              <MenuItem
-                                icon="arrow-right"
-                                danger
-                                label={t("group.leave.action")}
-                                data-group-leave={group.id}
-                                onSelect={() => {
-                                  closeRowMenu();
-                                  props.onGroupAction?.(group, "leave");
-                                }}
-                              />
-                            </Show>
-                          </Show>
-                        </MenuPanel>
-                      </div>
-                    );
-                  }}
-                </For>
-              </Show>
-            </Show>
+            <RosterBotsSection
+              data={props.data}
+              selection={props.selection}
+              actions={props.actions}
+              nav={props.nav}
+              chrome={props.chrome}
+              rows={botsRows}
+            />
+            <RosterGroupsSection
+              data={props.data}
+              selection={props.selection}
+              actions={props.actions}
+              chrome={props.chrome}
+              rows={groupsRows}
+            />
             <RosterBoardsSection
-              boards={props.boards}
-              unread={props.unread}
+              boards={props.data.boards()}
+              unread={props.data.unread()}
               waiting={boardWaiting()}
-              muted={(board) => props.notificationMuted({ kind: "board", board: board.board })}
-              archivedBoards={props.archivedBoards}
-              boardSummaries={props.boardSummaries}
-              activeBoardId={props.activeBoardId}
+              muted={(board) =>
+                props.chrome.notifications.muted({ kind: "board", board: board.board })
+              }
+              archivedBoards={props.data.archivedBoards()}
+              boardSummaries={props.data.boardSummaries()}
+              activeBoardId={props.selection.activeBoardId()}
               onBoard={(board) => {
                 if (rowMenu() !== null) closeRowMenu(false);
-                props.onBoard?.(board);
+                props.actions.onBoard?.(board);
               }}
               showArchived={showArchivedBoards()}
               onShowArchived={setShowArchivedBoards}
-              mobile={props.mobile}
+              mobile={props.chrome.mobile()}
               onOpenMenu={(board, anchor, point) =>
                 openRowMenu("board", board.board, anchor, point)
               }
@@ -2037,77 +1151,77 @@ export default function Roster(props: RosterProps) {
         </div>
       </nav>
 
-      <MenuPanel
+      <RosterBotMenu
+        data={props.data}
+        actions={props.actions}
+        chrome={props.chrome}
+        open={rowMenu()?.kind === "bot" && botMenuBot() !== null}
+        anchor={rowMenu()?.kind === "bot" ? rowMenu()?.anchor : undefined}
+        point={rowMenu()?.kind === "bot" ? (rowMenu()?.point ?? null) : null}
+        menuId={rowMenu()?.kind === "bot" ? (rowMenu()?.id ?? null) : null}
+        bot={botMenuBot()}
+        chat={botMenuChat()}
+        error={rowMenuError()}
+        panelRef={(element) => {
+          const menu = rowMenu();
+          if (menu?.kind === "bot") {
+            element.id = `bot-menu-${menu.id}`;
+            element.dataset.botMenu = menu.id;
+            element.dataset.botMenuPanel = menu.id;
+          }
+        }}
+        onClose={onRowMenuClose}
+        onCloseMenu={closeRowMenu}
+        onToggleMute={(bot) => void toggleBotMute(bot)}
+      />
+      <RosterGroupMenu
+        data={props.data}
+        actions={props.actions}
+        chrome={props.chrome}
+        open={rowMenu()?.kind === "group" && groupMenuGroup() !== null}
+        anchor={rowMenu()?.kind === "group" ? rowMenu()?.anchor : undefined}
+        point={rowMenu()?.kind === "group" ? (rowMenu()?.point ?? null) : null}
+        menuId={rowMenu()?.kind === "group" ? (rowMenu()?.id ?? null) : null}
+        group={groupMenuGroup()}
+        error={rowMenuError()}
+        restoring={restoringGroup() === groupMenuGroup()?.id}
+        panelRef={(element) => {
+          const menu = rowMenu();
+          if (menu?.kind === "group") {
+            element.dataset.groupMenu = menu.id;
+            element.dataset.groupMenuPanel = menu.id;
+          }
+        }}
+        onClose={onRowMenuClose}
+        onCloseMenu={closeRowMenu}
+        onToggleMute={(group) => void toggleGroupMute(group)}
+        onRestore={(group) => void restoreGroupFromMenu(group)}
+      />
+      <RosterBoardMenu
+        data={props.data}
+        chrome={props.chrome}
+        open={rowMenu()?.kind === "board" && boardMenuBoard() !== null}
         anchor={rowMenu()?.kind === "board" ? rowMenu()?.anchor : undefined}
         point={rowMenu()?.kind === "board" ? (rowMenu()?.point ?? null) : null}
-        open={rowMenu()?.kind === "board" && boardMenuBoard() !== null}
-        sheet={props.mobile}
-        onClose={onRowMenuClose}
-        retainFocusOnSelect
-        align="start"
-        minWidth={200}
-        maxWidth={248}
-        label={t("boards.more", { name: boardMenuBoard()?.name ?? "" })}
-        class={props.mobile ? "roster-sheet" : undefined}
+        menuId={rowMenu()?.kind === "board" ? (rowMenu()?.id ?? null) : null}
+        board={boardMenuBoard()}
+        error={rowMenuError()}
+        restoring={restoringBoard() === boardMenuBoard()?.board}
         panelRef={(element) => {
-          boardMenuPanel = element;
           const menu = rowMenu();
           if (menu?.kind === "board") {
             element.dataset.boardMenu = menu.id;
             element.dataset.boardMenuPanel = menu.id;
           }
         }}
-      >
-        <Show when={props.mobile && boardMenuBoard()}>
-          {(board) => (
-            <span class="roster-sheet__head" role="presentation">
-              <Icon name="columns" size="sm" />
-              <span class="roster-sheet__name">{board().name}</span>
-            </span>
-          )}
-        </Show>
-        <Show when={boardMenuBoard()}>
-          {(board) => (
-            <For
-              keyed={false}
-              each={boardMenuItems({
-                board: board(),
-                account: props.account,
-                soloLocal: props.soloLocal,
-                muted: props.notificationMuted({ kind: "board", board: board().board }),
-                muteBusy: props.notificationBusy({ kind: "board", board: board().board }),
-                actionBusy: restoringBoard() === board().board,
-              })}
-            >
-              {(item) => (
-                <>
-                  <Show when={item().separatorBefore}>
-                    <MenuSeparator />
-                  </Show>
-                  <MenuItem
-                    icon={item().icon}
-                    label={item().label}
-                    danger={item().danger}
-                    ariaDisabled={item().disabled}
-                    data-board-action={item().action}
-                    onSelect={() => runBoardMenuAction(board(), item().action)}
-                  />
-                </>
-              )}
-            </For>
-          )}
-        </Show>
-        <Show when={rowMenuError()}>
-          <p class="field__error" role="alert">
-            {rowMenuError()}
-          </p>
-        </Show>
-      </MenuPanel>
+        onClose={onRowMenuClose}
+        onAction={runBoardMenuAction}
+      />
 
-      <Show when={props.updateAvailable}>
+      <Show when={props.chrome.updateAvailable()}>
         <div class="roster__update" data-roster-update>
           <Show
-            when={!props.collapsed}
+            when={!props.chrome.collapsed()}
             fallback={
               <>
                 <span
@@ -2164,18 +1278,18 @@ export default function Roster(props: RosterProps) {
 
       <footer class="roster__foot">
         <RosterAccountMenu
-          accountName={props.account.display_name}
+          accountName={props.chrome.account().display_name}
           role={roleLabel()}
-          soloLocal={props.soloLocal}
-          lockedOutIfSignedOut={props.lockedOutIfSignedOut}
-          consoleLinks={props.consoleLinks}
-          deployment={props.deployment}
-          onSettings={props.onSettings}
-          onOpenNotifications={props.onOpenNotifications}
-          onOpenConnect={props.onOpenConnect}
-          onOpenRemoteAccess={props.onOpenRemoteAccess}
+          soloLocal={props.data.soloLocal()}
+          lockedOutIfSignedOut={props.chrome.lockedOutIfSignedOut()}
+          consoleLinks={props.chrome.consoleLinks()}
+          deployment={props.chrome.deployment()}
+          onSettings={props.nav.onSettings}
+          onOpenNotifications={props.nav.onOpenNotifications}
+          onOpenConnect={props.nav.onOpenConnect}
+          onOpenRemoteAccess={props.nav.onOpenRemoteAccess}
           onOpenGetApps={() => setAppsOpen(true)}
-          onSignOut={props.onSignOut}
+          onSignOut={props.nav.onSignOut}
           onOpenChange={noteResidentMenu}
         />
         <Show when={footerAppEntry()}>
@@ -2189,18 +1303,18 @@ export default function Roster(props: RosterProps) {
           )}
         </Show>
         <RosterAppsMenu
-          boardsOpen={props.boardsOpen === true}
-          allTasksOpen={props.allTasksOpen === true}
-          automationsOpen={props.automationsOpen === true}
-          libraryOpen={props.libraryOpen}
-          onBoards={props.onBoards}
-          onAllTasks={props.onAllTasks}
-          onAutomations={props.onAutomations}
-          onPlugins={props.onPlugins}
+          boardsOpen={props.selection.boardsOpen() === true}
+          allTasksOpen={props.selection.allTasksOpen() === true}
+          automationsOpen={props.selection.automationsOpen() === true}
+          libraryOpen={props.selection.libraryOpen()}
+          onBoards={props.nav.onBoards}
+          onAllTasks={props.nav.onAllTasks}
+          onAutomations={props.nav.onAutomations}
+          onPlugins={props.nav.onPlugins}
           onOpenChange={noteResidentMenu}
         />
       </footer>
-      <Show when={appsOpen() ? props.deployment : null}>
+      <Show when={appsOpen() ? props.chrome.deployment() : null}>
         {(deployment) => (
           <Loading fallback={null}>
             <GetAppsDialog
@@ -2208,9 +1322,9 @@ export default function Roster(props: RosterProps) {
               downloads={appDownloads()}
               location={pageLocation()}
               env={clientEnv}
-              onOpenNotifications={jumpFromApps(props.onOpenNotifications)}
-              onOpenConnect={jumpFromApps(props.onOpenConnect)}
-              onOpenRemoteAccess={jumpFromApps(props.onOpenRemoteAccess)}
+              onOpenNotifications={jumpFromApps(props.nav.onOpenNotifications)}
+              onOpenConnect={jumpFromApps(props.nav.onOpenConnect)}
+              onOpenRemoteAccess={jumpFromApps(props.nav.onOpenRemoteAccess)}
               onClose={() => setAppsOpen(false)}
             />
           </Loading>
@@ -2218,13 +1332,13 @@ export default function Roster(props: RosterProps) {
       </Show>
       <Show when={newGroupOpen()}>
         <NewGroupSheet
-          account={props.account}
-          soloLocal={props.soloLocal}
-          users={props.users ?? []}
-          bots={props.bots}
-          computers={props.computers}
+          account={props.chrome.account()}
+          soloLocal={props.data.soloLocal()}
+          users={props.data.users() ?? []}
+          bots={props.data.bots()}
+          computers={props.data.computers()}
           onCreate={(name, users, bots, isPublic, description) =>
-            props.onCreateGroup?.(name, users, bots, isPublic, description) ??
+            props.actions.onCreateGroup?.(name, users, bots, isPublic, description) ??
             Promise.resolve(t("error.generic"))
           }
           onClose={closeNewGroup}

@@ -2,7 +2,11 @@
 //! speaker choice and safety bookkeeping, reply playback, and the record
 //! events that move them.
 
+use super::record_tail::{ScreenControlChange, screen_control_change, truncate_chars};
 use super::*;
+
+/// The most characters one spoken wait brief may carry.
+const MAX_WAIT_BRIEF_CHARS: usize = 200;
 
 /// One conversation's live state, owned by its socket loop.
 pub(super) struct Conversation {
@@ -18,6 +22,11 @@ pub(super) struct Conversation {
     pub(super) locale: Locale,
     /// The mode the client asked for; it drives the client's own gate.
     pub(super) mode: &'static str,
+    /// The internal control-only screen session inherited from a native
+    /// Talker when it switched to Cascade. Cascade keeps it until the screen
+    /// is released or the whole voice conversation closes, so an engine
+    /// switch never starts the control reconnect grace.
+    pub(super) voice_screen_session: Option<String>,
     /// The sink registration drops before the session slot so no caller
     /// observing a free slot can ever see a closing conversation's voice sink.
     pub(super) _registration: VoiceRegistration,
@@ -161,7 +170,10 @@ impl Conversation {
 
     /// Whether the working timer should run for the current tool.
     pub(super) fn working_wanted(&self) -> bool {
-        self.working_tool.is_some() && !self.working_announced
+        self.working_tool.is_some()
+            && !self.working_announced
+            && !self.utterance.recording
+            && !self.finalizing
     }
 
     /// Returns to listening unless a screen wait still holds the
@@ -202,13 +214,20 @@ impl Conversation {
     /// Tells a reconnected client what was already waiting before the
     /// conversation opened. The frames follow `ready`, so the client has a
     /// session to attach them to.
+    ///
+    /// A screen the listener's account already holds (including through
+    /// another Bot on a shared Local Computer) is announced too, so an engine
+    /// switch or reconnect does not leave the client's control bar absent.
     pub(super) async fn announce_hydrated_waits(&mut self) {
-        let controlled = crate::commands::screen_control_snapshot(
-            &self.server.command_context().workspace_env(),
-            self.account.id,
-            self.bot,
-        )
-        .is_some_and(|snapshot| snapshot.controlled);
+        let controlled = {
+            let context = self.server.command_context();
+            crate::commands::screen_control_snapshot(
+                &context.workspace_env(),
+                self.account.id,
+                self.bot,
+            )
+            .is_some_and(|snapshot| snapshot.controlled)
+        };
         if controlled {
             self.send(text_frame(VoiceServerFrame::ScreenControl {
                 controlled: true,
@@ -229,6 +248,24 @@ impl Conversation {
             self.send(text_frame(frame)).await;
         }
         self.force_state("waiting", None).await;
+    }
+
+    /// Closes the internal screen-control session inherited from a native
+    /// Talker when this conversation ends while it still holds the screen.
+    pub(super) async fn close_voice_screen_control(&mut self) {
+        if let Some(session) = self.voice_screen_session.take() {
+            crate::commands::close_voice_control(&self.server, self.account.id, &session).await;
+        }
+    }
+
+    /// The current Bot's Home Computer when it is a Local Computer (whose
+    /// physical screen is shared across Bots on that machine). Shared Hosted
+    /// Computers isolate screens per Bot, so they return `None`.
+    fn shared_local_computer(&self) -> Option<Id> {
+        let state = self.server.state.read().ok()?;
+        let computer_id = state.bots.get(&self.bot)?.computer;
+        let computer = state.computers.get(&computer_id)?;
+        (computer.kind == "local").then_some(computer_id)
     }
 
     /// Returns whether the `voice_realtime` experimental feature is still
@@ -325,6 +362,9 @@ impl Conversation {
             } else {
                 self.set_state("listening", None).await;
             }
+        }
+        if self.state == Some("speaking") && self.waiting.is_empty() {
+            self.settle().await;
         }
         true
     }
@@ -1139,35 +1179,40 @@ impl Conversation {
                 self.run_outcome = Some(outcome);
             }
         } else if self.state == Some("speaking") && self.waiting.is_empty() {
-            if let Some(tool) = self.working_tool.clone() {
-                // A tool that started while this turn was still speaking has
-                // not spoken its transition yet: re-arm the timer for after
-                // the speech drains. A transition that already played keeps
-                // the timer disarmed so the working frame is not repeated.
-                self.working_announced = self.working_spoken;
-                // The speech ended while its tool still runs: the listener is
-                // back to working, not thinking.
-                self.set_state("working", Some(tool)).await;
-            } else {
-                self.set_state("thinking", None).await;
-            }
+            self.settle_speaking().await;
+        }
+    }
+
+    /// Picks the state after speech drains with no wait open: an active Run
+    /// keeps working (or continues thinking), while no active Run returns to
+    /// listening even if a cancelled Run left no outcome to settle.
+    async fn settle_speaking(&mut self) {
+        if !self.runs_hold() {
+            self.set_state("listening", None).await;
+            return;
+        }
+        if let Some(tool) = self.working_tool.clone() {
+            // A tool that started while this turn was still speaking has not
+            // spoken its transition yet: re-arm the timer for after the speech
+            // drains. A transition that already played keeps the timer disarmed
+            // so the working frame is not repeated.
+            self.working_announced = self.working_spoken;
+            // The speech ended while its tool still runs: the listener is back
+            // to working, not thinking.
+            self.set_state("working", Some(tool)).await;
+        } else {
+            self.set_state("thinking", None).await;
         }
     }
 
     /// Handles one record event of the Space, following this Chat's Runs.
     pub(super) async fn on_record_event(&mut self, event: Arc<Event>) {
         if event.kind == EventKind::ScreenControl {
-            if id_at(&event.data, "controller") == Some(self.account.id)
-                && let Some(event_bot) = id_at(&event.data, "bot")
-                && (event_bot == self.bot
-                    || record_tail::same_local_screen(&self.server.state, self.bot, event_bot))
-                && let Some(action) = str_at(&event.data, "action")
+            let shared_local_computer = self.shared_local_computer();
+            if let Some(change) =
+                screen_control_change(&event, self.bot, self.account.id, shared_local_computer)
             {
-                self.send(text_frame(VoiceServerFrame::ScreenControl {
-                    controlled: action == "claimed",
-                    open_screen: false,
-                }))
-                .await;
+                self.apply_screen_control_change(change).await;
             }
             return;
         }
@@ -1430,6 +1475,28 @@ impl Conversation {
         }
     }
 
+    /// Applies one listener-visible screen-control change and tells the client.
+    ///
+    /// A claimed screen that names another session means our account's control
+    /// moved away from the session this conversation inherited, so that
+    /// session is no longer ours to release. A release, expiry, or move of our
+    /// own session ends it: the server may already have closed it, and
+    /// closing an ended session is idempotent.
+    async fn apply_screen_control_change(&mut self, change: ScreenControlChange) {
+        if change.controlled {
+            if self.voice_screen_session.as_deref() != change.session.as_deref() {
+                self.close_voice_screen_control().await;
+            }
+        } else if self.voice_screen_session.as_deref() == change.session.as_deref() {
+            self.close_voice_screen_control().await;
+        }
+        self.send(text_frame(VoiceServerFrame::ScreenControl {
+            controlled: change.controlled,
+            open_screen: false,
+        }))
+        .await;
+    }
+
     /// Tells the listener what the Bot waits for and that only the screen
     /// answers it, except for a Question.
     async fn begin_wait(&mut self, waiting: Waiting, summary: String) {
@@ -1458,6 +1525,11 @@ impl Conversation {
     /// A tool has run long enough: the listener hears the Bot is working and,
     /// once per turn, a short spoken transition.
     pub(super) async fn on_working_timer(&mut self) {
+        // Never speak over the listener while they are recording or while the
+        // utterance is being finalized; the timer re-arms once they finish.
+        if self.utterance.recording || self.finalizing {
+            return;
+        }
         let Some(tool) = self.working_tool.clone() else {
             return;
         };
@@ -1522,15 +1594,19 @@ fn truncation_suppresses_reply(truncated: bool, truncated_owner: Option<Id>, rep
 
 /// The spoken brief of a wait the screen owns, or `None` for a Question.
 fn wait_brief(locale: Locale, kind: &str, summary: &str) -> Option<String> {
-    let prefix = match (locale, kind) {
-        (Locale::English, "approval") => "I need your approval: ",
-        (Locale::English, "control_request") => "I need you to take control: ",
-        (Locale::Chinese, "approval") => "我需要你的批准：",
-        (Locale::Chinese, "control_request") => "需要你在卡片上接管操作：",
-        (_, "credential") => return Some(credential_brief(locale, summary)),
+    let brief = match (locale, kind) {
+        (Locale::English, "approval") => format!("I need your approval: {summary}"),
+        (Locale::English, "control_request") => {
+            format!("I need you to take control: {summary}")
+        }
+        (Locale::Chinese, "approval") => format!("我需要你的批准：{summary}"),
+        (Locale::Chinese, "control_request") => {
+            format!("需要你在卡片上接管操作：{summary}")
+        }
+        (_, "credential") => credential_brief(locale, summary),
         _ => return None,
     };
-    Some(format!("{prefix}{summary}"))
+    Some(truncate_chars(&brief, MAX_WAIT_BRIEF_CHARS))
 }
 
 /// The credential wait's spoken brief, without repeating the engine's own
@@ -1743,5 +1819,20 @@ mod tests {
             None,
             "a Question is answerable by voice and adds no spoken brief"
         );
+
+        let long_summary = "run a very long shell command with many arguments ".repeat(20);
+        for (locale, kind) in [
+            (Locale::English, "approval"),
+            (Locale::English, "control_request"),
+            (Locale::Chinese, "approval"),
+        ] {
+            let brief = wait_brief(locale, kind, &long_summary).expect("a brief");
+            assert!(
+                brief.chars().count() <= 200,
+                "{kind} brief has {} characters",
+                brief.chars().count()
+            );
+            assert!(brief.ends_with('…'), "{brief}");
+        }
     }
 }

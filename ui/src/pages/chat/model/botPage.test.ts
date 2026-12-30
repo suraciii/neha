@@ -8,7 +8,7 @@ import {
   ProtocolError,
   type Rule,
 } from "@/shared/api";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import { type BotPageCommands, type BotPageRead, createBotPage } from "./botPage";
 import { emptyChatState } from "./store";
 

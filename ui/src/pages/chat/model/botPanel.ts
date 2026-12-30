@@ -1,19 +1,8 @@
 //! The Bot details panel's draft model: what the User is editing, the Model
 //! the Bot works with, and the thinking level nearest to what it held.
 
-import type {
-  Bot,
-  BotAccess,
-  Computer,
-  Model,
-  ResponseMode,
-  Rule,
-  ThinkingLevel,
-} from "@/shared/api";
+import type { Bot, Computer, Model, ThinkingLevel } from "@/shared/api";
 import { isCurrentComputer } from "@/shared/lib/computers";
-import { ruleTargets } from "@/shared/lib/tools";
-
-export { ruleTargets };
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
@@ -25,11 +14,6 @@ const LEGACY_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max
 // What the panel holds while the User works on it. A draft only clears when
 // another Bot is opened, so a refresh never takes what the User typed.
 export interface Draft {
-  name: string;
-  // A one-line description of what the Bot is for; empty means none.
-  description: string;
-  // The lasting instructions the owner gave the Bot; empty means none.
-  instructions: string;
   // The Model the Bot uses; empty means the Space's default.
   model: string;
   thinking: string;
@@ -38,27 +22,9 @@ export interface Draft {
   readGrant: string;
   // The Computer a move would send the Bot to.
   target: string;
-  // The Computer the drafted approval rule covers, by id. A draft always names
-  // one concrete Computer, its Home included, so a grant removed or a Home
-  // moved never sends the rule to another machine.
-  ruleComputer: string;
-  // The Bot's Home when `ruleComputer` was bound. A later Home move asks the
-  // owner to confirm the target again, even when the old Computer still works.
-  ruleHome: string;
-  // The bound Computer lost its known authorization. The flag stays set after
-  // the grant returns, so restoring access never adds the rule unconfirmed.
-  ruleComputerStale: boolean;
-  effect: Rule["effect"];
-  tool: string;
-  command: string;
-  path: string;
   // The destructive action the User armed with a first press.
   armedReset: boolean;
   armedMove: boolean;
-  // The access the owner is editing toward.
-  access: BotAccess;
-  // How the Bot answers unaddressed Group Messages.
-  responseMode: ResponseMode;
   // The risk is on screen and waits for the User's answer.
   armedFull: boolean;
   // What the full access switch shows while its write is on its way, or null
@@ -123,40 +89,6 @@ export function inUse(models: Model[], model: string): Model | undefined {
   return defaultModel(models);
 }
 
-// What a draft target's current read says about it.
-// - `loading`: the owner's Computer list has not answered yet, so nothing is
-//   known to be gone.
-// - `ready`: the rule may be added to that Computer now.
-// - `stale`: the Computer was removed, lost its pairing, is no longer granted,
-//   or a Hosted Home does not run Computer actions.
-export type RuleTargetState = "loading" | "ready" | "stale";
-
-// The Computer a fresh draft binds: the Home for a Local or SSH Home (even
-// while it is unpaired, so the form can say why), else the first grant.
-export function ruleDefaultTarget(bot: Bot, computers: readonly Computer[]): string {
-  const home = computers.find((computer) => computer.id === bot.computer);
-  if (home !== undefined && home.kind !== "hosted") return home.id;
-  return ruleTargets(bot, computers)[0]?.id ?? "";
-}
-
-// What the current read says about one draft target.
-export function ruleTargetState(
-  bot: Bot,
-  target: string,
-  computers: readonly Computer[],
-): RuleTargetState {
-  if (target === "" || computers.length === 0) return "loading";
-  const known = computers.find((computer) => computer.id === target);
-  // The owner's read names every Computer it may use, so a missing row is a
-  // Computer that no longer exists rather than one still loading.
-  if (known === undefined || !isCurrentComputer(known)) return "stale";
-  if (known.kind === "hosted" && known.id === bot.computer) return "stale";
-  if (known.id !== bot.computer && !(bot.granted_computers ?? []).includes(known.id)) {
-    return "stale";
-  }
-  return "ready";
-}
-
 // Whether a Bot's Home Computer lost its pairing. A Local Computer record is
 // current while `paired` is absent or true; either the page's Computer or the
 // refreshed list saying it is unpaired wins, so a stale online flag never
@@ -179,23 +111,11 @@ export function draftOf(bot: Bot | null): Draft {
   // filling it in here would name a level the Bot never chose.
   const thinking = bot?.thinking ?? "";
   return {
-    name: bot?.name ?? "",
-    description: bot?.description ?? "",
-    instructions: bot?.instructions ?? "",
     model,
     thinking,
     grant: "",
     readGrant: "",
     target: "",
-    ruleComputer: "",
-    ruleHome: "",
-    ruleComputerStale: false,
-    effect: "ask",
-    tool: "",
-    command: "",
-    path: "",
-    access: bot?.access ?? { kind: "owner_only" },
-    responseMode: bot?.response_mode ?? "mentions",
     armedReset: false,
     armedMove: false,
     armedFull: false,

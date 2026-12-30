@@ -7,6 +7,7 @@ members = [
     "crates/neha-bot",
     "crates/neha-channel",
     "crates/neha-computer",
+    "crates/neha-computer-daemon",
     "crates/neha-crypto",
     "crates/neha-deployment",
     "crates/neha-gateway",
@@ -36,7 +37,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2026.12.3"
+version = "2026.12.4"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
@@ -89,6 +90,7 @@ windows-sys = "0.61"
 x11rb = { version = "0.14", features = ["xtest"] }
 reqwest = { version = "0.13", default-features = false }
 rustix = { version = "1", features = ["fs"] }
+ruzstd = "0.9"
 serde = "1"
 serde_json = "1"
 thiserror = "2"

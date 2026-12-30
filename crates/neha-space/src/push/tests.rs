@@ -63,6 +63,7 @@ async fn push() -> (tempfile::TempDir, Arc<Push>) {
         "mailto:test@example.com".to_owned(),
     )
     .await;
+    push.set_address_policy_for_test(AddressPolicy::with_loopback());
     (directory, push)
 }
 
@@ -76,6 +77,15 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
     let reply = Id::new();
     let computer = Id::new();
     let mut state = ReplayState::default();
+    state.users.insert(
+        user,
+        UserView {
+            id: user,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
     state.bots.insert(
         bot,
         BotView {
@@ -353,6 +363,16 @@ async fn a_private_push_destination_is_refused() {
             P256DH,
             AUTH,
             AddressPolicy::default(),
+        )
+        .is_err(),
+        "loopback HTTP is refused unless the Space explicitly admits loopback"
+    );
+    assert!(
+        validate_subscription_with_policy(
+            "http://127.0.0.1/push",
+            P256DH,
+            AUTH,
+            AddressPolicy::with_loopback(),
         )
         .is_ok()
     );
@@ -857,6 +877,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         "mailto:test@example.com".to_owned(),
     )
     .await;
+    push.set_address_policy_for_test(AddressPolicy::with_loopback());
     assert!(
         push.status().await.is_none(),
         "a failed load installs no VAPID key"
@@ -1572,6 +1593,7 @@ async fn an_approval_names_its_chat_and_card() {
 #[tokio::test]
 async fn a_group_question_notices_its_acting_member() {
     let (mut state, user, bot, chat, run) = state();
+    let other = Id::new();
     state.chats.clear();
     let source_id = state.runs[&run].message;
     let mut source = state
@@ -1584,6 +1606,24 @@ async fn a_group_question_notices_its_acting_member() {
     source.thread_id = Some(chat);
     set_messages(&mut state, [source]);
     state.runs.get_mut(&run).unwrap().reply = None;
+    state.users.insert(
+        user,
+        UserView {
+            id: user,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
+    state.users.insert(
+        other,
+        UserView {
+            id: other,
+            display_name: "Grace".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
     state.groups.insert(
         chat,
         neha_record::state::GroupView {
@@ -1592,12 +1632,26 @@ async fn a_group_question_notices_its_acting_member() {
             owner: user,
             name: "Team".to_owned(),
             created: Timestamp::UNIX_EPOCH,
-            members: vec![neha_record::state::GroupMemberView {
-                member: neha::record::GroupMemberRef::User { id: user },
-                added_by: None,
-                role: neha::record::GroupRole::Post,
-                subscription: None,
-            }],
+            members: vec![
+                neha_record::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: user },
+                    added_by: None,
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+                neha_record::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::Bot { id: bot },
+                    added_by: Some(user),
+                    role: neha::record::GroupRole::Post,
+                    subscription: Some(neha::record::GroupBotSubscription::Mentions),
+                },
+                neha_record::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: other },
+                    added_by: Some(user),
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+            ],
             everyone: None,
             status: neha_record::state::ChatStatus::Idle,
             active_runs: Vec::new(),
@@ -1621,31 +1675,42 @@ async fn a_group_question_notices_its_acting_member() {
     )
     .await
     .unwrap();
+    push.subscribe(
+        other,
+        Id::new(),
+        "https://push.example.com/b".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
     let question = Id::new();
-    let notice = push
-        .notices(
-            &event(
-                EventKind::QuestionRequested,
-                user,
-                serde_json::json!({
-                    "question": question,
-                    "message": Id::new(),
-                    "run": run,
-                    "chat": chat,
-                    "bot": bot,
-                    "acting": user,
-                    "step": 1,
-                    "index": 0,
-                    "call": "call",
-                    "input": {"text": "Continue?"},
-                    "expires_at": null,
-                }),
-            ),
-            &state,
-        )
-        .into_iter()
-        .next()
-        .unwrap();
+    let notices = push.notices(
+        &event(
+            EventKind::QuestionRequested,
+            user,
+            serde_json::json!({
+                "question": question,
+                "message": Id::new(),
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": user,
+                "step": 1,
+                "index": 0,
+                "call": "call",
+                "input": {"text": "Continue?"},
+                "expires_at": null,
+            }),
+        ),
+        &state,
+    );
+    // The other Post member may cover the Question (L2) but never receives a
+    // push notification for it.
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, user);
+    let notice = &notices[0];
     assert_eq!(notice.kind, "question");
     assert_eq!(
         notice.url,
@@ -2067,10 +2132,10 @@ async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
     )
     .await;
     let push = Arc::get_mut(&mut push).unwrap();
-    push.address_policy = AddressPolicy {
+    push.set_address_policy_for_test(AddressPolicy {
         allow_loopback: false,
         allow_benchmark: false,
-    };
+    });
     let subscription = Subscription {
         endpoint: "http://localhost/push".to_owned(),
         p256dh: P256DH.to_owned(),
@@ -2371,6 +2436,9 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
         .await
         .unwrap(),
     );
+    server
+        .push
+        .set_address_policy_for_test(AddressPolicy::with_loopback());
     let account = server
         .identity
         .create_delegated_account("neha-host", "test:ada", "Ada", neha::role::Role::Member)
@@ -3840,6 +3908,34 @@ async fn a_relay_endpoint_delivers_to_the_trusted_internal_url() {
         assert!(
             matches!(delivery, Delivery::Failed(_)),
             "an external private or lookalike endpoint must be refused: {delivery:?}"
+        );
+    }
+}
+
+#[test]
+fn cross_runtime_push_payload_goldens_match_the_serialized_wire_shape() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../neha/fixtures/cross-runtime-parity.json"
+    ))
+    .expect("cross-runtime parity fixture must be valid JSON");
+    let payloads = fixture["json_payloads"]["push"]
+        .as_array()
+        .expect("json_payloads.push array");
+    assert!(!payloads.is_empty());
+    for entry in payloads {
+        let golden = entry.as_str().expect("push payload string");
+        let value: serde_json::Value = serde_json::from_str(golden).expect("push payload JSON");
+        let payload = Payload {
+            kind: value["kind"].as_str().expect("kind"),
+            title: value["title"].as_str().expect("title"),
+            url: value["url"].as_str().expect("url"),
+            tag: value["tag"].as_str().expect("tag"),
+            actor: value.get("actor").and_then(serde_json::Value::as_str),
+        };
+        assert_eq!(
+            serde_json::to_value(&payload).expect("serialize payload"),
+            value,
+            "push payload golden drifted: {golden}"
         );
     }
 }

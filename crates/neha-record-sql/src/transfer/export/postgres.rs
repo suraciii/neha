@@ -9,7 +9,9 @@ use serde_json::{Map, Value};
 use sqlx::Row as _;
 
 use super::{SnapshotError, SnapshotSink, SnapshotSourceMeta};
-use super::{validate_sensitive_columns, validate_source_projection_trust};
+use super::{
+    validate_sensitive_columns, validate_source_projection_trust, validate_source_reader_floor,
+};
 use crate::schema::SCHEMA_VERSION;
 use crate::transfer::{
     ColumnKind, ColumnSpec, EXPORT_TABLES, SnapshotTablePlan, TransferSqlError, quote_ident,
@@ -108,6 +110,14 @@ impl PostgresSnapshot {
                 "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
             )));
         }
+        let reader_raw: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+        )
+        .bind(*space_id.as_uuid())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(TransferSqlError::database)?;
+        validate_source_reader_floor(reader_raw.as_deref())?;
         {
             let mut exec = crate::db::DbExec::Postgres {
                 conn: &mut *connection,

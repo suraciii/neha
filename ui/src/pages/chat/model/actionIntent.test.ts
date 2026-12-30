@@ -3,9 +3,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import {
   clippedText,
+  hidesInternalAppSummary,
+  isAppDefaultSummary,
   isFreeIntentSummary,
   liveActionResultHint,
   liveActionSummary,
+  localizeActionFallback,
+  localizeAppActFallback,
   localizeResultHint,
   localizeScreenActFallback,
   normalizeFreeIntent,
@@ -175,6 +179,75 @@ describe("liveActionSummary for built-in tools", () => {
       "x y z",
     );
     expect(liveActionSummary("read_file", null, "not-an-object")).toBeNull();
+  });
+
+  it("prefers a clean intent phrase for the app and browser tools", () => {
+    expect(liveActionSummary("app_windows", null, { summary: "查找日志窗口", query: "日志" })).toBe(
+      "查找日志窗口",
+    );
+    expect(
+      liveActionSummary("app_observe", null, {
+        summary: "查看天眼日志",
+        app: "app-1",
+        window: "window 12345",
+      }),
+    ).toBe("查看天眼日志");
+    expect(
+      liveActionSummary("app_act", null, {
+        summary: "整理日志",
+        actions: [{ kind: "click", x: 1, y: 2, text: "hunter2" }],
+      }),
+    ).toBe("整理日志");
+    expect(
+      liveActionSummary("browser_act", null, {
+        summary: "填写表单",
+        actions: [{ kind: "click", target: "@e1" }],
+      }),
+    ).toBe("填写表单");
+  });
+
+  it("falls back safely for app and browser tools without exposing handles or payloads", () => {
+    expect(liveActionSummary("app_windows", null, {})).toBe("List app windows");
+    const observe = liveActionSummary("app_observe", null, {
+      app: "app-1",
+      window: "window 12345",
+      snapshot: "obs-9",
+    });
+    expect(observe).toBe("Observe app");
+    expect(observe).not.toMatch(/app-1|window|obs/);
+    expect(
+      liveActionSummary("app_act", null, {
+        actions: [
+          { kind: "click", x: 12, y: 34, text: "hunter2" },
+          { kind: "type_secret", entry: "bank", field: "password" },
+          { kind: "activate" },
+          { kind: "wait" },
+        ],
+      }),
+    ).toBe("click → type secret → activate → …");
+    expect(liveActionSummary("app_act", null, { actions: [] })).toBe("App action");
+    expect(liveActionSummary("app_act", null, {})).toBe("App action");
+    expect(
+      liveActionSummary("browser_act", null, {
+        actions: [
+          { kind: "click", target: "@e1", text: "hunter2" },
+          { kind: "fill_secret", entry: "bank" },
+          { kind: "back" },
+        ],
+      }),
+    ).toBe("click → fill secret → back");
+    expect(liveActionSummary("browser_act", null, {})).toBe("Browser action");
+    const serialized = JSON.stringify(
+      liveActionSummary("app_act", null, {
+        actions: [
+          { kind: "click", x: 12, y: 34, text: "hunter2" },
+          { kind: "type_secret", entry: "bank", field: "password" },
+        ],
+      }),
+    );
+    for (const forbidden of ["hunter2", "bank", "password", "12", "34"]) {
+      expect(serialized).not.toContain(forbidden);
+    }
   });
 });
 
@@ -409,6 +482,134 @@ describe("localizeScreenActFallback", () => {
     expect(localizeScreenActFallback("screen_act", undefined)).toBeNull();
     expect(localizeScreenActFallback("shell", "click → type")).toBe("click → type");
     expect(localizeScreenActFallback("screen_act", "click → type", true)).toBe("click → type");
+  });
+});
+
+describe("localizeAppActFallback", () => {
+  it("localizes every app action word in English and Chinese", () => {
+    const chain =
+      "click → double click → right click → type → type secret → set value → select text → key → paste → invoke → perform action → show → activate → scroll → drag → hover → wait";
+    useLocale("en-US");
+    expect(localizeAppActFallback("app_act", chain)).toBe(chain);
+    useLocale("zh-CN");
+    expect(localizeAppActFallback("app_act", chain)).toBe(
+      "点击 → 双击 → 右击 → 输入 → 输入密钥 → 设置值 → 选择文本 → 按键 → 粘贴 → 触发 → 执行动作 → 显示 → 切到前台 → 滚动 → 拖动 → 鼠标指向 → 等待",
+    );
+  });
+
+  it("keeps app targets and unknown tokens, and localizes chains with ellipsis or an app prefix", () => {
+    useLocale("zh-CN");
+    expect(localizeAppActFallback("app_act", "click → type → …")).toBe("点击 → 输入 → …");
+    expect(localizeAppActFallback("app_act", "click → unknown")).toBe("click → unknown");
+    expect(localizeAppActFallback("app_act", "Google Chrome · click → type")).toBe(
+      "Google Chrome · 点击 → 输入",
+    );
+    expect(
+      localizeAppActFallback("app_act", 'click → type → key → … · type secret "bank" (password)'),
+    ).toBe('点击 → 输入 → 按键 → … · type secret "bank" (password)');
+    expect(localizeAppActFallback("app_act", "Google Chrome · 天眼日志（后台操作）")).toBe(
+      "Google Chrome · 天眼日志（后台操作）",
+    );
+    expect(localizeAppActFallback("app_act", "app_act: click → type")).toBe("app_act: 点击 → 输入");
+    expect(localizeAppActFallback("app_act", "click → type", true)).toBe("click → type");
+    expect(localizeAppActFallback("app_act", null)).toBeNull();
+    expect(localizeAppActFallback("app_act", undefined)).toBeNull();
+    expect(localizeAppActFallback("app_observe", "Observe app")).toBe("查看应用");
+    expect(localizeAppActFallback("app_windows", "List app windows")).toBe("列出应用窗口");
+    expect(localizeAppActFallback("app_windows", "List app windows · 日志")).toBe(
+      "列出应用窗口 · 日志",
+    );
+    expect(localizeAppActFallback("app_act", "App action")).toBe("操作应用");
+    expect(localizeAppActFallback("browser_act", "Browser action")).toBe("浏览器操作");
+    expect(localizeAppActFallback("browser_act", "click → fill → fill secret → back")).toBe(
+      "点击 → 填写 → 填写密钥 → 返回",
+    );
+    expect(localizeAppActFallback("shell", "click → type")).toBe("click → type");
+  });
+});
+
+describe("localizeActionFallback", () => {
+  it("routes screen and app chains through their own vocabulary", () => {
+    useLocale("zh-CN");
+    expect(localizeActionFallback("screen_act", "click → type")).toBe("点击 → 输入");
+    expect(localizeActionFallback("app_act", "click → type")).toBe("点击 → 输入");
+    expect(localizeActionFallback("app_act", "Google Chrome · 天眼日志（后台操作）")).toBe(
+      "Google Chrome · 天眼日志（后台操作）",
+    );
+    expect(localizeActionFallback("shell", "click → type")).toBe("click → type");
+    expect(localizeActionFallback("app_act", null)).toBeNull();
+  });
+});
+
+describe("app fallback classification", () => {
+  it("separates model phrases from app chains, safe defaults, and live handles", () => {
+    expect(isFreeIntentSummary("app_act", null, "整理日志")).toBe(true);
+    expect(isFreeIntentSummary("app_act", null, "click → type")).toBe(false);
+    expect(isFreeIntentSummary("app_act", null, "Google Chrome · click → type")).toBe(false);
+    expect(isFreeIntentSummary("app_act", null, "Google Chrome · 天眼日志（后台操作）")).toBe(true);
+    expect(isFreeIntentSummary("app_observe", null, "Observe app")).toBe(false);
+    expect(isFreeIntentSummary("app_windows", null, "List app windows")).toBe(false);
+    expect(isFreeIntentSummary("app_windows", null, "List app windows · 日志")).toBe(false);
+    expect(isFreeIntentSummary("app_act", null, "app_act on this Computer")).toBe(false);
+    expect(isFreeIntentSummary("app_act", null, "App action")).toBe(false);
+    expect(isFreeIntentSummary("browser_act", null, "click → fill")).toBe(false);
+    expect(isFreeIntentSummary("browser_act", null, "填写登录表单")).toBe(true);
+    expect(isFreeIntentSummary("app_observe", null, "app-1 window 12345")).toBe(false);
+    expect(isAppDefaultSummary("app_observe", "Observe app")).toBe(true);
+    expect(isAppDefaultSummary("app_observe", "Google Chrome")).toBe(false);
+    expect(hidesInternalAppSummary("app_observe", "app-1 window 12345")).toBe(true);
+    expect(hidesInternalAppSummary("app_observe", "@obs-3:e4")).toBe(true);
+    expect(hidesInternalAppSummary("app_observe", "Google Chrome · 天眼日志")).toBe(false);
+    expect(hidesInternalAppSummary("app_observe", "app-1", true)).toBe(false);
+    expect(hidesInternalAppSummary("shell", "app-1")).toBe(false);
+  });
+
+  it("hides legacy agent-desktop handles and named windows without catching ordinary sentences", () => {
+    for (const [tool, summary] of [
+      ["app_click", "@snap-1:e1"],
+      ["app_click", "@snap:notes"],
+      ["app_click", "snap-1"],
+      ["app_click", "snap-1:e1"],
+      ["app_snapshot", "window notes"],
+      ["app_snapshot", "window w1"],
+      ["app_snapshot", "app_snapshot: window w1"],
+      ["app_snapshot", "app_snapshot：window w1"],
+      ["app_snapshot", "window notes"],
+      ["app_observe", "window notes"],
+      ["app_observe", "window 12"],
+      ["app_observe", 'window notes · type secret "bank"'],
+      ["app_observe", "app_snapshot: window w1"],
+      ["app_observe", "@snap-1:e1"],
+      ["app_act", "window notes"],
+      ["app_type_secret", 'type secret "bank" into @obs-1:e4'],
+      ["app_type_secret", 'type secret "bank" into @snap-1:e1'],
+      ["app_type_secret", 'type secret "bank" (password) into window notes'],
+      ["app_type_secret", 'app_type_secret: type secret "bank" into window notes'],
+      ["app_type_secret", 'type secret "bank" into window-1'],
+    ] as const) {
+      expect(hidesInternalAppSummary(tool, summary), `${tool}: ${summary}`).toBe(true);
+    }
+    for (const [tool, summary] of [
+      ["app_observe", "@snap-1:e1"],
+      ["app_observe", "window notes"],
+      ["app_observe", "app_snapshot: window w1"],
+      ["app_act", "window notes"],
+    ] as const) {
+      expect(isFreeIntentSummary(tool, null, summary), `${tool}: ${summary}`).toBe(false);
+    }
+    for (const summary of [
+      "Close the window settings",
+      "Review the window layout",
+      "Window notes for the report",
+      "Open the window notes",
+      "The window notes are ready",
+      "Type the password into the window settings",
+      "@snapshot",
+      "Google Chrome · 天眼日志",
+      "点击登录按钮",
+    ]) {
+      expect(hidesInternalAppSummary("app_observe", summary), summary).toBe(false);
+    }
   });
 });
 

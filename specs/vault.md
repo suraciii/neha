@@ -11,7 +11,7 @@ Bots need API tokens, logins, SSH keys, and database credentials for real work, 
 - **Templates plus custom shapes**: Built-in templates cover single-secret, login, payment card, SSH, database, and contact entries; custom schemas handle arbitrary structured credentials without custom backend code.
 - **Payment card isolation**: Payment cards derive non-secret network and last-four metadata on the Space and never enter shell or skill-script environments. Every Bot blind fill requires a one-time User confirmation, even under `Minimal prompts`.
 - **Inline secure forms & blind fill**: Bots request logins, payment cards, or Run-only codes in Chat, and the User answers in a secure form. The value reaches shells (except payment cards) or is blindly typed into Screens and apps.
-- **User-initiated Screen fill**: While the User controls a Screen, the User MAY fill a saved login, payment card, or contact field into the focused field as their own action. Only single-line text, integer, and number fields fill; multiline file fields and booleans are refused.
+- **User-initiated Screen fill**: While controlling a Screen, the User MAY fill a saved login, payment card, contact, or custom field into the focused input. Only single-line text, integer, and number fields fill; multiline file fields and booleans are refused.
 - **Blind fill leaves no audit Event**: A Screen fill's value never returns to the browser, Bot, or Record, and the fill records no audit Event.
 
 ## Principles

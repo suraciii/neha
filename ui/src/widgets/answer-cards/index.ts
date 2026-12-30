@@ -1,3 +1,4 @@
+export { requestComputerPermissionGuide } from "./model/computerPermission";
 export {
   hasQuestionDraft,
   normalizeQuestionDraft,

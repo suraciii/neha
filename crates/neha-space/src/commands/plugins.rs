@@ -38,6 +38,7 @@ use neha_blob::blobs::{Blobs, BlobsError};
 use neha_record::state::State;
 use neha_record_sql::store::SecretWrite;
 use neha_space_api::responses::{
+    InstalledPlugin as InstalledPluginRow, InstalledPluginServer, InstalledPluginSkill,
     PluginEnabledResult, PluginInstallResult, PluginInstallServer, PluginInstallSkill,
     PluginRemoveResult,
 };
@@ -51,8 +52,6 @@ use super::{
     Outcome, PluginsEnv, append, append_with_secrets, json_error, recorded_outcome, replay_owned,
     store_error,
 };
-
-pub(super) mod conversation;
 
 /// Maps a package reader failure to the answer its caller sees.
 ///
@@ -251,7 +250,7 @@ pub(super) struct ReadPackage {
     /// The package, read and validated.
     package: Package,
     /// The digest of the package's bytes.
-    digest: String,
+    pub(super) digest: String,
     /// The version the record can hold, when the manifest names one.
     version: Option<String>,
     /// What reading and validation reported and ignored.
@@ -1141,7 +1140,7 @@ fn canonical_mcp_url(raw: &str) -> String {
 /// published facts and an Admin's override both shape the package; a field
 /// left out comes from what the server said about itself. The answer is the
 /// exact input the install takes back, and the preview exposes it unchanged.
-fn resolve_url_plugin(
+pub(super) fn resolve_url_plugin(
     request: &UrlPreviewRequest,
     details: &crate::discovery::RemoteMcpDetails,
 ) -> Result<UrlPluginInput, ApiError> {
@@ -1233,7 +1232,7 @@ fn resolve_url_plugin(
 /// and the same package bytes. The icon a preview answered is read back through
 /// the index icon rule; everything else is checked by synthesis and package
 /// validation.
-fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
+pub(super) fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
     // Preserve the caller's endpoint spelling for the same OAuth resource
     // identity reason as the preview; identity/matching alone is canonical.
     let url = input.url.trim().to_owned();
@@ -1908,23 +1907,23 @@ pub(super) async fn install_read(
 
 /// What one package install records, planned under the caller's `library` and
 /// `approvals` locks.
-struct PlannedInstall {
+pub(super) struct PlannedInstall {
     /// The MCP servers the install created or kept.
-    servers: Vec<Id>,
+    pub(super) servers: Vec<Id>,
     /// The skills the install created or kept in the Space's library.
-    skills: Vec<Id>,
+    pub(super) skills: Vec<Id>,
     /// The servers' names and sign-in facts, in creation order.
-    server_views: Vec<InstalledServer>,
+    pub(super) server_views: Vec<InstalledServer>,
     /// The skills' names and script facts, in creation order.
-    skill_views: Vec<InstalledSkill>,
+    pub(super) skill_views: Vec<InstalledSkill>,
     /// Components the install left out, one reported line each.
-    skipped: Vec<String>,
+    pub(super) skipped: Vec<String>,
     /// The install's event drafts in record order.
-    drafts: Vec<EventDraft>,
+    pub(super) drafts: Vec<EventDraft>,
     /// The credentials that leave atomically with servers the install removes.
-    secret_writes: Vec<SecretWrite>,
+    pub(super) secret_writes: Vec<SecretWrite>,
     /// The answer the interactive install command records.
-    result: Value,
+    pub(super) result: Value,
 }
 
 /// Plans and publishes one prepared package without appending anything.
@@ -1958,7 +1957,7 @@ fn check_package_allowed_mcp_domains(
     Ok(())
 }
 
-async fn plan_package_install(
+pub(super) async fn plan_package_install(
     context: &PluginsEnv<'_>,
     account: &Account,
     prepared: &PreparedInstall,
@@ -2055,89 +2054,6 @@ async fn finish_package_install(
         drafts,
         secret_writes,
         result,
-    })
-}
-
-/// One built-in official package read and checked for a standard install.
-///
-/// Reading runs before the import takes its locks, exactly as an interactive
-/// install reads before locking; the package comes from the enabled built-in
-/// official directory and never from the network.
-pub(super) struct OfficialInstall {
-    /// The package, read and checked against this Neha version.
-    prepared: PreparedInstall,
-}
-
-/// Reads and validates one built-in official package the import may install.
-///
-/// The package name must be one the built-in official directory offers and
-/// the caller must still administer the Space. A package that already passed
-/// these checks is installed under the import's locks by [`install_official`].
-pub(super) async fn read_official_install(
-    context: &PluginsEnv<'_>,
-    account: &Account,
-    name: &str,
-) -> Result<OfficialInstall, ApiError> {
-    require_still_administers(
-        context.core.state,
-        account,
-        "only the Admin installs a package",
-    )?;
-    let read = read_index_package(context, crate::builtin_plugins::OFFICIAL, name, None).await?;
-    require_still_administers(
-        context.core.state,
-        account,
-        "only the Admin installs a package",
-    )?;
-    let prepared = prepare_install(read, None)?;
-    Ok(OfficialInstall { prepared })
-}
-
-/// What one standard official install contributes to its caller's append.
-pub(super) struct InstalledOfficial {
-    /// The MCP servers the install created or kept.
-    pub(super) servers: Vec<Id>,
-    /// The skills the install created or kept in the Space's library.
-    pub(super) skills: Vec<Id>,
-    /// The servers' names and sign-in facts, in creation order.
-    pub(super) server_views: Vec<InstalledServer>,
-    /// The skills' names and script facts, in creation order.
-    pub(super) skill_views: Vec<InstalledSkill>,
-    /// Components the install left out, one reported line each.
-    pub(super) skipped: Vec<String>,
-    /// The install's event drafts, in record order: rule removals, the
-    /// package event, component events, and any skipped report.
-    pub(super) drafts: Vec<EventDraft>,
-    /// The credentials that leave atomically with removed servers.
-    pub(super) secret_writes: Vec<SecretWrite>,
-}
-
-/// Plans and publishes one read official package under the caller's locks.
-///
-/// The caller holds `roles`, `library`, and `approvals` (and may hold
-/// `computer_assignments` after them) and appends the returned drafts in its
-/// own atomic command: nothing here appends, records a receipt, or invalidates
-/// the MCP tool cache. A caller that became a non-Admin while waiting is
-/// refused before any byte is written.
-pub(super) async fn install_official(
-    context: &PluginsEnv<'_>,
-    account: &Account,
-    install: &OfficialInstall,
-) -> Result<InstalledOfficial, ApiError> {
-    require_still_administers(
-        context.core.state,
-        account,
-        "only the Admin installs a package",
-    )?;
-    let planned = plan_package_install(context, account, &install.prepared, None).await?;
-    Ok(InstalledOfficial {
-        servers: planned.servers,
-        skills: planned.skills,
-        server_views: planned.server_views,
-        skill_views: planned.skill_views,
-        skipped: planned.skipped,
-        drafts: planned.drafts,
-        secret_writes: planned.secret_writes,
     })
 }
 
@@ -2424,6 +2340,89 @@ async fn sync_builtin_plugin(
     );
 }
 
+/// One built-in official package read and checked for a standard install.
+///
+/// Reading runs before the import takes its locks, exactly as an interactive
+/// install reads before locking; the package comes from the enabled built-in
+/// official directory and never from the network.
+pub(super) struct OfficialInstall {
+    /// The package, read and checked against this Neha version.
+    prepared: PreparedInstall,
+}
+
+/// Reads and validates one built-in official package the import may install.
+///
+/// The package name must be one the built-in official directory offers and
+/// the caller must still administer the Space. A package that already passed
+/// these checks is installed under the import's locks by [`install_official`].
+pub(super) async fn read_official_install(
+    context: &PluginsEnv<'_>,
+    account: &Account,
+    name: &str,
+) -> Result<OfficialInstall, ApiError> {
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
+    let read = read_index_package(context, crate::builtin_plugins::OFFICIAL, name, None).await?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
+    let prepared = prepare_install(read, None)?;
+    Ok(OfficialInstall { prepared })
+}
+
+/// What one standard official install contributes to its caller's append.
+pub(super) struct InstalledOfficial {
+    /// The MCP servers the install created or kept.
+    pub(super) servers: Vec<Id>,
+    /// The skills the install created or kept in the Space's library.
+    pub(super) skills: Vec<Id>,
+    /// The servers' names and sign-in facts, in creation order.
+    pub(super) server_views: Vec<InstalledServer>,
+    /// The skills' names and script facts, in creation order.
+    pub(super) skill_views: Vec<InstalledSkill>,
+    /// Components the install left out, one reported line each.
+    pub(super) skipped: Vec<String>,
+    /// The install's event drafts, in record order: rule removals, the
+    /// package event, component events, and any skipped report.
+    pub(super) drafts: Vec<EventDraft>,
+    /// The credentials that leave atomically with removed servers.
+    pub(super) secret_writes: Vec<SecretWrite>,
+}
+
+/// Plans and publishes one read official package under the caller's locks.
+///
+/// The caller holds `roles`, `library`, and `approvals` (and may hold
+/// `computer_assignments` after them) and appends the returned drafts in its
+/// own atomic command: nothing here appends, records a receipt, or invalidates
+/// the MCP tool cache. A caller that became a non-Admin while waiting is
+/// refused before any byte is written.
+pub(super) async fn install_official(
+    context: &PluginsEnv<'_>,
+    account: &Account,
+    install: &OfficialInstall,
+) -> Result<InstalledOfficial, ApiError> {
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
+    let planned = plan_package_install(context, account, &install.prepared, None).await?;
+    Ok(InstalledOfficial {
+        servers: planned.servers,
+        skills: planned.skills,
+        server_views: planned.server_views,
+        skill_views: planned.skill_views,
+        skipped: planned.skipped,
+        drafts: planned.drafts,
+        secret_writes: planned.secret_writes,
+    })
+}
+
 /// One MCP server an official install created or kept.
 #[derive(Clone, Debug)]
 pub(super) struct InstalledServer {
@@ -2448,7 +2447,7 @@ pub(super) struct InstalledSkill {
 
 /// A package read that passed every check a lock is not needed for, with the
 /// archive the install stores.
-struct PreparedInstall {
+pub(super) struct PreparedInstall {
     source: String,
     source_identity: String,
     commit: Option<String>,
@@ -2466,7 +2465,7 @@ struct PreparedInstall {
 /// These are the checks that refuse before anything is written: a digest that
 /// differs from the one the caller reviewed, or a package outside the Neha
 /// versions it supports.
-fn prepare_install(
+pub(super) fn prepare_install(
     read: ReadPackage,
     expected_digest: Option<&str>,
 ) -> Result<PreparedInstall, ApiError> {
@@ -3138,7 +3137,7 @@ pub(super) async fn plugin_list(
     // Read the projection first and not across an await: the File store is
     // read outside the state lock, so a slow store does not hold the Space's
     // libraries.
-    let mut rows: Vec<(String, Value)> = {
+    let mut rows: Vec<(String, InstalledPluginRow)> = {
         let state = context
             .core
             .state
@@ -3148,45 +3147,44 @@ pub(super) async fn plugin_list(
         for plugin in &state.plugins {
             // A name comes from the view the id names: an id the projection
             // no longer holds is left out.
-            let servers: Vec<Value> = plugin
+            let servers: Vec<InstalledPluginServer> = plugin
                 .servers
                 .iter()
                 .filter_map(|server| {
-                    state.mcp(*server).map(|view| {
-                        json!({
-                            "server": view.server,
-                            "name": view.name,
-                        })
+                    state.mcp(*server).map(|view| InstalledPluginServer {
+                        server: view.server,
+                        name: view.name.clone(),
+                        transport: None,
+                        url: None,
+                        command: None,
                     })
                 })
                 .collect();
-            let skills: Vec<Value> = plugin
+            let skills: Vec<InstalledPluginSkill> = plugin
                 .skills
                 .iter()
                 .filter_map(|skill| {
-                    state.skill(*skill).map(|view| {
-                        json!({
-                            "skill": view.id,
-                            "name": view.name,
-                        })
+                    state.skill(*skill).map(|view| InstalledPluginSkill {
+                        skill: view.id,
+                        name: view.name.clone(),
                     })
                 })
                 .collect();
             packages.push((
                 plugin.digest.clone(),
-                json!({
-                    "plugin": plugin.plugin,
-                    "name": plugin.name,
-                    "version": plugin.version,
-                    "digest": plugin.digest,
-                    "commit": plugin.commit,
-                    "source": plugin.source,
-                    "source_identity": plugin.source_identity,
-                    "enabled": plugin.enabled,
-                    "servers": servers,
-                    "skills": skills,
-                    "icon": null,
-                }),
+                InstalledPluginRow {
+                    plugin: plugin.plugin,
+                    name: plugin.name.clone(),
+                    version: plugin.version.clone(),
+                    digest: plugin.digest.clone(),
+                    commit: plugin.commit.clone(),
+                    source: plugin.source.clone(),
+                    source_identity: plugin.source_identity.clone(),
+                    enabled: plugin.enabled,
+                    servers,
+                    skills,
+                    icon: None,
+                },
             ));
         }
         packages
@@ -3207,12 +3205,12 @@ pub(super) async fn plugin_list(
             break;
         }
         icon_bytes += bytes;
-        row["icon"] = json!(icon);
+        row.icon = Some(icon);
     }
     // The answer rides one command frame like a package page. Drop icons from
     // the end until it fits: the facts of every package stay, and an icon is
     // the least essential part of a row.
-    let mut packages: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+    let mut packages: Vec<InstalledPluginRow> = rows.into_iter().map(|(_, row)| row).collect();
     loop {
         let size = serde_json::to_string(&packages)
             .map_err(|_| ApiError::internal("the package list is not serializable"))?
@@ -3220,18 +3218,15 @@ pub(super) async fn plugin_list(
         if size <= MAX_PACKAGE_VIEW_BYTES {
             break;
         }
-        let Some(position) = packages
-            .iter()
-            .rposition(|row| row.get("icon").is_some_and(|icon| !icon.is_null()))
-        else {
+        let Some(position) = packages.iter().rposition(|row| row.icon.is_some()) else {
             break;
         };
-        packages[position]["icon"] = Value::Null;
+        packages[position].icon = None;
     }
 
     Ok(Outcome {
         committed: None,
-        result: Value::Array(packages),
+        result: serde_json::to_value(packages).map_err(json_error)?,
         queued: Vec::new(),
         events: Vec::new(),
     })

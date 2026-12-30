@@ -510,7 +510,6 @@ const PRIVATE_BADGE_NAMES = new Set([
 // geometry; anything else matching the badge family may not.
 const CONTROL_SELECTORS = new Set([
   // The chat header's status and action pills (28px -> 40px on a phone).
-  "chat__attention",
   "chat__state",
   "chat__stop",
   "chat__screen",
@@ -4196,7 +4195,9 @@ describe("the Bot overview's identity head", () => {
   });
 
   it("keeps Bot settings pencil target, mobile share circle, and touch avatar mark consistent", () => {
-    const botPanelTsx = readProduction(".tsx").find((f) => f.path === "pages/chat/ui/BotPanel.tsx");
+    const botPanelTsx = readProduction(".tsx").find(
+      (f) => f.path === "pages/chat/ui/botPanel/BotInfoTab.tsx",
+    );
     expect(botPanelTsx).toBeTruthy();
     const pencilButton = botPanelTsx
       ? jsxElements(botPanelTsx).find(
@@ -4421,6 +4422,38 @@ describe("design-system convergence invariants", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("keeps the phone wait capsule bordered under forced colors", () => {
+    const sheet = readAllSheets().find(
+      (candidate) => candidate.path === "pages/chat/ui/chat/WaitJump.css",
+    );
+    if (!sheet) throw new Error("no WaitJump.css");
+    const entries = flatten(sheet);
+    const phone = entries.find(
+      (entry) =>
+        entry.media.some((query) => /width\s*<=\s*900px/.test(query)) &&
+        entry.selectors.includes(".wait-slot .wait-jump") &&
+        entry.declarations.some((decl) => decl.prop === "border" && decl.value.trim() === "0"),
+    );
+    if (!phone) throw new Error("no phone wait capsule border reset");
+    const phoneLine = phone.rule.source?.start?.line ?? 0;
+    const specificity = (selector: string) => selector.match(/\.[\w-]+/g)?.length ?? 0;
+    const forced = entries.find(
+      (entry) =>
+        entry.media.some((query) => /forced-colors\s*:\s*active/.test(query)) &&
+        entry.selectors.some(
+          (selector) =>
+            selector.endsWith(".wait-jump") &&
+            selector.includes(".wait-slot") &&
+            specificity(selector) >= specificity(".wait-slot .wait-jump"),
+        ) &&
+        entry.declarations.some(
+          (decl) => decl.prop === "border" && decl.value.trim() === "1px solid ButtonText",
+        ) &&
+        (entry.rule.source?.start?.line ?? 0) > phoneLine,
+    );
+    expect(forced).toBeTruthy();
   });
 
   it('requires an explicit variant on every <Button type="submit">', () => {

@@ -134,7 +134,7 @@ export function customSchemaDraft(rows: CustomFieldRow[]): VaultSchema | null {
 export interface CustomFieldCheck {
   // The message one row shows, by row id.
   errors: Record<number, string>;
-  // A problem with the field set as a whole, such as no secret field.
+  // A problem with the field set as a whole, such as too few fields.
   problem: string | null;
   // The checked schema, when every row passed.
   schema: VaultSchema | null;
@@ -149,7 +149,6 @@ export function checkCustomFields(rows: CustomFieldRow[]): CustomFieldCheck {
   if (rows.length < 1 || rows.length > MAX_CUSTOM_FIELDS) {
     problem = t("vault.custom.problem.count", { max: MAX_CUSTOM_FIELDS });
   }
-  let secretCount = 0;
   for (const row of rows) {
     const key = row.key.trim();
     const title = row.title.trim();
@@ -164,7 +163,6 @@ export function checkCustomFields(rows: CustomFieldRow[]): CustomFieldCheck {
       errors[row.id] = errors[row.id] ?? t("vault.custom.error.title");
     }
     if (row.secret) {
-      secretCount += 1;
       if (row.type !== "string") {
         errors[row.id] = errors[row.id] ?? t("vault.custom.error.secretType");
       }
@@ -191,7 +189,6 @@ export function checkCustomFields(rows: CustomFieldRow[]): CustomFieldCheck {
     const parsed = customDefault(row);
     if (parsed.error !== null) errors[row.id] = errors[row.id] ?? parsed.error;
   }
-  if (secretCount === 0 && problem === null) problem = t("vault.custom.problem.secret");
   const invalid = Object.keys(errors).length > 0;
   const schema = invalid || problem !== null ? null : customSchema(rows);
   return { errors, problem, schema };

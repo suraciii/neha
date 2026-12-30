@@ -1099,6 +1099,7 @@ mod tests {
                 text: text.to_owned(),
                 lost_bytes,
                 at_end,
+                full_output_path: None,
             },
             stderr: ProcessChunk::default(),
             exited,
@@ -1576,6 +1577,7 @@ mod tests {
             text: "xyz".to_owned(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         };
         let first = sessions
             .windowed(computer, (Some(0), Some(0)), first, &scrubber)
@@ -1590,6 +1592,7 @@ mod tests {
             text: "bad".to_owned(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         };
         assert!(
             sessions
@@ -1606,6 +1609,7 @@ mod tests {
             text: "uvw".to_owned(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         };
         let second = sessions
             .windowed(computer, (Some(3), Some(3)), second, &scrubber)
@@ -1829,6 +1833,7 @@ mod tests {
             text,
             lost_bytes: 0,
             at_end: true,
+            full_output_path: None,
         };
         let lost = (10 + secret.len()) as u64;
         let total = reply.stderr.next_cursor;
@@ -1865,6 +1870,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             };
             let window = sessions
                 .windowed(computer, (Some(0), Some(model)), reply, &scrubber)
@@ -1897,6 +1903,7 @@ mod tests {
             text: "okay\n".to_owned(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         };
         let first = sessions
             .windowed(computer, (Some(0), Some(0)), first, &scrubber)
@@ -1913,6 +1920,7 @@ mod tests {
             text: String::new(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         };
         let second = sessions
             .windowed(

@@ -19,6 +19,10 @@ fn production_runtime_timers_match_the_documented_budgets() {
         RuntimeTimers::PRODUCTION.password_hash_params,
         neha_host::password::PasswordHashParams::PRODUCTION
     );
+    #[cfg(any(test, feature = "test-support"))]
+    const {
+        assert!(!RuntimeTimers::PRODUCTION.fast_sqlite_for_test);
+    }
     {
         assert_eq!(
             RuntimeTimers::PRODUCTION.member_provision_wait,
@@ -43,7 +47,9 @@ fn production_runtime_timers_match_the_documented_budgets() {
 #[tokio::test]
 async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -85,7 +91,9 @@ async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
 #[tokio::test]
 async fn the_control_plane_seam_reaches_the_running_runtime() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -138,7 +146,9 @@ async fn deployment_with_space_and_multi(
     multi_space: bool,
 ) -> (tempfile::TempDir, Arc<Hosting>, HostSpace) {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1030,7 +1040,9 @@ async fn a_stop_interleaved_with_the_expiry_watcher_enqueues_nothing() {
 #[tokio::test]
 async fn a_stop_refuses_a_late_default_space_activation() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1503,7 +1515,9 @@ async fn readiness_answers_503_while_draining_and_liveness_stays_ok() {
     use tower::ServiceExt as _;
 
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1547,7 +1561,9 @@ async fn space_role_serves_pod_healthz_and_readyz_across_address_modes() {
     let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
     for multi_space in [false, true] {
         let directory = tempfile::tempdir().unwrap();
-        let store = HostStore::open(directory.path()).await.unwrap();
+        let store = HostStore::open_fast_for_test(directory.path())
+            .await
+            .unwrap();
         let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
@@ -1824,7 +1840,9 @@ async fn dispatch_gates_internal_and_single_origin_metrics_by_placement() {
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let store = HostStore::open(directory.path()).await.unwrap();
+        let store = HostStore::open_fast_for_test(directory.path())
+            .await
+            .unwrap();
         let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
@@ -1962,7 +1980,7 @@ async fn shutdown_lock_reclaims_dropped_entries_and_reuses_active_ones() {
 }
 
 #[tokio::test]
-async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuilt() {
+async fn the_host_router_cache_shares_one_router_without_holding_the_runtime_alive() {
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::Request;
@@ -1972,36 +1990,29 @@ async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuil
     let (_directory, mut hosting, _space) = deployment_with_space("router-cache").await;
     let idle = Arc::strong_count(&hosting);
     let first = hosting.router();
-    let cached = Arc::strong_count(&hosting);
-    assert!(
-        cached > idle,
-        "the cached router holds its handler Arcs to the runtime"
-    );
-    let second = hosting.router();
     assert_eq!(
         Arc::strong_count(&hosting),
-        cached,
-        "a cache hit shares the built router instead of building another"
+        idle,
+        "the cached router holds a Weak runtime, never a strong Arc"
+    );
+    let second = hosting.router();
+    assert!(
+        hosting.host_router.read().unwrap().is_some(),
+        "a cache hit reuses the built router"
     );
     drop(first);
     drop(second);
 
-    // Both test helpers take unique access; each clears the cache first so
-    // the router's Arc<Self> cannot make Arc::get_mut fail.
+    // Unique access drops the cached router (its `Weak` blocks `Arc::get_mut`)
+    // and a later request rebuilds it without holding the runtime alive.
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         assert!(runtime.host_router.read().unwrap().is_none());
     });
     assert_eq!(Arc::strong_count(&hosting), idle);
-    let rebuilt = hosting.router();
-    assert!(
-        Arc::strong_count(&hosting) > idle,
-        "a rebuilt router holds its handler Arcs again"
-    );
-    drop(rebuilt);
     crate::runtime::with_control_plane_mut(&mut hosting, |_cp| {});
     assert_eq!(Arc::strong_count(&hosting), idle);
 
-    // The rebuilt router serves the same route as a fresh one.
+    // The cached router serves the same route as a fresh one.
     let mut request = Request::builder()
         .method(axum::http::Method::GET)
         .uri("/healthz")
@@ -2014,15 +2025,20 @@ async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuil
     let response = hosting.router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
-    // Shutdown clears the cache and stops a racing request from repopulating it.
-    hosting.clear_host_router();
-    assert_eq!(Arc::strong_count(&hosting), idle);
-    hosting.cp.begin_shutdown();
-    let _shutdown_router = hosting.router();
-    assert!(
-        hosting.host_router.read().unwrap().is_none(),
-        "a request racing shutdown must not recreate the cached router"
-    );
+    // A request that outlives the runtime answers 503 instead of panicking.
+    let orphaned = hosting.router();
+    drop(hosting);
+    let mut request = Request::builder()
+        .method(axum::http::Method::GET)
+        .uri("/api/host/spaces")
+        .header(HOST, "localhost")
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+    let response = orphaned.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[cfg(feature = "postgres")]

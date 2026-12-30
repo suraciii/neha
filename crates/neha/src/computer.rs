@@ -1149,6 +1149,48 @@ impl AppControlDriver {
     }
 }
 
+/// The real application and window one app tool call targets, resolved from
+/// the live handle metadata a Computer reported.
+///
+/// It never carries an internal handle such as `app-1`, a raw window id, or an
+/// observation id: only display-safe identity travels to summaries and cards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAppTarget {
+    /// The deterministic identity used for per-application consent.
+    pub canonical_app_id: String,
+    /// The application's display name, as its window list reported it.
+    pub app_name: String,
+    /// The window title, when the call named one.
+    pub window_title: Option<String>,
+    /// Whether an `app_act` batch contains `activate`, which takes focus.
+    pub has_activate: bool,
+}
+
+/// Derives the deterministic identity of one application.
+///
+/// A non-empty bundle id (lower-cased) wins, because it names the same
+/// application across locales and display names. Otherwise the normalized
+/// display name answers, prefixed with `name:` so the two families never
+/// collide.
+#[must_use]
+pub fn canonical_app_id(bundle_id: Option<&str>, app_name: &str) -> String {
+    if let Some(bundle) = bundle_id.map(str::trim).filter(|bundle| !bundle.is_empty()) {
+        return bundle.to_lowercase();
+    }
+    let normalized = app_name
+        .trim()
+        .to_lowercase()
+        .split(|ch: char| ch.is_whitespace() || ch.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if normalized.is_empty() {
+        "name:unknown".to_owned()
+    } else {
+        format!("name:{normalized}")
+    }
+}
+
 /// How a process read renders its answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1379,6 +1421,10 @@ pub struct Chunk {
     /// withheld tail is only safe to answer once it is true.
     #[serde(default)]
     pub at_end: bool,
+    /// Path on this Computer to the full stream spill file when older bytes
+    /// were evicted past the in-memory ring buffer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_output_path: Option<String>,
 }
 
 /// One terminal screen as a read renders it.
@@ -1713,6 +1759,9 @@ pub const DOCUMENT_ENGINE_CAPABILITY: &str = "document_engine";
 /// Capability name for reading coding-agent conversations
 /// (`ProcessReadView::Conversation` / `ProcessReply::conversation`).
 pub const CODING_CONVERSATION_CAPABILITY: &str = "coding_conversation";
+/// Capability name for reading a coding agent's historical native transcript
+/// slice (`HostFrame::CodingTranscriptSlice`).
+pub const CODING_TRANSCRIPT_CAPABILITY: &str = "coding_transcript";
 /// Capability name for `read_file` line windowing (`offset`/`limit`) and
 /// `WireAction::EditFile`.
 pub const FILE_EDIT_WINDOW_CAPABILITY: &str = "file_edit_window";
@@ -1734,7 +1783,7 @@ pub const WORKER_HAS_OFFICE_PYTHON_CAPABILITY: &str = "has_office_python";
 ///
 /// Future additive capabilities leave their legacy floor as `None` so they are
 /// gated solely by explicit advertisement without bumping [`CHANNEL_VERSION`].
-const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 7] = [
+const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 8] = [
     (COMPUTER_MCP_CAPABILITY, Some(COMPUTER_MCP_CHANNEL_VERSION)),
     (
         WORKSPACE_MANAGEMENT_CAPABILITY,
@@ -1753,6 +1802,7 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 7] = [
         CODING_CONVERSATION_CAPABILITY,
         Some(CODING_CONVERSATION_CHANNEL_VERSION),
     ),
+    (CODING_TRANSCRIPT_CAPABILITY, None),
     (FILE_EDIT_WINDOW_CAPABILITY, None),
 ];
 
@@ -2282,6 +2332,13 @@ pub const COMPUTER_MCP_DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
 pub const LOCAL_APP_CONTROL_REFUSAL: &str =
     "Local app control requires the Computer owner and a ready driver";
 
+/// Why an application action is refused after the User allowed it: the
+/// operating system still does not grant the driver its permission.
+///
+/// The approval card asks the User to grant it; this sentence is the safety
+/// net for a call that reaches dispatch before the grant lands.
+pub const APP_PERMISSION_REFUSAL: &str = "the system permission for app control is not granted yet; open the Computer's permission settings, then try again";
+
 /// The user-facing refusal when a Hosted Worker cannot start because the
 /// platform's active Worker queue is full or the wait for a slot ran out.
 ///
@@ -2747,6 +2804,13 @@ impl ShellStream {
     #[must_use]
     pub fn total(&self) -> u64 {
         self.total
+    }
+
+    /// Returns the complete stream bytes when nothing has been evicted past
+    /// `HEAD_BYTES + TAIL_BYTES`, or `None` once truncation began.
+    #[must_use]
+    pub fn retained_full(&self) -> Option<Vec<u8>> {
+        (self.total <= (HEAD_BYTES + TAIL_BYTES) as u64).then(|| self.full())
     }
 
     fn full(&self) -> Vec<u8> {
@@ -3779,6 +3843,7 @@ mod tests {
         assert!(!v28.supports(super::REMOTE_UPDATE_CAPABILITY));
         assert!(!v28.supports(super::DOCUMENT_ENGINE_CAPABILITY));
         assert!(!v28.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(!v28.supports(super::CODING_TRANSCRIPT_CAPABILITY));
         assert!(!v28.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
         assert_eq!(
             v28.missing_features(),
@@ -3799,11 +3864,13 @@ mod tests {
             super::CHANNEL_VERSION,
             &[
                 super::CODING_CONVERSATION_CAPABILITY.to_owned(),
+                super::CODING_TRANSCRIPT_CAPABILITY.to_owned(),
                 super::FILE_EDIT_WINDOW_CAPABILITY.to_owned(),
                 "future_experimental_capability".to_owned(),
             ],
         );
         assert!(with_future.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(with_future.supports(super::CODING_TRANSCRIPT_CAPABILITY));
         assert!(with_future.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
         assert!(!with_future.supports("future_experimental_capability"));
         assert!(with_future.missing_features().is_empty());
@@ -3811,6 +3878,7 @@ mod tests {
 
         let advertised = super::ChannelCapabilities::advertised();
         assert!(advertised.contains(&super::CODING_CONVERSATION_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::CODING_TRANSCRIPT_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::FILE_EDIT_WINDOW_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));

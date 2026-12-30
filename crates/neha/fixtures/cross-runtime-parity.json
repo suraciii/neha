@@ -600,5 +600,22 @@
       "name": "研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研",
       "safe": false
     }
-  ]
+  ],
+  "json_payloads": {
+    "push": [
+      "{\"kind\":\"message\",\"title\":\"Launch\",\"url\":\"/?chat=01890a5d-ac96-774b-bcce-b302099a805c&message=01890a5d-ac96-774b-bcce-b302099a805d\",\"tag\":\"chat-01890a5d-ac96-774b-bcce-b302099a805c\",\"actor\":\"Eve\"}",
+      "{\"kind\":\"finished\",\"title\":\"Scout\",\"url\":\"/?chat=01890a5d-ac96-774b-bcce-b302099a805c&thread=01890a5d-ac96-774b-bcce-b302099a805e\",\"tag\":\"chat-01890a5d-ac96-774b-bcce-b302099a805c\"}",
+      "{\"kind\":\"computer_update\",\"title\":\"A Computer needs an update\",\"url\":\"/settings/computers\",\"tag\":\"computer-update:01890a5d-ac96-774b-bcce-b302099a805f:0.15.0:abc123\",\"actor\":\"Desk Mac\"}"
+    ],
+    "host_config": "{\"initialized\":true,\"ux_mode\":\"single\",\"address_mode\":\"subdomain\",\"require_email\":true,\"email_delivery\":true,\"email_otp_enabled\":false,\"direct_invitations\":true,\"registration_mode\":\"invite_only\",\"default_space_quota\":3,\"initial_credit_enabled\":false,\"passkey_enabled\":false,\"default_space_id\":null,\"space_name\":\"Launch\",\"root_origin\":\"https://app.example.com\",\"domain\":\"app.example.com\",\"deployment_mode\":\"standalone\",\"connect_enabled\":true,\"direct_access\":false,\"password_login\":true,\"external_providers\":[{\"id\":\"google\",\"kind\":\"google\",\"display_name\":\"Google\"}],\"allow_custom_space_domains\":false,\"account\":null}",
+    "host_spaces": "{\"spaces\":[{\"id\":\"01890a5d-ac96-774b-bcce-b302099a805c\",\"address\":\"launch\",\"name\":\"Launch\",\"owner_account_id\":\"01890a5d-ac96-774b-bcce-b302099a805d\",\"status\":\"active\",\"created_at\":1767225600000000,\"deleted_at\":null,\"role\":\"owner\",\"url\":\"https://launch.app.example.com/\"}],\"suggested_address\":\"reserve\"}",
+    "connect_start": "{\"device\":\"device-1\",\"code\":\"ABCD-1234\",\"expires_in\":600,\"interval\":5}",
+    "connect_poll": "{\"status\":\"pending\"}",
+    "invitation_lookup": "{\"space_name\":\"Launch\",\"space_address\":\"launch\",\"space_url\":\"https://launch.app.example.com\",\"inviter\":\"Ada\",\"role\":\"member\"}",
+    "update_manifest": "{\"version\":\"2026.12.0\",\"versionCode\":261200099,\"minSdk\":24,\"apk\":\"Neha-2026.12.0-release.apk\",\"size\":2688,\"sha256\":\"7094354201f0abe57a4adf91304ba7ab94becbd093ecab06312194a9a59641d0\"}",
+    "relay_push_status": "{\"key\":\"BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY\",\"muted\":false,\"relay_url\":\"https://relay.example.com/api/push-relay\"}",
+    "relay_created_channel": "{\"channel_id\":\"abcdefghijklmnop\",\"push_url\":\"https://relay.example.com/api/push-relay/push/abcdefghijklmnop\",\"stream_token\":\"tok_1234567890abcdef\"}",
+    "relay_message": "{\"id\":\"msg-1\",\"channel_id\":\"abcdefghijklmnop\",\"payload\":\"aGVsbG8=\",\"encoding\":\"aes128gcm\",\"ttl\":300,\"created_at\":1767225600000000,\"expires_at\":1767225900000000}",
+    "relay_poll": "{\"messages\":[{\"id\":\"msg-1\",\"channel_id\":\"abcdefghijklmnop\",\"payload\":\"aGVsbG8=\",\"encoding\":\"aes128gcm\",\"ttl\":300,\"created_at\":1767225600000000,\"expires_at\":1767225900000000}]}"
+  }
 }

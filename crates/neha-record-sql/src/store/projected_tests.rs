@@ -36,6 +36,33 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
     (directory, record, projected)
 }
 
+#[tokio::test]
+async fn injected_clock_sets_append_timestamps() {
+    let directory = tempdir().unwrap();
+    let db = sqlite_db_path(directory.path());
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let manual = Arc::new(neha_record::clock::ManualClock::default());
+    let expected = neha_record::clock::Clock::now(manual.as_ref());
+    let clock: Arc<dyn neha_record::clock::Clock> = manual;
+    let projected = record.open_projected_with_clock(clock).await.unwrap();
+    let appended = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "injected-clock-at".to_owned(),
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(Id::new()),
+                json!({"display_name": "Ada", "is_admin": true}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        appended.events[0].at, expected,
+        "an append without an explicit timestamp uses the injected clock"
+    );
+}
+
 /// Rebuilds every canonical projection table from the retained record through
 /// the explicit offline helper, replacing the retired runtime rebuild.
 async fn rebuild_sqlite_offline(record: &Store) {
@@ -1183,7 +1210,13 @@ async fn automation_wakeup_from_the_plan_matches_the_full_state() {
             last_message_preview: None,
         },
     );
-    let projected = ProjectedStore::from_state(record.backend(), base.clone(), Seq::ZERO).unwrap();
+    let projected = ProjectedStore::from_state_with_clock(
+        record.backend(),
+        base.clone(),
+        Seq::ZERO,
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .unwrap();
     let now = Timestamp::UNIX_EPOCH;
     let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
     let added = AutomationAdded {
@@ -4174,7 +4207,7 @@ mod postgres_tests {
     }
 
     #[tokio::test]
-    async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallback() {
+    async fn postgres_usage_reads_come_from_the_schema_69_summary_tables() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
@@ -4318,55 +4351,60 @@ mod postgres_tests {
             .await
             .unwrap();
 
+        // Make the schema 69 summary rows differ from the ledger and Runs they
+        // were projected from. The reader must return the summary values for
+        // all-time totals and the bounded Runs window for the trailing month,
+        // proving the summary fast path rather than an all-time ledger scan.
+        sqlx::query(
+            "UPDATE bot_usage_totals SET since_started_at = $2, uncached_input_lo = 9 \
+             WHERE bot_id = $1",
+        )
+        .bind(bot.to_string())
+        .bind(at(10).as_microseconds())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE bot_usage_cost_totals SET total_cost_lo = 999, cache_savings_lo = 77 \
+             WHERE bot_id = $1",
+        )
+        .bind(bot.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+
         let now = at(1_000);
         let reader = projected.reader();
         let fast = reader.bot_usage(bot, now).await.unwrap();
-        assert_eq!(fast.total.uncached_input, 5, "the schema 69 totals row");
-        assert_eq!(fast.last_30_days.uncached_input, 5);
-        assert_eq!(fast.since, Some(at(20)));
-        let costs = record
-            .bot_usage_costs(owner, Some(bot), now.as_microseconds())
-            .await
-            .unwrap();
-        assert_eq!(costs[&bot].total_cost_micro_usd, 400);
-        assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
-        assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
-
-        // Empty both summary tables and roll the schema's reader gate back to 68:
-        // the legacy scans of `runs` and `usage_records` return the same values.
-        {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM bot_usage_totals")
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM bot_usage_cost_totals")
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
-        sqlx::query("UPDATE neha_schema SET min_reader_version = 68")
-            .execute(&admin)
-            .await
-            .unwrap();
-        let legacy = reader.bot_usage(bot, now).await.unwrap();
-        assert_eq!(legacy.total.uncached_input, 5, "the legacy runs scan");
-        assert_eq!(legacy.last_30_days.uncached_input, 5);
-        assert_eq!(legacy.last_7_days.uncached_input, 5);
-        assert_eq!(legacy.since, Some(at(20)));
+        assert_eq!(
+            fast.total.uncached_input, 9,
+            "the all-time total comes from the schema 69 summary row"
+        );
+        assert_eq!(
+            fast.last_30_days.uncached_input, 5,
+            "the trailing month comes from the bounded Runs window"
+        );
+        assert_eq!(
+            fast.since,
+            Some(at(10)),
+            "the summary row carries the start instant"
+        );
         let costs = record
             .bot_usage_costs(owner, Some(bot), now.as_microseconds())
             .await
             .unwrap();
         assert_eq!(
-            costs[&bot].total_cost_micro_usd, 400,
-            "the legacy usage_records scan"
+            costs[&bot].total_cost_micro_usd, 999,
+            "the all-time cost comes from the schema 69 summary row"
         );
-        assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
-        assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
+        assert_eq!(
+            costs[&bot].last_30_days_cost_micro_usd, 400,
+            "the trailing month comes from the ledger rows"
+        );
+        assert_eq!(
+            costs[&bot].cache_savings_micro_usd, 77,
+            "the all-time savings come from the schema 69 summary row"
+        );
 
         pool.close().await;
         admin.close().await;
@@ -4376,7 +4414,7 @@ mod postgres_tests {
     }
 
     #[tokio::test]
-    async fn postgres_event_fact_reads_gate_on_min_reader_version_and_fail_closed() {
+    async fn postgres_event_fact_reads_are_authoritative_and_fail_closed() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
@@ -4396,7 +4434,6 @@ mod postgres_tests {
         let steer_msg = Id::new();
         let task = Id::new();
         let work = Id::new();
-        let other_work = Id::new();
         let run = Id::new();
         let check_run = Id::new();
         let lineage_run = Id::new();
@@ -4711,85 +4748,6 @@ mod postgres_tests {
                 .finished_at,
             None,
             "a NULL finished_at reads as None at 77"
-        );
-
-        // Rolling back the reader gate to 76 restores the event fallbacks.
-        sqlx::query("UPDATE neha_schema SET min_reader_version = 76")
-            .execute(&admin)
-            .await
-            .unwrap();
-        assert_eq!(
-            reader.task_created_origin(task).await.unwrap(),
-            Some(neha_record::store::TaskCreatedOrigin {
-                origin_message: Some(root_msg),
-                external_taint: true,
-            }),
-            "pre-77 readers fall back to the TaskCreated event"
-        );
-        assert_eq!(
-            reader.last_run_locale(group, owner).await.unwrap(),
-            Some("zh-CN".to_owned()),
-            "pre-77 readers fall back to the RunQueued event"
-        );
-        assert_eq!(
-            reader
-                .automation_admissions_in_window(since, until, None)
-                .await
-                .unwrap(),
-            1,
-            "pre-77 readers fall back to the events window"
-        );
-        assert_eq!(
-            reader
-                .run_input_messages(vec![run], Seq::ZERO, last_seq)
-                .await
-                .unwrap()
-                .get(&run)
-                .cloned()
-                .unwrap_or_default(),
-            vec![steer_msg],
-            "pre-77 readers fall back to RunSteered events"
-        );
-        assert_eq!(
-            reader
-                .run_origin_automation(lineage_run, lineage_seq)
-                .await
-                .unwrap(),
-            Some(work),
-            "pre-77 readers fall back to the RunQueued event"
-        );
-        assert_eq!(
-            record
-                .reader()
-                .run_snapshot(check_run)
-                .await
-                .unwrap()
-                .unwrap()
-                .run
-                .finished_at,
-            None,
-            "the removed finished_at event fallback does not return at 76"
-        );
-
-        // A legacy writer may still fill the new column before the gate flips;
-        // a non-NULL column value wins over the event fallback.
-        sqlx::query(
-            "UPDATE runs SET origin_automation_id = $2 \
-         WHERE space_id = $1 AND run_id = $3",
-        )
-        .bind(*space.as_uuid())
-        .bind(other_work.to_string())
-        .bind(lineage_run.to_string())
-        .execute(&admin)
-        .await
-        .unwrap();
-        assert_eq!(
-            reader
-                .run_origin_automation(lineage_run, lineage_seq)
-                .await
-                .unwrap(),
-            Some(other_work),
-            "a present column value is preferred before the 77 gate"
         );
 
         drop(projected);
@@ -5260,55 +5218,6 @@ mod postgres_tests {
                 .await
                 .unwrap(),
             "min_reader_version == 79 re-enables multipart Workspace archives"
-        );
-
-        drop(projected);
-        let record = Arc::try_unwrap(record).ok().expect("single record handle");
-        record.close().await.unwrap();
-        admin.close().await;
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn pg_unified_group_task_writable_follows_min_reader_version() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        let space = Id::new();
-        let record = Arc::new(
-            Store::open_postgres((*pool).clone(), space)
-                .await
-                .expect("open postgres store"),
-        );
-        let projected = record.open_projected().await.unwrap();
-        assert!(
-            projected.unified_group_task_writable().await.unwrap(),
-            "fresh schema 73 space allows unified Group/Task writes"
-        );
-
-        sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
-            .execute(&admin)
-            .await
-            .unwrap();
-        assert!(
-            !projected.unified_group_task_writable().await.unwrap(),
-            "min_reader_version < 73 must refuse schema 73 Task/Group writes"
-        );
-
-        sqlx::query("UPDATE neha_schema SET min_reader_version = 73")
-            .execute(&admin)
-            .await
-            .unwrap();
-        assert!(
-            projected.unified_group_task_writable().await.unwrap(),
-            "min_reader_version == 73 re-enables schema 73 writes"
         );
 
         drop(projected);

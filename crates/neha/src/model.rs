@@ -299,12 +299,13 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
         .split(|character: char| !character.is_ascii_alphanumeric())
         .any(|token| token == "flux");
     let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    // Flux STT models are `flux-general-*`; Flux TTS voices
+    // Flux STT models are `flux-general` / `flux-general-*`; Flux TTS voices
     // (`flux-<voice>-<lang>`) are not transcribers, even when Deepgram-scoped.
-    // A Deepgram-vendored `flux` name resolves to Flux as well.
-    let flux_tts = basename.starts_with("flux-") && !basename.starts_with("flux-general");
-    let flux_stt = basename == "flux" || basename.starts_with("flux-general");
-    if flux_stt || (!flux_tts && lower.contains("deepgram") && flux_token) {
+    // Bare `flux` (such as Black Forest Labs FLUX image models) is not a
+    // transcriber unless explicitly Deepgram-scoped (`deepgram/flux`).
+    let is_flux_general = basename == "flux-general" || basename.starts_with("flux-general-");
+    let flux_tts = basename.starts_with("flux-") && !is_flux_general;
+    if is_flux_general || (!flux_tts && lower.contains("deepgram") && flux_token) {
         return Some(StreamingTranscribeKind::DeepgramFlux);
     }
     // Other vendors also ship models named `nova-2...`/`nova-3...` (Amazon
@@ -345,11 +346,13 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
 /// Whether the Model transcribes live audio only, so the batch
 /// `/audio/transcriptions` endpoint cannot serve it.
 ///
-/// The dictation candidates exclude such a Model: a recording has no live
-/// stream to send it. `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` read
-/// a finished recording over HTTP as well, so they stay dictation candidates;
-/// Deepgram Nova, Deepgram Flux, and `live` transcribers have no HTTP fallback
-/// here.
+/// Such a Model cannot serve a plain HTTP transcription request, so the
+/// request audience excludes it; dictation (`/api/voice/dictate`) and voice
+/// conversations can still use it through a streaming session and the voice
+/// configuration lists it for dictation. `gpt-4o-transcribe` and
+/// `gpt-4o-mini-transcribe` read a finished recording over HTTP as well, so
+/// they stay HTTP candidates; Deepgram Nova, Deepgram Flux, and `live`
+/// transcribers have no HTTP fallback here.
 #[must_use]
 pub fn streaming_only_transcribe(name: &str) -> bool {
     if streaming_transcribe_kind(name).is_none() {
@@ -779,13 +782,23 @@ pub struct ModelFailure {
     /// The stable failure class a client can localize, when it is known.
     pub error_code: Option<RunFailureCode>,
     /// The usage the Provider reported for the failed call.
-    pub usage: Usage,
+    ///
+    /// Boxed so the failure keeps `Result<_, ModelFailure>` under the
+    /// `result_large_err` lint threshold for the Model seam and its adapters.
+    pub usage: Box<Usage>,
     /// Whether the Provider said the request was larger than its context.
     pub context_too_large: bool,
     /// Whether the Run budget stopped the call before a Provider attempt.
     pub budget_exceeded: bool,
     /// Whether a truncated reply had already begun streaming a tool call.
     pub truncated_tool_call: bool,
+    /// The tool whose call was cut off at the output limit, when the protocol
+    /// already received its name.
+    ///
+    /// It is consumed once by the in-run truncation retry to tailor its hint,
+    /// and is never written to the record, logged, or copied into a failure
+    /// detail.
+    pub truncated_tool_name: Option<String>,
     /// The internal reasoning the reply had produced before the output limit
     /// cut it off, when the Provider reported it in plain text.
     ///
@@ -899,6 +912,10 @@ mod tests {
             "claude-sonnet-4-6",
             "text-embedding-3-large",
             "nova chat",
+            "flux",
+            "FLUX",
+            "black-forest-labs/flux",
+            "flux-generalized",
             "flux-alexis-en",
             "flux-1",
         ] {
@@ -1104,6 +1121,10 @@ mod tests {
             "nova",
             "nova-chat",
             "nova-30",
+            "flux",
+            "FLUX",
+            "black-forest-labs/flux",
+            "flux-generalized",
             "flux-1",
             "flux-alexis-en",
             "flux-tts",
@@ -1179,6 +1200,10 @@ mod tests {
             "qwen3-asr-flash",
             "nova",
             "nova chat",
+            "flux",
+            "FLUX",
+            "black-forest-labs/flux",
+            "flux-generalized",
             "flux-alexis-en",
             "flux-tts",
             "flux-1",

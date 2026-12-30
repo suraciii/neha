@@ -66,6 +66,31 @@ pub fn validate_task_title(title: Option<&str>, clear: bool) -> Result<(), Event
     Ok(())
 }
 
+/// Picks the card title for a Task created from free text.
+///
+/// An explicit non-blank title wins; otherwise the first line that passes
+/// [`validate_task_title`] becomes the title, and unusable text falls back to
+/// `Task`.
+pub fn fallback_task_card_title(title: Option<&str>, text: &str) -> String {
+    if let Some(explicit) = title.map(str::trim).filter(|value| !value.is_empty()) {
+        return explicit.to_owned();
+    }
+    text.lines()
+        .filter_map(|line| {
+            let cleaned: String = line
+                .trim()
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(MAX_TASK_TITLE_CHARS)
+                .collect();
+            let cleaned = cleaned.trim();
+            (!cleaned.is_empty() && validate_task_title(Some(cleaned), false).is_ok())
+                .then(|| cleaned.to_owned())
+        })
+        .next()
+        .unwrap_or_else(|| "Task".to_owned())
+}
+
 /// One Task's lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]

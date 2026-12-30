@@ -14,7 +14,9 @@ import {
 import { createChatShell } from "@/app/chat/shell";
 import { createChatSurfaces } from "@/app/chat/surfaces";
 import { createAccountActions } from "@/app/model/account";
+import { createBoardDialogs } from "@/app/model/boardDialogs";
 import { installDesktopCompanion } from "@/app/model/desktopCompanion";
+import { createEntityNavigation } from "@/app/model/entityNavigation";
 import { createEntityRefStore, entityRefEventInvalidates } from "@/app/model/entityRefStore";
 import {
   atConnectRoute,
@@ -50,14 +52,7 @@ import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
 import ThisComputerBanner from "@/app/shell/ThisComputerBanner";
 import { BotAvatar } from "@/entities/bot";
-import {
-  desktopFiles,
-  downloadFileInBrowser,
-  FileLightbox,
-  fileReaderKind,
-  isSafeRasterImage,
-  PdfPreview,
-} from "@/entities/file";
+import { FileLightbox, PdfPreview } from "@/entities/file";
 import {
   BoardConfirmDialog,
   BoardFormSheet,
@@ -65,7 +60,6 @@ import {
   type BoardSection,
   BoardSettingsSheet,
   BoardsPage,
-  boardCommandError,
   createBoardsStore,
   TaskDialog,
 } from "@/pages/boards";
@@ -105,18 +99,16 @@ import {
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
-  type BoardView,
   type Bot,
   Commands,
   computerComputeSupported,
   type Group,
   isLocalDeployment,
-  type ResolvedEntity,
   webhookBaseOrigin,
   webhookReachability,
 } from "@/shared/api";
 import { appDownloadStateFrom } from "@/shared/client-apps";
-import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
+import { spacePageBridge } from "@/shared/desktop";
 import { api } from "@/shared/http";
 import { locale, t, useCatalog } from "@/shared/i18n";
 import {
@@ -143,7 +135,6 @@ import {
   isSoloOwnerBoard,
   isSoloOwnerContainer,
   projectAttentionGroups,
-  type TaskTarget,
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -157,7 +148,6 @@ import {
 import { modelSourceLabel } from "@/shared/lib/models";
 import {
   browserLocation,
-  createHistoryDialog,
   normalizeDeviceCode,
   parseActionDsl,
   parseLandingQuery,
@@ -478,15 +468,9 @@ export default function App() {
     events: boardEvents,
     taskEvents,
   });
-  const [newBoardOpen, setNewBoardOpen] = createSignal(false);
   // A tick for the Automations page: Automation and Run events can change
   // the rows and an open history without a manual reload.
   const [automationEvents, setAutomationEvents] = createSignal(0);
-  // The Task form waiting for the Board it asked to create. It stays mounted
-  // while the Board form covers it, so the answer returns straight to it.
-  const [boardReturn, setBoardReturn] = createSignal<((created: string | null) => void) | null>(
-    null,
-  );
   // An explicit request to prepare a copy navigates to the Bot's Chat and leaves one
   // request; the Chat page decides whether to send it or show a quiet hint.
   const [templateShareRequest, setTemplateShareRequest] = createSignal<{
@@ -511,17 +495,6 @@ export default function App() {
     group: Group;
     action: GroupAction;
   } | null>(null);
-  // Board row actions from the roster share the shell's settings sheet,
-  // information dialog, and Archive/Delete confirmation.
-  const [boardSettings, setBoardSettings] = createSignal<{
-    board: string;
-    tab: "settings" | "share";
-  } | null>(null);
-  const [boardInfo, setBoardInfo] = createSignal<string | null>(null);
-  const [boardConfirm, setBoardConfirm] = createSignal<{
-    board: BoardView;
-    action: "archive" | "delete";
-  } | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
   // Open Group and Board sheets belong to the signed-in session that opened
   // them; switching or ending the session clears them so they never leak across.
@@ -530,9 +503,7 @@ export default function App() {
     () => {
       setGroupSettings(null);
       setPendingGroupAction(null);
-      setBoardSettings(null);
-      setBoardInfo(null);
-      setBoardConfirm(null);
+      boardDialogs.resetDialogs();
     },
   );
   // Pending one-shot focus and add requests belong to one signed-in surface;
@@ -836,7 +807,6 @@ export default function App() {
 
   const {
     activity,
-    addRule,
     attentionEntries,
     computerUpdates,
     digestAck,
@@ -848,18 +818,11 @@ export default function App() {
     deleteBot,
     createGroup,
     updateGroupDetails,
-    dropGrant,
-    dropReadGrant,
-    grantFolder,
-    grantReadFolder,
     groupProgress,
     groupStates,
-    groupWaitingOn,
     vendors,
     loadMutes,
     mutesLoaded,
-    moveBotTo,
-    setBotTools,
     notificationBusy,
     notificationMuted,
     setNotificationMuted,
@@ -870,23 +833,43 @@ export default function App() {
     refreshBots,
     refreshComputers,
     refreshVault,
-    saveMemory,
-    removeMemory,
-    removeRules,
-    renameBot,
-    saveBotDescription,
-    saveBotInstructions,
-    saveBotPicture,
-    updateBotAccess,
-    resetWorkspace,
-    saveBotModel,
     selectChat,
-    setFullAccess,
-    setResponseMode,
     setScreenOpen,
     openControlRequest,
     selectGroup,
   } = chatRuntime;
+
+  // The Board dialogs and their lifecycle writes, shared by the roster, the
+  // Boards page, the Task form, and the Chat's create-Board request.
+  const boardDialogs = createBoardDialogs({
+    commands,
+    boards,
+    setBoardEvents: route.setBoardEvents,
+    refreshAttention,
+    view,
+    board,
+    closeBoard,
+    allBoards,
+    isMobile,
+    digestAck,
+  });
+  const {
+    newBoardOpen,
+    boardReturn,
+    boardSettings,
+    setBoardSettings,
+    boardInfo,
+    setBoardInfo,
+    boardConfirm,
+    setBoardConfirm,
+    boardInbox,
+    closeBoardForm,
+    boardById,
+    archiveBoard,
+    restoreBoard,
+    deleteBoard,
+    refreshBoardSheet,
+  } = boardDialogs;
 
   // Opens the chosen Bot's (or Primary Bot's) Chat with a starter prompt
   // waiting in the composer. Nothing is sent until the User presses Enter.
@@ -1033,8 +1016,7 @@ export default function App() {
       route.reset();
     },
     resetBoards: () => {
-      setNewBoardOpen(false);
-      setBoardReturn(null);
+      boardDialogs.resetBoardForm();
       boards.reset();
     },
     resetPreferences,
@@ -1175,113 +1157,17 @@ export default function App() {
     openBoardRequest,
   } = navigation;
 
-  function openEntityFile(entity: ResolvedEntity): void {
-    if (isSafeRasterImage(entity.media_type)) {
-      setFileOverlay({ kind: "lightbox", id: entity.id, name: entity.title });
-      return;
-    }
-    const reader = fileReaderKind(entity.media_type, entity.title);
-    if (reader !== null) {
-      setFileOverlay({ kind: reader, id: entity.id, name: entity.title });
-      return;
-    }
-    if (desktopFiles()) {
-      void Promise.resolve(openSpaceFileInDesktop(entity.id, entity.title)).catch(() => {});
-      return;
-    }
-    downloadFileInBrowser(entity.id, entity.title);
-  }
-
-  async function openResolvedEntity(entity: ResolvedEntity): Promise<void> {
-    switch (entity.kind) {
-      case "thread": {
-        const containerId = entity.container_id;
-        if (containerId === undefined) return;
-        if (entity.container_kind === "board") {
-          const linkedTask = boards
-            .tasks()
-            .find((task) => task.thread === entity.id && task.group === containerId);
-          if (linkedTask !== undefined) {
-            navigation.openTaskCard(
-              {
-                kind: "board",
-                container: containerId,
-                task: linkedTask.task,
-                thread: entity.id,
-              },
-              { origin: "other" },
-              linkedTask,
-              allBoards().find((board) => board.board === containerId) ?? null,
-            );
-            return;
-          }
-          await navigation.openBoardTarget(containerId, { quiet: true });
-          return;
-        }
-        if (chatState.groups.some((group) => group.id === containerId)) {
-          await navigation.openGroupThreadTarget(containerId, entity.id);
-        } else {
-          await navigation.openGroupTarget(containerId, { quiet: true });
-        }
-        return;
-      }
-      case "task": {
-        const target: TaskTarget = {
-          kind: entity.container_kind === "board" ? "board" : "group",
-          container: entity.container_id ?? "",
-          task: entity.id,
-          thread: entity.thread_id ?? "",
-        };
-        const snapshot = boards.tasks().find((task) => task.task === entity.id) ?? null;
-        const containerBoard =
-          allBoards().find((board) => board.board === (entity.container_id ?? "")) ?? null;
-        navigation.openTaskCard(target, { origin: "other" }, snapshot, containerBoard);
-        return;
-      }
-      case "group":
-        await navigation.openGroupTarget(entity.id, { quiet: true });
-        return;
-      case "board":
-        await navigation.openBoardTarget(entity.id, { quiet: true });
-        return;
-      case "bot": {
-        let bot = chatState.bots.find((known) => known.id === entity.id);
-        if (bot === undefined) {
-          await chatRuntime.refreshBots();
-          bot = chatState.bots.find((known) => known.id === entity.id);
-        }
-        if (bot !== undefined) await chatRuntime.openBotChat(bot);
-        return;
-      }
-      case "page": {
-        const conversation = chatState.activeGroup?.id ?? chatState.activeChat?.id;
-        if (view() === "chats" && conversation !== undefined) {
-          requestPageOpen(conversation, entity.id);
-        } else {
-          setStrayPage(entity.id);
-        }
-        return;
-      }
-      case "file":
-        openEntityFile(entity);
-        return;
-    }
-  }
-
-  function openEntity(entity: ResolvedEntity): void {
-    const run = () => {
-      try {
-        void openResolvedEntity(entity).catch(() => {});
-      } catch {
-        // A failed open stays quiet; the resolved reference remains readable.
-      }
-    };
-    if (taskCard.state() !== null) {
-      void taskCard.closeThen(run).catch(() => {});
-    } else {
-      run();
-    }
-  }
+  const entityNavigation = createEntityNavigation({
+    boards,
+    allBoards,
+    chatState,
+    chatRuntime,
+    navigation,
+    taskCard,
+    view,
+    setStrayPage,
+    setFileOverlay,
+  });
 
   const entityRefStore = createEntityRefStore({
     commands: {
@@ -1289,7 +1175,7 @@ export default function App() {
     },
     chatState: () => chatState,
     boards,
-    open: openEntity,
+    open: entityNavigation.openEntity,
     renderAvatar: (entity) =>
       entity.kind === "bot" ? (
         <BotAvatar name={entity.title} picture={entity.bot_picture} size="sm" showDot={false} />
@@ -1839,74 +1725,6 @@ export default function App() {
     previewProvider,
     testProvider: testProviderDraft,
   };
-  const boardInbox = createHistoryDialog({
-    isMobile,
-    key: "BoardInbox",
-    onClose: () => {
-      void digestAck();
-    },
-  });
-
-  // A Task form waiting on the Board form gets the answer (the created Board,
-  // or null when the reader cancelled or navigated somewhere else).
-  function closeBoardForm(created: string | null): void {
-    setNewBoardOpen(false);
-    const answer = untrack(boardReturn);
-    setBoardReturn(null);
-    answer?.(created);
-  }
-
-  // A Board row action reads the Board from the shell's own lists, so the
-  // screens that follow see the latest name, archive state, and permissions.
-  const boardById = (id: string | null | undefined) =>
-    id === null || id === undefined
-      ? null
-      : (allBoards().find((known) => known.board === id) ?? null);
-
-  // Board lifecycle writes refresh the lists and the open Board, and a deleted
-  // Board that was on screen leaves it for the surface it was opened from.
-  async function archiveBoard(target: BoardView): Promise<string | null> {
-    try {
-      await commands.command("board_archive", { board: target.board, archived: true });
-      await boards.refresh();
-      route.setBoardEvents((count) => count + 1);
-      refreshAttention();
-      return null;
-    } catch (reason) {
-      return boardCommandError(reason);
-    }
-  }
-
-  async function restoreBoard(target: BoardView): Promise<string | null> {
-    try {
-      await commands.command("board_archive", { board: target.board, archived: false });
-      await boards.refresh();
-      route.setBoardEvents((count) => count + 1);
-      refreshAttention();
-      return null;
-    } catch (reason) {
-      return boardCommandError(reason);
-    }
-  }
-
-  async function deleteBoard(target: BoardView): Promise<string | null> {
-    try {
-      await commands.command("board_delete", { board: target.board });
-      await boards.refresh();
-      route.setBoardEvents((count) => count + 1);
-      refreshAttention();
-      if (view() === "board" && board() === target.board) closeBoard();
-      return null;
-    } catch (reason) {
-      return boardCommandError(reason);
-    }
-  }
-
-  async function refreshBoardSheet(): Promise<void> {
-    await boards.refresh();
-    route.setBoardEvents((count) => count + 1);
-  }
-
   // Automations are created and changed in conversation. Open the Bot's Chat
   // and leave a prompt the reader finishes; never send on their behalf or
   // replace an unfinished message.
@@ -1967,10 +1785,7 @@ export default function App() {
       navigate: {
         openBotPanel,
         onCreatedBot: openCreatedBot,
-        onCreateBoard: (onFinished) => {
-          setBoardReturn(() => onFinished ?? null);
-          setNewBoardOpen(true);
-        },
+        onCreateBoard: (onFinished) => boardDialogs.openBoardForm(onFinished),
         onOpenBoardTask: openBoardTaskFromChat,
         onOpenTaskRef: navigation.openTaskRef,
         onOpenRun: runDetails.open,
@@ -2098,187 +1913,186 @@ export default function App() {
                     <EntityRefProvider value={entityRefStore}>
                       <div class={shellClass()} style={paneWidths.style()}>
                         <Roster
-                          account={account()}
-                          soloLocal={soloLocal()}
-                          lockedOutIfSignedOut={lockedOutIfSignedOut()}
-                          homeBanner={homeBanner()}
-                          bots={chatState.bots}
-                          allowPersonalProviders={
-                            chatState.spacePolicy.allowPersonalProviders ??
-                            settingsState.allowPersonalProviders
-                          }
-                          users={chatState.users}
-                          chats={chatState.chats}
-                          groups={chatState.groups}
-                          workspaceFailed={shellState.workspace === "failed"}
-                          readFailed={shellState.readFailed}
-                          onRetryWorkspace={() => void retryWorkspace()}
-                          activeChat={chatState.activeChat}
-                          activeGroup={chatState.activeGroup}
-                          previews={chatState.previews}
-                          drafts={chatState.drafts}
-                          statuses={chatStates()}
-                          progress={chatProgress()}
-                          groupStatuses={groupStates()}
-                          groupProgress={groupProgress()}
-                          groupWaitingOn={groupWaitingOn}
-                          unread={chatState.unread}
-                          mentionUnread={chatState.mentionUnread}
-                          relevantPreviews={chatState.relevantPreviews}
-                          onMarkUnread={(conversationId, unread) => {
-                            if (unread) chatRuntime.setManualUnread(conversationId, true);
-                            else chatRuntime.markConversationAllRead(conversationId);
+                          data={{
+                            bots: () => chatState.bots,
+                            users: () => chatState.users,
+                            chats: () => chatState.chats,
+                            groups: () => chatState.groups,
+                            previews: () => chatState.previews,
+                            drafts: () => chatState.drafts,
+                            statuses: chatStates,
+                            progress: chatProgress,
+                            groupStatuses: groupStates,
+                            groupProgress: groupProgress,
+                            unread: () => chatState.unread,
+                            mentionUnread: () => chatState.mentionUnread,
+                            relevantPreviews: () => chatState.relevantPreviews,
+                            attention: attentionEntries,
+                            computerUpdates,
+                            attentionGroups,
+                            workspaceFailed: () => shellState.workspace === "failed",
+                            readFailed: () => shellState.readFailed,
+                            boards: boards.active,
+                            archivedBoards: boards.archived,
+                            boardSummaries,
+                            computers: () => chatState.computers,
+                            models: () =>
+                              shellState.workspace === "ready" ? shellState.models : undefined,
+                            providers: () => shellState.providers,
+                            deploymentCredit: () =>
+                              shellState.quotaStatus?.deployment_credit ?? null,
+                            allowPersonalProviders: () =>
+                              chatState.spacePolicy.allowPersonalProviders ??
+                              settingsState.allowPersonalProviders,
+                            canCreateBot,
+                            defaultPersonalModelLabel,
+                            commands: () => commands,
+                            soloLocal,
                           }}
-                          attention={attentionEntries()}
-                          computerUpdates={computerUpdates()}
-                          attentionGroups={attentionGroups()}
-                          onOpenAttention={() => boardInbox.show()}
-                          libraryOpen={libraryView()}
-                          boards={boards.active()}
-                          archivedBoards={boards.archived()}
-                          boardSummaries={boardSummaries()}
-                          activeBoardId={view() === "board" ? board() : null}
-                          boardsOpen={view() === "boards"}
-                          onCreateBoard={() => {
-                            setBoardReturn(null);
-                            setNewBoardOpen(true);
+                          selection={{
+                            activeChat: () => chatState.activeChat,
+                            activeGroup: () => chatState.activeGroup,
+                            activeBoardId: () => (view() === "board" ? board() : null),
+                            libraryOpen: libraryView,
+                            boardsOpen: () => view() === "boards",
+                            allTasksOpen: () => view() === "all-tasks",
+                            automationsOpen: () => view() === "automations",
+                            searchOpen,
                           }}
-                          allTasksOpen={view() === "all-tasks"}
-                          automationsOpen={view() === "automations"}
-                          computers={chatState.computers}
-                          models={shellState.workspace === "ready" ? shellState.models : undefined}
-                          providers={shellState.providers}
-                          deploymentCredit={shellState.quotaStatus?.deployment_credit ?? null}
-                          canCreateBot={canCreateBot()}
-                          defaultPersonalModelLabel={defaultPersonalModelLabel()}
-                          mobile={isMobile()}
-                          collapsed={paneWidths.layout().rosterCollapsed}
-                          onExpand={() => paneWidths.setRosterCollapsed(false)}
-                          onCreateBot={(name, computer, picture, instructions, description) =>
-                            createBot(
-                              name,
-                              computer,
-                              picture,
-                              instructions,
-                              description,
-                              newBotModel(),
-                            )
-                          }
-                          commands={commands}
-                          onTemplatePreview={(preview) => {
-                            pendingNewBotTemplatePreview = preview;
-                          }}
-                          onCreateFromTemplate={async (file, name, computer, plugins) => {
-                            const preview = pendingNewBotTemplatePreview;
-                            pendingNewBotTemplatePreview = null;
-                            try {
-                              return await chatRuntime.importBotTemplate(
-                                { file, name, computer, plugins },
-                                (result) => {
-                                  const skipped =
-                                    preview !== null
-                                      ? unavailableTemplatePluginNames(
-                                          preview,
-                                          result.skipped_plugins ?? [],
-                                        )
-                                      : (result.skipped_plugins ?? []);
-                                  recordImportedSkippedPlugins(result.bot, skipped);
-                                },
-                              );
-                            } finally {
+                          actions={{
+                            onRetryWorkspace: () => void retryWorkspace(),
+                            onMarkUnread: (conversationId, unread) => {
+                              if (unread) chatRuntime.setManualUnread(conversationId, true);
+                              else chatRuntime.markConversationAllRead(conversationId);
+                            },
+                            onCreateBoard: () => boardDialogs.openBoardForm(),
+                            onCreateBot: (name, computer, picture, instructions, description) =>
+                              createBot(
+                                name,
+                                computer,
+                                picture,
+                                instructions,
+                                description,
+                                newBotModel(),
+                              ),
+                            onCreateFromTemplate: async (file, name, computer, plugins) => {
+                              const preview = pendingNewBotTemplatePreview;
                               pendingNewBotTemplatePreview = null;
-                            }
+                              try {
+                                return await chatRuntime.importBotTemplate(
+                                  { file, name, computer, plugins },
+                                  (result) => {
+                                    const skipped =
+                                      preview !== null
+                                        ? unavailableTemplatePluginNames(
+                                            preview,
+                                            result.skipped_plugins ?? [],
+                                          )
+                                        : (result.skipped_plugins ?? []);
+                                    recordImportedSkippedPlugins(result.bot, skipped);
+                                  },
+                                );
+                              } finally {
+                                pendingNewBotTemplatePreview = null;
+                              }
+                            },
+                            onTemplatePreview: (preview) => {
+                              pendingNewBotTemplatePreview = preview;
+                            },
+                            onDetails: (bot) => void openBotDetails(bot),
+                            onDelete: requestDelete,
+                            onChat: (chat, waiting) => {
+                              setView("chats");
+                              // Choosing a Chat is a step of its own: the phone's history gets
+                              // an entry, so its system Back closes the Chat the way the
+                              // page's own Back does.
+                              remember({
+                                chat: chat.id,
+                                view: "chats",
+                                settings: false,
+                                search: false,
+                                section: null,
+                                bot: null,
+                              });
+                              // Land on the same pending card the roster row names.
+                              void selectChat(
+                                chat,
+                                waiting && waiting.kind !== "control_request"
+                                  ? attentionId(waiting)
+                                  : null,
+                              );
+                            },
+                            onGroup: (group, waiting) => {
+                              setView("chats");
+                              remember({
+                                chat: group.id,
+                                view: "chats",
+                                settings: false,
+                                search: false,
+                                section: null,
+                                bot: null,
+                              });
+                              void selectGroup(
+                                group,
+                                waiting && waiting.kind !== "control_request"
+                                  ? attentionId(waiting)
+                                  : null,
+                              );
+                            },
+                            onCreateGroup: (name, users, bots, isPublic, description) =>
+                              createGroup(name, users, bots, isPublic, description),
+                            onGroupSettings: (group) => setGroupSettings(group),
+                            onGroupAction: (group, action) =>
+                              setPendingGroupAction({ group, action }),
+                            onGroupRestore: (group) => chatRuntime.archiveGroup(group, false),
+                            onStart: (bot) => void openBotChat(bot),
+                            onNameBot: () => void refreshComputers(),
+                            onBoard: (known) => openBoard(known.board),
+                            onBoardSettings: boardDialogs.openBoardSettings,
+                            onBoardInfo: boardDialogs.openBoardInfo,
+                            onBoardArchive: boardDialogs.confirmBoardArchive,
+                            onBoardRestore: boardDialogs.restoreBoard,
+                            onBoardDelete: boardDialogs.confirmBoardDelete,
                           }}
-                          onDetails={(bot) => void openBotDetails(bot)}
-                          onDelete={requestDelete}
-                          onChat={(chat, waiting) => {
-                            setView("chats");
-                            // Choosing a Chat is a step of its own: the phone's history gets
-                            // an entry, so its system Back closes the Chat the way the
-                            // page's own Back does.
-                            remember({
-                              chat: chat.id,
-                              view: "chats",
-                              settings: false,
-                              search: false,
-                              section: null,
-                              bot: null,
-                            });
-                            // Land on the same pending card the roster row names.
-                            void selectChat(
-                              chat,
-                              waiting && waiting.kind !== "control_request"
-                                ? attentionId(waiting)
-                                : null,
-                            );
+                          nav={{
+                            onSearch: () => openSearch(),
+                            onPlugins: () => selectView("plugins"),
+                            onBoards: () => selectView("boards"),
+                            onAllTasks: () => selectView("all-tasks"),
+                            onAutomations: () => selectView("automations"),
+                            onOpenAttention: () => boardInbox.show(),
+                            onSettings: () => openSettings(),
+                            onOpenNotifications: () => openSettingsLink("notifications"),
+                            onOpenConnect: () => setPhoneConnectRequested(true),
+                            onOpenRemoteAccess:
+                              typeof spacePageBridge()?.spaceOpenRemoteAccess === "function"
+                                ? () => void navigation.openRemoteAccess()
+                                : undefined,
+                            onOpenComputers: openComputerPairing,
+                            onSpaceSettings: () => {
+                              openSettings();
+                              chooseSettingsSection("members");
+                            },
+                            onSignOut: () => signOut(),
                           }}
-                          onGroup={(group, waiting) => {
-                            setView("chats");
-                            remember({
-                              chat: group.id,
-                              view: "chats",
-                              settings: false,
-                              search: false,
-                              section: null,
-                              bot: null,
-                            });
-                            void selectGroup(
-                              group,
-                              waiting && waiting.kind !== "control_request"
-                                ? attentionId(waiting)
-                                : null,
-                            );
+                          chrome={{
+                            account,
+                            lockedOutIfSignedOut,
+                            mobile: isMobile,
+                            collapsed: () => paneWidths.layout().rosterCollapsed,
+                            onExpand: () => paneWidths.setRosterCollapsed(false),
+                            homeBanner,
+                            hostedSpace,
+                            consoleLinks,
+                            deployment,
+                            updateAvailable: () => session.updateAvailable() !== null,
+                            newBotRequest,
+                            notifications: {
+                              busy: notificationBusy,
+                              muted: notificationMuted,
+                              change: setNotificationMuted,
+                            },
                           }}
-                          onCreateGroup={(name, users, bots, isPublic, description) =>
-                            createGroup(name, users, bots, isPublic, description)
-                          }
-                          onGroupSettings={(group) => setGroupSettings(group)}
-                          onGroupAction={(group, action) =>
-                            setPendingGroupAction({ group, action })
-                          }
-                          onGroupRestore={(group) => chatRuntime.archiveGroup(group, false)}
-                          onStart={(bot) => void openBotChat(bot)}
-                          onNameBot={() => void refreshComputers()}
-                          onSearch={() => openSearch()}
-                          searchOpen={searchOpen()}
-                          newBotRequest={newBotRequest()}
-                          onPlugins={() => selectView("plugins")}
-                          onBoards={() => selectView("boards")}
-                          onBoard={(known) => openBoard(known.board)}
-                          onBoardSettings={(known, tab) =>
-                            setBoardSettings({ board: known.board, tab })
-                          }
-                          onBoardInfo={(known) => setBoardInfo(known.board)}
-                          onBoardArchive={(known) =>
-                            setBoardConfirm({ board: known, action: "archive" })
-                          }
-                          onBoardRestore={(known) => restoreBoard(known)}
-                          onBoardDelete={(known) =>
-                            setBoardConfirm({ board: known, action: "delete" })
-                          }
-                          onAllTasks={() => selectView("all-tasks")}
-                          onAutomations={() => selectView("automations")}
-                          onSettings={() => openSettings()}
-                          onOpenNotifications={() => openSettingsLink("notifications")}
-                          onOpenConnect={() => setPhoneConnectRequested(true)}
-                          onOpenRemoteAccess={
-                            typeof spacePageBridge()?.spaceOpenRemoteAccess === "function"
-                              ? () => void navigation.openRemoteAccess()
-                              : undefined
-                          }
-                          onOpenComputers={openComputerPairing}
-                          onSpaceSettings={() => {
-                            openSettings();
-                            chooseSettingsSection("members");
-                          }}
-                          hostedSpace={hostedSpace()}
-                          consoleLinks={consoleLinks()}
-                          deployment={deployment()}
-                          updateAvailable={session.updateAvailable() !== null}
-                          onSignOut={() => signOut()}
-                          notificationMuted={notificationMuted}
-                          notificationBusy={notificationBusy}
-                          onNotificationMute={setNotificationMuted}
                         />
                         <Show when={boardInbox.open()}>
                           <FaultBoundary modal onClose={() => boardInbox.close()}>
@@ -2500,132 +2314,93 @@ export default function App() {
                             <Show when={showManage()}>
                               <Loading fallback={null}>
                                 <BotPanel
-                                  initialTab={botEntry()}
-                                  intent={botIntent()}
-                                  onIntentHandled={clearBotIntent}
-                                  soloLocal={soloLocal()}
-                                  mobile={isMobile()}
-                                  publicPagesEnabled={publicPagesEnabled()}
-                                  account={account()}
-                                  boards={[...boards.active(), ...boards.archived()]}
-                                  commands={commands}
-                                  vaultEvents={vaultEvents()}
-                                  bot={chatState.pageBot}
-                                  computer={chatState.pageComputer}
-                                  computers={chatState.computers}
-                                  models={shellState.models}
-                                  providers={shellState.providers}
-                                  voiceConfig={currentVoiceConfig()}
-                                  deploymentCredit={
-                                    shellState.quotaStatus?.deployment_credit ?? null
-                                  }
-                                  billingUrl={consoleLinks()?.billing ?? null}
-                                  allowPersonalProviders={
-                                    chatState.spacePolicy.allowPersonalProviders ??
-                                    settingsState.allowPersonalProviders
-                                  }
-                                  vendors={vendors()}
-                                  rules={chatState.rules}
-                                  memories={chatState.memories}
-                                  users={chatState.pageUsers}
-                                  skills={chatState.pageSkills}
-                                  mcps={chatState.pageMcps}
-                                  packages={chatState.pagePackages}
-                                  computeSupported={
-                                    chatState.pageComputeSupported ||
-                                    computerComputeSupported(settingsState.computersCapability)
-                                  }
-                                  status={
-                                    chatState.activeChat?.bot === chatState.pageBot?.id
-                                      ? chatStatus()
-                                      : "idle"
-                                  }
-                                  activity={
-                                    chatState.activeChat?.bot === chatState.pageBot?.id
-                                      ? (activity() ?? null)
-                                      : null
-                                  }
-                                  busy={settingsState.managing}
-                                  error={manageErrorText()}
-                                  onClose={closeBotPanel}
-                                  onRename={(name) => renameBot(name)}
-                                  onDescription={saveBotDescription}
-                                  onInstructions={saveBotInstructions}
-                                  onPicture={saveBotPicture}
-                                  onAccess={(access) =>
-                                    updateBotAccess(access, { surfaceError: false })
-                                  }
-                                  onResponseMode={(mode) => setResponseMode(mode)}
-                                  onToggleTools={(serverIds, skillIds, enabled) =>
-                                    setBotTools(serverIds, skillIds, enabled)
-                                  }
-                                  onManagePlugins={(tab) =>
-                                    openPluginsTab(tab ?? "added", chatState.pageBot?.id ?? null)
-                                  }
-                                  onShareAsTemplate={shareAsTemplate}
-                                  templateLink={
-                                    chatState.pageBot === null
-                                      ? null
-                                      : (templateLinks.statusOf(chatState.pageBot.id) ?? null)
-                                  }
-                                  onTemplateLinkChanged={(bot) => templateLinks.refresh(bot)}
-                                  channelsEnabled={channelsEnabled(shellState.featureFlags)}
-                                  tempChatEnabled={tempChatLinksEnabled(shellState.featureFlags)}
-                                  onOpenChannels={openChannelsSettings}
-                                  onOpenModelsSettings={openModelsSettings}
-                                  onOpenPersonalModelsSettings={openPersonalModelsSettings}
-                                  onOpenComputerSettings={openComputerSettings}
-                                  settingsOpen={settingsOpen()}
-                                  onRequestDelete={() => {
-                                    const bot = chatState.pageBot;
-                                    if (bot) requestDelete(bot);
-                                  }}
-                                  onModel={(model, thinking) => saveBotModel(model, thinking)}
-                                  onGrantAdd={(path) => grantFolder(path)}
-                                  onGrantRemove={(path) => dropGrant(path)}
-                                  onReadGrantAdd={(path) => grantReadFolder(path)}
-                                  onReadGrantRemove={(path) => dropReadGrant(path)}
-                                  onOpenApprovals={openApprovalsSettings}
-                                  onOpenComputers={openComputerPairing}
-                                  onOpenAutomations={() => selectView("automations")}
-                                  onFullAccess={(on) => setFullAccess(on)}
-                                  onMove={(computer) => moveBotTo(computer)}
-                                  onReset={() => resetWorkspace()}
-                                  onRuleAdd={(rule) => addRule(rule)}
-                                  onRulesRemove={(rules) => removeRules(rules)}
-                                  onMemorySave={(write) => saveMemory(write)}
-                                  onMemoryRemove={(memory) => removeMemory(memory)}
-                                  standing={chatState.standing}
-                                  onAutomationLoad={() => {
-                                    const botId = untrack(() => chatState.pageBot?.id);
-                                    if (botId) void chatRuntime.loadAutomations(botId);
-                                  }}
-                                  onAutomationHistory={(work) =>
-                                    void chatRuntime.loadAutomationHistory(work)
-                                  }
-                                  onAutomationPause={(work, paused) =>
-                                    void chatRuntime.setAutomationsPaused(work, paused)
-                                  }
-                                  onAutomationRun={(work) => void chatRuntime.runAutomation(work)}
-                                  onAutomationRemove={chatRuntime.removeAutomation}
-                                  onAutomationEdit={(work, field) =>
-                                    void chatRuntime.editAutomation(work, field)
-                                  }
-                                  notificationMuted={notificationMuted}
-                                  notificationBusy={notificationBusy}
-                                  onNotificationMute={setNotificationMuted}
-                                  groupIds={chatState.groups.map((group) => group.id)}
-                                  inGroup={
-                                    chatState.pageBot !== null &&
-                                    chatState.groups.some((group) =>
-                                      group.members.some(
-                                        (entry) =>
-                                          entry.member.kind === "bot" &&
-                                          entry.member.id === chatState.pageBot?.id,
+                                  bot={{
+                                    bot: () => chatState.pageBot,
+                                    computer: () => chatState.pageComputer,
+                                    computers: () => chatState.computers,
+                                    rules: () => chatState.rules,
+                                    memories: () => chatState.memories,
+                                    users: () => chatState.pageUsers,
+                                    skills: () => chatState.pageSkills,
+                                    mcps: () => chatState.pageMcps,
+                                    packages: () => chatState.pagePackages,
+                                    computeSupported: () =>
+                                      chatState.pageComputeSupported ||
+                                      computerComputeSupported(settingsState.computersCapability),
+                                    standing: () => chatState.standing,
+                                    status: () =>
+                                      chatState.activeChat?.bot === chatState.pageBot?.id
+                                        ? chatStatus()
+                                        : "idle",
+                                    activity: () =>
+                                      chatState.activeChat?.bot === chatState.pageBot?.id
+                                        ? (activity() ?? null)
+                                        : null,
+                                    busy: () => settingsState.managing,
+                                    error: () => manageErrorText(),
+                                    voiceConfig: () => currentVoiceConfig(),
+                                    groupIds: () => chatState.groups.map((group) => group.id),
+                                    inGroup: () =>
+                                      chatState.pageBot !== null &&
+                                      chatState.groups.some((group) =>
+                                        group.members.some(
+                                          (entry) =>
+                                            entry.member.kind === "bot" &&
+                                            entry.member.id === chatState.pageBot?.id,
+                                        ),
                                       ),
-                                    )
-                                  }
-                                  onOpenRun={runDetails.open}
+                                    vaultEvents: () => vaultEvents(),
+                                  }}
+                                  workspace={{
+                                    account,
+                                    soloLocal,
+                                    mobile: isMobile,
+                                    boards: () => [...boards.active(), ...boards.archived()],
+                                    commands,
+                                    models: () => shellState.models,
+                                    providers: () => shellState.providers,
+                                    deploymentCredit: () =>
+                                      shellState.quotaStatus?.deployment_credit ?? null,
+                                    billingUrl: () => consoleLinks()?.billing ?? null,
+                                    allowPersonalProviders: () =>
+                                      chatState.spacePolicy.allowPersonalProviders ??
+                                      settingsState.allowPersonalProviders,
+                                    vendors,
+                                    publicPagesEnabled,
+                                    tempChatEnabled: () =>
+                                      tempChatLinksEnabled(shellState.featureFlags),
+                                    templateLink: () =>
+                                      chatState.pageBot === null
+                                        ? null
+                                        : (templateLinks.statusOf(chatState.pageBot.id) ?? null),
+                                    channelsEnabled: () => channelsEnabled(shellState.featureFlags),
+                                    settingsOpen,
+                                  }}
+                                  actions={chatRuntime}
+                                  nav={{
+                                    initialTab: botEntry,
+                                    intent: botIntent,
+                                    onIntentHandled: clearBotIntent,
+                                    onClose: closeBotPanel,
+                                    managePlugins: (tab) =>
+                                      openPluginsTab(tab ?? "added", chatState.pageBot?.id ?? null),
+                                    requestDelete,
+                                    shareAsTemplate,
+                                    templateLinkChanged: templateLinks.refresh,
+                                    openChannels: openChannelsSettings,
+                                    openModelsSettings,
+                                    openPersonalModelsSettings,
+                                    openComputerSettings,
+                                    openAutomations: () => selectView("automations"),
+                                    openApprovals: openApprovalsSettings,
+                                    openComputers: openComputerPairing,
+                                    openRun: runDetails.open,
+                                  }}
+                                  notifications={{
+                                    muted: notificationMuted,
+                                    busy: notificationBusy,
+                                    change: setNotificationMuted,
+                                  }}
                                 />
                               </Loading>
                             </Show>
@@ -2902,7 +2677,7 @@ export default function App() {
                                     void boards.refresh().then(() => closeBoardForm(createdBoard));
                                     return;
                                   }
-                                  setNewBoardOpen(false);
+                                  boardDialogs.resetBoardForm();
                                   void boards.refresh().then(() => openBoard(createdBoard));
                                 }}
                               />

@@ -623,7 +623,8 @@ async fn on_event(
     if handle_finished && let Some(finished) = finished.as_ref() {
         handle_run_finished(plane, &ops, finished).await?;
     }
-    let drain_webhooks = recover_checks
+    let drain_webhooks = handle_finished
+        || recover_checks
         || matches!(
             event.kind,
             EventKind::AutomationUpdated
@@ -679,18 +680,6 @@ async fn handle_run_finished(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let is_webhook = plane.state.read().is_ok_and(|state| {
-            state
-                .automation
-                .get(&work)
-                .is_some_and(|view| matches!(view.trigger, AutomationTrigger::Webhook(_)))
-        });
-        if is_webhook {
-            let env = crate::commands::webhook::WebhookEnv::from_plane(plane);
-            crate::commands::webhook::drain(&env, ops, Some(work))
-                .await
-                .map_err(|_| "cannot drain Webhook deliveries".to_owned())?;
-        }
     }
     Ok(())
 }
@@ -734,14 +723,13 @@ async fn cleanup_removed_webhooks(plane: &Arc<CommandPlane>, event: &Event) {
             }
             match &current.trigger {
                 AutomationTrigger::Webhook(webhook) => {
-                    let matches = crate::webhook::load_credential(env.secrets, update.work)
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|credential| {
-                            credential.credential_auth_mode() == webhook.auth_mode
-                        });
-                    if !matches {
+                    if !crate::commands::webhook::credential_matches_auth_mode(
+                        env.secrets,
+                        update.work,
+                        webhook.auth_mode,
+                    )
+                    .await
+                    {
                         crate::commands::webhook::discard(&env, update.work).await;
                     }
                 }
@@ -856,7 +844,7 @@ async fn tick_with_halt(
     }
     if drain_webhooks {
         let env = crate::commands::webhook::WebhookEnv::from_plane(plane);
-        crate::commands::webhook::drain(&env, ops, None)
+        crate::commands::webhook::drain(&env, ops)
             .await
             .map_err(|_| "cannot drain Webhook deliveries".to_owned())?;
     }
@@ -1232,6 +1220,383 @@ mod tests {
                 .is_empty(),
             "the current trigger still clears its queue"
         );
+    }
+
+    #[tokio::test]
+    async fn same_mode_webhook_update_without_credential_preserves_queue_and_dedup() {
+        use neha::flags::LabsScope;
+        use neha::record::{
+            AutomationTrigger, AutomationUpdate, AutomationWebhook, WebhookAuthMode,
+        };
+        use neha_record::state::{LabsOverrideRecord, StateCollections};
+
+        use crate::commands::fixtures::{TestSpace, account};
+        use crate::webhook::{DedupEntry, QueuedDelivery, WebhookSpaceState, WebhookState};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "webhook-same-mode-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        serde_json::json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        {
+            let mut state = space.state.write().unwrap();
+            state.insert_labs_override(
+                (LabsScope::Space, None, "webhook_triggers".to_owned()),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let ops = space.plane.automation_ops();
+        let created = ops
+            .create(
+                Id::new(),
+                "webhook-same-mode-create".to_owned(),
+                bot,
+                chat,
+                owner.id,
+                "External event".to_owned(),
+                AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                "Summarize the event.".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap();
+        let work = created.work;
+        let now = space.plane.expiry.clock().now();
+        let firing_id = neha_bot::automation::webhook_run_id(work, now);
+        let mut state = WebhookState::default();
+        assert!(state.enqueue(QueuedDelivery {
+            scheduled_at: now,
+            firing_id,
+            payload: Some("local queued".to_owned()),
+            content_type: Some("text/plain".to_owned()),
+            delivery_id: Some("local-key".to_owned()),
+            accepted_at: now,
+        }));
+        state.insert_dedup(
+            "local-key".to_owned(),
+            DedupEntry {
+                firing_id,
+                scheduled_at: now,
+                expires_at: Timestamp::from_microseconds(
+                    now.as_microseconds() + 24 * 60 * 60 * 1_000_000,
+                )
+                .unwrap(),
+            },
+        );
+        crate::webhook::save_state(&space.plane.secrets, work, &state)
+            .await
+            .unwrap();
+        let mut space_state = WebhookSpaceState::default();
+        space_state.mark_queued(work);
+        crate::webhook::save_space_state(&space.plane.secrets, &space_state)
+            .await
+            .unwrap();
+
+        let update = event(
+            EventKind::AutomationUpdated,
+            Author::Bot(bot),
+            Some(owner.id),
+            serde_json::to_value(AutomationUpdate {
+                work,
+                name: Some("Renamed".to_owned()),
+                trigger: Some(AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                })),
+                prompt: None,
+                paused: None,
+            })
+            .unwrap(),
+            created.seq.as_i64(),
+        );
+        cleanup_removed_webhooks(&space.plane, &update).await;
+
+        let loaded = crate::webhook::load_state(&space.plane.secrets, work)
+            .await
+            .unwrap();
+        assert_eq!(
+            loaded.queued_count(),
+            1,
+            "same-mode update without a credential must preserve queued deliveries"
+        );
+        assert!(
+            loaded.dedup_for("local-key").is_some(),
+            "same-mode update without a credential must preserve dedup entries"
+        );
+        assert!(
+            crate::webhook::load_space_state(&space.plane.secrets)
+                .await
+                .unwrap()
+                .queued_works()
+                .contains(&work)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finishing_another_automation_run_drains_queued_webhook_unblocked_by_concurrency() {
+        use neha::flags::LabsScope;
+        use neha::record::{
+            AutomationOutcome, AutomationSchedule, AutomationTrigger, AutomationWebhook,
+            WebhookAuthMode,
+        };
+        use neha_bot::automation::FireResult;
+        use neha_record::state::{LabsOverrideRecord, StateCollections};
+
+        use crate::webhook::{QueuedDelivery, WebhookSpaceState, WebhookState};
+
+        let (_directory, server) = open_server().await;
+        let user = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "webhook-concurrency-drain-fixture".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(user),
+                        serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(user),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": user,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(user),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": user,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(user),
+                        serde_json::json!({"chat": chat, "owner": user, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::SpaceLimitsUpdated,
+                        Author::User(user),
+                        serde_json::json!({"automations_concurrent": 1}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        {
+            let mut state = server.plane.state.write().unwrap();
+            state.insert_labs_override(
+                (LabsScope::Space, None, "webhook_triggers".to_owned()),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let ops = server.plane.automation_ops();
+        let work_a = ops
+            .create(
+                Id::new(),
+                "create-schedule-a".to_owned(),
+                bot,
+                chat,
+                user,
+                "Schedule A".to_owned(),
+                AutomationTrigger::Schedule(AutomationSchedule {
+                    every_seconds: Some(3600),
+                    ..AutomationSchedule::default()
+                }),
+                "Run A.".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap()
+            .work;
+        let work_b = ops
+            .create(
+                Id::new(),
+                "create-webhook-b".to_owned(),
+                bot,
+                chat,
+                user,
+                "Webhook B".to_owned(),
+                AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                "Run B.".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap()
+            .work;
+
+        let now = server.plane.expiry.clock().now();
+        let run_a = {
+            let _decision = server.plane.automation.lock.lock().await;
+            match ops
+                .fire(work_a, now, true, Id::new(), None, Some(user))
+                .await
+                .unwrap()
+            {
+                FireResult::Fired(AutomationOutcome::Started { run, .. }) => run,
+                other => panic!("expected Schedule A to start: {other:?}"),
+            }
+        };
+
+        let queued_at = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
+        let mut state_b = WebhookState::default();
+        assert!(state_b.enqueue(QueuedDelivery {
+            scheduled_at: queued_at,
+            firing_id: neha_bot::automation::webhook_run_id(work_b, queued_at),
+            payload: Some("waiting for concurrency slot".to_owned()),
+            content_type: Some("text/plain".to_owned()),
+            delivery_id: Some("b-key".to_owned()),
+            accepted_at: queued_at,
+        }));
+        crate::webhook::save_state(&server.plane.secrets, work_b, &state_b)
+            .await
+            .unwrap();
+        let mut space_state = WebhookSpaceState::default();
+        space_state.mark_queued(work_b);
+        crate::webhook::save_space_state(&server.plane.secrets, &space_state)
+            .await
+            .unwrap();
+
+        // While A occupies the single concurrency slot, B stays queued.
+        {
+            let _decision = server.plane.automation.lock.lock().await;
+            let env = crate::commands::webhook::WebhookEnv::from_plane(&server.plane);
+            crate::commands::webhook::drain(&env, &ops).await.unwrap();
+        }
+        assert_eq!(
+            crate::webhook::load_state(&server.plane.secrets, work_b)
+                .await
+                .unwrap()
+                .queued_count(),
+            1
+        );
+
+        let admit = server.runs.admit(bot).await;
+        let finished_draft = neha_bot::run::finish_run(
+            bot,
+            user,
+            run_a,
+            RunStatus::Succeeded,
+            None,
+            neha::usage::Usage::default(),
+            None,
+            Some(false),
+            None,
+            false,
+        );
+        let appended = server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "finish-run-a".to_owned(),
+                vec![finished_draft],
+            ))
+            .await
+            .unwrap();
+        let finished_event = appended.events.last().unwrap().clone();
+
+        let mut tracker = AutomationRunTracker::new();
+        tracker.record_queued(run_a);
+        let action = on_event(
+            &server.plane,
+            &server.run_deps(),
+            &finished_event,
+            false,
+            None,
+            &mut tracker,
+        )
+        .await
+        .unwrap();
+        assert_eq!(action, EventAction::Ticked);
+
+        assert_eq!(
+            crate::webhook::load_state(&server.plane.secrets, work_b)
+                .await
+                .unwrap()
+                .queued_count(),
+            0,
+            "finishing Schedule A must drain Webhook B's queued delivery"
+        );
+        assert!(
+            !crate::webhook::load_space_state(&server.plane.secrets)
+                .await
+                .unwrap()
+                .queued_works()
+                .contains(&work_b)
+        );
+        let active_b = ops.active_automation_run_ids(Some(work_b)).await.unwrap();
+        assert_eq!(active_b.len(), 1);
+        assert_eq!(
+            server.plane.state.read().unwrap().runs[&active_b[0]].automation_scheduled_at,
+            Some(queued_at)
+        );
+
+        server.runs.stop();
+        drop(admit);
+        server.runs.shutdown().await;
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
     }
 
     #[test]

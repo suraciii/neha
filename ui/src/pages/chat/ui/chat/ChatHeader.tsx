@@ -15,9 +15,8 @@ import {
   type BotState as BotAvatarState,
   MemberPictures,
 } from "@/entities/bot";
-import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
+import type { Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botStateOf } from "@/shared/lib/bots";
 import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -45,9 +44,10 @@ import {
 import type { GroupAction } from "../GroupActionDialog";
 import { preloadScreenPanel, screenAvailable } from "../preloadScreenPanel";
 import { backgroundItem, backgroundStatus } from "./background";
+import { useChatView } from "./context";
 import { groupViewItems } from "./groupViewTabs";
-import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
+import { WaitJumpButton, type WaitJumpSummary } from "./WaitJump";
 
 function HeaderScreenButton(props: {
   open: boolean;
@@ -97,38 +97,11 @@ function HeaderScreenButton(props: {
   );
 }
 
-type ChatHeaderProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "users"
-  | "bots"
-  | "bot"
-  | "chat"
-  | "group"
-  | "messages"
-  | "commands"
-  | "threadRequest"
-  | "conversationId"
-  | "computer"
-  | "localComputerId"
-  | "busy"
-  | "canStop"
-  | "stopping"
-  | "screenOpen"
-  | "onBotSettings"
-  | "sidebarOpen"
-  | "retiring"
-  | "onStop"
-  | "onScreenToggle"
-  | "onBack"
-  | "onBot"
-  | "onGroupSettings"
-  | "onRestoreGroup"
-> & {
+interface ChatHeaderProps {
   status: ChatStatusView;
   groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
-  onJumpToWait: () => void;
-  canJumpToWait: () => boolean;
+  waitJump?: WaitJumpSummary | null;
+  onJumpToWait?: () => void;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
   onExportGroup?: () => void;
@@ -158,7 +131,9 @@ type ChatHeaderProps = Pick<
   onOpenCoding?: () => void;
   /** Optional one-shot vermilion cue for an eligible active Primary Bot header. */
   headerAvatarCue?: BotAvatarChatCue | null;
-};
+  /** The Group's restore action from the header menu, when the page offers one. */
+  onRestoreGroup?: () => Promise<string | null>;
+}
 
 function subagentStatus(status: RunStatus): string {
   if (status === "queued" || status === "waiting" || status === "running") {
@@ -482,15 +457,17 @@ function SubagentSurface(props: {
 // The Chat header: one identity control, Group controls, the waiting pill, and
 // the Run's stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
+  const view = useChatView();
   const { status, groupNotifications } = props;
-  const background = () => props.group?.background ?? props.chat?.background ?? [];
+  const background = () => view.team.group()?.background ?? view.team.chat()?.background ?? [];
   // The Conversation's own background processes, read through the Chat filter
   // so a computer owner's redacted rows of other conversations never reach
   // this header. Only a running one earns the pill. The Chat header is not the
   // Group Thread surface (the Thread draws its own head), so this stays the
   // Conversation-level read.
   const processList =
-    props.processList ?? createProcessList(props.commands, () => ({ chat: props.conversationId }));
+    props.processList ??
+    createProcessList(view.workspace.commands, () => ({ chat: view.session.conversationId() }));
   const runningProcessesHere = processList.running;
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
@@ -499,7 +476,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   // work the same menu as on phones, without hiding a lone Screen button.
   const compactActions = () =>
     phoneViewport() ||
-    (!props.group &&
+    (!view.team.group() &&
       props.narrowColumn === true &&
       (background().length > 0 ||
         runningProcessesHere().length > 0 ||
@@ -528,7 +505,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
     observer.observe(end);
     return () => observer.disconnect();
   });
-  const available = () => props.chat?.bot_usable !== false;
+  const available = () => view.team.chat()?.bot_usable !== false;
   // A player the reader scrolled out of the stream's own view, while it is
   // actually playing. Only a playing player is watched, against the stream
   // that holds it, by its own IntersectionObserver; paused players and the
@@ -551,8 +528,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
   createEffect(
     () => {
       const playback = props.audioPlayback;
-      const conversation = props.conversationId;
-      const active = props.group == null && props.retiring !== true;
+      const conversation = view.session.conversationId();
+      const active = view.team.group() == null && view.chrome.retiring() !== true;
       const wanted = new Map<string, { element: HTMLElement; stream: HTMLElement }>();
       if (playback && active && typeof IntersectionObserver === "function") {
         for (const instance of playback.instances()) {
@@ -600,13 +577,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
   });
   function offscreenPlaying(): AudioPlaybackInstance[] {
     const playback = props.audioPlayback;
-    if (!playback || props.group || props.retiring === true) return [];
+    if (!playback || view.team.group() || view.chrome.retiring() === true) return [];
     const offscreen = offscreenTokens();
     return playback.instances().filter((instance) => {
       const element = instance.element();
       return (
         instance.playing() &&
-        instance.conversation() === props.conversationId &&
+        instance.conversation() === view.session.conversationId() &&
         element?.isConnected === true &&
         offscreen.has(instance.token)
       );
@@ -627,30 +604,28 @@ export default function ChatHeader(props: ChatHeaderProps) {
   function pauseOffscreen() {
     for (const instance of pauseTargets()) instance.pause();
   }
-  // The Space's projection of the Chat's Run state. A failed Run keeps its own
-  // terminal pill, so it never reads as work in progress here.
-  // Waiting is a state of its own: a pending Card, Question, Credential, or a
-  // takeover. A failed Run outranks it. The label is always shown; it is a
-  // button only when the stream holds the card it would jump to.
   const pending = () =>
     status.waitingForAnswer() ||
     status.waiting().length > 0 ||
     status.questionWaiting() ||
     status.credentialWaiting() ||
     status.controlRequest() !== null;
-  const projection = (): ChatStatus =>
-    status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
-  const state = () =>
-    botStateOf({
-      status: projection(),
-      waiting: status.failed() ? false : pending(),
-    });
   const avatarState = (): BotAvatarState =>
-    status.failed() ? "blocked" : pending() ? "waiting" : props.busy ? "working" : "idle";
+    status.failed() ? "blocked" : pending() ? "waiting" : view.session.busy() ? "working" : "idle";
   const screenReady = () =>
-    screenAvailable(props.computer, props.bot, props.account.id, props.localComputerId);
+    screenAvailable(
+      view.session.computer(),
+      view.team.bot(),
+      view.workspace.account().id,
+      view.session.localComputerId(),
+    );
   const readOnly = () =>
-    !computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
+    !computerCanControl(
+      view.session.computer(),
+      view.team.bot(),
+      view.workspace.account().id,
+      view.session.localComputerId(),
+    );
   // A pointer or keyboard on the Screen control is about to open the panel:
   // warm its chunk while the press is still coming. The local-here Computer
   // shows no such control, so its screen stays on this device.
@@ -658,11 +633,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
     if (screenReady()) preloadScreenPanel();
   };
   const screenLabel = () => {
-    if (props.screenOpen) return readOnly() ? t("chat.screen.hideReadOnly") : t("chat.screen.hide");
+    if (view.chrome.screenOpen())
+      return readOnly() ? t("chat.screen.hideReadOnly") : t("chat.screen.hide");
     return readOnly() ? t("chat.screen.watch") : t("chat.screen");
   };
   const screenAria = () => {
-    if (props.screenOpen) {
+    if (view.chrome.screenOpen()) {
       return readOnly()
         ? t("chat.screen.hideReadOnlyAria", { name: status.title() })
         : t("chat.screen.hide");
@@ -670,22 +646,26 @@ export default function ChatHeader(props: ChatHeaderProps) {
     return readOnly() ? t("chat.screen.watchAria", { name: status.title() }) : t("chat.screen");
   };
   const singleHasSecondary = () =>
-    !props.group &&
+    !view.team.group() &&
     ((props.codingAvailable === true && props.onOpenCoding !== undefined) ||
       (compactActions() &&
-        ((available() && props.bot && screenReady()) ||
+        ((available() && view.team.bot() && screenReady()) ||
           background().length > 0 ||
           runningProcessesHere().length > 0)));
-  const menuLabel = () =>
-    props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
+  const menuLabel = () => {
+    const group = view.team.group();
+    return group ? t("group.more", { name: group.name }) : t("chat.more");
+  };
   const mainGroupView = (): GroupMainView =>
     props.groupView === "board" || props.groupView === "threads" ? props.groupView : "stream";
   const hasThreads = () =>
     props.hasThreads ??
-    props.messages.some((message) => !message.thread_id || message.thread_id === message.id);
+    view.session
+      .messages()
+      .some((message) => !message.thread_id || message.thread_id === message.id);
   const hasTasks = () => (props.taskCount ?? 0) > 0;
   const groupSwitchVisible = () =>
-    props.group != null &&
+    view.team.group() != null &&
     showGroupViewSwitch({
       hasThreads: hasThreads(),
       hasTasks: hasTasks(),
@@ -720,13 +700,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
     },
   );
   createEffect(
-    () => !props.group && !singleHasSecondary(),
+    () => !view.team.group() && !singleHasSecondary(),
     (hidden) => {
       if (hidden) setMoreMenu(false);
     },
   );
   createEffect(
-    () => props.conversationId,
+    () => view.session.conversationId(),
     (key, previous) => {
       if (previous === undefined || key === previous) return;
       setMoreMenu(false);
@@ -748,17 +728,17 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const overflowMenu = (wrapClass: string) => (
     <div class={wrapClass}>
       <IconButton
-        class={props.group ? "chat__group-more" : "chat__more"}
+        class={view.team.group() ? "chat__group-more" : "chat__more"}
         icon="more"
         label={menuLabel()}
         ref={(element) => setMoreMenuTrigger(element)}
         size="sm"
         shape="circle"
-        variant={props.group ? "quiet" : "ghost"}
+        variant={view.team.group() ? "quiet" : "ghost"}
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
         badge={
-          props.group && (props.unreadThreadCount ?? 0) > 0 ? (
+          view.team.group() && (props.hasWaitingThread || (props.unreadThreadCount ?? 0) > 0) ? (
             <span
               class={`chat__group-view-dot${props.hasWaitingThread ? " chat__group-view-dot--waiting" : ""}`}
               aria-hidden="true"
@@ -777,7 +757,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         label={menuLabel()}
         class="chat__group-menu"
       >
-        <Show when={props.group}>
+        <Show when={view.team.group()}>
           {(_group) => (
             <>
               <Show when={!groupSwitchVisible()}>
@@ -811,14 +791,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
             </>
           )}
         </Show>
-        <Show when={compactActions() && available() && props.bot && screenReady()}>
+        <Show when={compactActions() && available() && view.team.bot() && screenReady()}>
           <MenuItem
             icon="monitor"
             label={screenLabel()}
             data-phone-action="screen"
             onSelect={() => {
               warmScreen();
-              props.onScreenToggle();
+              view.chrome.onScreenToggle();
             }}
           />
         </Show>
@@ -854,7 +834,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             }}
           />
         </Show>
-        <Show when={props.group}>
+        <Show when={view.team.group()}>
           {(group) => (
             <>
               <MenuItem
@@ -880,15 +860,19 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   }}
                 />
               </Show>
-              <Show when={canManageGroup(group(), props.account) && props.onGroupSettings}>
+              <Show
+                when={
+                  canManageGroup(group(), view.workspace.account()) && view.team.onGroupSettings
+                }
+              >
                 <MenuItem
                   icon="gear"
                   label={t("group.settings.open")}
                   data-group-action="settings"
-                  onSelect={() => props.onGroupSettings?.(group())}
+                  onSelect={() => view.team.onGroupSettings?.(group())}
                 />
               </Show>
-              <Show when={canManageGroup(group(), props.account)}>
+              <Show when={canManageGroup(group(), view.workspace.account())}>
                 <MenuItem
                   icon={group().archived === true ? "repeat" : "inbox"}
                   label={
@@ -903,18 +887,26 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   }}
                 />
               </Show>
-              <Show when={group().owner === props.account.id || group().everyone === undefined}>
+              <Show
+                when={
+                  group().owner === view.workspace.account().id || group().everyone === undefined
+                }
+              >
                 <MenuItem
-                  icon={group().owner === props.account.id ? "trash" : "arrow-right"}
+                  icon={group().owner === view.workspace.account().id ? "trash" : "arrow-right"}
                   danger
                   label={
-                    group().owner === props.account.id
+                    group().owner === view.workspace.account().id
                       ? t("group.delete.action")
                       : t("group.leave.action")
                   }
-                  data-group-action={group().owner === props.account.id ? "delete" : "leave"}
+                  data-group-action={
+                    group().owner === view.workspace.account().id ? "delete" : "leave"
+                  }
                   onSelect={() =>
-                    props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
+                    props.onGroupAction(
+                      group().owner === view.workspace.account().id ? "delete" : "leave",
+                    )
                   }
                 />
               </Show>
@@ -927,9 +919,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
 
   return (
     <header
-      style={props.group ? undefined : `--chat-head-side: ${sideWidth()}px`}
-      class={`chat__head${props.group ? " chat__head--group" : ""}${
-        props.group && props.canStop ? " chat__head--stoppable" : ""
+      style={view.team.group() ? undefined : `--chat-head-side: ${sideWidth()}px`}
+      class={`chat__head${view.team.group() ? " chat__head--group" : ""}${
+        view.team.group() && view.session.canStop() ? " chat__head--stoppable" : ""
       }`}
     >
       <div
@@ -944,21 +936,25 @@ export default function ChatHeader(props: ChatHeaderProps) {
           label={t("chat.back")}
           size="md"
           shape="circle"
-          variant={phoneViewport() && !props.group ? "ghost" : "quiet"}
-          onClick={props.onBack}
+          variant={phoneViewport() && !view.team.group() ? "ghost" : "quiet"}
+          onClick={view.actions.onBack}
         />
       </div>
       {/* The picture and name open the Bot's details as one focus target. */}
       <div class="chat__identity">
         <Show
-          when={props.group}
+          when={view.team.group()}
           fallback={
             <Show
-              when={available() && props.bot}
+              when={available() && view.team.bot()}
               fallback={
                 <div class="chat__name--static">
                   <span class="chat__avatar">
-                    <BotAvatar name={status.title()} size="sm" picture={props.chat?.bot_picture} />
+                    <BotAvatar
+                      name={status.title()}
+                      size="sm"
+                      picture={view.team.chat()?.bot_picture}
+                    />
                   </span>
                   <div class="chat__titles">
                     <h1>
@@ -975,12 +971,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
                       class="chat__name"
                       type="button"
                       aria-label={
-                        props.sidebarOpen
+                        view.chrome.sidebarOpen()
                           ? t("chat.sidebar.close")
                           : t("chat.openBot", { name: status.title() })
                       }
-                      aria-expanded={props.sidebarOpen ? "true" : "false"}
-                      onClick={props.onBot}
+                      aria-expanded={view.chrome.sidebarOpen() ? "true" : "false"}
+                      onClick={view.actions.onBot}
                     >
                       <span class="chat__avatar">
                         <BotAvatar
@@ -1012,8 +1008,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
                 >
                   <MemberPictures
                     group={group()}
-                    bots={props.bots ?? []}
-                    users={props.users}
+                    bots={view.team.bots() ?? []}
+                    users={view.workspace.users()}
                     size="sm"
                   />
                   <span class="chat__name-text">{group().name}</span>
@@ -1042,10 +1038,10 @@ export default function ChatHeader(props: ChatHeaderProps) {
         <Show when={!compactActions() && background().length > 0}>
           <SubagentPanel
             items={background()}
-            commands={props.commands}
-            accountId={props.account.id}
+            commands={view.workspace.commands}
+            accountId={view.workspace.account().id}
             conversationKey={() =>
-              `${props.conversationId}/${props.chat?.id ?? ""}/${props.group?.id ?? ""}/${props.threadRequest?.thread ?? ""}/${props.threadRequest?.request ?? ""}`
+              `${view.session.conversationId()}/${view.team.chat()?.id ?? ""}/${view.team.group()?.id ?? ""}/${view.team.threadRequest()?.thread ?? ""}/${view.team.threadRequest()?.request ?? ""}`
             }
           />
         </Show>
@@ -1055,8 +1051,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
         <Show when={!compactActions()}>
           <BackgroundProcessPill
             items={runningProcessesHere()}
-            resetKey={props.conversationId}
-            commands={props.commands}
+            resetKey={view.session.conversationId()}
+            commands={view.workspace.commands}
             onOpen={processList.refresh}
             onChanged={processList.refresh}
           />
@@ -1068,8 +1064,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
             open={phoneProcessesOpen()}
             onOpenChange={(open) => setPhoneProcessesOpen(open)}
             items={runningProcessesHere()}
-            resetKey={props.conversationId}
-            commands={props.commands}
+            resetKey={view.session.conversationId()}
+            commands={view.workspace.commands}
             onOpen={processList.refresh}
             onChanged={processList.refresh}
           />
@@ -1081,48 +1077,35 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onClose={closePhoneSubagents}
             id={phoneSubagentsPanelId}
             items={background()}
-            commands={props.commands}
-            accountId={props.account.id}
+            commands={view.workspace.commands}
+            accountId={view.workspace.account().id}
           />
         </Show>
-        <Show when={available() && state().tone === "attention"}>
-          {/* A single Chat names its wait once, on the jobline above the composer;
-            its header pill stays as the compact jump-to-the-Card control. A
-            Group has no jobline and keeps the full label in the header. */}
-          <Show
-            when={props.canJumpToWait()}
-            fallback={
-              <span class="chat__attention" role="status" aria-label={status.attention().long}>
-                <Icon name="alert" size="sm" />
-                <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
-                  {status.attention().long}
-                </span>
-                <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
-                  {status.attention().short}
-                </span>
-              </span>
-            }
-          >
-            <Button
-              class="chat__attention"
-              variant="primary"
-              size="sm"
-              icon="alert"
-              ariaLabel={status.attention().long}
-              title={status.attention().long}
-              onClick={props.onJumpToWait}
-            >
-              <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
-                {status.attention().long}
-              </span>
-              <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
-                {status.attention().short}
-              </span>
-            </Button>
-          </Show>
+        <Show
+          when={
+            available() &&
+            props.waitJump &&
+            props.waitJump.offscreen > 0 &&
+            (view.team.group() || !status.failed())
+              ? props.waitJump
+              : null
+          }
+        >
+          {(summary) => (
+            <WaitJumpButton
+              summary={summary()}
+              compact={!view.team.group()}
+              onJump={() => props.onJumpToWait?.()}
+            />
+          )}
         </Show>
         <Show
-          when={props.group && groupPhone() && (props.codingRunning ?? 0) > 0 && props.onOpenCoding}
+          when={
+            view.team.group() &&
+            groupPhone() &&
+            (props.codingRunning ?? 0) > 0 &&
+            props.onOpenCoding
+          }
         >
           <button
             type="button"
@@ -1136,7 +1119,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
         </Show>
         <div class="chat__tools">
-          <Show when={!props.group && props.retiring !== true && pauseTargets().length > 0}>
+          <Show
+            when={
+              !view.team.group() && view.chrome.retiring() !== true && pauseTargets().length > 0
+            }
+          >
             <IconButton
               class="chat__audio-pause"
               icon="pause"
@@ -1149,7 +1136,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={pauseOffscreen}
             />
           </Show>
-          <Show when={available() && props.group && !compactActions()}>
+          <Show when={available() && view.team.group() && !compactActions()}>
             <IconButton
               class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
               id="group-view-canvas"
@@ -1161,42 +1148,44 @@ export default function ChatHeader(props: ChatHeaderProps) {
               ariaExpanded={props.canvasOpen}
               label={t("group.view.canvas")}
               badge={
-                props.group?.canvas_present === true ||
-                (props.group?.canvas?.content.trim() ?? "") !== "" ? (
+                view.team.group()?.canvas_present === true ||
+                (view.team.group()?.canvas?.content.trim() ?? "") !== "" ? (
                   <span class="chat__group-view-dot" aria-hidden="true" />
                 ) : undefined
               }
               onClick={props.onCanvasToggle}
             />
           </Show>
-          <Show when={available() && props.bot && screenReady() && !compactActions()}>
+          <Show when={available() && view.team.bot() && screenReady() && !compactActions()}>
             <HeaderScreenButton
-              open={props.screenOpen === true}
+              open={view.chrome.screenOpen() === true}
               ariaLabel={screenAria()}
               label={screenLabel()}
               onWarm={warmScreen}
-              onClick={props.onScreenToggle}
+              onClick={view.chrome.onScreenToggle}
             />
           </Show>
           {/* A single Chat keeps its Stop on the jobline above the composer,
             where the work it ends is named. A Group keeps the header control:
             its own composer is shared by several Bots' Runs. */}
-          <Show when={available() && props.group && props.canStop}>
+          <Show when={available() && view.team.group() && view.session.canStop()}>
             <IconButton
               class="chat__stop"
               variant="quiet"
               size="sm"
               icon="stop"
               label={
-                props.stopping ? t("chat.stopping") : t("chat.stop.aria", { name: status.title() })
+                view.session.stopping()
+                  ? t("chat.stopping")
+                  : t("chat.stop.aria", { name: status.title() })
               }
-              title={props.stopping ? t("chat.stopping") : t("chat.stop")}
-              loading={props.stopping}
-              disabled={props.stopping}
-              onClick={props.onStop}
+              title={view.session.stopping() ? t("chat.stopping") : t("chat.stop")}
+              loading={view.session.stopping()}
+              disabled={view.session.stopping()}
+              onClick={view.session.onStop}
             />
           </Show>
-          <Show when={props.group}>{overflowMenu("chat__group-menu-wrap")}</Show>
+          <Show when={view.team.group()}>{overflowMenu("chat__group-menu-wrap")}</Show>
           <Show when={singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
         </div>
         <Show when={available() && status.failed()}>

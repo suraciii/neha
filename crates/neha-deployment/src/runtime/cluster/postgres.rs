@@ -982,6 +982,7 @@ impl ImportTarget {
 }
 
 /// Resolves the deployment database and Cluster state at startup.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_backend(
     database_plan: &neha_space::DatabasePlan,
     deployment: neha_space::config::DeploymentMode,
@@ -990,6 +991,7 @@ pub(crate) async fn open_backend(
     pool_config: &ComputePoolConfig,
     hosts_spaces: bool,
     addr: SocketAddr,
+    #[cfg(any(test, feature = "test-support"))] fast_sqlite_for_test: bool,
 ) -> Result<OpenedBackend, HostingError> {
     let database = crate::postgres::startup_database_with_plan(database_plan, deployment)
         .await
@@ -1015,14 +1017,23 @@ pub(crate) async fn open_backend(
                 (*pools.control).clone(),
             )
             .await?;
-            let space_backend: Arc<dyn SpaceBackend> =
-                Arc::new(neha_space::space_backend::postgres::PgSpaceBackend::new(
+            let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+                neha_space::space_backend::postgres::PgSpaceBackend::new(
                     (*pools.business).clone(),
                     (*pools.control).clone(),
-                ));
+                )
+                .with_clock(Arc::new(neha_space::clock::SystemClock)),
+            );
             (store, space_backend)
         }
         neha_record_sql::postgres::Database::Sqlite => {
+            #[cfg(any(test, feature = "test-support"))]
+            let store = if fast_sqlite_for_test {
+                HostStore::open_fast_for_test(&config.root).await?
+            } else {
+                HostStore::open(&config.root).await?
+            };
+            #[cfg(not(any(test, feature = "test-support")))]
             let store = HostStore::open(&config.root).await?;
             let space_backend: Arc<dyn SpaceBackend> =
                 Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));

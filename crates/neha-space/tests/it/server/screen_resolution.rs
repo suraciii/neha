@@ -191,7 +191,7 @@ async fn a_screen_size_change_moves_the_generation_and_refuses_stale_input() {
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the run observes the resized screen before acting: {look:?}"
@@ -211,7 +211,7 @@ async fn a_screen_size_change_moves_the_generation_and_refuses_stale_input() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the fresh decision clicks: {action:?}"
@@ -742,7 +742,7 @@ async fn a_screen_action_waits_for_a_pending_resize_then_checks_the_new_generati
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the stale click is refused and the run looks again: {look:?}"
@@ -772,7 +772,7 @@ async fn an_in_flight_screen_action_makes_the_resize_wait() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the run's screenshot is in flight: {action:?}"
@@ -877,7 +877,7 @@ async fn a_size_change_and_a_control_change_do_not_deadlock() {
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the stale click is refused and the run looks again: {look:?}"
@@ -984,7 +984,7 @@ async fn a_cold_hosted_screen_action_wakes_the_worker_without_deadlocking_screen
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "expected screenshot action after wake: {look:?}"

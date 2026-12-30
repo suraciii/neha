@@ -30,9 +30,9 @@ Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`)
 
 ## Run and resume
 
-- First run (pass `cwd` in `process_start`, let NDJSON stream to stdout rather than redirecting to a log file, and omit `--session-id` because an unknown ID is an error):
+- First run (pass `cwd` in `process_start`, stream NDJSON to stdout rather than redirecting to a log file, never append `; echo "EXIT=$?"`, and omit `--session-id` because an unknown ID is an error):
   `dsh --profile headless --json --approval-policy never "<task>"`
-- Once started in the background with `notify_on_exit: true`, reply briefly and end your turn to wait for exit or silence wake.
+- The exit wake and `process_read(view: "conversation")` return the scrubbed reply and `agent_session_id`; pass the brief as the normal prompt argument. Once started in the background with `notify_on_exit: true`, reply briefly and end your turn to wait for exit or silence wake.
 - Do not wrap a `dsh` session in an exit-and-restart polling script; stay attached to one background `process_start` with `watch_idle_secs` or check on demand with `process_read`.
 - This keeps the default `workspace-write` OS sandbox and uses `--approval-policy never` so a headless run does not stall on an approval.
 - Add `--add-dir <abs-path>` for extra writable directories. In a linked `git worktree` of a trusted repository, also pass `--add-dir "$(git rev-parse --path-format=absolute --git-common-dir)"` so `git add`/`git commit` can write the shared object store and refs; repeat it when resuming. `--permission-mode danger-full-access` disables all OS sandboxing; use it only with explicit User approval or when the environment is already sandboxed.

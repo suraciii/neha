@@ -20,11 +20,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use neha::coding_conversation::{CodingAgentKind, CodingTurnStatus, detect_coding_agent_command};
+use neha::coding_conversation::{
+    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, detect_coding_agent_command,
+};
 use neha::computer::ProcessInfo;
 use neha::computer::{SessionEnded, SessionEvent, SyncedProcessSession};
 use neha::id::Id;
-use neha::time::Timestamp;
 use neha::vault::SecretString;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,7 +35,7 @@ use zeroize::Zeroizing;
 
 use crate::ports::{BotHost, BotLinksPort, BotSecrets, PlaneHolder};
 use crate::process_sessions::{LaunchSecrets, ProcessSessions};
-use crate::run::conversation::{scrub_turn, snapshot_json};
+use crate::run::conversation::{clear_transient_live_fields, fit_turn, scrub_turn, snapshot_json};
 use crate::run::process_wake::{EndStage, WakeOutcome, has_final_output};
 use futures_util::future::BoxFuture;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -227,9 +228,10 @@ fn is_bidi_control(character: char) -> bool {
     )
 }
 
-/// Returns the current Unix time in milliseconds, the record's column unit.
-fn now_millis() -> i64 {
-    Timestamp::now().as_microseconds() / 1_000
+/// Returns the current Unix time in milliseconds, the record's column unit,
+/// read from the Space's injected clock.
+fn now_millis(plane: &PlaneHolder) -> i64 {
+    plane.expiry.clock().now().as_microseconds() / 1_000
 }
 
 /// The injected background exit write failures by session, for tests.
@@ -282,7 +284,7 @@ async fn record_background_exit(
     plane
         .store
         .processes()
-        .mark_background_process_exited(computer, session.to_owned(), exit_code, now_millis())
+        .mark_background_process_exited(computer, session.to_owned(), exit_code, now_millis(plane))
         .await
 }
 
@@ -375,7 +377,7 @@ fn is_permanent_capture_error(error: &str) -> bool {
 }
 
 /// Returns the coding agent one background row drives, when any.
-fn coding_agent_kind(row: &BackgroundProcessRow) -> Option<CodingAgentKind> {
+pub(crate) fn coding_agent_kind(row: &BackgroundProcessRow) -> Option<CodingAgentKind> {
     row.agent_tool
         .as_deref()
         .and_then(CodingAgentKind::parse)
@@ -407,34 +409,36 @@ pub fn schedule_conversation_capture(
     });
 }
 
-/// Captures one exited coding agent's scrubbed conversation into its row.
+/// One exit capture's scrubbed, bounded turn and its serialized snapshot.
+struct PreparedConversation {
+    turn: CodingConversationTurn,
+    snapshot: String,
+}
+
+/// Reads one coding agent's conversation turn from its Computer.
 ///
-/// The launch rules and the current + historical Vault values are resolved
-/// before anything is written: when either cannot be named, the answers stay
-/// withheld instead of storing a partial scrub. Transient read errors (such as
-/// a brief channel reconnect) retry up to twice with short backoff; permanent
-/// errors and older Computers without the capability stop immediately.
-pub async fn capture_conversation(
+/// Transient errors retry up to twice with short backoff when `retries` is
+/// true; permanent errors, older Computers without the capability, and a
+/// non-coding session stop immediately.
+async fn fetch_conversation_turn(
     deps: &crate::run::RunDeps,
     computer: Id,
-    row: BackgroundProcessRow,
-    stopped: bool,
-) {
+    row: &BackgroundProcessRow,
+    retries: bool,
+) -> Option<CodingConversationTurn> {
     let plane = &deps.plane;
-    if plane.is_closed() || coding_agent_kind(&row).is_none() {
-        return;
-    }
     let mut attempt = 0;
-    let turn = loop {
+    loop {
         match plane
             .links
             .process_conversation(computer, row.bot_id, &row.owner_key, &row.session_id)
             .await
         {
-            Ok(Some(turn)) => break turn,
-            Ok(None) => return,
+            Ok(Some(turn)) => return Some(turn),
+            Ok(None) => return None,
             Err(error) => {
                 if plane.is_closed()
+                    || !retries
                     || is_permanent_capture_error(&error)
                     || attempt >= CAPTURE_RETRY_DELAYS.len()
                 {
@@ -445,16 +449,27 @@ pub async fn capture_conversation(
                         error = %error,
                         "a coding agent's conversation could not be read for capture"
                     );
-                    return;
+                    return None;
                 }
                 tokio::time::sleep(CAPTURE_RETRY_DELAYS[attempt]).await;
                 attempt += 1;
                 if plane.is_closed() {
-                    return;
+                    return None;
                 }
             }
         }
-    };
+    }
+}
+
+/// Scrubs and bounds one captured turn before it is stored or delivered.
+async fn prepare_captured_turn(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    row: &BackgroundProcessRow,
+    stopped: bool,
+    turn: CodingConversationTurn,
+) -> Option<PreparedConversation> {
+    let plane = &deps.plane;
     let launch = match plane
         .process_sessions()
         .launch_secrets(computer, &row.session_id)
@@ -462,10 +477,8 @@ pub async fn capture_conversation(
         Some(launch) => Some(launch),
         None => load_launch_secrets(plane.secrets.as_ref(), computer, &row.session_id).await,
     };
-    let Some(launch) = launch else {
-        return;
-    };
-    let Some(scrubber) = crate::run::redaction::inspect_scrubber(
+    let launch = launch?;
+    let scrubber = crate::run::redaction::inspect_scrubber(
         &plane.state,
         plane.store.backend(),
         Some(plane.secrets.as_ref()),
@@ -473,16 +486,24 @@ pub async fn capture_conversation(
         computer,
         &launch,
     )
-    .await
-    else {
-        return;
-    };
-    let Some(snapshot) = captured_snapshot(&turn, Some(&scrubber), true, stopped) else {
-        return;
-    };
-    // The snapshot is already scrubbed, so its session id is the one to keep.
-    let agent_session_id = crate::run::conversation::decode_snapshot(&snapshot)
-        .and_then(|stored| stored.agent_session_id);
+    .await?;
+    let mut turn = turn;
+    if let Some(kind) = coding_agent_kind(row) {
+        neha::coding_conversation::sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
+    }
+    let (turn, snapshot) = captured_turn(&turn, Some(&scrubber), true, stopped)?;
+    Some(PreparedConversation { turn, snapshot })
+}
+
+/// Persists one prepared conversation snapshot on its background row.
+async fn store_captured_conversation(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    row: &BackgroundProcessRow,
+    prepared: PreparedConversation,
+) {
+    let plane = &deps.plane;
+    let agent_session_id = prepared.turn.agent_session_id.clone();
     if let Err(error) = plane
         .store
         .processes()
@@ -490,7 +511,7 @@ pub async fn capture_conversation(
             computer,
             row.session_id.clone(),
             agent_session_id,
-            Some(snapshot),
+            Some(prepared.snapshot),
         )
         .await
     {
@@ -510,6 +531,85 @@ pub async fn capture_conversation(
     }
 }
 
+/// Captures one exited coding agent's scrubbed conversation into its row.
+///
+/// The launch rules and the current + historical Vault values are resolved
+/// before anything is written: when either cannot be named, the answers stay
+/// withheld instead of storing a partial scrub. Transient read errors (such as
+/// a brief channel reconnect) retry up to twice with short backoff; permanent
+/// errors and older Computers without the capability stop immediately.
+pub async fn capture_conversation(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    row: BackgroundProcessRow,
+    stopped: bool,
+) {
+    let plane = &deps.plane;
+    if plane.is_closed() || coding_agent_kind(&row).is_none() {
+        return;
+    }
+    let Some(turn) = fetch_conversation_turn(deps, computer, &row, true).await else {
+        return;
+    };
+    let Some(prepared) = prepare_captured_turn(deps, computer, &row, stopped, turn).await else {
+        return;
+    };
+    store_captured_conversation(deps, computer, &row, prepared).await;
+}
+
+/// Captures one exiting coding agent's turn before its exit wake is queued.
+///
+/// One inline attempt lets the wake deliver the refined replies and session
+/// id; a transient read failure schedules the existing background retry so
+/// the snapshot can still land for later readers, while the wake falls back to
+/// the raw output snapshot.
+async fn capture_exit_conversation_for_wake(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    row: &BackgroundProcessRow,
+    stopped: bool,
+) {
+    if row.conversation_snapshot.is_some() || coding_agent_kind(row).is_none() {
+        return;
+    }
+    let Some(turn) = fetch_conversation_turn(deps, computer, row, false).await else {
+        schedule_conversation_capture(EventScope::from_deps(deps), computer, row.clone(), stopped);
+        return;
+    };
+    if let Some(prepared) = prepare_captured_turn(deps, computer, row, stopped, turn).await {
+        store_captured_conversation(deps, computer, row, prepared).await;
+    }
+}
+
+/// Scrubs one captured turn and serializes its bounded snapshot.
+///
+/// The transient live fields are cleared, a person's stop is recorded as such
+/// with no failure text, and the serialized result is held to the snapshot
+/// budget. `None` is a fail-closed refusal.
+pub fn captured_turn(
+    turn: &neha::coding_conversation::CodingConversationTurn,
+    scrubber: Option<&crate::run::redaction::Scrubbed>,
+    launch_available: bool,
+    stopped: bool,
+) -> Option<(neha::coding_conversation::CodingConversationTurn, String)> {
+    let scrubber = scrubber?;
+    if !launch_available {
+        return None;
+    }
+    if !stopped && turn.status == CodingTurnStatus::Running {
+        return None;
+    }
+    let mut turn = scrub_turn(turn, scrubber);
+    if stopped {
+        turn.status = CodingTurnStatus::Stopped;
+        turn.error = None;
+    }
+    clear_transient_live_fields(&mut turn);
+    let turn = fit_turn(turn);
+    let snapshot = snapshot_json(&turn)?;
+    Some((turn, snapshot))
+}
+
 /// Reduces one captured turn to the snapshot a row records, or `None` when the
 /// answer must stay withheld.
 ///
@@ -523,20 +623,7 @@ pub fn captured_snapshot(
     launch_available: bool,
     stopped: bool,
 ) -> Option<String> {
-    let scrubber = scrubber?;
-    if !launch_available {
-        return None;
-    }
-    if !stopped && turn.status == CodingTurnStatus::Running {
-        return None;
-    }
-    let mut turn = scrub_turn(turn, scrubber);
-    turn.live_status = None;
-    if stopped {
-        turn.status = CodingTurnStatus::Stopped;
-        turn.error = None;
-    }
-    snapshot_json(&turn)
+    captured_turn(turn, scrubber, launch_available, stopped).map(|(_, snapshot)| snapshot)
 }
 
 /// Starts one in-process manager's event consumer.
@@ -712,12 +799,13 @@ pub async fn on_ended(deps: &crate::run::RunDeps, computer: Id, ended: SessionEn
     } else {
         ended.stop_reason.as_deref()
     };
-    schedule_conversation_capture(
-        EventScope::from_deps(deps),
+    capture_exit_conversation_for_wake(
+        deps,
         computer,
-        row.clone(),
+        &row,
         user_stopped || stop_reason == Some(USER_STOPPED_REASON),
-    );
+    )
+    .await;
     if !already_exited || backfilled {
         plane
             .links
@@ -1111,7 +1199,7 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
                     computer,
                     sync.session.clone(),
                     sync.exit_code,
-                    now_millis(),
+                    now_millis(plane),
                 )
                 .await;
             sessions.background_ended(computer, &sync.session);
@@ -1122,12 +1210,13 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
             } else {
                 "the Computer reconnected after the process ended"
             };
-            schedule_conversation_capture(
-                EventScope::from_deps(deps),
+            capture_exit_conversation_for_wake(
+                deps,
                 computer,
-                current.clone(),
+                &current,
                 user_stopped || stop_reason == USER_STOPPED_REASON,
-            );
+            )
+            .await;
             plane
                 .links
                 .notify_background_changed(computer, Some(acting_user_id));
@@ -1284,7 +1373,7 @@ pub async fn wake_unregistered_exit(
         let _ = plane
             .store
             .processes()
-            .mark_background_process_exited(computer, session.clone(), None, now_millis())
+            .mark_background_process_exited(computer, session.clone(), None, now_millis(plane))
             .await;
     }
     sessions.background_ended(computer, &session);
@@ -1298,12 +1387,7 @@ pub async fn wake_unregistered_exit(
     } else {
         reason
     };
-    schedule_conversation_capture(
-        EventScope::from_deps(deps),
-        computer,
-        row.clone(),
-        reason == USER_STOPPED_REASON,
-    );
+    capture_exit_conversation_for_wake(deps, computer, &row, reason == USER_STOPPED_REASON).await;
     let settled = wake_ended(
         deps,
         computer,
@@ -1375,7 +1459,7 @@ pub async fn finish_reconciled_end(
     let _ = plane
         .store
         .processes()
-        .mark_background_process_exited(computer, session.clone(), None, now_millis())
+        .mark_background_process_exited(computer, session.clone(), None, now_millis(plane))
         .await;
     sessions.background_ended(computer, &session);
     let acting_user_id = row.acting_user_id;
@@ -1389,12 +1473,7 @@ pub async fn finish_reconciled_end(
     } else {
         reason
     };
-    schedule_conversation_capture(
-        EventScope::from_deps(deps),
-        computer,
-        row.clone(),
-        reason == USER_STOPPED_REASON,
-    );
+    capture_exit_conversation_for_wake(deps, computer, &row, reason == USER_STOPPED_REASON).await;
     if !user_stopped && sessions.is_exit_wake_consumed(computer, &session) {
         if row.notify_on_exit {
             let thread = row.thread_id.unwrap_or(row.origin_message_id);
@@ -1543,7 +1622,7 @@ pub async fn startup_reconcile(
         .await?;
     let local_hosted = plane.in_process_hosted;
     let sessions = plane.process_sessions();
-    let now = now_millis();
+    let now = now_millis(plane);
     let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
     for summary in summaries {
@@ -1596,7 +1675,7 @@ pub async fn startup_reconcile(
                     row.computer_id,
                     row.session_id.clone(),
                     None,
-                    now_millis(),
+                    now_millis(plane),
                 )
                 .await;
             delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
@@ -1889,7 +1968,7 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
         }
     };
     let sessions = plane.process_sessions();
-    let now = now_millis();
+    let now = now_millis(&plane);
     let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
     let metadata_retention =
@@ -1995,7 +2074,7 @@ async fn stop_and_forget(
                     row.computer_id,
                     row.session_id.clone(),
                     None,
-                    now_millis(),
+                    now_millis(plane),
                 )
                 .await;
             plane

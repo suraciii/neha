@@ -580,7 +580,7 @@ pub(super) async fn admin_system(
         ux_mode,
         domain,
         origin: request_origin,
-        database_backend: hosting.store.backend_name().to_owned(),
+        database_backend: hosting.database_backend().to_owned(),
         storage_backend: storage_backend.to_owned(),
         require_email: hosting.policy.security.require_email,
         password_login: hosting.password_login(),

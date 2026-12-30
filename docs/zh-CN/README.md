@@ -53,7 +53,7 @@
 ## 自托管与运维
 
 - [绑定域名对外提供服务（英文）](../deploying.md) — 在 Space 前配置 Caddy 或 Nginx、使用 systemd 托管并设置资源限制。
-- [容器化部署（英文）](../container.md) — 使用 Docker Compose、Caddy、PostgreSQL 与隔离 Worker 部署托管 Space。
+- [容器化部署](container.md) — 使用 Docker Compose、Caddy、PostgreSQL 与隔离 Worker 部署托管 Space。
 - [单套部署托管多个 Space（英文）](../multi-space.md) — 开启多 Space 模式、通过控制台管理 Space 并导入导出数据。
 - [运行 Neha Kubernetes 集群（英文）](../cluster.md) — 部署多节点高可用集群、计算池、节点排空与备份。
 - [存储配置（英文）](../storage.md) — 配置本地存储、S3 兼容对象存储、PostgreSQL 与 Space 加密密钥。

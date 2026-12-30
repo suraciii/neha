@@ -33,6 +33,13 @@ final class OidcHandoff {
     private static final Pattern DNS_LABEL = Pattern.compile("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
     private static final int MAX_JSON_CHARS = 64 * 1024;
     private static final int MAX_JSON_DEPTH = 32;
+    // The route template is the one source of truth for the intercepted path;
+    // the fixed pieces around its single `{provider}` segment come from it.
+    private static final String OAUTH_START_TEMPLATE = Endpoints.Host.OAUTH_BY_PROVIDER_START;
+    private static final String OAUTH_START_PREFIX =
+            OAUTH_START_TEMPLATE.substring(0, OAUTH_START_TEMPLATE.indexOf('{'));
+    private static final String OAUTH_START_SUFFIX =
+            OAUTH_START_TEMPLATE.substring(OAUTH_START_TEMPLATE.indexOf('}') + 1);
 
     private OidcHandoff() {}
 
@@ -85,10 +92,14 @@ final class OidcHandoff {
         URI uri = parseUri(url.trim());
         if (uri == null || uri.isOpaque()) return null;
         String path = uri.getRawPath();
-        if (path == null || !path.startsWith("/api/host/oauth/") || !path.endsWith("/start")) {
+        if (path == null
+                || !path.startsWith(OAUTH_START_PREFIX)
+                || !path.endsWith(OAUTH_START_SUFFIX)) {
             return null;
         }
-        String middle = path.substring("/api/host/oauth/".length(), path.length() - "/start".length());
+        String middle =
+                path.substring(
+                        OAUTH_START_PREFIX.length(), path.length() - OAUTH_START_SUFFIX.length());
         if (middle.isEmpty() || middle.indexOf('/') >= 0 || middle.contains("..")) return null;
         return PROVIDER_ID.matcher(middle).matches() ? middle : null;
     }
@@ -148,9 +159,8 @@ final class OidcHandoff {
         if (normalizedOrigin == null) return null;
         String returnTo = "/device?code=" + urlEncode(formatted);
         return normalizedOrigin
-            + "/api/host/oauth/"
-            + provider
-            + "/start?return_to="
+            + Endpoints.Host.oauthByProviderStart(provider)
+            + "?return_to="
             + urlEncode(returnTo);
     }
 
@@ -185,7 +195,7 @@ final class OidcHandoff {
     static boolean shouldUseCustomTabsForInvite(String hostConfigJson) {
         if (hostConfigJson == null || hostConfigJson.length() > MAX_JSON_CHARS) return false;
         try {
-            Json parser = new Json(hostConfigJson);
+            JsonValues parser = JsonValues.reader(hostConfigJson, MAX_JSON_DEPTH);
             parser.expect('{');
             boolean initialized = true;
             boolean hasAccount = false;
@@ -220,7 +230,7 @@ final class OidcHandoff {
     static String extractAddressModeFromConfig(String hostConfigJson) {
         if (hostConfigJson == null || hostConfigJson.length() > MAX_JSON_CHARS) return null;
         try {
-            Json parser = new Json(hostConfigJson);
+            JsonValues parser = JsonValues.reader(hostConfigJson, MAX_JSON_DEPTH);
             parser.expect('{');
             String mode = null;
             parser.whitespace();
@@ -255,7 +265,7 @@ final class OidcHandoff {
         String spaceAddress = null;
         String spaceUrl = null;
         try {
-            Json parser = new Json(lookupJson);
+            JsonValues parser = JsonValues.reader(lookupJson, MAX_JSON_DEPTH);
             parser.expect('{');
             parser.whitespace();
             if (!parser.consume('}')) {
@@ -307,7 +317,7 @@ final class OidcHandoff {
     static ConnectStart parseConnectStart(String json) {
         if (json == null || json.length() > MAX_JSON_CHARS) return null;
         try {
-            Json parser = new Json(json);
+            JsonValues parser = JsonValues.reader(json, MAX_JSON_DEPTH);
             parser.expect('{');
             String device = null;
             String code = null;
@@ -356,7 +366,7 @@ final class OidcHandoff {
     static String parsePollStatus(String json) {
         if (json == null || json.length() > MAX_JSON_CHARS) return null;
         try {
-            Json parser = new Json(json);
+            JsonValues parser = JsonValues.reader(json, MAX_JSON_DEPTH);
             parser.expect('{');
             String status = null;
             parser.whitespace();
@@ -446,245 +456,4 @@ final class OidcHandoff {
         }
     }
 
-    private static final class Json {
-        private final String source;
-        private int offset;
-
-        Json(String source) {
-            this.source = source;
-        }
-
-        void expect(char expected) {
-            whitespace();
-            if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
-            offset++;
-        }
-
-        boolean consume(char expected) {
-            whitespace();
-            if (offset < source.length() && source.charAt(offset) == expected) {
-                offset++;
-                return true;
-            }
-            return false;
-        }
-
-        void whitespace() {
-            while (offset < source.length()) {
-                char c = source.charAt(offset);
-                if (c != ' ' && c != '\n' && c != '\r' && c != '\t') break;
-                offset++;
-            }
-        }
-
-        boolean isNextNull() {
-            whitespace();
-            return offset + 4 <= source.length() && source.startsWith("null", offset);
-        }
-
-        String string() {
-            expect('"');
-            StringBuilder value = new StringBuilder();
-            while (offset < source.length()) {
-                char c = source.charAt(offset++);
-                if (c == '"') return value.toString();
-                if (c < 0x20) throw invalid();
-                if (c != '\\') {
-                    value.append(c);
-                    continue;
-                }
-                if (offset >= source.length()) throw invalid();
-                char escaped = source.charAt(offset++);
-                switch (escaped) {
-                    case '"':
-                        value.append('"');
-                        break;
-                    case '\\':
-                        value.append('\\');
-                        break;
-                    case '/':
-                        value.append('/');
-                        break;
-                    case 'b':
-                        value.append('\b');
-                        break;
-                    case 'f':
-                        value.append('\f');
-                        break;
-                    case 'n':
-                        value.append('\n');
-                        break;
-                    case 'r':
-                        value.append('\r');
-                        break;
-                    case 't':
-                        value.append('\t');
-                        break;
-                    case 'u':
-                        if (offset + 4 > source.length()) throw invalid();
-                        String hex = source.substring(offset, offset + 4);
-                        for (int i = 0; i < 4; i++) {
-                            if (!isHex(hex.charAt(i))) throw invalid();
-                        }
-                        value.append((char) Integer.parseInt(hex, 16));
-                        offset += 4;
-                        break;
-                    default:
-                        throw invalid();
-                }
-            }
-            throw invalid();
-        }
-
-        String nullableString() {
-            if (isNextNull()) {
-                literal("null");
-                return null;
-            }
-            return string();
-        }
-
-        Boolean nullableBoolean() {
-            whitespace();
-            if (isNextNull()) {
-                literal("null");
-                return null;
-            }
-            if (offset < source.length() && source.charAt(offset) == 't') {
-                literal("true");
-                return Boolean.TRUE;
-            }
-            if (offset < source.length() && source.charAt(offset) == 'f') {
-                literal("false");
-                return Boolean.FALSE;
-            }
-            throw invalid();
-        }
-
-        Long nullableLong() {
-            whitespace();
-            if (isNextNull()) {
-                literal("null");
-                return null;
-            }
-            int start = offset;
-            number();
-            String raw = source.substring(start, offset);
-            try {
-                return Long.valueOf(raw);
-            } catch (NumberFormatException ex) {
-                throw invalid();
-            }
-        }
-
-        boolean nonEmptyArray() {
-            whitespace();
-            if (isNextNull()) {
-                literal("null");
-                return false;
-            }
-            expect('[');
-            whitespace();
-            if (consume(']')) return false;
-            do {
-                skipValue(1);
-            } while (consume(','));
-            expect(']');
-            return true;
-        }
-
-        void skipValue(int depth) {
-            if (depth > MAX_JSON_DEPTH) throw invalid();
-            whitespace();
-            if (offset >= source.length()) throw invalid();
-            char c = source.charAt(offset);
-            if (c == '"') {
-                string();
-            } else if (c == '{') {
-                offset++;
-                whitespace();
-                if (!consume('}')) {
-                    do {
-                        string();
-                        expect(':');
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect('}');
-                }
-            } else if (c == '[') {
-                offset++;
-                whitespace();
-                if (!consume(']')) {
-                    do {
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect(']');
-                }
-            } else if (c == 't') {
-                literal("true");
-            } else if (c == 'f') {
-                literal("false");
-            } else if (c == 'n') {
-                literal("null");
-            } else if (c == '-' || isDigit(c)) {
-                number();
-            } else {
-                throw invalid();
-            }
-        }
-
-        void finish() {
-            whitespace();
-            if (offset != source.length()) throw invalid();
-        }
-
-        private void literal(String expected) {
-            whitespace();
-            if (offset + expected.length() > source.length() || !source.startsWith(expected, offset)) {
-                throw invalid();
-            }
-            offset += expected.length();
-        }
-
-        private void number() {
-            whitespace();
-            if (offset < source.length() && source.charAt(offset) == '-') offset++;
-            if (offset >= source.length()) throw invalid();
-            char first = source.charAt(offset);
-            if (first == '0') {
-                offset++;
-            } else if (first >= '1' && first <= '9') {
-                do {
-                    offset++;
-                } while (offset < source.length() && isDigit(source.charAt(offset)));
-            } else {
-                throw invalid();
-            }
-            if (offset < source.length() && source.charAt(offset) == '.') {
-                offset++;
-                if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-                while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-            }
-            if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
-                offset++;
-                if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) {
-                    offset++;
-                }
-                if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-                while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-            }
-        }
-
-        private static boolean isDigit(char c) {
-            return c >= '0' && c <= '9';
-        }
-
-        private static boolean isHex(char c) {
-            return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        }
-
-        private static IllegalArgumentException invalid() {
-            return new IllegalArgumentException("Invalid OIDC handoff JSON.");
-        }
-    }
 }

@@ -1,10 +1,11 @@
 //! Release execution resources and stop background work after a command commits.
 
+use crate::error::ApiError;
 use neha::id::Id;
-use neha::record::{Event, EventKind};
+use neha::record::{Event, EventDraft, EventKind};
 use neha_bot::process_events::Cleanup;
 
-use super::CommandContext;
+use super::{CommandContext, Core, store_error};
 
 /// Signals the end to every execution one stop batch finished, and lets any
 /// first-use claim those Runs owned move on.
@@ -118,4 +119,36 @@ impl neha_bot::process_events::BoardTaskSettler for CommandContext<'_> {
         }
         neha_bot::ports::BotHost::settle_thread_tasks(self.bot_host(), chat, thread)
     }
+}
+
+/// The events that end a Run the acting User stops.
+///
+/// Every action the Run started and never finished gets an `ActionFinished`
+/// first, with status `unknown`: a stop can land while an action runs, and
+/// the record must not leave a started action without a recorded end. The
+/// cancelled `RunFinished` follows them.
+///
+/// The caller holds the Bot's gate from this read through the append that
+/// records these drafts, so the Run's own loop cannot write between them.
+pub(crate) async fn stop_end_events(
+    context: &Core<'_>,
+    run: &neha_record::state::RunView,
+) -> Result<Vec<EventDraft>, ApiError> {
+    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &context.store.reader(),
+        context.state,
+        &[run.id],
+    )
+    .await
+    .map_err(store_error)?
+    .remove(&run.id);
+    let drafts = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        neha_bot::run::drafts::stop_run_drafts_with(&state, run, pending_approval.as_ref())
+    };
+
+    Ok(drafts)
 }

@@ -630,8 +630,9 @@ pub(super) fn dashscope_segment(url: &mut reqwest::Url, segment: &str) {
 }
 
 /// Points the URL at Deepgram's `/<version>/<segment>` endpoint, keeping any
-/// path prefix and replacing an earlier API version (such as a configured
-/// `/v1` base) with the protocol's own version.
+/// path prefix. Only a trailing API-version segment (such as a configured
+/// `/v1` base) is replaced, and a base that already names `/listen` does not
+/// get the segment appended twice.
 fn deepgram_segment(url: &mut reqwest::Url, version: &str, segment: &str) {
     let mut parts: Vec<String> = url
         .path()
@@ -640,10 +641,12 @@ fn deepgram_segment(url: &mut reqwest::Url, version: &str, segment: &str) {
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
         .collect();
-    if let Some(part) = parts.iter_mut().find(|part| *part == "v1" || *part == "v2") {
-        *part = version.to_owned();
-    } else {
-        parts.push(version.to_owned());
+    if parts.last().is_some_and(|part| part == segment) {
+        parts.pop();
+    }
+    match parts.last_mut() {
+        Some(part) if part == "v1" || part == "v2" => *part = version.to_owned(),
+        _ => parts.push(version.to_owned()),
     }
     parts.push(segment.to_owned());
     url.set_path(&format!("/{}", parts.join("/")));
@@ -981,6 +984,11 @@ async fn stt_task(
                                     break Ok(());
                                 }
                             } else {
+                                // An empty UtteranceEnd leaves no Final to
+                                // consume its speech start; drop the orphan so
+                                // the next Final is not measured from this
+                                // silence.
+                                let _ = speech_starts.pop_front();
                                 let _ = events.send(SttEvent::SpeechStopped);
                             }
                         }

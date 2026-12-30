@@ -5,6 +5,8 @@ import type { Account, Bot, Group, MessageRoute, SendOutcome, User } from "@/sha
 import { setLocale } from "@/shared/i18n";
 import { stubMatchMedia } from "@/test/browserEnv";
 import type { ChatQuote } from "../../model/chatQuote";
+import { chatPortsFromFlat } from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import {
   type ComposerContext,
@@ -1500,12 +1502,14 @@ describe("the composer's pending attachments", () => {
           () => false,
         );
         return (
-          <ComposerComponent
-            {...viewProps}
-            identity={identity}
-            status={status}
-            composer={controller}
-          />
+          <ChatViewProvider value={chatPortsFromFlat(viewProps)}>
+            <ComposerComponent
+              identity={identity}
+              status={status}
+              composer={controller}
+              submitting={false}
+            />
+          </ChatViewProvider>
         );
       });
 

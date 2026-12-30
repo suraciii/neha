@@ -124,11 +124,24 @@ async fn a_plain_shell_session_has_no_coding_conversation() {
             None,
         )
         .await
-        .expect_err("a conversation read is refused");
+        .expect_err("a non-coding conversation read is refused");
     assert_eq!(
         refused,
-        "a conversation read is a snapshot and does not wait; use a peek"
+        "this session does not run a recognized coding agent"
     );
+    let refused = manager
+        .read(
+            owner,
+            &started.session,
+            Cursors::default(),
+            Duration::from_millis(0),
+            true,
+            ProcessReadView::Conversation,
+            None,
+        )
+        .await
+        .expect_err("a conversation read does not wait for exit");
+    assert!(refused.contains("does not wait for exit"), "{refused}");
     let missing = manager
         .conversation(owner, "session-missing")
         .await
@@ -222,6 +235,19 @@ async fn a_coding_agent_session_answers_its_conversation_with_the_written_prompt
         neha::coding_conversation::CodingTurnStatus::Completed
     );
     assert_eq!(turn.live_status, None);
+    let read = manager
+        .read(
+            owner,
+            &started.session,
+            Cursors::default(),
+            Duration::from_millis(0),
+            false,
+            ProcessReadView::Conversation,
+            None,
+        )
+        .await
+        .expect("a conversation read answers");
+    assert_eq!(read.conversation.as_ref(), Some(&turn));
     let peeked = manager
         .peek(owner, &started.session, ProcessReadView::Conversation)
         .await
@@ -2613,4 +2639,326 @@ async fn invalid_cursor_fails_fast_without_waiting_for_exit() {
             },
         )
         .await;
+}
+
+#[cfg(unix)]
+fn install_script(directory: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = directory.join(name);
+    std::fs::write(&path, body).expect("the helper script is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the helper script is executable");
+    path
+}
+
+#[cfg(unix)]
+fn write_agy_transcript(root: &std::path::Path, id: &str, body: &str) {
+    let path = root
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("a transcript directory");
+    std::fs::write(path, body).expect("a transcript file");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_agent_session_reads_the_transcript_increment_while_running_and_after_exit() {
+    let (root, runtime) = workspace();
+    let script_dir = tempfile::tempdir().expect("a script directory");
+    let script = install_script(
+        script_dir.path(),
+        "agy",
+        concat!(
+            "#!/bin/sh\n",
+            "dir=\"$HOME/.gemini/antigravity-cli/brain/agy-int-1/.system_generated/logs\"\n",
+            "mkdir -p \"$dir\"\n",
+            "printf '%s\\n' '{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-int-1\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"<USER_REQUEST>Fresh running prompt.</USER_REQUEST>\"}' >> \"$dir/transcript.jsonl\"\n",
+            "sleep 0.4\n",
+            "printf '%s\\n' '{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-int-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"Fresh final reply.\"}' >> \"$dir/transcript.jsonl\"\n",
+        ),
+    );
+    write_agy_transcript(
+        runtime.workspace(),
+        "agy-int-1",
+        &(0..6)
+            .map(|index| {
+                format!(
+                    "{{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-int-1\",\"created_at\":\"2026-12-30T10:0{index}:00Z\",\"content\":\"PRIVATE_OLD_{index}\"}}\n"
+                )
+            })
+            .collect::<String>(),
+    );
+    let manager = ProcessManager::new();
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let command = format!(
+        "{} --resume agy-int-1 -p '$(cat $WS/task.txt)'",
+        script.display()
+    );
+    let started = manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                cwd: None,
+                pty: false,
+                wait: Duration::ZERO,
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("the agent session starts");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let running = loop {
+        let turn = manager
+            .conversation(owner, &started.session)
+            .await
+            .expect("the conversation reads")
+            .expect("the session drives a coding agent");
+        if turn.prompt.as_deref() == Some("Fresh running prompt.") {
+            break turn;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the transcript prompt lands"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(
+        running.live_status,
+        Some(neha::coding_conversation::CodingLiveStatus::Working)
+    );
+    assert!(!format!("{running:?}").contains("PRIVATE_OLD"));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !manager.list(owner).await.sessions[0].exited {
+        assert!(tokio::time::Instant::now() < deadline, "the agent ends");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let exited = manager
+        .conversation(owner, &started.session)
+        .await
+        .expect("the conversation reads")
+        .expect("the session drives a coding agent");
+    assert_eq!(
+        exited.status,
+        neha::coding_conversation::CodingTurnStatus::Completed
+    );
+    assert_eq!(exited.replies, vec!["Fresh final reply.".to_owned()]);
+    assert_eq!(exited.agent_session_id.as_deref(), Some("agy-int-1"));
+    assert_eq!(exited.live_status, None);
+    assert!(!exited.no_turn_recorded);
+    assert!(!format!("{exited:?}").contains("PRIVATE_OLD"));
+    manager.shutdown_and_wait().await;
+    drop(root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_agent_that_writes_nothing_marks_no_turn_recorded() {
+    let (_root, runtime) = workspace();
+    let script_dir = tempfile::tempdir().expect("a script directory");
+    let script = install_script(script_dir.path(), "agy", "#!/bin/sh\nexit 0\n");
+    write_agy_transcript(
+        runtime.workspace(),
+        "agy-int-empty",
+        "{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-int-empty\",\"created_at\":\"2026-12-30T10:00:00Z\",\"content\":\"OLD\"}\n",
+    );
+    let manager = ProcessManager::new();
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let command = format!(
+        "{} --resume agy-int-empty --dangerously-skip-permissions -p '$(cat $WS/task.txt)'",
+        script.display()
+    );
+    let started = manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                cwd: None,
+                pty: false,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("the agent session starts");
+    let turn = manager
+        .conversation(owner, &started.session)
+        .await
+        .expect("the conversation reads")
+        .expect("the session drives a coding agent");
+    assert!(turn.no_turn_recorded);
+    assert_eq!(turn.prompt, None);
+    assert_eq!(turn.prompt_source.as_deref(), Some("task.txt"));
+    assert!(turn.replies.is_empty());
+    assert_eq!(turn.agent_session_id.as_deref(), Some("agy-int-empty"));
+    assert_eq!(
+        turn.status,
+        neha::coding_conversation::CodingTurnStatus::Completed
+    );
+    manager.shutdown_and_wait().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fresh_agent_session_binds_only_its_new_transcript_file() {
+    let (_root, runtime) = workspace();
+    let script_dir = tempfile::tempdir().expect("a script directory");
+    let script = install_script(
+        script_dir.path(),
+        "agy",
+        concat!(
+            "#!/bin/sh\n",
+            "base=\"$HOME/.gemini/antigravity-cli\"\n",
+            "dir=\"$base/brain/agy-int-new/.system_generated/logs\"\n",
+            "mkdir -p \"$dir\"\n",
+            "printf '{\"conversationId\":\"agy-int-new\",\"workspace\":\"%s\"}\\n' \"$HOME\" > \"$base/history.jsonl\"\n",
+            "printf '%s\\n' '{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-int-new\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"<USER_REQUEST>Fresh transcript prompt.</USER_REQUEST>\"}' > \"$dir/transcript.jsonl\"\n",
+            "printf '%s\\n' '{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-int-new\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"Fresh transcript reply.\"}' >> \"$dir/transcript.jsonl\"\n",
+        ),
+    );
+    write_agy_transcript(
+        runtime.workspace(),
+        "old-private",
+        "{\"type\":\"USER_INPUT\",\"conversation_id\":\"old-private\",\"created_at\":\"2026-12-30T10:00:00Z\",\"content\":\"PRIVATE_OLD_TURN\"}\n",
+    );
+    let manager = ProcessManager::new();
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let command = format!("{} -p \"Fresh command prompt.\"", script.display());
+    let started = manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                cwd: None,
+                pty: false,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("the fresh agent session starts");
+    let turn = manager
+        .conversation(owner, &started.session)
+        .await
+        .expect("the conversation reads")
+        .expect("the session drives a coding agent");
+    assert_eq!(turn.agent_session_id.as_deref(), Some("agy-int-new"));
+    assert_eq!(turn.prompt.as_deref(), Some("Fresh transcript prompt."));
+    assert_eq!(turn.replies, vec!["Fresh transcript reply.".to_owned()]);
+    assert!(!turn.no_turn_recorded);
+    assert!(!format!("{turn:?}").contains("PRIVATE_OLD"));
+    manager.shutdown_and_wait().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_transcript_is_never_read_by_a_session() {
+    let (_root, runtime) = workspace();
+    let script_dir = tempfile::tempdir().expect("a script directory");
+    let script = install_script(script_dir.path(), "agy", "#!/bin/sh\nexit 0\n");
+    let external = tempfile::tempdir().expect("an external directory");
+    let target = external.path().join("secret.jsonl");
+    std::fs::write(
+        &target,
+        "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-int-sym\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"SYMLINK_SECRET_REPLY\"}\n",
+    )
+    .expect("a secret file");
+    let link = runtime
+        .workspace()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join("agy-int-sym")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    std::fs::create_dir_all(link.parent().expect("a parent")).expect("a directory");
+    std::os::unix::fs::symlink(&target, &link).expect("a symlink");
+    let manager = ProcessManager::new();
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let command = format!(
+        "{} --resume agy-int-sym -p \"Safe command prompt.\"",
+        script.display()
+    );
+    let started = manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                cwd: None,
+                pty: false,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("the session starts");
+    let turn = manager
+        .conversation(owner, &started.session)
+        .await
+        .expect("the conversation reads")
+        .expect("the session drives a coding agent");
+    assert!(!format!("{turn:?}").contains("SYMLINK_SECRET"));
+    assert!(!turn.no_turn_recorded);
+    assert_eq!(turn.agent_session_id.as_deref(), Some("agy-int-sym"));
+    manager.shutdown_and_wait().await;
 }

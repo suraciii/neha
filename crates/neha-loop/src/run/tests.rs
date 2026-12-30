@@ -528,6 +528,8 @@ struct FakeRuntime {
     /// The results scripted for Space-served calls, in order; once they run
     /// out, a served call succeeds with its default body.
     served_results: Mutex<VecDeque<ActionResult>>,
+    /// The results scripted for managed process calls, in order.
+    process_results: Mutex<VecDeque<ActionResult>>,
     fail_writes: bool,
     lost: bool,
     slow_writes: bool,
@@ -637,6 +639,19 @@ impl ComputerRuntime for FakeRuntime {
 }
 
 impl Runtime for FakeRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn process_on(
+        &self,
+        _computer: Option<Id>,
+        _call: neha::computer::ProcessCall,
+    ) -> impl Future<Output = ActionResult> + Send {
+        let scripted = self.process_results.lock().unwrap().pop_front();
+        async move {
+            scripted.unwrap_or_else(|| {
+                ActionResult::succeeded(ToolOutput::full(r#"{"session":"sess-1"}"#))
+            })
+        }
+    }
     #[allow(clippy::manual_async_fn)]
     fn serve(
         &self,
@@ -755,6 +770,10 @@ struct TestRecorder {
     web_search_plan_calls: usize,
     /// Whether the Run budget is already exhausted.
     over_budget: bool,
+    /// If set, `budget_exceeded` returns a wall-clock refusal on that 1-based call.
+    budget_exceeded_on_call: Option<usize>,
+    /// How many times `budget_exceeded` has been asked.
+    budget_exceeded_calls: usize,
     /// Per-step budget pressure signals returned by `budget_pressure`, in
     /// order; defaults to `Normal` once exhausted.
     budget_pressures: VecDeque<BudgetPressure>,
@@ -844,6 +863,13 @@ impl Recorder for TestRecorder {
     }
 
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
+        self.budget_exceeded_calls += 1;
+        if self.budget_exceeded_on_call == Some(self.budget_exceeded_calls) {
+            return Some(BudgetExceeded::WallClock {
+                elapsed: Duration::from_secs(61),
+                limit: Duration::from_secs(60),
+            });
+        }
         if self.over_budget {
             return Some(BudgetExceeded::Actions { used: 1, limit: 1 });
         }
@@ -2673,14 +2699,15 @@ async fn a_model_failure_becomes_a_failure_message() {
         detail: "down".to_owned(),
         partial_text: None,
         error_code: None,
-        usage: Usage {
+        usage: Box::new(Usage {
             uncached_input: 40,
             output: 12,
             ..Usage::default()
-        },
+        }),
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
@@ -2703,18 +2730,136 @@ async fn a_model_failure_becomes_a_failure_message() {
 }
 
 #[tokio::test]
+async fn prose_truncation_single_continuation_stitches_into_single_reply() {
+    // D1=A: a truncated long prose reply continues silently in the same Run
+    // and stitches into one reply, with top-level continuation None and no
+    // stream reset (streamed prose stays intact).
+    let model = FakeModel::with(vec![
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some("First part of a long answer with overlap".to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage {
+                output: 10,
+                ..Usage::default()
+            }),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        }),
+        reply("overlap continues to the end."),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let mut request = RunRequest::new("system", vec![Message::user("write a lot")], 100);
+    request.continuation = Some(Continuation {
+        protocol: "anthropic_messages".to_owned(),
+        provider: "p".to_owned(),
+        model: "m".to_owned(),
+        state: json!({"blocks": []}),
+    });
+
+    let outcome = run(&runtime, &model, &mut recorder, request).await.unwrap();
+    let RunOutcome::Reply {
+        text,
+        usage,
+        succeeded,
+        error_code,
+        ..
+    } = outcome
+    else {
+        panic!("unexpected outcome");
+    };
+    assert!(succeeded);
+    assert_eq!(error_code, None);
+    assert_eq!(
+        text,
+        "First part of a long answer with overlap continues to the end."
+    );
+    assert_eq!(usage.output, 11);
+    assert_eq!(recorder.replies.len(), 1, "one stitched reply is recorded");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].continuation, None);
+    assert_eq!(*model.stream_resets.lock().unwrap(), 0);
+    let last = requests[1].messages.last().unwrap();
+    assert_eq!(last.role, Role::User);
+    assert!(last.content.as_deref().unwrap().contains("cut off"));
+    let assistant = &requests[1].messages[requests[1].messages.len() - 2];
+    assert_eq!(assistant.role, Role::Assistant);
+    assert_eq!(
+        assistant.content.as_deref(),
+        Some("First part of a long answer with overlap")
+    );
+}
+
+#[tokio::test]
+async fn prose_truncation_two_continuations_stitch_into_single_reply() {
+    let truncated = |text: &str| {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some(text.to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        })
+    };
+    let model = FakeModel::with(vec![
+        truncated("alpha beta gamma delta epsilon zeta"),
+        truncated("beta gamma delta epsilon zeta eta theta iota kappa lambda"),
+        reply("lambda mu nu xi omicron pi"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+    assert!(succeeded);
+    assert_eq!(
+        text,
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi"
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 3);
+    assert_eq!(recorder.replies.len(), 1);
+}
+
+#[tokio::test]
 async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
-    let model = FakeModel::with(vec![Err(ModelFailure {
-        code: neha::error::ErrorCode::InvalidArgument,
-        detail: "the Provider cut the reply at its output limit".to_owned(),
-        partial_text: Some("partial answer".to_owned()),
-        error_code: Some(neha::model::RunFailureCode::Truncated),
-        usage: Usage::default(),
-        context_too_large: false,
-        budget_exceeded: false,
-        truncated_tool_call: false,
-        partial_reasoning: None,
-    })]);
+    // After the two in-run continuations are spent, the accumulated prose is
+    // preserved as the final reply text (never replaced by an error sentence).
+    let truncated = |text: &str| {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some(text.to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        })
+    };
+    let model = FakeModel::with(vec![
+        truncated("first chunk of prose "),
+        truncated("second chunk of prose with enough progress "),
+        truncated("third chunk of prose with enough progress too "),
+    ]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
 
@@ -2735,7 +2880,10 @@ async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
             error,
             ..
         } => {
-            assert_eq!(text, "partial answer");
+            assert_eq!(
+                text,
+                "first chunk of prose second chunk of prose with enough progress third chunk of prose with enough progress too "
+            );
             assert!(!succeeded);
             assert_eq!(error_code, Some(neha::model::RunFailureCode::Truncated));
             assert_eq!(
@@ -2744,6 +2892,788 @@ async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
             );
         }
         other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(model.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn prose_truncation_accepts_short_normal_completion_ending() {
+    // Progress guard only stops a *re-truncation*; a normal Ok reply that adds
+    // only a few ending characters is accepted.
+    let model = FakeModel::with(vec![
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some("A long paragraph that stops right before".to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        }),
+        reply(" the end"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "A long paragraph that stops right before the end");
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn prose_truncation_stops_early_on_no_progress_repeat_and_keeps_prose() {
+    let truncated = |text: &str, output: u64| {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some(text.to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage {
+                output,
+                ..Usage::default()
+            }),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        })
+    };
+    let model = FakeModel::with(vec![
+        truncated("first substantive paragraph that goes on and on", 11),
+        truncated("on and on", 7),
+        reply("unreachable"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", vec![Message::user("go")], 100),
+    )
+    .await
+    .unwrap();
+    let RunOutcome::Reply {
+        text,
+        usage,
+        succeeded,
+        error_code,
+        ..
+    } = outcome
+    else {
+        panic!("unexpected outcome");
+    };
+    assert!(!succeeded);
+    assert_eq!(error_code, Some(neha::model::RunFailureCode::Truncated));
+    assert_eq!(text, "first substantive paragraph that goes on and on");
+    assert_eq!(
+        usage.output, 18,
+        "both truncated calls are billed exactly once"
+    );
+    assert_eq!(
+        model.requests.lock().unwrap().len(),
+        2,
+        "the repeat truncation with <16 new chars stops after one continuation"
+    );
+}
+
+#[tokio::test]
+async fn prose_truncation_exhausted_or_later_error_preserves_accumulated_prose() {
+    // 2 continuations exhausted -> accumulated prose kept.
+    let truncated = |text: &str| {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some(text.to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        })
+    };
+    let model = FakeModel::with(vec![
+        truncated("segment one is here "),
+        truncated("segment two is here plus more text "),
+        truncated("segment three is here plus even more text "),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+    assert!(!succeeded);
+    assert!(text.starts_with("segment one is here"));
+    assert!(text.contains("segment two is here"));
+    assert!(text.contains("segment three is here"));
+
+    // A later non-truncation error (StreamEnded) still keeps the prefix.
+    let model = FakeModel::with(vec![
+        truncated("prefix text that must survive "),
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::Unavailable,
+            detail: "the Provider closed the stream before the reply was complete".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::StreamEnded),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        }),
+    ]);
+    let mut recorder = TestRecorder::default();
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", vec![Message::user("go")], 100),
+    )
+    .await
+    .unwrap();
+    let RunOutcome::Reply {
+        text,
+        succeeded,
+        error_code,
+        ..
+    } = outcome
+    else {
+        panic!("unexpected outcome");
+    };
+    assert!(!succeeded);
+    assert_eq!(error_code, Some(neha::model::RunFailureCode::StreamEnded));
+    assert_eq!(
+        text, "prefix text that must survive ",
+        "a later error keeps the accumulated prose instead of an error sentence"
+    );
+}
+
+#[tokio::test]
+async fn budget_after_prose_truncation_keeps_prose_and_budget_error() {
+    let model = FakeModel::with(vec![Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the Provider cut the reply at its output limit".to_owned(),
+        partial_text: Some("accumulated prose kept as the reply".to_owned()),
+        error_code: Some(neha::model::RunFailureCode::Truncated),
+        usage: Box::new(Usage {
+            output: 5,
+            ..Usage::default()
+        }),
+        context_too_large: false,
+        budget_exceeded: false,
+        truncated_tool_call: false,
+        truncated_tool_name: None,
+        partial_reasoning: None,
+    })]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        budget_exceeded_on_call: Some(3),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", vec![Message::user("write a lot")], 100),
+    )
+    .await
+    .unwrap();
+    let RunOutcome::Reply {
+        text,
+        succeeded,
+        error_code,
+        error,
+        ..
+    } = outcome
+    else {
+        panic!("unexpected outcome");
+    };
+    let budget_message = BudgetExceeded::WallClock {
+        elapsed: Duration::from_secs(61),
+        limit: Duration::from_secs(60),
+    }
+    .message();
+    assert_eq!(text, "accumulated prose kept as the reply");
+    assert!(!succeeded);
+    assert_eq!(
+        error_code,
+        Some(neha::model::RunFailureCode::BudgetExceeded)
+    );
+    assert_eq!(
+        error.as_deref(),
+        Some(budget_message.as_str()),
+        "the real budget reason stays in error so the UI does not replace the kept prose"
+    );
+    assert_ne!(error.as_deref(), Some(text.as_str()));
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn prose_continuation_tool_truncation_retry_does_not_duplicate_old_draft() {
+    let model = FakeModel::with(vec![
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some("OLD DRAFT ".to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        }),
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+            truncated_tool_name: Some("present_widget".to_owned()),
+            partial_reasoning: None,
+        }),
+        reply("Complete fresh answer from scratch."),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "Complete fresh answer from scratch.");
+    assert!(
+        !text.contains("OLD DRAFT"),
+        "the old draft is not duplicated: {text}"
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|message| message.content.as_deref() == Some("OLD DRAFT ")),
+        "the continuation request carried the draft"
+    );
+    assert!(
+        !requests[2]
+            .messages
+            .iter()
+            .any(|message| message.content.as_deref() == Some("OLD DRAFT ")),
+        "the rebuilt tool-truncation request starts from the raw history"
+    );
+}
+
+#[tokio::test]
+async fn prose_continuation_empty_or_no_reply_finishes_with_accumulated_prose_without_nudge() {
+    let blank = Ok(ModelReply {
+        content: Some("   ".to_owned()),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+        continuation: None,
+        web_activities: Vec::new(),
+    });
+    for (label, second_reply) in [("sentinel", silent_reply()), ("blank", blank)] {
+        let model = FakeModel::with(vec![
+            Err(ModelFailure {
+                code: neha::error::ErrorCode::InvalidArgument,
+                detail: "the Provider cut the reply at its output limit".to_owned(),
+                partial_text: Some("First part of the answer.".to_owned()),
+                error_code: Some(neha::model::RunFailureCode::Truncated),
+                usage: Box::new(Usage::default()),
+                context_too_large: false,
+                budget_exceeded: false,
+                truncated_tool_call: false,
+                truncated_tool_name: None,
+                partial_reasoning: None,
+            }),
+            second_reply,
+        ]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            disallow_silent: true,
+            silent_nudge: Some("the silent nudge must not be asked".to_owned()),
+            ..TestRecorder::default()
+        };
+
+        let (text, _, succeeded) = reply_outcome(
+            run(
+                &runtime,
+                &model,
+                &mut recorder,
+                RunRequest::new("system", vec![Message::user("go")], 100),
+            )
+            .await,
+        );
+
+        assert_eq!(text, "First part of the answer.", "{label}");
+        assert!(succeeded, "{label}");
+        assert_eq!(
+            model.requests.lock().unwrap().len(),
+            2,
+            "{label}: no silent-nudge retry is made"
+        );
+        assert_eq!(recorder.silent_nudge_calls, 0, "{label}");
+        assert_eq!(*model.stream_resets.lock().unwrap(), 0, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn prose_continuation_is_not_preempted_by_steer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ProseContinuationModel {
+        calls: AtomicUsize,
+        requests: Mutex<Vec<ModelRequest>>,
+        stream_resets: Mutex<usize>,
+    }
+
+    impl Model for ProseContinuationModel {
+        async fn complete(&self, request: ModelRequest) -> Result<ModelReply, ModelFailure> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.requests.lock().unwrap().push(request);
+            if attempt == 0 {
+                // Yield once so `race_model_or_preempt` polls the steer waiter
+                // on Attempt 1, proving preemption is active before prose is
+                // accumulated and disabled on Attempt 2.
+                tokio::task::yield_now().await;
+                return Err(ModelFailure {
+                    code: neha::error::ErrorCode::InvalidArgument,
+                    detail: "the Provider cut the reply at its output limit".to_owned(),
+                    partial_text: Some("Draft A".to_owned()),
+                    error_code: Some(neha::model::RunFailureCode::Truncated),
+                    usage: Box::new(Usage::default()),
+                    context_too_large: false,
+                    budget_exceeded: false,
+                    truncated_tool_call: false,
+                    truncated_tool_name: None,
+                    partial_reasoning: None,
+                });
+            }
+            // Yield so a steer preemption race would win if enabled.
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            Ok(ModelReply {
+                content: Some(" + finish".to_owned()),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+                continuation: None,
+                web_activities: Vec::new(),
+            })
+        }
+
+        fn reset_text_stream(&self) {
+            *self.stream_resets.lock().unwrap() += 1;
+        }
+    }
+
+    let model = ProseContinuationModel {
+        calls: AtomicUsize::new(0),
+        requests: Mutex::new(Vec::new()),
+        stream_resets: Mutex::new(0),
+    };
+    let mut recorder = TestRecorder {
+        preempt_triggers: Mutex::new(VecDeque::from([false, true])),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "Draft A + finish");
+    assert_eq!(
+        recorder.preempt_seen.lock().unwrap().len(),
+        1,
+        "wait_for_steer_preemption must not be called on prose continuation attempt"
+    );
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+    assert_eq!(*model.stream_resets.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn prose_continuation_overflow_recovery_resets_stream_and_replaces_stale_draft() {
+    let truncated = |partial: &str| {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some(partial.to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        })
+    };
+
+    for (label, overflow_compaction) in [
+        ("compaction", Some(compaction(vec![Message::user("short")]))),
+        ("slim", None),
+    ] {
+        // Attempt 1 truncates prose ("Draft A "), attempt 2 hits overflow and
+        // drops the carried draft (resetting the stream), attempt 3 truncates a
+        // fresh short draft ("Fresh", < MIN_PROSE_CONTINUATION_PROGRESS_CHARS)
+        // which must replace the abandoned draft without tripping no-progress,
+        // and attempt 4 finishes cleanly.
+        let model = FakeModel::with(vec![
+            truncated("Draft A "),
+            too_large(),
+            truncated("Fresh"),
+            reply(" finish"),
+        ]);
+        let runtime = FakeRuntime::default();
+        let mut recorder = TestRecorder {
+            compactions: VecDeque::from([overflow_compaction]),
+            ..TestRecorder::default()
+        };
+        let history = vec![
+            Message::user("x".repeat(400)),
+            Message::tool_result_with_pictures(
+                "call-a",
+                "A".repeat(12_000),
+                vec![screenshot_picture()],
+            ),
+        ];
+        let request = RunRequest::new("system", history, 100)
+            .with_context_window(1_000_000)
+            .with_reads_images(true);
+
+        let (text, _, succeeded) =
+            reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+        assert!(succeeded, "{label}");
+        assert_eq!(text, "Fresh finish", "{label}");
+        assert!(
+            !text.contains("Draft A"),
+            "{label}: abandoned draft must not be stitched: {text}"
+        );
+        assert_eq!(*model.stream_resets.lock().unwrap(), 1, "{label}");
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4, "{label}");
+        assert!(
+            !requests[2]
+                .messages
+                .iter()
+                .any(|message| message.content.as_deref() == Some("Draft A ")),
+            "{label}: overflow recovery drops the carried prose draft"
+        );
+        assert!(
+            requests[3]
+                .messages
+                .iter()
+                .any(|message| message.content.as_deref() == Some("Fresh")),
+            "{label}: continuation after fresh truncation carries only the fresh draft"
+        );
+    }
+}
+
+#[tokio::test]
+async fn prose_continuation_tool_retry_then_prose_truncation_drops_old_draft() {
+    let model = FakeModel::with(vec![
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some("OLD DRAFT ".to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        }),
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+            truncated_tool_name: Some("present_widget".to_owned()),
+            partial_reasoning: None,
+        }),
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: Some("FRESH PARTIAL".to_owned()),
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: None,
+        }),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+
+    assert!(!succeeded);
+    assert_eq!(text, "FRESH PARTIAL");
+    assert!(
+        !text.contains("OLD DRAFT"),
+        "the abandoned draft must not be prepended: {text}"
+    );
+    assert_eq!(*model.stream_resets.lock().unwrap(), 1);
+    assert_eq!(model.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn present_widget_truncation_hint_guides_compact_or_page_fallback() {
+    let model = FakeModel::with(vec![
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+            truncated_tool_name: Some("present_widget".to_owned()),
+            partial_reasoning: None,
+        }),
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+            truncated_tool_name: Some("present_widget".to_owned()),
+            partial_reasoning: None,
+        }),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let tools = vec![
+        tool_spec("present_widget"),
+        tool_spec(neha::tool::WRITE_FILE),
+    ];
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("draw")], 100).with_tools(tools),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let first = requests[1]
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .unwrap();
+    assert!(first.contains("present_widget"), "{first}");
+    assert!(first.contains("write_file"), "{first}");
+    assert!(first.contains("neha page save"), "{first}");
+    let second = requests[2]
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .unwrap();
+    assert!(second.contains("concise written answer"), "{second}");
+    assert!(!second.contains("write_file(..., append: true)"));
+    assert!(
+        *model.stream_resets.lock().unwrap() >= 2,
+        "discarded tool truncation retries reset the text stream"
+    );
+}
+
+#[tokio::test]
+async fn pure_thinking_second_retry_tightens_prompt_without_changing_thinking_level() {
+    let truncated = || {
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Box::new(Usage::default()),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: false,
+            truncated_tool_name: None,
+            partial_reasoning: Some("elaborate reasoning draft".into()),
+        })
+    };
+    let model = FakeModel::with(vec![truncated(), truncated(), reply("answer")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let level = Some(neha::surface::ThinkingLevel::High);
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("think hard")], 100).with_thinking(level),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "answer");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in requests.iter() {
+        assert_eq!(
+            request.thinking, level,
+            "the user's thinking level is never silently lowered"
+        );
+    }
+    let second = requests[2]
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .unwrap();
+    assert!(second.contains("Stop expanding your reasoning"), "{second}");
+    assert!(second.contains("<prior-reasoning-draft>"), "{second}");
+}
+
+#[tokio::test]
+async fn web_activities_with_empty_text_nudges_once_in_run() {
+    let activity = WebActivityRecord::search(
+        vec!["rust news".to_owned()],
+        vec![WebSource::new("Rust", "https://example.com/rust", None)],
+    );
+    let empty_with_activity = || {
+        Ok(ModelReply {
+            content: Some("   ".to_owned()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage {
+                output: 1,
+                ..Usage::default()
+            },
+            continuation: None,
+            web_activities: vec![activity.clone()],
+        })
+    };
+    let model = FakeModel::with(vec![empty_with_activity(), reply("Here is the news.")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("news?")], 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "Here is the news.");
+    assert!(succeeded);
+    {
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let nudge = requests[1]
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref())
+            .unwrap();
+        assert!(nudge.contains("web searches"), "{nudge}");
+        assert!(nudge.contains("NO_REPLY"), "{nudge}");
+        assert_eq!(*model.stream_resets.lock().unwrap(), 1);
+    }
+
+    // A second empty reply ends as EmptyReply, with no further nudge.
+    let model = FakeModel::with(vec![empty_with_activity(), empty_with_activity()]);
+    let mut recorder = TestRecorder::default();
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", vec![Message::user("news?")], 100),
+    )
+    .await
+    .unwrap();
+    let RunOutcome::Reply {
+        succeeded,
+        error_code,
+        ..
+    } = outcome
+    else {
+        panic!("unexpected outcome");
+    };
+    assert!(!succeeded);
+    assert_eq!(error_code, Some(neha::model::RunFailureCode::EmptyReply));
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+}
+
+fn tool_spec(name: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.to_owned(),
+        description: String::new(),
+        parameters: json!({"type": "object", "properties": {}}),
     }
 }
 
@@ -2755,14 +3685,15 @@ async fn a_truncated_tool_call_retries_in_run_with_chunking_guidance_and_recover
             detail: "the Provider cut the reply at its output limit".to_owned(),
             partial_text: None,
             error_code: Some(neha::model::RunFailureCode::Truncated),
-            usage: Usage {
+            usage: Box::new(Usage {
                 uncached_input: 100,
                 output: 80,
                 ..Usage::default()
-            },
+            }),
             context_too_large: false,
             budget_exceeded: false,
             truncated_tool_call: true,
+            truncated_tool_name: None,
             partial_reasoning: None,
         }),
         Ok(ModelReply {
@@ -2817,10 +3748,11 @@ async fn two_consecutive_truncated_tool_calls_replace_the_hint_without_stacking_
             detail: "the Provider cut the reply at its output limit".to_owned(),
             partial_text: None,
             error_code: Some(neha::model::RunFailureCode::Truncated),
-            usage: Usage::default(),
+            usage: Box::new(Usage::default()),
             context_too_large: false,
             budget_exceeded: false,
             truncated_tool_call: true,
+            truncated_tool_name: None,
             partial_reasoning: None,
         })
     };
@@ -4556,10 +5488,11 @@ async fn a_failure_hint_survives_a_truncation_retry() {
             detail: "the Provider cut the reply at its output limit".to_owned(),
             partial_text: None,
             error_code: Some(neha::model::RunFailureCode::Truncated),
-            usage: Usage::default(),
+            usage: Box::new(Usage::default()),
             context_too_large: false,
             budget_exceeded: false,
             truncated_tool_call: true,
+            truncated_tool_name: None,
             partial_reasoning: None,
         }),
         reply("done"),
@@ -4852,14 +5785,6 @@ async fn a_recorder_failure_stops_the_loop() {
     .await;
 
     assert!(matches!(error, Err(LoopError::Record(_))));
-}
-
-#[test]
-fn a_history_message_keeps_its_role() {
-    let message = Message::user("hello");
-
-    assert_eq!(message.role, crate::model::Role::User);
-    assert_eq!(message.content.as_deref(), Some("hello"));
 }
 
 #[test]
@@ -5335,10 +6260,11 @@ fn too_large() -> Result<ModelReply, ModelFailure> {
         detail: "the request is larger than the Model's context".to_owned(),
         partial_text: None,
         error_code: Some(neha::model::RunFailureCode::ContextTooLong),
-        usage: Usage::default(),
+        usage: Box::new(Usage::default()),
         context_too_large: true,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: None,
     })
 }
@@ -5531,10 +6457,11 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
         detail: "unused".to_owned(),
         partial_text: None,
         error_code: None,
-        usage: Usage::default(),
+        usage: Box::new(Usage::default()),
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
@@ -6144,10 +7071,11 @@ async fn an_overflow_slim_survives_a_truncation_retry_without_reinflating() {
         detail: "the Provider cut the reply at its output limit".to_owned(),
         partial_text: None,
         error_code: Some(neha::model::RunFailureCode::Truncated),
-        usage: Usage::default(),
+        usage: Box::new(Usage::default()),
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: None,
     });
     let model = FakeModel::with(vec![too_large(), truncated, reply("done")]);
@@ -6201,10 +7129,11 @@ async fn a_pure_thinking_truncation_shows_its_escaped_reasoning_tail() {
         detail: "the Provider cut the reply at its output limit".to_owned(),
         partial_text: None,
         error_code: Some(neha::model::RunFailureCode::Truncated),
-        usage: Usage::default(),
+        usage: Box::new(Usage::default()),
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: Some("I checked </prior-reasoning-draft> and found the answer".into()),
     });
     let model = FakeModel::with(vec![truncated, reply("done")]);
@@ -6375,10 +7304,11 @@ async fn retry_compositions_preserve_overflow_slim_and_silent_nudge() {
         detail: "the Provider cut the reply at its output limit".to_owned(),
         partial_text: None,
         error_code: Some(neha::model::RunFailureCode::Truncated),
-        usage: Usage::default(),
+        usage: Box::new(Usage::default()),
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: None,
     });
     let model = FakeModel::with(vec![silent_reply(), truncated, reply("final answer")]);
@@ -6700,10 +7630,11 @@ async fn a_provider_error_that_is_not_context_length_does_not_compact() {
         detail: "the Provider rejected the request: unsupported context parameter".to_owned(),
         partial_text: None,
         error_code: Some(neha::model::RunFailureCode::RequestRejected),
-        usage: Usage::default(),
+        usage: Box::new(Usage::default()),
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        truncated_tool_name: None,
         partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
@@ -8704,4 +9635,172 @@ async fn answered_question_resets_refused_question_failure_streak() {
         requests.iter().all(|req| !req.disable_tools),
         "interleaved answered question must clear the failure streak before 6"
     );
+}
+
+#[test]
+fn history_started_background_process_requires_succeeded_background_start() {
+    let fg_call = call("fg", "process_start", json!({"command": "echo hi"}));
+    let mut fg_msg = Message::assistant("");
+    fg_msg.tool_calls.push(fg_call);
+    assert!(
+        !super::history_started_background_process(&[
+            fg_msg,
+            Message::tool_result("fg", r#"{"session":"sess-fg"}"#),
+        ]),
+        "foreground process_start must not latch background delegation"
+    );
+
+    let failed_bg = call(
+        "bg-fail",
+        "process_start",
+        json!({"command": "agy -p hi", "background": true}),
+    );
+    let mut failed_msg = Message::assistant("");
+    failed_msg.tool_calls.push(failed_bg);
+    assert!(
+        !super::history_started_background_process(&[
+            failed_msg,
+            Message::tool_result("bg-fail", "this Bot already runs 6 background sessions"),
+        ]),
+        "failed or refused background process_start must not latch"
+    );
+
+    let explicit_bg = call(
+        "bg-ok",
+        "process_start",
+        json!({"command": "agy -p hi", "background": true}),
+    );
+    let mut explicit_msg = Message::assistant("");
+    explicit_msg.tool_calls.push(explicit_bg);
+    assert!(
+        super::history_started_background_process(&[
+            explicit_msg,
+            Message::tool_result("bg-ok", r#"{"session":"sess-bg"}"#),
+        ]),
+        "succeeded explicit background process_start must latch"
+    );
+
+    let inferred_bg = call(
+        "bg-watch",
+        "process_start",
+        json!({"command": "agy -p hi", "watch_idle_secs": 180}),
+    );
+    let mut inferred_msg = Message::assistant("");
+    inferred_msg.tool_calls.push(inferred_bg);
+    assert!(
+        super::history_started_background_process(&[
+            inferred_msg,
+            Message::tool_result("bg-watch", r#"{"session":"sess-watch"}"#),
+        ]),
+        "succeeded process_start with background inferred from watch_idle_secs must latch"
+    );
+}
+
+#[tokio::test]
+async fn background_process_start_latch_handles_foreground_failed_and_compacted_runs() {
+    let checkpoint_for = |start_args: serde_json::Value,
+                          process_result: ActionResult,
+                          compact_at_step_15: bool| async move {
+        let mut replies = vec![Ok(calls_reply_plain(vec![call(
+            "ps-1",
+            "process_start",
+            start_args,
+        )]))];
+        if compact_at_step_15 {
+            // Trigger passive overflow compaction at step 15, wiping step 14's
+            // assistant `tool_calls` from `messages` before rebuilding step 15.
+            replies.push(too_large());
+        }
+        replies.push(Ok(ModelReply {
+            content: Some("done".to_owned()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+            continuation: None,
+            web_activities: Vec::new(),
+        }));
+        let model = FakeModel::with(replies);
+        let runtime = FakeRuntime {
+            process_results: Mutex::new(VecDeque::from([process_result])),
+            ..FakeRuntime::default()
+        };
+        let mut recorder = TestRecorder::default();
+        let mut request =
+            RunRequest::new("system", vec![Message::user("investigate")], 100).with_start_step(14);
+        if compact_at_step_15 {
+            request = request.with_context_window(1_000_000);
+            recorder.compactions = VecDeque::from([Some(Compaction {
+                system: None,
+                messages: vec![Message::user("[Compacted summary]")],
+            })]);
+        }
+        let (_text, _usage, succeeded) =
+            reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+        assert!(succeeded);
+        let requests = model.requests.lock().unwrap();
+        let final_req = requests.last().expect("final step 15 request");
+        if compact_at_step_15 {
+            assert_eq!(recorder.compacted.len(), 1);
+            assert!(
+                final_req
+                    .messages
+                    .iter()
+                    .all(|msg| msg.tool_calls.is_empty()),
+                "overflow compaction must have wiped step 14's tool_calls before step 15 retry"
+            );
+        }
+        final_req
+            .messages
+            .last()
+            .and_then(|msg| msg.content.clone())
+            .unwrap_or_default()
+    };
+
+    let fg_hint = checkpoint_for(
+        json!({"command": "echo hi"}),
+        ActionResult::succeeded(ToolOutput::full(r#"{"session":"sess-fg"}"#)),
+        false,
+    )
+    .await;
+    assert!(
+        fg_hint.contains("stop extended local fact-finding"),
+        "foreground process_start must still trigger delegation reminder: {fg_hint}"
+    );
+
+    let failed_hint = checkpoint_for(
+        json!({"command": "agy -p hi", "background": true}),
+        ActionResult::failed("denied"),
+        false,
+    )
+    .await;
+    assert!(
+        failed_hint.contains("stop extended local fact-finding"),
+        "failed background process_start must still trigger delegation reminder: {failed_hint}"
+    );
+
+    let compacted_bg_hint = checkpoint_for(
+        json!({"command": "agy -p hi", "background": true}),
+        ActionResult::succeeded(ToolOutput::full(r#"{"session":"sess-bg"}"#)),
+        true,
+    )
+    .await;
+    assert!(
+        compacted_bg_hint.contains("notify_on_exit"),
+        "succeeded background process_start must stay latched across compaction: {compacted_bg_hint}"
+    );
+    assert!(
+        !compacted_bg_hint.contains("stop extended local fact-finding"),
+        "compacted run must not re-ask to start a background process: {compacted_bg_hint}"
+    );
+}
+
+fn calls_reply_plain(tool_calls: Vec<ToolCall>) -> ModelReply {
+    ModelReply {
+        content: None,
+        reasoning: None,
+        tool_calls,
+        usage: Usage::default(),
+        continuation: None,
+        web_activities: Vec::new(),
+    }
 }

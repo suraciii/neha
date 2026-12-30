@@ -164,12 +164,6 @@ test("both message tables name the same messages with the same kinds", () => {
   assert.equal(messages("fr-FR"), english);
 });
 
-test("the Chinese native menus use the same Space term as the rest of the product", () => {
-  const chinese = messages("zh-CN");
-  assert.equal(chinese.menuSpaces, "Space");
-  assert.equal(chinese.menuYourSpaces, "你的 Space");
-});
-
 test("the Chinese native messages use the product's Chinese terms and avoid retired terms", () => {
   // Cover plurals and letter case. Placeholders and quoted data are data, not
   // copy, so `{computer}` or a code span must not trip the gate.
@@ -194,12 +188,12 @@ test("updateUnsupportedMessage covers every update channel in both locales", () 
     "en-US": {
       development: "This is a development build. Automatic updates are unavailable.",
       unsupported: "This build does not support automatic updates.",
-      nightly: "This is a test build. Automatic updates are unavailable.",
+      nightly: "Unsigned Nightly builds do not update automatically.",
     },
     "zh-CN": {
       development: "这是开发版，无法使用自动更新。",
       unsupported: "此版本不支持自动更新。",
-      nightly: "这是测试版，无法使用自动更新。",
+      nightly: "当前每日构建未签名，不支持自动更新。",
     },
   };
   for (const locale of ["en-US", "zh-CN"]) {
@@ -238,17 +232,6 @@ test("formatComputerStatus localizes the tray and menu status labels", () => {
     assert.equal(formatComputerStatus(status, "zh-CN"), localized, status);
     assert.equal(formatComputerStatus(status, "en-US"), status, status);
   }
-});
-
-test("native pairing dialogs use Add wording in both locales", () => {
-  const english = messages("en-US");
-  assert.equal(english.pairConnect, "Add this computer");
-  assert.equal(english.pairMessage, "Add this computer to this Space?");
-
-  const chinese = messages("zh-CN");
-  assert.equal(chinese.pairConnect, "添加这台电脑");
-  assert.equal(chinese.pairMessage, "把这台电脑添加到当前 Space？");
-  assert.ok(chinese.pairDetail("https://space.example", "/work").includes("Space 地址："));
 });
 
 test("native shell copy uses calm user-facing language in both locales", () => {

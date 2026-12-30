@@ -26,6 +26,7 @@ import {
   DictationRecorderError,
   insertDictationText,
   openDictationAudioContext,
+  SILENCE_PEAK_THRESHOLD,
 } from "@/shared/dictation";
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
@@ -206,6 +207,7 @@ export default function CompanionBar() {
   );
   let lastReportedDrafting = false;
   let lastReportedDictating = false;
+  let lastBarDictationCancelSeq = -1;
   let lastSyncedHeight = 0;
   let composingNow = false;
   let cleanupBarDrag: (() => void) | null = null;
@@ -219,6 +221,7 @@ export default function CompanionBar() {
   let dictationSeq = 0;
   // A held Ctrl/Cmd+D press ends its in-bar dictation when the key comes up.
   let dictationHold = false;
+  let dictationHeardSpeech = false;
   let replyBodyRef: HTMLDivElement | undefined;
   const replyCopy = createCopyFeedback({
     fallbackElement: () => replyBodyRef,
@@ -240,6 +243,7 @@ export default function CompanionBar() {
 
   function cancelDictation(options: { notifyMain?: boolean; keepNotice?: boolean } = {}) {
     dictationHold = false;
+    dictationHeardSpeech = false;
     dictationGen += 1;
     clearDictationTimer();
     const rec = dictationRecorder;
@@ -522,7 +526,7 @@ export default function CompanionBar() {
         !event.altKey &&
         event.key.toLowerCase() === "d"
       ) {
-        if (dictationHold) {
+        if (dictationHold || voiceActive()) {
           event.preventDefault();
           return;
         }
@@ -590,7 +594,14 @@ export default function CompanionBar() {
     const onGlobalBlur = () => {
       if (!dictationHold) return;
       dictationHold = false;
-      cancelDictation({ notifyMain: true });
+      if (dictationPhase() === "transcribing") return;
+      if (dictationPhase() === "recording" && dictationHeardSpeech) {
+        // Focus moved after the reader had already spoken: finish the take
+        // and let it transcribe instead of throwing the words away.
+        void finishInBarDictation();
+      } else {
+        cancelDictation({ notifyMain: true });
+      }
     };
     const onLinkClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
@@ -718,13 +729,38 @@ export default function CompanionBar() {
   const voiceBot = createMemo(() => {
     const id = voice()?.botId;
     if (!id) return activeBot();
-    return bots().find((bot) => bot.id === id) ?? activeBot();
+    return bots().find((bot) => bot.id === id) ?? null;
   });
-  const voiceBotName = () => voiceBot()?.name ?? activeBot()?.name ?? "Neha";
+  const voiceBotName = () => {
+    const named = voice()?.botName?.trim();
+    if (named) return named;
+    return voiceBot()?.name ?? activeBot()?.name ?? "Neha";
+  };
+  const voiceSpaceLabel = () => voice()?.spaceLabel?.trim() ?? "";
   const voicePhaseLabel = () => {
     const phase = voice()?.phase ?? "";
     return t(VOICE_PHASE_KEYS[phase] ?? "companion.bar.voicePhase.active");
   };
+
+  // A live call owns the microphone and speakers; an in-bar dictation started
+  // before the call must retire instead of recording alongside it.
+  createEffect(
+    () => ({ active: voiceActive(), phase: dictationPhase() }),
+    ({ active, phase }) => {
+      if (active && phase !== "idle") cancelDictation({ notifyMain: true });
+    },
+  );
+
+  // A call started from the Orb or a Space page reaches the Bar before its
+  // active-call snapshot does; retire the in-bar recorder on that signal.
+  createEffect(
+    () => ({ seq: state()?.barDictationCancelSeq ?? 0, phase: dictationPhase() }),
+    ({ seq, phase }) => {
+      if (seq === lastBarDictationCancelSeq) return;
+      lastBarDictationCancelSeq = seq;
+      if (phase !== "idle") cancelDictation({ notifyMain: true });
+    },
+  );
 
   const visibleReply = createMemo(() => {
     const reply = state()?.reply ?? null;
@@ -930,12 +966,13 @@ export default function CompanionBar() {
   }
 
   async function startInBarDictation() {
-    if (!bridge || !activeBot() || dictationPhase() !== "idle") return;
+    if (!bridge || !activeBot() || dictationPhase() !== "idle" || voiceActive()) return;
     const primed = openDictationAudioContext();
     const gen = ++dictationGen;
     setDictationNotice(null);
     setDictationElapsedMs(0);
     setDictationLevel(0);
+    dictationHeardSpeech = false;
     retainedAudioTake = null;
     setDictationPhase("starting");
     // Notify the desktop shell before `getUserMedia` can pop macOS's TCC dialog
@@ -956,8 +993,29 @@ export default function CompanionBar() {
         ...(primed ? { audioContext: primed } : {}),
         onLevel: (level) => {
           if (gen === dictationGen && dictationPhase() === "recording") {
+            if (level >= SILENCE_PEAK_THRESHOLD) dictationHeardSpeech = true;
             setDictationLevel(level);
           }
+        },
+        onInterrupted: (failure) => {
+          if (gen !== dictationGen || dictationRecorder !== rec) return;
+          if (dictationPhase() !== "recording") return;
+          if (failure === null) {
+            void finishInBarDictation();
+            return;
+          }
+          dictationRecorder = null;
+          dictationHold = false;
+          dictationHeardSpeech = false;
+          clearDictationTimer();
+          setDictationLevel(0);
+          setDictationPhase("idle");
+          setDictationNotice({
+            message: t("companion.bar.dictateFailed"),
+            kind: "recording",
+            retryable: false,
+          });
+          void rec.cancel().catch(() => {});
         },
       });
     } catch {
@@ -1012,6 +1070,7 @@ export default function CompanionBar() {
   async function finishInBarDictation() {
     if (dictationPhase() !== "recording") return;
     dictationHold = false;
+    dictationHeardSpeech = false;
     const gen = dictationGen;
     const rec = dictationRecorder;
     dictationRecorder = null;
@@ -1073,6 +1132,7 @@ export default function CompanionBar() {
   }
 
   function toggleInBarDictation() {
+    if (voiceActive()) return;
     const phase = dictationPhase();
     if (phase === "recording") {
       void finishInBarDictation();
@@ -1585,6 +1645,11 @@ export default function CompanionBar() {
               <span class="companion-bar__call-phase" role="status" aria-live="polite">
                 {voicePhaseLabel()}
               </span>
+              <Show when={voiceSpaceLabel() !== ""}>
+                <span class="companion-bar__call-space">
+                  {t("companion.bar.voiceCallSpace", { space: voiceSpaceLabel() })}
+                </span>
+              </Show>
             </div>
             <div class="companion-bar__call-actions">
               <IconButton
@@ -1611,6 +1676,9 @@ export default function CompanionBar() {
                 onClick={() => void bridge?.act({ type: "stopVoice" })}
               />
             </div>
+            <span id="companion-bar-dictation-unavailable" class="sr-only">
+              {t("companion.bar.dictateUnavailable")}
+            </span>
           </section>
         </Show>
 
@@ -1700,7 +1768,8 @@ export default function CompanionBar() {
                     : "ghost"
                 }
                 ariaPressed={dictationPhase() === "recording" || dictationPhase() === "starting"}
-                disabled={!activeBot()}
+                ariaDescribedBy={voiceActive() ? "companion-bar-dictation-unavailable" : undefined}
+                disabled={!activeBot() || voiceActive()}
                 onClick={toggleInBarDictation}
               />
             </Show>
@@ -1724,7 +1793,12 @@ export default function CompanionBar() {
                 disabled={!activeBot() || state()?.voice?.canVoice === false}
                 onClick={() => {
                   const bot = activeBot();
-                  if (bot) void bridge?.act({ type: "startVoice", botId: bot.id });
+                  if (!bot) return;
+                  // A call owns the microphone; retire an in-bar dictation
+                  // before asking the main process to start it, instead of
+                  // waiting for the first active-call snapshot to arrive.
+                  if (dictationPhase() !== "idle") cancelDictation({ notifyMain: true });
+                  void bridge?.act({ type: "startVoice", botId: bot.id });
                 }}
               />
             </Show>

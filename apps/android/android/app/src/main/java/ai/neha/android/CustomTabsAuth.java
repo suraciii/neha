@@ -147,7 +147,7 @@ final class CustomTabsAuth {
             () -> {
                 String body = OidcHandoff.buildStartRequestBody(null);
                 HttpResponse startResp = postJson(
-                    normalizedRoot + "/api/host/connect/start",
+                    normalizedRoot + Endpoints.Host.CONNECT_START,
                     body,
                     null
                 );
@@ -213,7 +213,7 @@ final class CustomTabsAuth {
                     ? bootstrap.rootOrigin()
                     : origin;
                 String existingHostCookies = hostCookiesFor(root);
-                HttpResponse configResp = getJson(root + "/api/host/config", existingHostCookies);
+                HttpResponse configResp = getJson(root + Endpoints.Host.CONFIG, existingHostCookies);
                 if (!isCurrent(myGen)) return;
                 if (
                     configResp.status < 200
@@ -226,7 +226,7 @@ final class CustomTabsAuth {
                 String addressMode = OidcHandoff.extractAddressModeFromConfig(configResp.body);
                 String lookupBody = "{\"token\":" + quoteJson(token) + "}";
                 HttpResponse lookupResp = postJson(
-                    root + "/api/host/space-invitations/lookup",
+                    root + Endpoints.Host.SPACE_INVITATIONS_LOOKUP,
                     lookupBody,
                     null
                 );
@@ -239,7 +239,7 @@ final class CustomTabsAuth {
                     return;
                 }
                 HttpResponse startResp = postJson(
-                    root + "/api/host/connect/start",
+                    root + Endpoints.Host.CONNECT_START,
                     OidcHandoff.buildStartRequestBody(token),
                     null
                 );
@@ -343,7 +343,7 @@ final class CustomTabsAuth {
                 if (cookie == null) return;
 
                 HttpResponse resp = postJson(
-                    session.rootOrigin + "/api/host/connect/" + session.device + "/poll",
+                    session.rootOrigin + Endpoints.Host.connectByDevicePoll(session.device),
                     "{}",
                     cookie
                 );

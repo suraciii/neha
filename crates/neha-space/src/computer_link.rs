@@ -97,7 +97,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::computer::{
     CODING_CONVERSATION_CAPABILITY, COMPUTER_MCP_CAPABILITY, ChannelCapabilities,
-    REMOTE_UPDATE_CAPABILITY, classify_computer_build,
+    REMOTE_UPDATE_CAPABILITY, ResolvedAppTarget, classify_computer_build,
 };
 use neha::id::Id;
 use neha::record::ScreenGeometry;
@@ -756,6 +756,317 @@ fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUpdateInfo {
     }
 }
 
+/// The most application identities one Bot's live handle cache keeps.
+const MAX_APP_IDENTITIES: usize = 128;
+/// The most window titles one Bot's live handle cache keeps.
+const MAX_APP_WINDOWS: usize = 128;
+/// The most observations one Bot's live handle cache keeps.
+const MAX_APP_OBSERVATIONS: usize = 32;
+
+/// One application's display-safe identity from the live handle cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AppIdentityMeta {
+    canonical_app_id: String,
+    app_name: String,
+    bundle_id: Option<String>,
+}
+
+/// One window's application reference and title from the live handle cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WindowMeta {
+    app_ref: String,
+    title: String,
+}
+
+/// One observation's application reference and window from the live handle
+/// cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ObservationMeta {
+    app_ref: String,
+    window: Option<String>,
+}
+
+/// One observation resolved to its application identity and named window.
+struct ResolvedObservation<'a> {
+    identity: &'a AppIdentityMeta,
+    window: Option<(&'a str, Option<&'a str>)>,
+}
+
+/// A bounded table that evicts its oldest inserted key past its capacity.
+#[derive(Debug)]
+struct BoundedMap<V> {
+    capacity: usize,
+    entries: HashMap<String, V>,
+    order: VecDeque<String>,
+}
+
+impl<V> BoundedMap<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn insert(&mut self, key: String, value: V) {
+        if self.entries.insert(key.clone(), value).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.entries.get(key)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.entries.get_mut(key)
+    }
+}
+
+/// One Bot's live application handle metadata on one Computer connection.
+#[derive(Debug)]
+struct BotAppMetadata {
+    apps: BoundedMap<AppIdentityMeta>,
+    windows: BoundedMap<WindowMeta>,
+    observations: BoundedMap<ObservationMeta>,
+}
+
+impl BotAppMetadata {
+    fn new() -> Self {
+        Self {
+            apps: BoundedMap::new(MAX_APP_IDENTITIES),
+            windows: BoundedMap::new(MAX_APP_WINDOWS),
+            observations: BoundedMap::new(MAX_APP_OBSERVATIONS),
+        }
+    }
+
+    /// Resolves one observation to its application identity and named window.
+    ///
+    /// The legacy driver names no application handle; its window still names
+    /// the application the window list reported.
+    fn resolve_observation_ref(&self, observation: &str) -> Option<ResolvedObservation<'_>> {
+        let observed = self.observations.get(observation)?;
+        if let Some(identity) = self.apps.get(&observed.app_ref) {
+            let window = match observed.window.as_deref() {
+                Some(window) => {
+                    let meta = self.windows.get(window);
+                    if meta.is_some_and(|meta| meta.app_ref != observed.app_ref) {
+                        return None;
+                    }
+                    let title = meta
+                        .map(|meta| meta.title.as_str())
+                        .filter(|title| !title.trim().is_empty());
+                    Some((window, title))
+                }
+                None => None,
+            };
+            return Some(ResolvedObservation { identity, window });
+        }
+        let window = observed.window.as_deref()?;
+        let meta = self.windows.get(window)?;
+        let identity = self.apps.get(&meta.app_ref)?;
+        let title = (!meta.title.trim().is_empty()).then_some(meta.title.as_str());
+        Some(ResolvedObservation {
+            identity,
+            window: Some((window, title)),
+        })
+    }
+}
+
+/// Live application handle metadata for every Bot on one Computer connection.
+///
+/// The cache lives on the channel, so a replaced or dropped connection starts
+/// empty and a handle one connection issued never resolves against another.
+#[derive(Default)]
+struct AppHandleCache {
+    bots: HashMap<Id, BotAppMetadata>,
+}
+
+impl AppHandleCache {
+    fn bot(&self, bot: Id) -> Option<&BotAppMetadata> {
+        self.bots.get(&bot)
+    }
+
+    fn bot_mut(&mut self, bot: Id) -> &mut BotAppMetadata {
+        self.bots.entry(bot).or_insert_with(BotAppMetadata::new)
+    }
+}
+
+/// Returns one non-empty trimmed string field of a JSON record.
+fn json_text(record: &serde_json::Value, key: &str) -> Option<String> {
+    let text = record.get(key)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// One parsed `app_observe` header line.
+#[derive(Debug, PartialEq, Eq)]
+struct AppObserveHeader {
+    app_ref: String,
+    app_name: Option<String>,
+    window: Option<String>,
+    observation: String,
+}
+
+/// Parses the first line of an `app_observe` result.
+///
+/// The current daemon writes `app: app-1 (Notes)  window: w1  snapshot: obs-1`;
+/// an older daemon omits the parenthesized name, and the legacy driver writes
+/// the application's name or `legacy` in place of a handle.
+fn parse_app_observe_header(output: &str) -> Option<AppObserveHeader> {
+    let line = output.lines().next()?.trim_end_matches('\r');
+    let rest = line.strip_prefix("app: ")?;
+    let (app_segment, rest) = rest.split_once("  window: ")?;
+    let (window_segment, observation) = rest.split_once("  snapshot: ")?;
+    let observation = observation.trim();
+    if observation.is_empty() {
+        return None;
+    }
+    let app_segment = app_segment.trim();
+    let (app_ref, app_name) = match app_segment.split_once(" (") {
+        Some((reference, name)) if name.ends_with(')') => {
+            let name = name[..name.len() - 1].trim();
+            (
+                reference.trim(),
+                (!name.is_empty()).then(|| name.to_owned()),
+            )
+        }
+        _ => (app_segment, None),
+    };
+    if app_ref.is_empty() {
+        return None;
+    }
+    let window_segment = window_segment.trim();
+    let window = (!window_segment.is_empty() && window_segment != "application-wide")
+        .then(|| window_segment.to_owned());
+    Some(AppObserveHeader {
+        app_ref: app_ref.to_owned(),
+        app_name,
+        window,
+        observation: observation.to_owned(),
+    })
+}
+
+/// Returns the `obs-N` token of an `@obs-N:e...` element reference.
+fn observation_ref(target: &str) -> Option<&str> {
+    let rest = target.strip_prefix('@')?;
+    let (observation, element) = rest.split_once(':')?;
+    (observation.starts_with("obs-") && !element.is_empty()).then_some(observation)
+}
+
+/// Every resolved application reference in one app tool call.
+#[derive(Default)]
+struct ResolvedReferences {
+    identity: Option<(String, String)>,
+    windows: Vec<(String, Option<String>)>,
+}
+
+impl ResolvedReferences {
+    /// Adds one resolved reference, refusing one to another application.
+    fn push(
+        &mut self,
+        identity: &AppIdentityMeta,
+        window: Option<(&str, Option<&str>)>,
+    ) -> Option<()> {
+        match &self.identity {
+            Some((canonical, _)) if canonical != &identity.canonical_app_id => return None,
+            Some(_) => {}
+            None => {
+                self.identity =
+                    Some((identity.canonical_app_id.clone(), identity.app_name.clone()));
+            }
+        }
+        if let Some((window, title)) = window {
+            self.windows
+                .push((window.to_owned(), title.map(ToOwned::to_owned)));
+        }
+        Some(())
+    }
+
+    /// Returns the one window title the references agree on, when any.
+    fn window_title(&self) -> Option<String> {
+        let (first_window, first_title) = self.windows.first()?;
+        if self
+            .windows
+            .iter()
+            .all(|(window, _)| window == first_window)
+        {
+            return first_title.clone();
+        }
+        // A batch spanning several windows of one application shows a title
+        // only when every window reports the same non-empty title.
+        let title = first_title.as_deref().filter(|title| !title.is_empty())?;
+        self.windows
+            .iter()
+            .all(|(_, other)| other.as_deref() == Some(title))
+            .then(|| title.to_owned())
+    }
+
+    fn into_target(self) -> Option<ResolvedAppTarget> {
+        let window_title = self.window_title();
+        let (canonical_app_id, app_name) = self.identity?;
+        Some(ResolvedAppTarget {
+            canonical_app_id,
+            app_name,
+            window_title,
+            has_activate: false,
+        })
+    }
+}
+
+/// Resolves the target of one app tool call from the live handle cache.
+///
+/// A call can name its application and window directly and can also name
+/// observation targets from several applications in one `app_act` batch. It
+/// resolves only when every reference resolves to the same application;
+/// otherwise `None` lets callers fall back to a handle-free label instead of
+/// naming one application for work on another.
+fn resolve_app_arguments(
+    meta: &BotAppMetadata,
+    arguments: &serde_json::Value,
+) -> Option<ResolvedAppTarget> {
+    let mut references = ResolvedReferences::default();
+    if let Some(app) = arguments
+        .get("app")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|app| !app.is_empty())
+    {
+        let identity = meta.apps.get(app)?;
+        references.push(identity, None)?;
+    }
+    if let Some(window) = arguments
+        .get("window")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|window| !window.is_empty())
+    {
+        let meta_window = meta.windows.get(window)?;
+        let identity = meta.apps.get(&meta_window.app_ref)?;
+        let title = (!meta_window.title.trim().is_empty()).then_some(meta_window.title.as_str());
+        references.push(identity, Some((window, title)))?;
+    }
+    if let Some(actions) = arguments
+        .get("actions")
+        .and_then(serde_json::Value::as_array)
+    {
+        for action in actions {
+            let Some(target) = action.get("target") else {
+                continue;
+            };
+            let observation = observation_ref(target.as_str()?)?;
+            let resolved = meta.resolve_observation_ref(observation)?;
+            references.push(resolved.identity, resolved.window)?;
+        }
+    }
+    references.into_target()
+}
+
 /// One Computer's control channel.
 pub struct ComputerLink {
     /// The Computer this channel serves.
@@ -783,6 +1094,11 @@ pub struct ComputerLink {
     /// Screen observations belong to this connection. A replaced channel can
     /// only update its own observations.
     screen: Mutex<ScreenDeclaration>,
+    /// Live application handle metadata reported by this connection, per Bot.
+    ///
+    /// Handles (`app-1`, window ids, `obs-1`) are only meaningful on the
+    /// connection that issued them, so the cache clears with the link.
+    app_metadata: Mutex<AppHandleCache>,
     local_viewers: AtomicU32,
     /// The writer half of the Computer's WebSocket.
     frames: mpsc::Sender<HostFrame>,
@@ -861,6 +1177,17 @@ pub struct ScreenDeclaration {
 }
 
 impl ScreenDeclaration {
+    /// Returns whether one operating-system permission is granted.
+    ///
+    /// `accessibility` accepts the Linux `atspi` spelling as well, matching
+    /// how the daemon reports the same grant on both platforms.
+    fn permission_granted(&self, kind: &str) -> bool {
+        self.permissions.iter().any(|permission| {
+            (permission.kind == kind || (kind == "accessibility" && permission.kind == "atspi"))
+                && permission.state == "granted"
+        })
+    }
+
     fn requires_macos_permissions(&self) -> bool {
         self.permissions
             .iter()
@@ -941,6 +1268,7 @@ impl ComputerLink {
             connection,
             reported_workspace: Mutex::new(None),
             screen: Mutex::new(screen),
+            app_metadata: Mutex::new(AppHandleCache::default()),
             local_viewers: AtomicU32::new(0),
             frames,
             pending: Mutex::new(HashMap::new()),
@@ -1531,6 +1859,152 @@ impl ComputerLink {
         self.screen.lock().expect("computer screen lock").os
     }
 
+    /// Returns whether the daemon reported an application-control driver.
+    #[must_use]
+    pub fn has_app_driver(&self) -> bool {
+        self.screen
+            .lock()
+            .expect("computer screen lock")
+            .has_app_driver
+    }
+
+    /// Records one successful `app_windows` result for `bot`.
+    ///
+    /// A malformed or truncated result updates nothing: an entry is only
+    /// stored from a complete JSON array of window records.
+    pub fn record_app_windows(&self, bot: Id, output: &str) {
+        let Ok(serde_json::Value::Array(records)) = serde_json::from_str(output) else {
+            return;
+        };
+        let Ok(mut cache) = self.app_metadata.lock() else {
+            return;
+        };
+        let meta = cache.bot_mut(bot);
+        for record in records {
+            let Some(app_ref) = json_text(&record, "app") else {
+                continue;
+            };
+            let app_name = json_text(&record, "app_name").or_else(|| json_text(&record, "name"));
+            let bundle_id =
+                json_text(&record, "bundle_id").or_else(|| json_text(&record, "bundleId"));
+            if let Some(app_name) = app_name {
+                let existing = meta.apps.get(&app_ref).cloned();
+                let bundle_id =
+                    bundle_id.or_else(|| existing.as_ref().and_then(|meta| meta.bundle_id.clone()));
+                let canonical_app_id =
+                    neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name);
+                meta.apps.insert(
+                    app_ref.clone(),
+                    AppIdentityMeta {
+                        canonical_app_id,
+                        app_name,
+                        bundle_id,
+                    },
+                );
+            } else if let Some(bundle_id) = bundle_id
+                && let Some(existing) = meta.apps.get_mut(&app_ref)
+            {
+                existing.canonical_app_id =
+                    neha::computer::canonical_app_id(Some(&bundle_id), &existing.app_name);
+                existing.bundle_id = Some(bundle_id);
+            }
+            if let Some(window_id) =
+                json_text(&record, "window_id").or_else(|| json_text(&record, "id"))
+            {
+                meta.windows.insert(
+                    window_id,
+                    WindowMeta {
+                        app_ref: app_ref.clone(),
+                        title: json_text(&record, "title").unwrap_or_default(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Records one successful `app_observe` result for `bot`.
+    ///
+    /// The first line names the application, window, and observation. A
+    /// parenthesized application name fills in an identity the window list
+    /// did not report, keeping any bundle id it did; a known window keeps its
+    /// title.
+    pub fn record_app_observe(&self, bot: Id, output: &str) {
+        let Some(header) = parse_app_observe_header(output) else {
+            return;
+        };
+        let Ok(mut cache) = self.app_metadata.lock() else {
+            return;
+        };
+        let meta = cache.bot_mut(bot);
+        if let Some(app_name) = header.app_name
+            && header.app_ref != "legacy"
+        {
+            let bundle_id = meta
+                .apps
+                .get(&header.app_ref)
+                .and_then(|meta| meta.bundle_id.clone());
+            let canonical_app_id =
+                neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name);
+            meta.apps.insert(
+                header.app_ref.clone(),
+                AppIdentityMeta {
+                    canonical_app_id,
+                    app_name,
+                    bundle_id,
+                },
+            );
+        }
+        if let Some(window) = &header.window {
+            let existing = meta.windows.get(window).cloned();
+            let title = existing
+                .as_ref()
+                .map(|meta| meta.title.clone())
+                .unwrap_or_default();
+            // The legacy driver names no application handle; keep the window's
+            // known owner so it can still resolve through the window list.
+            let app_ref = if header.app_ref == "legacy" {
+                existing
+                    .map(|meta| meta.app_ref)
+                    .unwrap_or_else(|| header.app_ref.clone())
+            } else {
+                header.app_ref.clone()
+            };
+            meta.windows
+                .insert(window.clone(), WindowMeta { app_ref, title });
+        }
+        meta.observations.insert(
+            header.observation,
+            ObservationMeta {
+                app_ref: header.app_ref,
+                window: header.window,
+            },
+        );
+    }
+
+    /// Resolves the real application and window one app tool call targets.
+    ///
+    /// Returns `None` when the live handle metadata cannot name the call's
+    /// application; it never returns a handle such as `app-1` or `window w1`.
+    pub fn resolve_app_target(
+        &self,
+        bot: Id,
+        arguments: &serde_json::Value,
+    ) -> Option<ResolvedAppTarget> {
+        let cache = self.app_metadata.lock().ok()?;
+        let meta = cache.bot(bot)?;
+        let has_activate = arguments
+            .get("actions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|actions| {
+                actions.iter().any(|action| {
+                    action.get("kind").and_then(serde_json::Value::as_str) == Some("activate")
+                })
+            });
+        let mut target = resolve_app_arguments(meta, arguments)?;
+        target.has_activate = has_activate;
+        Some(target)
+    }
+
     fn update_permissions(
         &self,
         permissions: Vec<neha_computer::channel::PlatformPermission>,
@@ -2108,6 +2582,10 @@ impl ComputerLink {
     /// Fails every pending request and refuses new ones.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        // A closed connection's handles can never resolve again.
+        if let Ok(mut cache) = self.app_metadata.lock() {
+            cache.bots.clear();
+        }
         // `send_replace` also works when no handler subscribed yet: it stores
         // the value, so a later subscriber still sees the closed channel.
         let _ = self.closer.send_replace(true);
@@ -2755,6 +3233,56 @@ impl ComputerLinks {
         self.link(computer).and_then(|link| link.platform_os())
     }
 
+    /// Returns whether a Computer of `kind` has an application-control driver.
+    ///
+    /// Only a Local Computer can carry a driver; a Hosted or SSH Computer
+    /// never offers local application control.
+    #[must_use]
+    pub fn has_app_driver(&self, computer: Id, kind: &str) -> bool {
+        kind == "local"
+            && self
+                .link(computer)
+                .is_some_and(|link| link.has_app_driver())
+    }
+
+    /// Returns whether one operating-system permission is granted on
+    /// `computer`, or `None` when the Computer has no live channel.
+    #[must_use]
+    pub fn permission_granted(&self, computer: Id, kind: &str) -> Option<bool> {
+        let link = self.link(computer)?;
+        let screen = link.screen.lock().ok()?;
+        Some(screen.permission_granted(kind))
+    }
+
+    /// Records one successful `app_windows` result for `bot` on `computer`.
+    pub fn record_app_windows(&self, computer: Id, bot: Id, output: &str) {
+        if let Some(link) = self.link(computer) {
+            link.record_app_windows(bot, output);
+        }
+    }
+
+    /// Records one successful `app_observe` result for `bot` on `computer`.
+    pub fn record_app_observe(&self, computer: Id, bot: Id, output: &str) {
+        if let Some(link) = self.link(computer) {
+            link.record_app_observe(bot, output);
+        }
+    }
+
+    /// Resolves the real application and window one app tool call targets.
+    ///
+    /// The handle metadata lives on the live channel, so an offline Computer
+    /// or an unknown application answers `None`; callers fall back to a
+    /// handle-free label.
+    pub fn resolve_app_target(
+        &self,
+        computer: Id,
+        bot: Id,
+        arguments: &serde_json::Value,
+    ) -> Option<ResolvedAppTarget> {
+        self.link(computer)
+            .and_then(|link| link.resolve_app_target(bot, arguments))
+    }
+
     pub(crate) fn screen_viewers(&self, computer: Id) -> u32 {
         self.link(computer)
             .map_or(0, |link| link.local_viewers.load(Ordering::Relaxed))
@@ -2805,14 +3333,10 @@ impl ComputerLinks {
         let Ok(screen) = link.screen.lock() else {
             return Err("unsupported");
         };
-        if !screen.apps {
+        if !screen.has_app_driver {
             return Err("unsupported");
         }
-        let mut required = screen
-            .permissions
-            .iter()
-            .filter(|p| matches!(p.kind.as_str(), "accessibility" | "atspi"));
-        if required.next().is_some_and(|p| p.state == "granted") && required.next().is_none() {
+        if screen.permission_granted("accessibility") {
             Ok(())
         } else {
             Err("permission_required")
@@ -2838,7 +3362,9 @@ impl ComputerLinks {
         computer: &neha_record::state::ComputerView,
         acting: Id,
     ) -> bool {
-        computer.owner == acting && self.app_control(computer.id, &computer.kind)
+        computer.owner == acting
+            && computer.kind == "local"
+            && self.has_app_driver(computer.id, &computer.kind)
     }
 
     /// Whether the acting account may use this Computer's local MCP servers.
@@ -4760,6 +5286,658 @@ mod tests {
         assert!(links.origin(computer).is_none());
         assert!(links.read_isolation(computer).is_none());
         assert!(links.access_capabilities(computer).is_none());
+    }
+
+    #[test]
+    fn app_handle_cache_resolves_live_targets_per_bot() {
+        use serde_json::json;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([
+                {
+                    "app": "app-1",
+                    "window_id": "w1",
+                    "title": "Inbox",
+                    "app_name": "Notes",
+                    "bundle_id": "com.apple.Notes"
+                },
+                {
+                    "app": "app-2",
+                    "id": "w2",
+                    "title": "Terminal",
+                    "name": "Terminal"
+                }
+            ])
+            .to_string(),
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w1  snapshot: obs-1\n- @obs-1:e4 AXButton \"Save\"",
+        );
+
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-1"}))
+            .expect("a known application resolves");
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.canonical_app_id, "com.apple.notes");
+        assert_eq!(target.window_title, None);
+        assert!(!target.has_activate);
+
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"window": "w1"}))
+            .expect("a known window resolves");
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+
+        let target = links
+            .resolve_app_target(
+                computer,
+                bot,
+                &json!({
+                    "actions": [
+                        {"kind": "click", "target": "@obs-1:e4"},
+                        {"kind": "activate"}
+                    ]
+                }),
+            )
+            .expect("an observation target resolves");
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+        assert!(target.has_activate);
+
+        // A name-only identity derives its canonical id from the display name.
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-2"}))
+            .expect("a name-only application resolves");
+        assert_eq!(target.app_name, "Terminal");
+        assert_eq!(target.canonical_app_id, "name:terminal");
+
+        // Another Bot cannot resolve this Bot's handles, and an unknown handle
+        // answers `None` instead of leaking the handle itself.
+        assert!(
+            links
+                .resolve_app_target(computer, other_bot, &json!({"app": "app-1"}))
+                .is_none()
+        );
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &json!({"app": "app-9"}))
+                .is_none()
+        );
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &json!({"actions": [{"kind": "click"}]}))
+                .is_none()
+        );
+
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-1", "window": "w1"}))
+            .unwrap();
+        let rendered = format!("{target:?}");
+        for leaked in ["app-1", "w1", "obs-1"] {
+            assert!(
+                !rendered.contains(leaked),
+                "{leaked} leaked into {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_observe_headers_parse_legacy_forms_and_keep_known_titles() {
+        use serde_json::json;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([{
+                "app": "app-1",
+                "window_id": "w1",
+                "title": "Inbox",
+                "app_name": "Notes",
+                "bundleId": "com.apple.Notes"
+            }])
+            .to_string(),
+        );
+        // An older daemon omits the parenthesized name; the known window title
+        // and bundle id survive.
+        links.record_app_observe(computer, bot, "app: app-1  window: w1  snapshot: obs-1\n");
+        let target = links
+            .resolve_app_target(
+                computer,
+                bot,
+                &json!({"actions": [{"target": "@obs-1:e1"}]}),
+            )
+            .expect("the observation resolves through its application ref");
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.canonical_app_id, "com.apple.notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+
+        // A name in parentheses fills an application the window list missed,
+        // and an application-wide observation carries no window title.
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-3 (Safari)  window: application-wide  snapshot: obs-2\n",
+        );
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-3"}))
+            .unwrap();
+        assert_eq!(target.app_name, "Safari");
+        assert_eq!(target.canonical_app_id, "name:safari");
+        assert_eq!(target.window_title, None);
+        let target = links
+            .resolve_app_target(
+                computer,
+                bot,
+                &json!({"actions": [{"target": "@obs-2:e7"}]}),
+            )
+            .unwrap();
+        assert_eq!(target.app_name, "Safari");
+        assert_eq!(target.window_title, None);
+
+        // The legacy driver writes `app: legacy`; an unknown window stays
+        // unresolved rather than inventing a display name from a handle.
+        links.record_app_observe(computer, bot, "app: legacy  window: w2  snapshot: obs-3\n");
+        assert!(
+            links
+                .resolve_app_target(
+                    computer,
+                    bot,
+                    &json!({"actions": [{"target": "@obs-3:e1"}]})
+                )
+                .is_none(),
+            "an unknown legacy application never invents a display name"
+        );
+        // A window the window list reported still names the legacy app.
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([{
+                "app": "Notepad",
+                "window_id": "w9",
+                "title": "Notes",
+                "app_name": "Notepad"
+            }])
+            .to_string(),
+        );
+        links.record_app_observe(computer, bot, "app: legacy  window: w9  snapshot: obs-4\n");
+        let target = links
+            .resolve_app_target(
+                computer,
+                bot,
+                &json!({"actions": [{"target": "@obs-4:e1"}]}),
+            )
+            .expect("the known window names the legacy application");
+        assert_eq!(target.app_name, "Notepad");
+        assert_eq!(target.window_title.as_deref(), Some("Notes"));
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"window": "w9"}))
+            .unwrap();
+        assert_eq!(target.app_name, "Notepad");
+        assert_eq!(target.window_title.as_deref(), Some("Notes"));
+    }
+
+    #[test]
+    fn app_target_resolution_requires_one_consistent_application() {
+        use serde_json::json;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([
+                {"app": "app-1", "window_id": "w1", "title": "Inbox", "app_name": "Notes"},
+                {"app": "app-1", "window_id": "w2", "title": "Drafts", "app_name": "Notes"},
+                {"app": "app-1", "window_id": "w4", "title": "Inbox", "app_name": "Notes"},
+                {"app": "app-1", "window_id": "w5", "title": "", "app_name": "Notes"},
+                {"app": "app-2", "window_id": "w3", "title": "Shell", "app_name": "Terminal"}
+            ])
+            .to_string(),
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w1  snapshot: obs-1\n",
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w2  snapshot: obs-2\n",
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-2 (Terminal)  window: w3  snapshot: obs-3\n",
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w4  snapshot: obs-4\n",
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w5  snapshot: obs-5\n",
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: application-wide  snapshot: obs-6\n",
+        );
+        let resolve =
+            |arguments: serde_json::Value| links.resolve_app_target(computer, bot, &arguments);
+
+        // Direct app/window references resolve when they agree.
+        let target = resolve(json!({"app": "app-1", "window": "w1"})).unwrap();
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+
+        // Same application, several windows with different titles: the
+        // application is safe to name, the title is not.
+        let target = resolve(json!({
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e1"},
+                {"kind": "click", "target": "@obs-2:e1"}
+            ]
+        }))
+        .expect("one application resolves");
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title, None);
+
+        // A known title beside an unknown one is inconsistent too.
+        let target = resolve(json!({
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e1"},
+                {"kind": "click", "target": "@obs-5:e1"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title, None);
+
+        // Same application, same window repeated: the title stays.
+        let target = resolve(json!({
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e1"},
+                {"kind": "type", "target": "@obs-1:e2", "text": "secret"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+
+        // Same application, different windows that share a title: the title
+        // is consistent and stays.
+        let target = resolve(json!({
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e1"},
+                {"kind": "click", "target": "@obs-4:e1"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+
+        // An application-wide observation names no window.
+        let target = resolve(json!({
+            "actions": [{"kind": "click", "target": "@obs-6:e1"}]
+        }))
+        .unwrap();
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title, None);
+
+        // A batch that spans two applications names none of them.
+        assert!(
+            resolve(json!({
+                "actions": [
+                    {"kind": "click", "target": "@obs-1:e1"},
+                    {"kind": "click", "target": "@obs-3:e1"}
+                ]
+            }))
+            .is_none()
+        );
+        assert!(
+            resolve(json!({
+                "app": "app-1",
+                "actions": [{"kind": "click", "target": "@obs-3:e1"}]
+            }))
+            .is_none()
+        );
+        // A window from another application conflicts with the app argument.
+        assert!(resolve(json!({"app": "app-1", "window": "w3"})).is_none());
+
+        // Any unresolved reference makes the whole call unresolved.
+        assert!(
+            resolve(json!({
+                "actions": [
+                    {"kind": "click", "target": "@obs-1:e1"},
+                    {"kind": "click", "target": "@obs-9:e1"}
+                ]
+            }))
+            .is_none()
+        );
+        assert!(resolve(json!({"app": "app-1", "window": "w9"})).is_none());
+        assert!(
+            resolve(json!({
+                "app": "app-1",
+                "actions": [
+                    {"kind": "click", "target": "@obs-1:e1"},
+                    {"kind": "click", "target": "@snap-1:e1"}
+                ]
+            }))
+            .is_none()
+        );
+
+        // `has_activate` is kept when the resolved batch also activates.
+        let target = resolve(json!({
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e1"},
+                {"kind": "activate"}
+            ]
+        }))
+        .unwrap();
+        assert!(target.has_activate);
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title.as_deref(), Some("Inbox"));
+    }
+
+    #[test]
+    fn app_handle_cache_is_bounded_and_clears_with_the_link() {
+        use serde_json::json;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+
+        let windows: Vec<serde_json::Value> = (0..130)
+            .map(|index| {
+                json!({
+                    "app": format!("app-{index}"),
+                    "window_id": format!("w{index}"),
+                    "title": format!("Window {index}"),
+                    "app_name": format!("App {index}")
+                })
+            })
+            .collect();
+        links.record_app_windows(
+            computer,
+            bot,
+            &serde_json::Value::Array(windows).to_string(),
+        );
+        // The newest 128 applications and windows stay; the oldest two fall off.
+        for app in ["app-0", "app-1"] {
+            assert!(
+                links
+                    .resolve_app_target(computer, bot, &json!({"app": app}))
+                    .is_none(),
+                "{app} should be evicted"
+            );
+        }
+        for window in ["w0", "w1"] {
+            assert!(
+                links
+                    .resolve_app_target(computer, bot, &json!({"window": window}))
+                    .is_none(),
+                "{window} should be evicted"
+            );
+        }
+        let newest = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-129"}))
+            .unwrap();
+        assert_eq!(newest.app_name, "App 129");
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &json!({"window": "w2"}))
+                .is_some()
+        );
+
+        // Observations keep only the newest 32.
+        for index in 0..33 {
+            links.record_app_observe(
+                computer,
+                bot,
+                &format!("app: app-2 (App 2)  window: w2  snapshot: obs-{index}\n"),
+            );
+        }
+        assert!(
+            links
+                .resolve_app_target(
+                    computer,
+                    bot,
+                    &json!({"actions": [{"target": "@obs-0:e1"}]})
+                )
+                .is_none(),
+            "the oldest observation is evicted"
+        );
+        let newest = links
+            .resolve_app_target(
+                computer,
+                bot,
+                &json!({"actions": [{"target": "@obs-32:e1"}]}),
+            )
+            .unwrap();
+        assert_eq!(newest.app_name, "App 2");
+
+        // A closed connection's handles never resolve again.
+        link.close();
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &json!({"app": "app-129"}))
+                .is_none()
+        );
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &json!({"window": "w2"}))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn app_control_reason_order_is_offline_unsupported_permission_then_ready() {
+        use neha_computer::channel::PlatformPermission;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        assert_eq!(links.app_control_unavailable_reason(computer), "offline");
+        assert!(!links.app_control(computer, "local"));
+        assert!(!links.has_app_driver(computer, "local"));
+        assert_eq!(links.permission_granted(computer, "accessibility"), None);
+
+        // A driver is required before permission can be the blocker.
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                apps: false,
+                has_app_driver: false,
+                permissions: vec![PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "granted".to_owned(),
+                }],
+                ..ScreenDeclaration::default()
+            },
+            24,
+            None,
+        );
+        assert!(!links.has_app_driver(computer, "local"));
+        assert!(!links.has_app_driver(computer, "hosted"));
+        assert_eq!(
+            links.permission_granted(computer, "accessibility"),
+            Some(true)
+        );
+        assert_eq!(
+            links.app_control_unavailable_reason(computer),
+            "unsupported"
+        );
+        assert!(!links.app_control(computer, "local"));
+
+        // A driver without the operating-system grant asks for permission.
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                apps: false,
+                has_app_driver: true,
+                permissions: vec![PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..ScreenDeclaration::default()
+            },
+            24,
+            None,
+        );
+        assert!(links.has_app_driver(computer, "local"));
+        assert_eq!(
+            links.app_control_unavailable_reason(computer),
+            "permission_required"
+        );
+        assert!(!links.app_control(computer, "local"));
+
+        // The Linux `atspi` spelling is the same grant, applied without a
+        // reconnect.
+        assert!(link.update_permissions(vec![PlatformPermission {
+            kind: "atspi".to_owned(),
+            state: "granted".to_owned(),
+        }]));
+        assert_eq!(
+            links.permission_granted(computer, "accessibility"),
+            Some(true)
+        );
+        assert_eq!(links.app_control_unavailable_reason(computer), "disabled");
+        assert!(links.app_control(computer, "local"));
+    }
+
+    #[test]
+    fn offers_apps_follows_owner_local_and_driver_not_permission() {
+        use neha_computer::channel::PlatformPermission;
+
+        let links = ComputerLinks::new();
+        let owner = Id::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                has_app_driver: true,
+                permissions: vec![PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..ScreenDeclaration::default()
+            },
+            24,
+            None,
+        );
+        let local = computer_view(computer, owner, "local");
+        assert!(
+            links.offers_apps(&local, owner),
+            "a driven Local Computer offers the tools before permission lands"
+        );
+        assert!(!links.offers_apps(&local, Id::new()));
+        assert!(!links.offers_apps(&computer_view(computer, owner, "hosted"), owner));
+        assert!(!links.offers_apps(&computer_view(Id::new(), owner, "local"), owner));
+
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                has_app_driver: false,
+                ..ScreenDeclaration::default()
+            },
+            24,
+            None,
+        );
+        assert!(
+            !links.offers_apps(&local, owner),
+            "a machine with no driver never offers app tools"
+        );
+    }
+
+    fn computer_view(id: Id, owner: Id, kind: &str) -> neha_record::state::ComputerView {
+        neha_record::state::ComputerView {
+            id,
+            owner,
+            kind: kind.to_owned(),
+            online: true,
+            working_dir: "/tmp/workspace".to_owned(),
+            name: "Computer".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+            screen_geometry: None,
+            space: true,
+            paired: None,
+            screen: false,
+            supports_local_viewing: false,
+            supports_local_control: false,
+            screen_viewers: None,
+            app_control: false,
+            permissions: Vec::new(),
+            mcp_servers: None,
+            mcp_error: None,
+            asleep: false,
+            starting: false,
+            queued: None,
+            start_failed: None,
+            restoring: None,
+            awake_since: None,
+            draining_reason: None,
+            supports_grants: false,
+            supports_full_access: false,
+            supports_cwd: false,
+            execution_policy: None,
+            update_policy: None,
+            path_style: Default::default(),
+            sandboxed: None,
+            home_bots: Vec::new(),
+            granted_bots: Vec::new(),
+            ssh: None,
+            ssh_status: None,
+            update_status: None,
+            update_target_version: None,
+            update_target_build_id: None,
+            update_capability: None,
+            missing_capabilities: None,
+            update_progress: None,
+        }
     }
 
     #[test]

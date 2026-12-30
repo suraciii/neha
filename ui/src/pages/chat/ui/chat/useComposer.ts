@@ -3,10 +3,14 @@ import {
   type Bot,
   formatBytes,
   formatOversizedBytes,
+  type Group,
+  type InFlightMode,
   MAX_FILE_BYTES,
   MAX_FILE_LABEL,
   type Message,
   type MessageRoute,
+  type SendOptions,
+  type SendOutcome,
   type UploadProgress,
 } from "@/shared/api";
 import {
@@ -20,32 +24,38 @@ import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { type ChatQuote, withChatQuote } from "../../model/chatQuote";
 import type { ChatIdentity } from "./identity";
-import type { ChatViewProps } from "./props";
 
-type ComposerProps = Pick<
-  ChatViewProps,
-  | "group"
-  | "bot"
-  | "localComputerId"
-  | "submitting"
-  | "draft"
-  | "edits"
-  | "retiring"
-  | "onDraft"
-  | "onEdit"
-  | "onSend"
-  | "quote"
-  | "quoteRevision"
-  | "onQuote"
-> & {
-  conversationId?: ChatViewProps["conversationId"];
+// The composer hook's flat live source. The view builds it from its session
+// port; a Group Thread overrides the Conversation fields with its own.
+export interface ComposerProps {
+  group?: Group | null;
+  bot: Bot | null;
+  localComputerId?: string | null;
+  submitting: boolean;
+  draft: string;
+  edits: number;
+  retiring?: boolean;
+  onDraft: (text: string) => void;
+  onEdit: (text: string) => void;
+  onSend: (
+    text: string,
+    files: File[],
+    route?: MessageRoute,
+    inFlightMode?: InFlightMode,
+    onSent?: (message: string) => void,
+    options?: SendOptions,
+  ) => Promise<SendOutcome>;
+  quote?: ChatQuote | null;
+  quoteRevision?: number;
+  onQuote?: (quote: ChatQuote | null) => void;
+  conversationId?: string;
   // The composer's own way to tell a known upload failure from a refused
   // Message, and a lost receipt from a delivered Message. Views that mount the
   // hook without them keep the shared Banner path.
-  error?: ChatViewProps["error"];
-  messages?: ChatViewProps["messages"];
-  onRefreshConversation?: ChatViewProps["onRefreshConversation"];
-};
+  error?: string | null;
+  messages?: Message[];
+  onRefreshConversation?: () => Promise<void>;
+}
 
 export const MAX_ATTACHMENTS = 10;
 const QUOTE_UNDO_MS = 6500;

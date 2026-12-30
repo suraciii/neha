@@ -237,6 +237,10 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
         "deploy",
     }
     assert active(classify_paths([".github/workflows/nightly.yml"])) == {"docs", "workflows"}
+    assert active(classify_paths([".github/workflows/release-promote.yml"])) == {
+        "docs",
+        "workflows",
+    }
     assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {
         "docs",
         "workflows",

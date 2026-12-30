@@ -20,7 +20,12 @@ async fn history_snapshot_is_consistent_across_every_projection_query() {
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
         .await
         .unwrap();
-    let projected = ProjectedStore::open(Arc::new(store)).await.unwrap();
+    let projected = ProjectedStore::open_with_clock(
+        Arc::new(store),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     let (events, fixture) = history_fixture_events();
     projected
         .append(AppendRequest::new(

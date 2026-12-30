@@ -13,7 +13,7 @@ import type {
   User,
 } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import AllTasksView from "./AllTasksView";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "member" };

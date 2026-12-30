@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::client::{self, Credential};
 use neha::diagnostics::scrub_error;
-use neha_computer::daemon::{
+use neha_computer_daemon::daemon::{
     Config, DirectTarget as SavedDirectTarget, config_directory, is_loopback_space_url,
     normalized_any_space_url, normalized_space_url, space_key_for, space_key_of,
     standard_config_directory,

@@ -902,3 +902,53 @@ async fn stream<B: PushRelayBackend>(
         .insert("x-accel-buffering", HeaderValue::from_static("no"));
     Ok(response)
 }
+
+#[cfg(test)]
+mod golden_tests {
+    use super::*;
+
+    fn golden(name: &str) -> serde_json::Value {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../neha/fixtures/cross-runtime-parity.json"
+        ))
+        .expect("cross-runtime parity fixture must be valid JSON");
+        serde_json::from_str(
+            fixture["json_payloads"][name]
+                .as_str()
+                .unwrap_or_else(|| panic!("json_payloads.{name} string")),
+        )
+        .expect("golden payload JSON")
+    }
+
+    #[test]
+    fn cross_runtime_relay_payload_goldens_match_the_wire_dtos() {
+        let created = CreatedChannel {
+            channel_id: "abcdefghijklmnop".to_owned(),
+            push_url: "https://relay.example.com/api/push-relay/push/abcdefghijklmnop".to_owned(),
+            stream_token: "tok_1234567890abcdef".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&created).expect("serialize created channel"),
+            golden("relay_created_channel")
+        );
+
+        let message = PushRelayMessage {
+            id: "msg-1".to_owned(),
+            channel_id: "abcdefghijklmnop".to_owned(),
+            payload: b"hello".to_vec(),
+            encoding: "aes128gcm".to_owned(),
+            ttl: 300,
+            created_at: 1_767_225_600_000_000,
+            expires_at: 1_767_225_900_000_000,
+        };
+        let body = MessageBody::from(&message);
+        assert_eq!(
+            serde_json::to_value(&body).expect("serialize message body"),
+            golden("relay_message")
+        );
+        assert_eq!(
+            serde_json::json!({ "messages": [MessageBody::from(&message)] }),
+            golden("relay_poll")
+        );
+    }
+}

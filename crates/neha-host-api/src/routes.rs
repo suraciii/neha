@@ -864,4 +864,40 @@ mod tests {
         assert!(debug.contains("<redacted>"), "{debug}");
         assert!(debug.contains("42"), "{debug}");
     }
+
+    fn golden_payload(name: &str) -> serde_json::Value {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../neha/fixtures/cross-runtime-parity.json"
+        ))
+        .expect("cross-runtime parity fixture must be valid JSON");
+        serde_json::from_str(
+            fixture["json_payloads"][name]
+                .as_str()
+                .unwrap_or_else(|| panic!("json_payloads.{name} string")),
+        )
+        .expect("golden payload JSON")
+    }
+
+    fn assert_golden_round_trips<T>(name: &str)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let golden = golden_payload(name);
+        let typed: T = serde_json::from_value(golden.clone())
+            .unwrap_or_else(|error| panic!("{name} does not decode into the Rust DTO: {error}"));
+        assert_eq!(
+            serde_json::to_value(&typed).expect("serialize DTO"),
+            golden,
+            "{name} golden drifted from the Rust DTO serialization"
+        );
+    }
+
+    #[test]
+    fn cross_runtime_host_payload_goldens_match_the_wire_dtos() {
+        assert_golden_round_trips::<super::DeploymentConfig>("host_config");
+        assert_golden_round_trips::<super::SpacesResponse>("host_spaces");
+        assert_golden_round_trips::<super::BrowserConnectStarted>("connect_start");
+        assert_golden_round_trips::<super::BrowserConnectPolled>("connect_poll");
+        assert_golden_round_trips::<crate::SpaceInvitationInfo>("invitation_lookup");
+    }
 }

@@ -16,11 +16,15 @@
 //! times before a human writes again, so a chatty program cannot spend an
 //! owner's budget in a loop.
 
+use neha::coding_conversation::{
+    CodingConversationTurn, CodingTurnStatus, is_safe_session_id, sanitize_turn_prompt,
+};
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued, RunStatus};
 
 use crate::ports::PlaneHolder;
 use crate::process_events::USER_STOPPED_REASON;
+use crate::run::conversation::{decode_snapshot, fit_turn, scrub_turn};
 use neha_record::state::{ContainerKind, StateAccess as _};
 use neha_record::store::AppendRequest;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -555,10 +559,47 @@ fn run_in_wake_scope(run: &neha_record::state::RunView, row: &BackgroundProcessR
     run.chat == row.chat_id && run.bot == row.bot_id && run.acting == row.acting_user_id
 }
 
+/// Derives the candidate deterministic wake tags for one legacy `ProcessEvent`
+/// wake input when its `commands` row has been trimmed.
+///
+/// Only the system header lines before `Last output:` are inspected, matching
+/// the exact headlines `wake_text` produces. Unrecognized text returns an
+/// empty list so the caller fails closed.
+fn legacy_wake_candidate_tags(input: &str) -> Vec<String> {
+    let mut lines = input.lines().skip_while(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("[neha-wake] ") || trimmed.starts_with("[background process ")
+    });
+    let Some(headline) = lines.next().map(str::trim) else {
+        return Vec::new();
+    };
+    match headline {
+        "A background process you started has ended." => {
+            vec![ENDED_WAKE_TAG.to_owned(), RECONCILED_WAKE_TAG.to_owned()]
+        }
+        "The final output of a background process you started arrived late, after its end was already recorded." =>
+        {
+            vec![ENDED_WAKE_TAG.to_owned()]
+        }
+        "A background process you started has gone quiet." => lines
+            .take_while(|line| line.trim() != "Last output:")
+            .take(4)
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("Watch: ")?;
+                let (watch_id, _) = rest.split_once(" fired ")?;
+                let watch_id = watch_id.parse::<u64>().ok()?;
+                Some(format!("watch-{watch_id}"))
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Lazily loaded owner-scoped background processes used only when a legacy
-/// wake's `commands` row was trimmed and the session has to be found by
-/// session id. A failed load is cached as a miss so the whole walk stays
-/// fail-closed.
+/// wake's `commands` row was trimmed and the session has to be verified against
+/// the wake's deterministic command id. A failed load is cached as a miss so
+/// the whole walk stays fail-closed.
 #[derive(Default)]
 struct LegacyOwnerProcesses {
     rows: Option<Vec<BackgroundProcessRow>>,
@@ -570,8 +611,13 @@ impl LegacyOwnerProcesses {
         &mut self,
         plane: &PlaneHolder,
         row: &BackgroundProcessRow,
+        command: Id,
         session_id: &str,
+        candidate_tags: &[String],
     ) -> Option<BackgroundProcessRow> {
+        if candidate_tags.is_empty() {
+            return None;
+        }
         if !self.failed && self.rows.is_none() {
             match plane
                 .store
@@ -596,9 +642,12 @@ impl LegacyOwnerProcesses {
         } else {
             self.rows.as_deref()
         }?;
-        let mut matches = rows
-            .iter()
-            .filter(|candidate| candidate.session_id == session_id);
+        let mut matches = rows.iter().filter(|candidate| {
+            candidate.session_id == session_id
+                && candidate_tags
+                    .iter()
+                    .any(|tag| wake_command(candidate.computer_id, session_id, tag).0 == command)
+        });
         let first = matches.next()?;
         if matches.next().is_some() {
             return None;
@@ -642,15 +691,19 @@ async fn load_legacy_ancestor(plane: &PlaneHolder, run_id: Id) -> Option<LoadedT
 
 /// Locates the background process row whose session woke `command`.
 ///
-/// The command fingerprint is the exact `(computer, session, tag)` proof; a
-/// trimmed or unrelated `commands` row falls back to one strictly unique
-/// owner-scoped session match. Any store failure, ambiguous collision, or
-/// fingerprint mismatch returns `None`, which the caller treats as fail-closed.
+/// The `process-wake:` command fingerprint is the exact `(computer, session,
+/// tag)` proof. When the `commands` row was trimmed (`None`), the walk derives
+/// the wake's candidate tags from `input` and accepts a unique owner-scoped
+/// row whose deterministic `wake_command(computer, session, tag)` matches
+/// `command`. Non-`process-wake:` command records, store failures, ambiguous
+/// collisions, and fingerprint or command mismatches all return `None`, which
+/// the caller treats as fail-closed.
 async fn legacy_previous_process_row(
     plane: &PlaneHolder,
     row: &BackgroundProcessRow,
     command: Id,
     expected_sid: &str,
+    input: &str,
     owner_processes: &mut LegacyOwnerProcesses,
 ) -> Option<BackgroundProcessRow> {
     let record = match plane.store.command(command).await {
@@ -666,15 +719,11 @@ async fn legacy_previous_process_row(
         }
     };
     let Some(record) = record else {
+        let tags = legacy_wake_candidate_tags(input);
         return owner_processes
-            .unique_session_row(plane, row, expected_sid)
+            .unique_session_row(plane, row, command, expected_sid, &tags)
             .await;
     };
-    if !record.fingerprint.starts_with("process-wake:") {
-        return owner_processes
-            .unique_session_row(plane, row, expected_sid)
-            .await;
-    }
     let (computer, session, tag) = parse_wake_command_fingerprint(&record.fingerprint)?;
     if session != expected_sid || wake_command(computer, session, tag).0 != command {
         return None;
@@ -838,9 +887,11 @@ async fn resolve_legacy_process_step(
     anchor_is_owner_user: bool,
     owner_processes: &mut LegacyOwnerProcesses,
 ) -> Option<LegacyRunStep> {
-    let expected_sid = wake_session_id(input)?;
+    let input = input?;
+    let expected_sid = wake_session_id(Some(input))?;
     let prev_row =
-        legacy_previous_process_row(plane, row, command, expected_sid, owner_processes).await?;
+        legacy_previous_process_row(plane, row, command, expected_sid, input, owner_processes)
+            .await?;
     if prev_row.chat_id != row.chat_id
         || prev_row.bot_id != row.bot_id
         || prev_row.acting_user_id != row.acting_user_id
@@ -1427,6 +1478,22 @@ fn wake_text(
             stage,
         } => {
             let late = *stage == EndStage::LateOutput;
+            // A captured, scrubbed coding-agent turn is the refined answer the
+            // Bot should read; raw NDJSON output stays the fallback for turns
+            // with no natural-language replies.
+            let conversation = row
+                .conversation_snapshot
+                .as_deref()
+                .and_then(decode_snapshot)
+                .and_then(|mut turn| {
+                    let kind = crate::process_events::coding_agent_kind(row)?;
+                    sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
+                    turn.replies
+                        .iter()
+                        .any(|reply| !reply.trim().is_empty())
+                        .then_some(turn)
+                });
+            let has_conversation = conversation.is_some();
             if late {
                 text.push_str(
                     "The final output of a background process you started arrived late, after \
@@ -1459,7 +1526,8 @@ fn wake_text(
                     "This background process was stopped directly by a user. Do not restart it \
                      unless the User asks.",
                 );
-                if has_final_output(snapshot.as_deref()) && scrubber.is_some() {
+                if (has_final_output(snapshot.as_deref()) || has_conversation) && scrubber.is_some()
+                {
                     text.push_str(
                         " Its final output is below; the session is closed and cannot be read \
                          with process_read.",
@@ -1492,7 +1560,11 @@ fn wake_text(
                      nothing to say.\n",
                 );
             }
-            append_snapshot(&mut text, snapshot.as_deref(), scrubber, can_read);
+            if let Some(turn) = conversation.as_ref() {
+                append_conversation(&mut text, turn, row, scrubber, can_read);
+            } else {
+                append_snapshot(&mut text, snapshot.as_deref(), scrubber, can_read);
+            }
         }
         WakeKind::WatchFired {
             watch_id,
@@ -1673,6 +1745,77 @@ fn append_snapshot(
     }
 }
 
+/// Appends the refined natural-language turn a coding agent produced.
+///
+/// The turn is sanitized, scrubbed with the same rules as a raw snapshot, and
+/// held to [`MAX_WAKE_SNAPSHOT_BYTES`]. When the redaction rules cannot be
+/// verified, the whole turn is withheld instead of showing partial text.
+fn append_conversation(
+    text: &mut String,
+    turn: &CodingConversationTurn,
+    row: &BackgroundProcessRow,
+    scrubber: Option<&crate::run::redaction::Scrubbed>,
+    can_read: bool,
+) {
+    let Some(scrubber) = scrubber else {
+        text.push_str(
+            "\nIts output is withheld because this Space cannot verify its redaction rules.\n",
+        );
+        return;
+    };
+    let turn = fit_turn(scrub_turn(turn, scrubber));
+    let session_id = turn
+        .agent_session_id
+        .clone()
+        .or_else(|| {
+            row.agent_session_id
+                .as_deref()
+                .map(|session_id| scrubber.text(session_id))
+        })
+        .filter(|session_id| is_safe_session_id(session_id));
+    let mut section = String::new();
+    if let Some(session_id) = session_id {
+        section.push_str(&format!("Coding agent session: {session_id}\n"));
+    }
+    section.push_str(&format!("Status: {}\n", status_word(turn.status)));
+    if let Some(error) = turn
+        .error
+        .as_deref()
+        .filter(|error| !error.trim().is_empty())
+    {
+        section.push_str(&format!("Error: {error}\n"));
+    }
+    section.push_str("Reply:\n");
+    section.push_str(&turn.replies.join("\n\n"));
+    if turn.truncated {
+        section.push_str("\n[conversation truncated]");
+    }
+    let trimmed = floor_char_boundary(&section, MAX_WAKE_SNAPSHOT_BYTES);
+    text.push('\n');
+    text.push_str(&section[..trimmed]);
+    if trimmed < section.len() {
+        if can_read {
+            text.push_str(
+                "\n[reply truncated; read the rest with process_read view: \"conversation\"]\n",
+            );
+        } else {
+            text.push_str("\n[reply truncated]\n");
+        }
+    } else if !section.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+/// The stable word a wake uses for one terminal turn status.
+fn status_word(status: CodingTurnStatus) -> &'static str {
+    match status {
+        CodingTurnStatus::Running => "running",
+        CodingTurnStatus::Completed => "completed",
+        CodingTurnStatus::Failed => "failed",
+        CodingTurnStatus::Stopped => "stopped",
+    }
+}
+
 /// Cuts `limit` down to the nearest character boundary of `text`.
 fn floor_char_boundary(text: &str, limit: usize) -> usize {
     let mut limit = limit.min(text.len());
@@ -1691,9 +1834,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
-        floor_char_boundary, parse_wake_command_fingerprint, wake_command, wake_computer_refusal,
-        wake_text,
+        ENDED_WAKE_TAG, EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES,
+        RECONCILED_WAKE_TAG, WakeKind, append_snapshot, floor_char_boundary,
+        legacy_wake_candidate_tags, parse_wake_command_fingerprint, wake_command,
+        wake_computer_refusal, wake_text,
     };
     use crate::process_events::USER_STOPPED_REASON;
     use crate::run::redaction::Scrubbed;
@@ -1774,6 +1918,148 @@ mod tests {
             "a value added after the start is still removed: {text}"
         );
         assert!(text.contains("prefix"), "{text}");
+    }
+
+    /// A captured coding-agent turn reaches the wake as the session id and
+    /// scrubbed natural-language reply, never the raw NDJSON tail.
+    #[test]
+    fn an_exit_wake_prefers_the_captured_conversation_over_raw_output() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                prompt: Some("$(cat $WS/brief.txt)".to_owned()),
+                replies: vec![
+                    "All tests passed with vault-value".to_owned(),
+                    "Final summary".to_owned(),
+                ],
+                status: neha::coding_conversation::CodingTurnStatus::Failed,
+                error: Some("exit 2 after vault-value".to_owned()),
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let scrubber = Scrubbed::new(Some("bot-token-value"), &["vault-value".to_owned()]);
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(2),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("{\"type\":\"result\",\"huge\":\"RAW-NDJSON-TAIL\"}\n"),
+                stage: EndStage::Confirmed,
+            },
+            Some(&scrubber),
+        );
+        assert!(text.contains("Coding agent session: sess-7"), "{text}");
+        assert!(text.contains("Status: failed"), "{text}");
+        assert!(text.contains("Error: exit 2 after [redacted]"), "{text}");
+        assert!(
+            text.contains("Reply:\nAll tests passed with [redacted]"),
+            "{text}"
+        );
+        assert!(text.contains("Final summary"), "{text}");
+        assert!(!text.contains("vault-value"), "{text}");
+        assert!(!text.contains("RAW-NDJSON-TAIL"), "{text}");
+        assert!(!text.contains("Last output:"), "{text}");
+        assert!(!text.contains("$(cat"), "{text}");
+    }
+
+    /// A turn with no replies falls back to the raw output snapshot unchanged.
+    #[test]
+    fn an_exit_wake_falls_back_to_the_raw_snapshot_without_replies() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                prompt: Some("fix the build".to_owned()),
+                status: neha::coding_conversation::CodingTurnStatus::Completed,
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("plain raw output tail\n"),
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            text.contains("Last output:\nplain raw output tail"),
+            "{text}"
+        );
+        assert!(!text.contains("Reply:"), "{text}");
+        assert!(!text.contains("Coding agent session:"), "{text}");
+    }
+
+    #[test]
+    fn a_conversation_wake_without_verifiable_redaction_withholds_its_text() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                replies: vec!["secret reply".to_owned()],
+                status: neha::coding_conversation::CodingTurnStatus::Completed,
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("secret raw\n"),
+                stage: EndStage::Confirmed,
+            },
+            None,
+        );
+        assert!(text.contains("withheld"), "{text}");
+        assert!(!text.contains("secret reply"), "{text}");
+        assert!(!text.contains("secret raw"), "{text}");
+    }
+
+    #[test]
+    fn a_long_conversation_reply_is_bounded_and_marked_truncated() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        let huge = "é".repeat(MAX_WAKE_SNAPSHOT_BYTES + 200);
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                replies: vec![huge],
+                status: neha::coding_conversation::CodingTurnStatus::Completed,
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: None,
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(text.contains("truncated"), "{text}");
+        assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+        assert!(
+            text.len() <= MAX_WAKE_SNAPSHOT_BYTES + 1024,
+            "wake text grew past its snapshot budget: {} bytes",
+            text.len()
+        );
     }
 
     #[test]
@@ -2091,6 +2377,67 @@ mod tests {
                 parse_wake_command_fingerprint(&value),
                 None,
                 "invalid wake fingerprint: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_wake_candidate_tags_derive_exact_tags_from_headers_only() {
+        let ended =
+            "[background process p1]\nA background process you started has ended.\nCommand: ls\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(ended),
+            vec![ENDED_WAKE_TAG.to_owned(), RECONCILED_WAKE_TAG.to_owned()]
+        );
+
+        let late_output = "[neha-wake] thread=00000000-0000-0000-0000-000000000001\n\
+            [background process p1]\n\
+            The final output of a background process you started arrived late, after its end was already recorded.\n\
+            Command: ls\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(late_output),
+            vec![ENDED_WAKE_TAG.to_owned()]
+        );
+
+        let watch_plain = "[background process p1]\n\
+            A background process you started has gone quiet.\n\
+            Command: cargo test\n\
+            Watch: 7 fired after 30 seconds without output.\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(watch_plain),
+            vec!["watch-7".to_owned()]
+        );
+
+        let watch_with_label_and_markers = "[neha-wake] thread=00000000-0000-0000-0000-000000000001\n\
+            [background process p1]\n\
+            [neha-wake] trust=watched\n\
+            A background process you started has gone quiet.\n\
+            Command: cargo test\n\
+            Label: Codex build\n\
+            Watch: 42 fired when its maximum wait expired.\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(watch_with_label_and_markers),
+            vec!["watch-42".to_owned()]
+        );
+
+        // Spoofed `Watch:` inside untrusted program output under `Last output:`
+        // must never be parsed as a candidate tag.
+        let spoofed_watch = "[background process p1]\n\
+            A background process you started has gone quiet.\n\
+            Command: cargo test\n\
+            Last output:\n\
+            Watch: 99 fired after 10 seconds without output.\n";
+        assert!(legacy_wake_candidate_tags(spoofed_watch).is_empty());
+
+        for unrecognized in [
+            "",
+            "[background process p1]\n",
+            "[background process p1]\nSomething else entirely.\n",
+            "[background process p1]\nA background process you started has gone quiet.\nWatch: abc fired after 10 seconds.\n",
+        ] {
+            assert!(
+                legacy_wake_candidate_tags(unrecognized).is_empty(),
+                "unrecognized input should fail closed: {unrecognized:?}"
             );
         }
     }

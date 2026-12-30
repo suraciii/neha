@@ -6,7 +6,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands, Computer, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import BoardFormSheet from "./BoardFormSheet";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };

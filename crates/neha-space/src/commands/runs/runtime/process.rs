@@ -103,6 +103,71 @@ fn managed_reply(result: Result<neha_computer::ProcessReply, String>) -> ActionR
     }
 }
 
+/// Builds the coding-agent context one started session keeps in memory.
+fn session_agent_context(
+    command: &str,
+    scrubber: &neha_bot::run::redaction::Scrubbed,
+) -> Option<neha_bot::process_sessions::SessionAgentContext> {
+    let kind = neha::coding_conversation::detect_coding_agent_command(command)?;
+    let agent_session_id =
+        neha::coding_conversation::extract_session_id_from_command(kind, command)
+            .map(|session_id| scrubber.text(&session_id))
+            .filter(|session_id| neha::coding_conversation::is_safe_session_id(session_id));
+    Some(neha_bot::process_sessions::SessionAgentContext {
+        kind,
+        command_summary: neha_bot::process_events::clean_text(
+            &scrubber.text(command),
+            neha_bot::process_events::MAX_SUMMARY_CHARS,
+        ),
+        agent_session_id,
+    })
+}
+
+/// The readable degradation note for a failed conversation read, when any.
+fn conversation_unavailable_note(result: &neha_computer::ActionResult) -> Option<&'static str> {
+    if result.status == neha_computer::ActionStatus::Succeeded {
+        return None;
+    }
+    let message = result
+        .error
+        .as_deref()
+        .unwrap_or(result.output.text.as_str())
+        .trim();
+    if message.contains("does not run a recognized coding agent") {
+        return Some(neha::coding_conversation::CONVERSATION_NOT_AGENT_NOTE);
+    }
+    // A Computer from an earlier build on the same channel version refuses the
+    // read view with this message; answer with the older-software note.
+    if message.contains("a conversation read is a snapshot and does not wait; use a peek") {
+        return Some(neha::coding_conversation::CONVERSATION_OLD_COMPUTER_NOTE);
+    }
+    None
+}
+
+/// Merges one note into a process reply's existing note.
+fn merge_process_note(existing: Option<String>, note: impl Into<String>) -> Option<String> {
+    let note = note.into();
+    Some(match existing {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{note}"),
+        _ => note,
+    })
+}
+
+/// Builds the readable conversation-view answer a Computer cannot provide.
+fn unavailable_conversation_result(call: &neha_computer::ProcessCall, note: &str) -> ActionResult {
+    let session = match call {
+        neha_computer::ProcessCall::Read { session, .. } => session.as_str(),
+        _ => "",
+    };
+    let reply = neha::coding_conversation::unavailable_conversation_reply(session, note);
+    match serde_json::to_string(&reply) {
+        Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+        Err(error) => {
+            ActionResult::failed(format!("cannot describe the session's answer: {error}"))
+        }
+    }
+}
+
 /// Returns whether a failed `process_read`/`process_stop` answer reports that
 /// no such session exists on the Computer.
 ///
@@ -1077,6 +1142,21 @@ impl RedactingRuntime<'_> {
             Some(launch) => self.process_scrubber(launch, &values),
             None => self.scrubbed(&values),
         };
+        // A session that runs no recognized coding agent answers the
+        // conversation view with a readable explanation and a pointer to the
+        // raw stream instead of a bare refusal.
+        let result = if matches!(
+            call,
+            neha_computer::ProcessCall::Read {
+                view: neha_computer::ProcessReadView::Conversation,
+                ..
+            }
+        ) && let Some(note) = conversation_unavailable_note(&result)
+        {
+            unavailable_conversation_result(call, note)
+        } else {
+            result
+        };
         // A failed call changes no state: no session was registered, no row
         // was written, no watch was armed.
         let succeeded = result.status == neha_computer::ActionStatus::Succeeded;
@@ -1198,14 +1278,6 @@ impl RedactingRuntime<'_> {
             })
             .map(|session_id| scrubber.text(&session_id))
             .filter(|session_id| neha::coding_conversation::is_safe_session_id(session_id));
-        // Gate `origin_run_id` behind the schema-75 reader floor so mixed
-        // v74/v75 rolling deploys fail closed to full-anchor wake taint checks
-        // until `migrate-schema --contract` advances `min_reader_version`.
-        let origin_run_writable = self
-            .store
-            .schema_75_events_writable()
-            .await
-            .unwrap_or(false);
         let externally_tainted = neha_record::state::taint::run_external_tainted_reader(
             &self.store.reader(),
             self.state,
@@ -1219,7 +1291,7 @@ impl RedactingRuntime<'_> {
             chat_id: start.chat,
             thread_id: start.thread,
             origin_message_id: start.origin_message,
-            origin_run_id: origin_run_writable.then_some(start.origin_run),
+            origin_run_id: Some(start.origin_run),
             externally_tainted,
             acting_user_id: start.acting,
             owner_key: start.owner_key.clone(),
@@ -1432,62 +1504,123 @@ impl RedactingRuntime<'_> {
                 sessions.ended(computer, self.run, &reply.session, connection);
             }
         }
-        // A read validates any explicit cursor the Model passed and continues
-        // from the Space's current model cursor when omitted; a start reads
-        // from the beginning and a stop carries none.
-        let expected = match call {
-            neha_computer::ProcessCall::Start { .. } => (Some(0), Some(0)),
+        let conversation_read = matches!(
+            call,
             neha_computer::ProcessCall::Read {
-                stdout_cursor,
-                stderr_cursor,
-                view,
+                view: neha_computer::ProcessReadView::Conversation,
                 ..
-            } if view.is_stream() => (*stdout_cursor, *stderr_cursor),
-            _ => (None, None),
-        };
-        if !reply.stdout.text.is_empty() || !reply.stderr.text.is_empty() {
-            sessions.touch_output(computer, &reply.session);
-        }
-        let reply = match sessions.windowed(computer, expected, reply, scrubber) {
-            Ok(reply) => reply,
-            Err(message) => return ActionResult::failed(message),
-        };
-        // A foreground `process_read` (stream drained to EOF or exited PTY
-        // screen) or immediate-exit background `process_start` has already
-        // delivered the process's final state to the Model, so consume the
-        // trailing `notify_on_exit` wake rather than queueing a duplicate turn.
-        let foreground_exit_collected = reply.exited
-            && match call {
-                neha_computer::ProcessCall::Read { view, .. } if view.is_stream() => {
-                    reply.stdout.at_end && reply.stderr.at_end
-                }
-                neha_computer::ProcessCall::Read { view, .. } if !view.is_stream() => {
-                    reply.screen.is_some()
-                }
-                neha_computer::ProcessCall::Start {
-                    background: true, ..
-                } => reply.stdout.at_end && reply.stderr.at_end,
-                _ => false,
-            };
-        if owner_key.is_some() && foreground_exit_collected {
-            if let Some(holder) = self.plane_holder() {
-                neha_bot::process_events::mark_foreground_exit_collected(
-                    holder,
-                    computer,
-                    &reply.session,
-                    owner_key,
-                    reply.exit_code,
-                )
+            }
+        );
+        let mut reply = reply;
+        if conversation_read {
+            let context = self
+                .conversation_context(computer, &reply.session, owner_key)
                 .await;
+            if let Some(turn) = reply.conversation.take() {
+                let mut turn = turn;
+                if let Some(context) = context.as_ref() {
+                    neha::coding_conversation::sanitize_turn_prompt(
+                        context.kind,
+                        &mut turn,
+                        &context.command_summary,
+                    );
+                } else {
+                    // Without a remembered command, still apply the shared
+                    // rule that clears an unexpanded shell expression prompt.
+                    neha::coding_conversation::sanitize_turn_prompt(
+                        neha::coding_conversation::CodingAgentKind::Dsh,
+                        &mut turn,
+                        "",
+                    );
+                }
+                let mut turn = neha_bot::run::conversation::scrub_turn(&turn, scrubber);
+                if turn.agent_session_id.is_none()
+                    && let Some(session_id) = context
+                        .as_ref()
+                        .and_then(|context| context.agent_session_id.as_deref())
+                {
+                    let scrubbed = scrubber.text(session_id);
+                    if neha::coding_conversation::is_safe_session_id(&scrubbed) {
+                        turn.agent_session_id = Some(scrubbed);
+                    }
+                }
+                if reply.exited {
+                    neha_bot::run::conversation::clear_transient_live_fields(&mut turn);
+                }
+                let turn = neha_bot::run::conversation::fit_turn(turn);
+                let note =
+                    neha::coding_conversation::conversation_degradation_note(&turn, reply.exited);
+                reply.conversation = Some(turn);
+                if let Some(note) = note {
+                    reply.note = merge_process_note(reply.note.take(), note);
+                }
             } else {
-                sessions.mark_exit_wake_consumed(computer, &reply.session);
+                let note = reply
+                    .note
+                    .take()
+                    .filter(|note| !note.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        neha::coding_conversation::CONVERSATION_UNAVAILABLE_NOTE.to_owned()
+                    });
+                reply.note = Some(note);
+            }
+        } else {
+            // A read validates any explicit cursor the Model passed and continues
+            // from the Space's current model cursor when omitted; a start reads
+            // from the beginning and a stop carries none.
+            let expected = match call {
+                neha_computer::ProcessCall::Start { .. } => (Some(0), Some(0)),
+                neha_computer::ProcessCall::Read {
+                    stdout_cursor,
+                    stderr_cursor,
+                    view,
+                    ..
+                } if view.is_stream() => (*stdout_cursor, *stderr_cursor),
+                _ => (None, None),
+            };
+            if !reply.stdout.text.is_empty() || !reply.stderr.text.is_empty() {
+                sessions.touch_output(computer, &reply.session);
+            }
+            reply = match sessions.windowed(computer, expected, reply, scrubber) {
+                Ok(reply) => reply,
+                Err(message) => return ActionResult::failed(message),
+            };
+            // A foreground `process_read` (stream drained to EOF or exited PTY
+            // screen) or immediate-exit background `process_start` has already
+            // delivered the process's final state to the Model, so consume the
+            // trailing `notify_on_exit` wake rather than queueing a duplicate turn.
+            let foreground_exit_collected = reply.exited
+                && match call {
+                    neha_computer::ProcessCall::Read { view, .. } if view.is_stream() => {
+                        reply.stdout.at_end && reply.stderr.at_end
+                    }
+                    neha_computer::ProcessCall::Read { view, .. } if !view.is_stream() => {
+                        reply.screen.is_some()
+                    }
+                    neha_computer::ProcessCall::Start {
+                        background: true, ..
+                    } => reply.stdout.at_end && reply.stderr.at_end,
+                    _ => false,
+                };
+            if owner_key.is_some() && foreground_exit_collected {
+                if let Some(holder) = self.plane_holder() {
+                    neha_bot::process_events::mark_foreground_exit_collected(
+                        holder,
+                        computer,
+                        &reply.session,
+                        owner_key,
+                        reply.exit_code,
+                    )
+                    .await;
+                } else {
+                    sessions.mark_exit_wake_consumed(computer, &reply.session);
+                }
             }
         }
         // The rendered screen is not part of the stream window, so it is
         // scrubbed here, before serialization. Scrubbing the serialized JSON
         // instead would miss a short secret whose `"`, `\`, or newline
         // `serde_json` escapes first.
-        let mut reply = reply;
         if let Some(screen) = reply.screen.as_mut() {
             screen.content = scrubber.text(&screen.content);
         }
@@ -1497,6 +1630,7 @@ impl RedactingRuntime<'_> {
             // text explains.
             if let Some(secs) = process_call_watch(call)
                 && !matches!(call, neha_computer::ProcessCall::Start { .. })
+                && (!conversation_read || reply.conversation.is_some())
                 && let Some(holder) = self.plane_holder()
             {
                 // Pass `None` for `max_secs` so the durable row preserves the
@@ -1528,6 +1662,19 @@ impl RedactingRuntime<'_> {
                 .await;
             }
             sessions.finished(computer, &reply.session);
+        }
+        if let neha_computer::ProcessCall::Start { command, .. } = call {
+            sessions.set_agent_context(
+                computer,
+                &reply.session,
+                session_agent_context(command, scrubber),
+            );
+            if neha::coding_conversation::command_masks_exit_code(command) {
+                reply.note = merge_process_note(
+                    reply.note.take(),
+                    neha::coding_conversation::EXIT_CODE_MASKED_NOTE,
+                );
+            }
         }
         match serde_json::to_string(&reply) {
             Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
@@ -1575,5 +1722,27 @@ impl RedactingRuntime<'_> {
                 ActionResult::failed(format!("cannot describe the session listing: {error}"))
             }
         }
+    }
+
+    /// Resolves the coding-agent context one conversation read needs.
+    async fn conversation_context(
+        &self,
+        computer: Id,
+        session: &str,
+        owner_key: Option<&str>,
+    ) -> Option<neha_bot::process_sessions::SessionAgentContext> {
+        if let Some(context) = self.process_sessions().agent_context(computer, session) {
+            return Some(context);
+        }
+        let row = self
+            .store
+            .background_process(computer, session.to_owned())
+            .await
+            .ok()
+            .flatten()?;
+        if owner_key.is_some_and(|owner_key| row.owner_key != owner_key) {
+            return None;
+        }
+        neha_bot::process_sessions::session_agent_context_from_row(&row)
     }
 }

@@ -883,8 +883,101 @@ fn a_failure_text_stops_at_the_channel_limit() {
     assert_eq!(truncate_error("   "), "未知原因");
     let long = "错".repeat(600);
     let truncated = truncate_error(&long);
-    assert_eq!(truncated.chars().count(), ERROR_TEXT_LIMIT);
+    assert_eq!(truncated.chars().count(), copy::ERROR_TEXT_LIMIT);
     assert!(long.starts_with(&truncated));
+}
+
+#[test]
+fn channel_outbound_localizes_truncated_and_empty_reply_in_zh_and_en() {
+    let cases = [
+        (
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit",
+        ),
+        (Some("empty_reply"), "The Model returned an empty reply."),
+        (
+            Some("rate_limited"),
+            "the Provider rate-limited the call (HTTP 429): slow down",
+        ),
+        (Some("quota_exceeded"), "the monthly quota is used up"),
+        (
+            Some("context_too_long"),
+            "the request is larger than the Model's context",
+        ),
+    ];
+    for (code, raw) in cases {
+        for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+            let text = copy::localized_run_failure(locale, code, raw);
+            assert!(
+                !text.contains("I could not answer:"),
+                "the raw English failure must not leak: {text}"
+            );
+            assert!(
+                !text.contains("The Model returned an empty reply"),
+                "the raw empty-reply sentence must not leak: {text}"
+            );
+            assert!(
+                text.starts_with(match locale {
+                    ChannelLocale::Zh => "任务失败：",
+                    ChannelLocale::En => "Task failed: ",
+                }),
+                "failure prefix stays localized: {text}"
+            );
+        }
+    }
+    // Plain-text channels have no Continue/Retry buttons or threads: guide the
+    // User to reply in words instead of tapping UI controls.
+    for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+        let truncated = copy::localized_run_failure(
+            locale,
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit",
+        );
+        assert!(
+            !truncated.contains("点「接着写」") && !truncated.contains("Tap \"Continue\""),
+            "truncated copy must not point at a nonexistent button: {truncated}"
+        );
+        let empty = copy::localized_run_failure(
+            locale,
+            Some("empty_reply"),
+            "The Model returned an empty reply.",
+        );
+        assert!(
+            !empty.contains("点「重试」") && !empty.contains("Tap \"Retry\""),
+            "empty-reply copy must not point at a nonexistent button: {empty}"
+        );
+        let too_long = copy::localized_run_failure(
+            locale,
+            Some("context_too_long"),
+            "the request is larger than the Model's context",
+        );
+        assert!(
+            !too_long.contains("new thread"),
+            "1:1 channel copy must not mention threads: {too_long}"
+        );
+    }
+    assert!(
+        copy::localized_run_failure(
+            ChannelLocale::Zh,
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit"
+        )
+        .contains("回复「继续」")
+    );
+    assert!(
+        copy::localized_run_failure(
+            ChannelLocale::En,
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit"
+        )
+        .contains("Reply \"continue\"")
+    );
+    // Legacy raw error text without an error_code resolves through
+    // `legacy_error_code` before calling the localized copy helper.
+    let raw = "I could not answer: the Provider cut the reply at its output limit";
+    let legacy_code = neha_record::state::runs::legacy_error_code(raw);
+    let legacy = copy::localized_run_failure(ChannelLocale::Zh, legacy_code, raw);
+    assert!(!legacy.contains("I could not answer:"), "{legacy}");
 }
 
 #[test]
@@ -1378,7 +1471,7 @@ fn question_payload(run: Id, chat: Id, bot: Id, acting: Id, question: Id) -> Wai
 }
 
 #[test]
-fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
+fn board_and_group_approvals_reach_only_their_direct_responder() {
     let fixture = permission_fixture();
     let board_payload = approval_payload(
         fixture.board_run,
@@ -1390,7 +1483,8 @@ fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
     let board = waiting_recipients(&fixture.state, &board_payload)
         .into_iter()
         .collect::<HashSet<_>>();
-    assert_eq!(board, HashSet::from([fixture.owner, fixture.post]));
+    assert_eq!(board, HashSet::from([fixture.owner]));
+    assert!(!board.contains(&fixture.post));
     assert!(!board.contains(&fixture.read));
     assert!(!board.contains(&fixture.outsider));
 
@@ -1404,13 +1498,14 @@ fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
     let group = waiting_recipients(&fixture.state, &group_payload)
         .into_iter()
         .collect::<HashSet<_>>();
-    assert_eq!(group, HashSet::from([fixture.owner, fixture.post]));
+    assert_eq!(group, HashSet::from([fixture.owner]));
+    assert!(!group.contains(&fixture.post));
     assert!(!group.contains(&fixture.read));
     assert!(!group.contains(&fixture.outsider));
 }
 
 #[test]
-fn a_board_question_reaches_post_members_and_hides_from_readers() {
+fn a_board_question_reaches_its_direct_responder_and_hides_from_others() {
     let fixture = permission_fixture();
     let payload = question_payload(
         fixture.question_run,
@@ -1422,7 +1517,8 @@ fn a_board_question_reaches_post_members_and_hides_from_readers() {
     let recipients = waiting_recipients(&fixture.state, &payload)
         .into_iter()
         .collect::<HashSet<_>>();
-    assert_eq!(recipients, HashSet::from([fixture.owner, fixture.post]));
+    assert_eq!(recipients, HashSet::from([fixture.owner]));
+    assert!(!recipients.contains(&fixture.post));
     assert!(!recipients.contains(&fixture.read));
     assert!(!recipients.contains(&fixture.outsider));
 }
@@ -1599,7 +1695,7 @@ fn an_answered_or_expired_card_drops_from_the_permission_gate() {
 }
 
 #[test]
-fn another_readers_board_card_hides_the_local_path_and_never_offers_always() {
+fn a_non_direct_board_card_never_reaches_a_channel_and_the_owner_offers_no_always() {
     let fixture = permission_fixture();
     let payload = approval_payload(
         fixture.board_run,
@@ -1608,28 +1704,18 @@ fn another_readers_board_card_hides_the_local_path_and_never_offers_always() {
         fixture.owner,
         fixture.board_approval,
     );
-    let post_card = ready_waiting(
-        &fixture.state,
-        &payload,
-        fixture.post,
-        ContainerKind::Board,
-        Some(fixture.bot),
-        &card_facts_from_state(&fixture.state, &payload.card),
-    )
-    .expect("a Post member is a recipient");
-    let PendingCard::Approval {
-        summary,
-        cwd,
-        lasting_scope,
-        ..
-    } = post_card.card
-    else {
-        panic!("an approval card");
-    };
-    assert!(!summary.contains("/secret/board"));
-    assert_eq!(summary, "shell: ls");
-    assert_eq!(cwd, None);
-    assert_eq!(lasting_scope, None);
+    assert!(
+        ready_waiting(
+            &fixture.state,
+            &payload,
+            fixture.post,
+            ContainerKind::Board,
+            Some(fixture.bot),
+            &card_facts_from_state(&fixture.state, &payload.card),
+        )
+        .is_none(),
+        "a Post member who may only cover the acting User's card is L2"
+    );
 
     let owner_card = ready_waiting(
         &fixture.state,

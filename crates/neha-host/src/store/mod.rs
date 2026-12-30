@@ -1301,6 +1301,20 @@ impl HostStore {
         })
     }
 
+    /// Opens a disposable test deployment database under `root/host` using a
+    /// pre-migrated SQLite schema template and `PRAGMA synchronous = OFF`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn open_fast_for_test(root: &Path) -> Result<Self, HostError> {
+        let pool = schema::open_sqlite_fast_for_test(root).await?;
+        Ok(Self {
+            pool: StorePool::Sqlite(pool),
+            subject_key: RwLock::new(None),
+            schema_version: SCHEMA_VERSION,
+            touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
+            read_count: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
     /// Opens the deployment database under `root/host` without creating it or
     /// running migrations, for an offline recovery command.
     ///

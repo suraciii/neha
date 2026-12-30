@@ -44,8 +44,8 @@ impl DeploymentRuntime {
     ///
     /// The router is built once and cloned per request (an `Arc` clone); its
     /// handlers read live runtime and Control Plane state, so the cache stays
-    /// valid across configuration and Space changes. It holds `Arc<Self>`,
-    /// so teardown clears it through [`DeploymentRuntime::clear_host_router`].
+    /// valid across configuration and Space changes. The router holds only a
+    /// `Weak` to this runtime, so the cache never keeps it alive.
     pub(crate) fn router(self: &Arc<Self>) -> Router {
         let cached = {
             let slot = self
@@ -57,9 +57,8 @@ impl DeploymentRuntime {
         if let Some(router) = cached {
             return router;
         }
-        // Build under the write lock so a teardown that clears the cache and
-        // a request that builds one cannot interleave into a cache entry no
-        // clear ever observed.
+        // Build under the write lock so concurrent first requests share one
+        // cached router instance.
         let mut slot = self
             .host_router
             .write()
@@ -68,13 +67,8 @@ impl DeploymentRuntime {
             return router.clone();
         }
         let router = space_routes::with_common_layers(
-            routes::router(Arc::clone(&self.cp)).merge(space_routes::router(Arc::clone(self))),
+            routes::router(Arc::clone(&self.cp)).merge(space_routes::router(self)),
         );
-        // A request that raced shutdown must not recreate the cache the
-        // teardown just cleared.
-        if self.cp.is_shutting_down() {
-            return router;
-        }
         slot.replace(router.clone());
         router
     }
@@ -972,7 +966,9 @@ mod channel_inbound_route_tests {
     async fn hosting_with_space(
         directory: &std::path::Path,
     ) -> (Arc<DeploymentRuntime>, HostSpace) {
-        let store = HostStore::open(directory).await.expect("the Host store");
+        let store = HostStore::open_fast_for_test(directory)
+            .await
+            .expect("the Host store");
         let hosting = Hosting::for_test(config(directory), store);
         let owner = hosting
             .cp
@@ -1160,7 +1156,9 @@ mod computer_peer_router_tests {
     /// channel's own routes answer from it, while every refused path never
     /// gets that far.
     async fn local_hosting(directory: &std::path::Path) -> Arc<DeploymentRuntime> {
-        let store = HostStore::open(directory).await.expect("the Host store");
+        let store = HostStore::open_fast_for_test(directory)
+            .await
+            .expect("the Host store");
         Hosting::for_test(
             Config {
                 root: directory.to_path_buf(),
@@ -1335,7 +1333,9 @@ mod public_pages_route_tests {
         address: &str,
         token: &str,
     ) -> (Arc<DeploymentRuntime>, HostSpace) {
-        let store = HostStore::open(directory).await.expect("the Host store");
+        let store = HostStore::open_fast_for_test(directory)
+            .await
+            .expect("the Host store");
         let policy =
             DeploymentPolicy::resolve(deployment, multi_space, Some(DOMAIN), false, false, None)
                 .expect("the deployment policy");

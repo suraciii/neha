@@ -2890,7 +2890,7 @@ describe("App Groups", () => {
       subagent_title: "Research",
     };
     space.groupApprovals = [audience];
-    space.groups[0]!.status = "waiting";
+    space.groups[0]!.status = "working";
     space.handlers?.onEvent?.({
       seq: "70",
       kind: "neha.approval.requested",
@@ -2905,7 +2905,11 @@ describe("App Groups", () => {
         view.baseElement.querySelector(".thread-view .approval--group")?.textContent,
       ).toContain("From Subagent Research"),
     );
-    await waitFor(() => expect(rowState(view)).toContain("Waiting for Grace"));
+    expect(view.baseElement.querySelector(".thread-view .approval--group")?.textContent).toContain(
+      "Waiting for Grace to approve — you can also respond",
+    );
+    expect(view.baseElement.querySelector(".thread-view .approval__actions")).toBeTruthy();
+    expect(rowState(view)).not.toContain("Waiting");
   });
 
   it("refreshes an open Thread's background as its Subagent starts", async () => {
@@ -3424,12 +3428,12 @@ describe("App Groups", () => {
     const card = element(view, ".approval--group");
     expect(card.textContent).toContain("Scout");
     expect(card.textContent).toContain("Shell command");
-    expect(card.textContent).toContain("Waiting for Grace");
+    expect(card.textContent).toContain("Waiting for Grace to approve");
     expect(card.textContent).toContain("Sends data externally");
     expect(card.querySelector(".approval__actions")).toBeNull();
     expect(card.textContent).not.toContain("Always allow");
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting for Grace");
-    expect(rowState(view)).toBe("Waiting for Grace");
+    expect(view.queryByRole("button", { name: "Approval needed" })).toBeNull();
+    expect(rowState(view)).toBe("");
   });
 
   it("keeps a shared Group's answer one-time", async () => {
@@ -3451,8 +3455,8 @@ describe("App Groups", () => {
     };
     space.groupApprovals = [approval];
     const view = await openGroup([], { ...groupFixture(), status: "waiting" });
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting for you");
-    expect(rowState(view)).toBe("Waiting for you");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
+    expect(rowState(view)).toBe("Approval needed");
     expect(view.baseElement.querySelector(".approval__actions")).toBeTruthy();
     expect(view.baseElement.textContent).not.toContain("Allow all my Bots");
     fireEvent.click(button(view, "Allow once"));
@@ -3589,7 +3593,7 @@ describe("App Groups", () => {
       decided: null,
       can_answer: false,
     });
-    await waitFor(() => expect(rowState(view)).toBe("Waiting for Grace"));
+    await waitFor(() => expect(rowState(view)).toBe("Working"));
 
     record("neha.approval.requested", {
       approval: "a-mine",
@@ -3606,7 +3610,7 @@ describe("App Groups", () => {
       reason: "rule",
       rule: null,
     });
-    await waitFor(() => expect(rowState(view)).toBe("Waiting for you"));
+    await waitFor(() => expect(rowState(view)).toBe("Approval needed"));
   });
 
   it("marks another User's Group Message unread but not the viewer's own", async () => {
@@ -3638,17 +3642,18 @@ describe("App Groups", () => {
         bot: "b1",
         tool: "shell",
         cautions: [],
-        waiting_on: "u2",
+        waiting_on: "u1",
         decided: null,
-        can_answer: false,
+        can_answer: true,
+        direct: true,
       },
     ];
     const view = await openChat();
-    expect(rowState(view)).toContain("Waiting");
+    expect(rowState(view)).toContain("Approval needed");
     space.groups = [groupFixture()];
     space.groupApprovals = [];
     record("neha.group.state_changed", { group: "g1" });
-    await waitFor(() => expect(rowState(view)).not.toContain("Waiting"));
+    await waitFor(() => expect(rowState(view)).not.toContain("Approval needed"));
   });
 
   it("shows one activity row per Run in a multi-Bot Group", async () => {

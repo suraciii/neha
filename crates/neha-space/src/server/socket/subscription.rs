@@ -1475,6 +1475,135 @@ mod tests {
             .is_some_and(|user| user.role.administers());
         Visibility {
             administers,
+            bot_owners: state.bots.values().map(|bot| (bot.id, bot.owner)).collect(),
+            known_users: state.users.keys().copied().collect(),
+            container_post_users: state
+                .groups
+                .values()
+                .filter(|group| !group.archived)
+                .flat_map(|group| {
+                    let owner = group.owner;
+                    group
+                        .members
+                        .iter()
+                        .filter_map(move |member| match member.member {
+                            neha::record::GroupMemberRef::User { id }
+                                if member.role.includes(neha::record::GroupRole::Post) =>
+                            {
+                                Some((group.id, id))
+                            }
+                            _ => None,
+                        })
+                        .chain(std::iter::once((group.id, owner)))
+                })
+                .chain(
+                    state
+                        .boards
+                        .values()
+                        .filter(|board| board.standalone && !board.archived)
+                        .flat_map(|board| {
+                            let owner = board.owner;
+                            board
+                                .members
+                                .iter()
+                                .filter_map(move |member| match member.member {
+                                    neha::record::GroupMemberRef::User { id }
+                                        if member.role.includes(neha::record::GroupRole::Post) =>
+                                    {
+                                        Some((board.board, id))
+                                    }
+                                    _ => None,
+                                })
+                                .chain(std::iter::once((board.board, owner)))
+                        }),
+                )
+                .collect(),
+            public_post_containers: state
+                .groups
+                .values()
+                .filter(|group| {
+                    !group.archived
+                        && group
+                            .everyone
+                            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                })
+                .map(|group| group.id)
+                .chain(
+                    state
+                        .boards
+                        .values()
+                        .filter(|board| {
+                            board.standalone
+                                && !board.archived
+                                && board.everyone.is_some_and(|role| {
+                                    role.includes(neha::record::GroupRole::Post)
+                                })
+                        })
+                        .map(|board| board.board),
+                )
+                .collect(),
+            container_read_users: state
+                .groups
+                .values()
+                .flat_map(|group| {
+                    let owner = group.owner;
+                    group
+                        .members
+                        .iter()
+                        .filter_map(move |member| match member.member {
+                            neha::record::GroupMemberRef::User { id }
+                                if member.role.includes(neha::record::GroupRole::Read) =>
+                            {
+                                Some((group.id, id))
+                            }
+                            _ => None,
+                        })
+                        .chain(std::iter::once((group.id, owner)))
+                })
+                .chain(
+                    state
+                        .boards
+                        .values()
+                        .filter(|board| board.standalone)
+                        .flat_map(|board| {
+                            let owner = board.owner;
+                            board
+                                .members
+                                .iter()
+                                .filter_map(move |member| match member.member {
+                                    neha::record::GroupMemberRef::User { id }
+                                        if member.role.includes(neha::record::GroupRole::Read) =>
+                                    {
+                                        Some((board.board, id))
+                                    }
+                                    _ => None,
+                                })
+                                .chain(std::iter::once((board.board, owner)))
+                        }),
+                )
+                .collect(),
+            public_read_containers: state
+                .groups
+                .values()
+                .filter(|group| {
+                    group
+                        .everyone
+                        .is_some_and(|role| role.includes(neha::record::GroupRole::Read))
+                })
+                .map(|group| group.id)
+                .chain(
+                    state
+                        .boards
+                        .values()
+                        .filter(|board| {
+                            board.standalone
+                                && board.everyone.is_some_and(|role| {
+                                    role.includes(neha::record::GroupRole::Read)
+                                })
+                        })
+                        .map(|board| board.board),
+                )
+                .collect(),
             usable_bots: state
                 .bots
                 .values()
@@ -1563,6 +1692,24 @@ mod tests {
             approval_conversations: state
                 .approvals()
                 .map(|approval| (approval.approval, approval.chat))
+                .collect(),
+            approval_facts: state
+                .approvals()
+                .map(|approval| {
+                    (
+                        approval.approval,
+                        neha_record::audience::ApprovalAudienceFacts {
+                            computer: approval.computer,
+                            transfer_from: (approval.tool == "transfer_file")
+                                .then_some(approval.transfer_from)
+                                .flatten(),
+                            management: approval.reason
+                                == neha::record::ApprovalReason::SpaceManagement,
+                            bot: approval.bot,
+                            acting: approval.acting,
+                        },
+                    )
+                })
                 .collect(),
             run_conversations: state
                 .runs
@@ -1921,6 +2068,13 @@ mod tests {
                 ApprovalRouting {
                     chat: approval.chat,
                     run: approval.run,
+                    acting: approval.acting,
+                    computer: approval.computer,
+                    transfer_from: (approval.tool == "transfer_file")
+                        .then_some(approval.transfer_from)
+                        .flatten(),
+                    management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+                    bot: approval.bot,
                 },
             );
         }
@@ -1974,6 +2128,12 @@ mod tests {
                     chat: approval.chat,
                     run: approval.run,
                     acting: approval.acting,
+                    computer: approval.computer,
+                    transfer_from: (approval.tool == "transfer_file")
+                        .then_some(approval.transfer_from)
+                        .flatten(),
+                    management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+                    bot: approval.bot,
                 },
             );
         }

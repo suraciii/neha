@@ -423,6 +423,18 @@ pub struct BackgroundProcessConversationTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub prompt_source: Option<String>,
+    /// The label this turn's own process was started with, when any.
+    ///
+    /// Each turn carries its own label instead of borrowing the opened
+    /// target's title; absent on older Spaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// Whether this turn's command redirected the coding agent's output away
+    /// from the process output, when the Space can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_redirected: Option<bool>,
     /// The agent's reply paragraphs, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,

@@ -5,7 +5,7 @@ import { pageRelease } from "@/shared/lib/browser";
 import { ProtocolError } from "@/shared/lib/errors";
 import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/format";
 import { uuidv7 } from "@/shared/lib/primitives";
-import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
+import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent, ServerFrame } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
 
 interface Pending {
@@ -34,24 +34,13 @@ interface Pending {
   certainOnFrameError: boolean;
 }
 
-interface Frame {
-  type: string;
-  version?: number;
-  capabilities?: string[];
-  id?: string;
-  result?: unknown;
-  code?: string;
-  release?: string;
-  message?: string;
-  event?: RecordEvent;
-  events?: RecordEvent[];
-  cursor?: string;
-  computer?: string;
-  conversation?: string;
-  thread?: string;
-  read_seq?: string;
-  manual_unread?: boolean;
-}
+// The generated `ServerFrame` carries the full `Event` in its `event` and
+// `snapshot` arms; the record subscription hands the client's projected
+// `RecordEvent` to its handlers, so those two arms are restated in that shape.
+type WireServerFrame =
+  | Exclude<ServerFrame, { type: "event" | "snapshot" }>
+  | { type: "event"; event: RecordEvent }
+  | { type: "snapshot"; cursor: string; events: RecordEvent[] };
 
 /** Ephemeral cross-device sync frame emitted when read state changes on another session. */
 export interface ReadStateChangeEvent {
@@ -1067,152 +1056,164 @@ export class Commands {
         if (this.socket !== socket || socketFailed || socket.readyState !== WebSocket.OPEN) return;
         const frame = parse(event);
         if (!frame) return;
-        if (frame.type === "hello") return;
-        if (frame.type === "accepted" || frame.type === "committed") return;
-        if (frame.type === "heartbeat") return;
-        if (frame.type === "computer_changed") {
-          if (typeof frame.computer === "string" && frame.computer !== "") {
-            this.onComputerChanged?.(frame.computer);
-          }
-          return;
-        }
-        if (frame.type === "background_processes_changed") {
-          if (typeof frame.computer === "string" && frame.computer !== "") {
-            this.onBackgroundProcessesChanged?.(frame.computer);
-          }
-          return;
-        }
-        if (frame.type === "read_state_changed") {
-          if (
-            typeof frame.conversation === "string" &&
-            frame.conversation !== "" &&
-            typeof frame.read_seq === "string"
-          ) {
-            this.onReadStateChanged?.({
-              conversation: frame.conversation,
-              ...(typeof frame.thread === "string" && frame.thread !== ""
-                ? { thread: frame.thread }
-                : {}),
-              read_seq: frame.read_seq,
-              manual_unread: frame.manual_unread === true,
-            });
-          }
-          return;
-        }
-        if (frame.type === "snapshot") {
-          const following = this.following;
-          if (!following) return;
-          const cursor = frame.cursor ?? following.cursor ?? "";
-          const resumed = !following.initialSnapshot;
-          try {
-            following.handlers.onSnapshot?.(frame.events ?? [], cursor, resumed);
-          } catch (reason) {
-            failHandler(following, reason);
+        switch (frame.type) {
+          case "hello":
+          case "accepted":
+          case "committed":
+          case "heartbeat":
             return;
-          }
-          this.handlerFailures = 0;
-          this.handlerReconnect = false;
-          if (cursor) following.cursor = cursor;
-          following.resumePending = false;
-          if (cursor) following.handlers.onCursor?.(cursor);
-          return;
-        }
-        if (frame.type === "event") {
-          const following = this.following;
-          if (!following || !frame.event) return;
-          const event = frame.event;
-          try {
-            following.handlers.onEvent?.(event);
-          } catch (reason) {
-            failHandler(following, reason);
+          case "computer_changed":
+            if (typeof frame.computer === "string" && frame.computer !== "") {
+              this.onComputerChanged?.(frame.computer);
+            }
             return;
-          }
-          this.handlerFailures = 0;
-          this.handlerReconnect = false;
-          following.cursor = event.seq;
-          following.initialSnapshot = false;
-          following.resumePending = false;
-          following.handlers.onCursor?.(event.seq);
-          return;
-        }
-        if (frame.type === "confirmed" || frame.type === "error") {
-          if (frame.type === "error" && !frame.id && frame.code === "cursor_expired") {
+          case "background_processes_changed":
+            if (typeof frame.computer === "string" && frame.computer !== "") {
+              this.onBackgroundProcessesChanged?.(frame.computer);
+            }
+            return;
+          case "read_state_changed":
+            if (
+              typeof frame.conversation === "string" &&
+              frame.conversation !== "" &&
+              typeof frame.read_seq === "string"
+            ) {
+              this.onReadStateChanged?.({
+                conversation: frame.conversation,
+                ...(typeof frame.thread === "string" && frame.thread !== ""
+                  ? { thread: frame.thread }
+                  : {}),
+                read_seq: frame.read_seq,
+                manual_unread: frame.manual_unread === true,
+              });
+            }
+            return;
+          case "snapshot": {
             const following = this.following;
             if (!following) return;
-            following.cursor = null;
-            following.frameSent = false;
-            following.resumePending = true;
-            following.handlers.onCursorExpired?.();
-            this.sendSubscribe(true);
+            const cursor = frame.cursor ?? following.cursor ?? "";
+            const resumed = !following.initialSnapshot;
+            try {
+              following.handlers.onSnapshot?.(frame.events, cursor, resumed);
+            } catch (reason) {
+              failHandler(following, reason);
+              return;
+            }
+            this.handlerFailures = 0;
+            this.handlerReconnect = false;
+            if (cursor) following.cursor = cursor;
+            following.resumePending = false;
+            if (cursor) following.handlers.onCursor?.(cursor);
             return;
           }
-          // The Space no longer accepts this session: the page signs in again,
-          // and no reconnect races that sign-in.
-          if (frame.type === "error" && frame.code === "unauthorized" && !frame.id)
-            this.refuseSession();
-          if (frame.type === "error" && !frame.id) {
-            this.following?.handlers.onError?.(
-              new ProtocolError(frame.code ?? "error", frame.message ?? "The subscription failed."),
-            );
-            // Keep the subscription so the close schedules a resume from the cursor.
-            socket.close();
+          case "event": {
+            const following = this.following;
+            if (!following) return;
+            const event = frame.event;
+            try {
+              following.handlers.onEvent?.(event);
+            } catch (reason) {
+              failHandler(following, reason);
+              return;
+            }
+            this.handlerFailures = 0;
+            this.handlerReconnect = false;
+            following.cursor = event.seq;
+            following.initialSnapshot = false;
+            following.resumePending = false;
+            following.handlers.onCursor?.(event.seq);
             return;
           }
-          const id = frame.id;
-          if (!id) return;
-          const pending = this.pending.get(id);
-          if (!pending) return;
-          this.pending.delete(id);
-          window.clearTimeout(pending.timer);
-          if (frame.type === "confirmed") pending.resolve(frame.result);
-          else
+          case "confirmed": {
+            if (!frame.id) return;
+            const pending = this.pending.get(frame.id);
+            if (!pending) return;
+            this.pending.delete(frame.id);
+            window.clearTimeout(pending.timer);
+            pending.resolve(frame.result);
+            if (this.timeZoneDirty && this.pending.size === 0) {
+              this.scheduleTimeZoneRefreshCheck();
+            }
+            return;
+          }
+          case "error": {
+            if (!frame.id && frame.code === "cursor_expired") {
+              const following = this.following;
+              if (!following) return;
+              following.cursor = null;
+              following.frameSent = false;
+              following.resumePending = true;
+              following.handlers.onCursorExpired?.();
+              this.sendSubscribe(true);
+              return;
+            }
+            // The Space no longer accepts this session: the page signs in again,
+            // and no reconnect races that sign-in.
+            if (!frame.id && frame.code === "unauthorized") this.refuseSession();
+            if (!frame.id) {
+              this.following?.handlers.onError?.(
+                new ProtocolError(
+                  frame.code ?? "error",
+                  frame.message ?? "The subscription failed.",
+                ),
+              );
+              // Keep the subscription so the close schedules a resume from the cursor.
+              socket.close();
+              return;
+            }
+            const pending = this.pending.get(frame.id);
+            if (!pending) return;
+            this.pending.delete(frame.id);
+            window.clearTimeout(pending.timer);
             pending.reject(
               new ProtocolError(frame.code ?? "error", frame.message ?? "The command failed."),
             );
-          if (this.timeZoneDirty && this.pending.size === 0) {
-            this.scheduleTimeZoneRefreshCheck();
-          }
-          return;
-        }
-        if (frame.type === "protocol_error") {
-          const error = new ProtocolError(
-            frame.code ?? "protocol",
-            frame.message ?? "The Space rejected a frame.",
-            true,
-            frame.release ?? null,
-          );
-          this.markOutdated(error);
-          // An older Space cannot decode a command it does not have and
-          // answers the whole frame with protocol_error. The command failed,
-          // but the record subscription is still valid: reject the command,
-          // keep the follower, and let the close reconnect and resubscribe
-          // from its cursor. Only a refused protocol or a bad subscription
-          // may retire the follower.
-          const probes = [...this.pending.values()].filter(
-            (pending) => pending.certainOnFrameError,
-          );
-          if (
-            this.following !== null &&
-            probes.length > 0 &&
-            error.code !== "unsupported_version"
-          ) {
-            // The Space refused the frame before dispatch. Only the probe may
-            // be failed certainly: a concurrent write may already be committed,
-            // so it keeps the lost-connection rules and is repeated under its
-            // original id (or fails uncertain when it cannot be repeated).
-            for (const [id, pending] of this.pending) {
-              if (!pending.certainOnFrameError) continue;
-              this.pending.delete(id);
-              window.clearTimeout(pending.timer);
-              pending.reject(error);
+            if (this.timeZoneDirty && this.pending.size === 0) {
+              this.scheduleTimeZoneRefreshCheck();
             }
+            return;
+          }
+          case "protocol_error": {
+            const error = new ProtocolError(
+              frame.code ?? "protocol",
+              frame.message ?? "The Space rejected a frame.",
+              true,
+              frame.release ?? null,
+            );
+            this.markOutdated(error);
+            // An older Space cannot decode a command it does not have and
+            // answers the whole frame with protocol_error. The command failed,
+            // but the record subscription is still valid: reject the command,
+            // keep the follower, and let the close reconnect and resubscribe
+            // from its cursor. Only a refused protocol or a bad subscription
+            // may retire the follower.
+            const probes = [...this.pending.values()].filter(
+              (pending) => pending.certainOnFrameError,
+            );
+            if (
+              this.following !== null &&
+              probes.length > 0 &&
+              error.code !== "unsupported_version"
+            ) {
+              // The Space refused the frame before dispatch. Only the probe may
+              // be failed certainly: a concurrent write may already be committed,
+              // so it keeps the lost-connection rules and is repeated under its
+              // original id (or fails uncertain when it cannot be repeated).
+              for (const [id, pending] of this.pending) {
+                if (!pending.certainOnFrameError) continue;
+                this.pending.delete(id);
+                window.clearTimeout(pending.timer);
+                pending.reject(error);
+              }
+              socket.close();
+              return;
+            }
+            this.following?.handlers.onError?.(error);
+            this.following = null;
+            this.rejectAll(error);
             socket.close();
             return;
           }
-          this.following?.handlers.onError?.(error);
-          this.following = null;
-          this.rejectAll(error);
-          socket.close();
         }
       });
       socket.addEventListener("close", () => {
@@ -1516,10 +1517,34 @@ export function commandFrame(id: string, name: string, args?: unknown): Record<s
   return { type: "command", id, command: commandPayload(name, args) };
 }
 
-function parse(event: MessageEvent): Frame | null {
+function isRecordEventEnvelope(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const { seq, kind } = value as { seq?: unknown; kind?: unknown };
+  return typeof seq === "string" && typeof kind === "string";
+}
+
+function parse(event: MessageEvent): WireServerFrame | null {
+  let value: unknown;
   try {
-    return JSON.parse(String(event.data)) as Frame;
+    value = JSON.parse(String(event.data));
   } catch {
     return null;
   }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { type } = value as { type?: unknown };
+  if (typeof type !== "string") return null;
+  // The two record-carrying arms are the ones the handlers dereference; the
+  // other arms keep their own runtime guards at the read site.
+  if (type === "event") {
+    if (!isRecordEventEnvelope((value as { event?: unknown }).event)) return null;
+  } else if (type === "snapshot") {
+    const { cursor, events } = value as { cursor?: unknown; events?: unknown };
+    if (
+      typeof cursor !== "string" ||
+      !Array.isArray(events) ||
+      !events.every(isRecordEventEnvelope)
+    )
+      return null;
+  }
+  return value as WireServerFrame;
 }

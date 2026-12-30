@@ -22,17 +22,22 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use neha::coding_conversation::CodingAgentKind;
+use neha::coding_transcript::CodingTranscriptSlice;
+use neha::time::Timestamp;
+
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
 #[cfg(any(windows, test))]
 mod clixml;
+pub(crate) mod coding_transcript;
 mod document_engine;
 mod fs;
-#[cfg(feature = "daemon")]
-pub(crate) use fs::normalize_dos_path;
+pub use fs::normalize_dos_path;
 pub mod mcp;
 pub mod office_runtime;
+mod output_spill;
 mod process;
 mod process_sessions;
 #[cfg(unix)]
@@ -40,8 +45,7 @@ mod pty;
 #[cfg(windows)]
 mod pty_windows;
 mod shell;
-#[cfg(feature = "daemon")]
-pub(crate) use shell::worker_tool_capabilities;
+pub use shell::worker_tool_capabilities;
 mod toolchain_path;
 #[cfg(windows)]
 mod windows_fs;
@@ -63,8 +67,8 @@ pub use process_sessions::{
     ProcessReply, ProcessScreen, SessionEnded, SessionEvent, SessionOwner, SessionScope,
     StartRequest as ProcessStartRequest, StartTicket, WatchFired, WatchRequest, WatchUpdate,
 };
-#[cfg(all(test, unix, feature = "daemon", feature = "test-support"))]
-pub(crate) use process_sessions::{wait_for_exit, wait_for_pid};
+#[cfg(any(test, feature = "test-support"))]
+pub use process_sessions::{process_alive, wait_for_exit, wait_for_pid};
 pub use toolchain_path::machine_home;
 
 #[cfg(windows)]
@@ -506,6 +510,23 @@ impl LocalRuntime {
         self
     }
 
+    /// Reads one historical transcript slice for a coding-agent session.
+    ///
+    /// Only events inside `[started_at, ended_at]` are returned, and the
+    /// session id, path whitelist, symlink refusal, and size bounds apply
+    /// exactly as they do for the daemon's WebSocket RPC. The raw text must
+    /// still pass the Space's scrubber before it is stored or shown.
+    pub async fn coding_transcript_slice(
+        &self,
+        tool: CodingAgentKind,
+        agent_session_id: &str,
+        started_at: Timestamp,
+        ended_at: Timestamp,
+    ) -> Result<CodingTranscriptSlice, String> {
+        coding_transcript::read_historical_slice(self, tool, agent_session_id, started_at, ended_at)
+            .await
+    }
+
     /// Serves one managed process call in this Computer's own process.
     ///
     /// The runtime serves no sessions without a manager, which is the state of
@@ -669,7 +690,7 @@ impl LocalRuntime {
     /// non-directory falls back. A permission or other I/O failure stays an
     /// error so the action reports it instead of running somewhere else.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn with_request_access_fallback(
+    pub fn with_request_access_fallback(
         &self,
         full_access: bool,
         roots: &[String],
@@ -705,8 +726,7 @@ impl LocalRuntime {
     /// Returns whether a missing configured run directory fell back to the
     /// Bot's folder for this request.
     #[must_use]
-    #[cfg_attr(not(feature = "daemon"), allow(dead_code))]
-    pub(crate) fn cwd_fallback(&self) -> bool {
+    pub fn cwd_fallback(&self) -> bool {
         self.cwd_fallback
     }
 
@@ -1421,6 +1441,7 @@ const NOT_FOLDER_ERROR: &str = "the working directory is not a folder";
 pub mod test_support {
     use std::path::{Path, PathBuf};
 
+    pub use super::process_sessions::{wait_for_exit, wait_for_pid};
     pub use super::toolchain_path::machine_home;
     pub use super::{DEFAULT_TIMEOUT, LocalRuntime, RuntimeError};
 

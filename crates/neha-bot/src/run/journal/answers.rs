@@ -279,6 +279,27 @@ pub fn approval_summary(
     neha_record::approval_text::approval_summary(&call.tool, &call.arguments, cwd, style)
 }
 
+/// A text a User reads on the approval card, with any resolved application
+/// context.
+///
+/// App tools name their real application and window; a permission guide card
+/// shows its complete sentence. Calls without a context keep
+/// [`approval_summary`]'s shape.
+pub fn approval_summary_with(
+    call: &LoopCall,
+    cwd: Option<&str>,
+    style: neha::folder::PathStyle,
+    context: Option<&neha_record::approval_text::AppApprovalContext>,
+) -> String {
+    neha_record::approval_text::approval_summary_with(
+        &call.tool,
+        &call.arguments,
+        cwd,
+        style,
+        context,
+    )
+}
+
 /// Whether every Bot a management call names belongs to the acting User.
 ///
 /// Returns whether every Bot one management call names belongs to the user.

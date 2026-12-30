@@ -13,8 +13,8 @@ use neha_host_api::routes::EnterDestination;
 #[cfg(test)]
 use super::HostSpaceMember;
 use super::{
-    HANDOFF_TTL, HostAccount, HostError, HostSession, Hosting, HostingError, MemberCleanupLock,
-    SpaceRuntime, SpaceStatus, control, store,
+    HANDOFF_TTL, HostAccount, HostError, HostSession, HostSpace, Hosting, HostingError,
+    MemberCleanupLock, SpaceRuntime, SpaceStatus, control, store,
 };
 
 /// The only handoff destination a Space page understands. The URL carries a
@@ -157,6 +157,26 @@ impl Hosting {
             .await
     }
 
+    /// Refreshes the Host directory for `space`, preserving a typed
+    /// `OpenFailure::Refused` when an active Space's saved store cannot be
+    /// opened safely instead of collapsing it to a generic store error.
+    async fn refresh_directory_preserving_refusal(
+        self: &Arc<Self>,
+        space: &HostSpace,
+    ) -> Result<(), HostingError> {
+        if let Err(error) = self.refresh_directory_for(space).await {
+            if space.status == SpaceStatus::Active && matches!(&error, HostingError::Store(_)) {
+                match self.open_runtime_for_result(space).await {
+                    Ok(_) => self.refresh_directory_for(space).await?,
+                    Err(failure) => return Err(failure.into_hosting_error(|_| error)),
+                }
+            } else {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Removes one active Member from a Space its Owner owns. The root Account
     /// and its Memberships in every other Space stay signed in.
     pub async fn remove_space_member(
@@ -172,7 +192,7 @@ impl Hosting {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
-        self.refresh_directory_for(&space).await?;
+        self.refresh_directory_preserving_refusal(&space).await?;
         let space = self
             .cp
             .spaces()
@@ -230,19 +250,7 @@ impl Hosting {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if let Err(error) = self.refresh_directory_for(&space).await {
-            // A refused saved store also fails the cold offline directory read.
-            // Open the runtime so the refusal stays typed for the request
-            // instead of becoming a generic store failure.
-            if matches!(&error, HostingError::Store(_)) {
-                match self.open_runtime_for_result(&space).await {
-                    Ok(_) => self.refresh_directory_for(&space).await?,
-                    Err(failure) => return Err(failure.into_hosting_error(|_| error)),
-                }
-            } else {
-                return Err(error);
-            }
-        }
+        self.refresh_directory_preserving_refusal(&space).await?;
         let space = self
             .cp
             .spaces()
@@ -412,9 +420,11 @@ impl Hosting {
         // the only Owner.
         let leave = if space.status == SpaceStatus::Active && !self.placement.is_cluster() {
             let runtime = self
-                .open_runtime_for(&space)
+                .open_runtime_for_result(&space)
                 .await
-                .map_err(|_| HostingError::DirectoryUnavailable)?;
+                .map_err(|failure| {
+                    failure.into_hosting_error(|_| HostingError::DirectoryUnavailable)
+                })?;
             let server = Arc::clone(&runtime.server);
             server
                 .with_roles_lock(async {
@@ -1404,7 +1414,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_space_departures_use_the_backend_without_a_local_directory() {
         let directory = tempdir().unwrap();
-        let store = neha_host::store::HostStore::open(directory.path())
+        let store = neha_host::store::HostStore::open_fast_for_test(directory.path())
             .await
             .unwrap();
         let owner = store
@@ -1560,7 +1570,7 @@ mod tests {
     #[tokio::test]
     async fn offline_remove_rechecks_caller_target_and_owner_roles_under_directory_lock() {
         let directory = tempdir().unwrap();
-        let store = neha_host::store::HostStore::open(directory.path())
+        let store = neha_host::store::HostStore::open_fast_for_test(directory.path())
             .await
             .unwrap();
         let owner = store

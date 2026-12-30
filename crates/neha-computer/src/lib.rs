@@ -23,53 +23,36 @@
 //! machine needs no probe and no sandbox binary to serve a Local Computer.
 //!
 //! [`channel`] holds the JSON frames a real Computer and its Space exchange.
-//! [`screen`] owns the desktop a Hosted Computer keeps for each Bot.
-//! [`resident`] owns runtime selection and File transfers for the daemon.
-//!
-//! The default-off `daemon` feature adds the `daemon` module: the outbound
-//! Computer channel, the Worker runtime, the Worker diagnostics, the
-//! multicall `neha-worker` binary, and [`archive`], the Supervisor's internal
-//! Workspace transfer commands. It stays off so `neha-space` links the runtime
-//! seam without a WebSocket and TLS client stack; `neha-loop` depends only on
-//! the `neha::computer` vocabulary. The `signals` module is the one
-//! Ctrl-C/SIGTERM stop every daemon in the workspace installs.
+//! The resident Computer daemon, its desktop, and the `neha-worker` binary
+//! live in `neha-computer-daemon`, so `neha-space` links this runtime seam
+//! without a WebSocket/TLS client stack or the GUI platform libraries; the
+//! `neha-loop` crate depends only on the `neha::computer` vocabulary.
 
 pub mod action;
-#[cfg(feature = "daemon")]
-pub mod archive;
-#[cfg(feature = "daemon")]
-pub mod browser;
 pub mod channel;
-#[cfg(feature = "daemon")]
-pub mod daemon;
-pub mod desktop_picker;
-#[cfg(target_os = "linux")]
-pub(crate) mod ibus_input;
 pub mod local;
 pub mod output;
 pub mod picture;
-pub mod resident;
-pub mod screen;
-pub mod screen_backend;
-pub mod screen_driver;
-pub mod signals;
 
 // The Computer vocabulary is defined in `neha::computer`; re-export it here so
 // every historical `neha_computer::*` path keeps working.
+pub use neha::coding_conversation::CodingAgentKind;
+pub use neha::coding_transcript::CodingTranscriptSlice;
 pub use neha::computer::*;
+pub use neha::time::Timestamp;
 
 pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
 };
 pub use channel::{
     APPEND_FILE_CAPABILITY, CHANNEL_VERSION, CODING_CONVERSATION_CAPABILITY,
-    CODING_CONVERSATION_CHANNEL_VERSION, COMPUTER_MCP_CAPABILITY, ChannelCapabilities, ChannelMode,
-    ControlEvent, DOCUMENT_ENGINE_CAPABILITY, DeviceFrame, FILE_EDIT_WINDOW_CAPABILITY,
-    HelloRejectReason, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-    MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION,
-    PlatformOs, ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY,
-    SCREEN_CHANGED_WHILE_READY, SyncedProcessSession, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason,
-    WireAction, WirePicture, screen_input_is_stale,
+    CODING_CONVERSATION_CHANNEL_VERSION, CODING_TRANSCRIPT_CAPABILITY, COMPUTER_MCP_CAPABILITY,
+    ChannelCapabilities, ChannelMode, ControlEvent, DOCUMENT_ENGINE_CAPABILITY, DeviceFrame,
+    FILE_EDIT_WINDOW_CAPABILITY, HelloRejectReason, HostFrame, MAX_CHANNEL_FRAME_BYTES,
+    MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
+    MIN_SPACE_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
+    REMOTE_UPDATE_CAPABILITY, SCREEN_CHANGED_WHILE_READY, SyncedProcessSession,
+    WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WireAction, WirePicture, screen_input_is_stale,
 };
 pub use local::{
     DocumentPreview, LocalRuntime, MAX_RENDER_IMAGES, PreviewError, ProcessCall, ProcessChunk,
@@ -86,8 +69,6 @@ pub use picture::{
     MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, encode_picture_owned, fit,
     is_rgb_black, is_rgb_blank,
 };
-pub use screen::{DesktopSettings, DesktopStream, Desktops, ScreenAddress, ScreenError};
-pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

@@ -96,6 +96,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
     const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
     let (directory, running, invite) = running().await;
+    neha_space::test_support::server::allow_loopback_push_for_test(&running);
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
@@ -411,6 +412,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
     const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
     let (_dir, running, invite) = running().await;
+    neha_space::test_support::server::allow_loopback_push_for_test(&running);
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();
@@ -723,6 +725,7 @@ async fn a_reply_only_group_finish_uses_the_replied_bot_projection() {
     const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
     let (_dir, running, invite) = running().await;
+    neha_space::test_support::server::allow_loopback_push_for_test(&running);
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let account: Id = session["account"]["id"].as_str().unwrap().parse().unwrap();

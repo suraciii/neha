@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{Author, EventKind, PageAccess, RunStatus, TaskState};
+use neha::record::{Author, PageAccess, RunStatus, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::tool::{
@@ -134,30 +134,12 @@ use self::runs::{
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                       FROM events";
 
-/// Returns whether the schema 77 event-fact columns and the `run_steers` table
-/// are authoritative in the caller's transaction.
-///
-/// SQLite migrates synchronously on open, so it always is. PostgreSQL runs a
-/// rolling upgrade: a pre-77 Pod may still serve a database whose
-/// `min_reader_version` is lower until `migrate-schema --contract` backfills
-/// the new columns and table. The gate is read inside the same transaction as
-/// the read so a long-lived Pod never serves a stale flag across the flip.
-pub(super) async fn event_facts_readable(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
-    match exec.dialect() {
-        Dialect::Sqlite => Ok(true),
-        Dialect::Postgres => {
-            let mut q = exec.sql();
-            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
-            Ok(exec.fetch_i64(q).await? >= neha::schema::EVENT_FACTS_SCHEMA_VERSION)
-        }
-    }
-}
-
 /// File-path tools whose `arguments_json.path` is extracted for Run summaries.
 const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'edit_file', 'list_files'";
 
 /// Broad built-in tools whose `arguments_json.summary` may carry intent.
-const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script'";
+const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script', 'app_windows', \
+    'app_observe', 'app_act', 'browser_act'";
 
 /// Listing tools whose complete output feeds count result hints.
 const LISTING_OUTPUT_TOOLS: &str =

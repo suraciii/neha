@@ -81,6 +81,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   app_windows: "tool.appWindows",
   app_observe: "tool.appObserve",
   app_act: "tool.appAct",
+  browser_act: "tool.browserAct",
   app_snapshot: "tool.appSnapshot",
   app_click: "tool.appClick",
   app_type: "tool.appType",

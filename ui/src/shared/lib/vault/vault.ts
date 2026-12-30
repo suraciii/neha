@@ -436,8 +436,8 @@ export function vaultValidationErrors(
       errors.exp_month = t("vault.card.error.expiry");
     }
   }
-  // A Vault entry holds a credential, so it must carry at least one secret.
-  // Name the first secret field so the error sits on a control.
+  // A form that declares secret fields needs at least one filled secret;
+  // name the first secret field so the error sits on a control.
   if (secretKeys.length > 0 && secretKeys.every((key) => isBlank(secrets[key]))) {
     const first = secretKeys[0];
     if (first !== undefined && errors[first] === undefined) {
@@ -600,11 +600,11 @@ export interface VaultRequestTarget {
 }
 
 export function vaultRequestTarget(
-  request: Pick<VaultRequest, "schema" | "defaults">,
+  request: Pick<VaultRequest, "schema" | "template" | "defaults">,
 ): VaultRequestTarget | null {
   // Only a field the schema declares readable can name the site: a value the
   // request wrote under `url` or `host` as a secret never reaches the page.
-  const values = vaultDefaults(request.schema, request.defaults);
+  const values = vaultDefaults(vaultRequestSchema(request), request.defaults);
   const bare = typeof values.host === "string" ? values.host.trim() : "";
   // A host field stays as the request gave it, unless it carries a scheme or
   // user information: then only its hostname is shown, like an address.
@@ -800,16 +800,22 @@ export function vaultTemplateSchema(
   }
 }
 
-// The schema the page shows for one entry. A built-in template's shape is the
-// template's own, read in the reader's language; a custom entry carries the
-// schema the User declared; a record written before schemas holds neither and
-// shows its legacy single value instead.
-export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
-  if (entry.template !== null && entry.template !== "custom") {
-    const builtIn = vaultTemplateSchema(entry.template);
+// The schema the page shows for one request or entry. A built-in template's
+// shape is the template's own, read in the reader's language; a custom record
+// carries the schema declared on it; a record written before schemas holds
+// neither and shows its legacy single value instead.
+export function vaultRequestSchema(
+  request: Pick<VaultRequest, "schema" | "template">,
+): VaultSchema | null {
+  if (request.template != null && request.template !== "custom") {
+    const builtIn = vaultTemplateSchema(request.template);
     if (builtIn) return builtIn;
   }
-  return entry.schema ?? null;
+  return request.schema ?? null;
+}
+
+export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
+  return vaultRequestSchema(entry);
 }
 
 // One saved field a controlled screen can blind fill: the Space injects only
@@ -821,7 +827,7 @@ export interface VaultFillField {
   title: string;
 }
 
-/** The fields of a login, payment card, or contact entry a controlled screen can fill. */
+/** The fields of a login, payment card, contact, or custom entry a controlled screen can fill. */
 export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
   if (entry.template === "card") {
     const values = entry.values ?? {};
@@ -849,18 +855,37 @@ export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
       })
       .map((field) => ({ key: field.key, title: field.title }));
   }
+  if (entry.template === "custom") {
+    const schema = vaultEntrySchema(entry);
+    if (!schema) return [];
+    const values = entry.values ?? {};
+    return schema.fields
+      .filter((field) => {
+        if (!isScreenFillableField(field)) return false;
+        if (isSecretField(field)) return true;
+        const value = values[field.key];
+        if (field.type === "string") return typeof value === "string" && value.trim() !== "";
+        return typeof value === "number" && Number.isFinite(value);
+      })
+      .map((field) => ({ key: field.key, title: field.title }));
+  }
   if (entry.template !== "login") return [];
   const schema = vaultEntrySchema(entry);
   if (!schema) return [];
   return schema.fields
-    .filter(
-      (field) =>
-        (field.type === "string" && !isMultilineField(field)) ||
-        field.type === "number" ||
-        field.type === "integer",
-    )
+    .filter(isScreenFillableField)
     .map((field) => ({ key: field.key, title: field.title }))
     .sort((left, right) => fillFieldOrder(left) - fillFieldOrder(right));
+}
+
+// The Space injects only single-line strings and numbers into a controlled
+// screen: multiline strings and booleans are refused.
+function isScreenFillableField(field: VaultFieldSpec): boolean {
+  return (
+    (field.type === "string" && !isMultilineField(field)) ||
+    field.type === "number" ||
+    field.type === "integer"
+  );
 }
 
 // The order a picker offers the common sign-in fields: the username first, the
@@ -872,7 +897,7 @@ function fillFieldOrder(field: VaultFillField): number {
   return 2;
 }
 
-/** The saved login entries that have at least one field a screen can fill. */
+/** The saved entries that have at least one field a screen can fill. */
 export function vaultFillEntries(entries: readonly VaultEntry[] | undefined): VaultEntry[] {
   if (!entries || entries.length === 0) return [];
   return entries.filter((entry) => entry.readable !== false && vaultFillFields(entry).length > 0);

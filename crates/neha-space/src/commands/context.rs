@@ -486,12 +486,6 @@ impl<'a> CommandContext<'a> {
         self.files.blobs
     }
 
-    /// The per-Space File byte quota and its in-flight reservations.
-    #[cfg(test)]
-    pub(crate) fn file_quota(&self) -> &'a Arc<FileQuota> {
-        self.files.quota
-    }
-
     /// The Provider keys.
     pub fn secrets(&self) -> &'a crate::secrets::Secrets {
         self.secrets.provider_keys

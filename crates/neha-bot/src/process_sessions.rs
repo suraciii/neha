@@ -23,6 +23,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use neha::coding_conversation::{
+    CodingAgentKind, detect_coding_agent_command, extract_session_id_from_command,
+    is_safe_session_id,
+};
 use neha::computer::{ProcessReply, SyncedProcessSession};
 use neha::id::Id;
 use neha::vault::SecretString;
@@ -142,6 +146,41 @@ pub struct LaunchSecrets {
     pub values: Vec<SecretString>,
 }
 
+/// The coding-agent context one session started under.
+///
+/// A background session can recover this from its durable row; a Run-bound
+/// session keeps it in memory so `process_read(view: "conversation")` can
+/// sanitize its prompt without a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionAgentContext {
+    /// The recognized coding agent the command drives.
+    pub kind: CodingAgentKind,
+    /// The command summary the agent prompt sanitizer reads.
+    pub command_summary: String,
+    /// The explicit business session id the command named, when safe.
+    pub agent_session_id: Option<String>,
+}
+
+/// Derives one session's coding-agent context from its durable row.
+#[must_use]
+pub fn session_agent_context_from_row(row: &BackgroundProcessRow) -> Option<SessionAgentContext> {
+    let kind = row
+        .agent_tool
+        .as_deref()
+        .and_then(CodingAgentKind::parse)
+        .or_else(|| detect_coding_agent_command(&row.command_summary))?;
+    let agent_session_id = row
+        .agent_session_id
+        .clone()
+        .filter(|id| is_safe_session_id(id))
+        .or_else(|| extract_session_id_from_command(kind, &row.command_summary));
+    Some(SessionAgentContext {
+        kind,
+        command_summary: row.command_summary.clone(),
+        agent_session_id,
+    })
+}
+
 /// What one session belongs to.
 #[derive(Clone)]
 struct Entry {
@@ -166,6 +205,8 @@ struct Entry {
     background: bool,
     /// The deterministic ownership key of a background session.
     owner_key: Option<String>,
+    /// The coding-agent context the session started under, when recognized.
+    agent: Option<SessionAgentContext>,
     /// When the Space last saw output from this session, for listings.
     last_output: Instant,
 }
@@ -574,6 +615,7 @@ impl ProcessSessions {
                     secrets: Some(secrets),
                     background: false,
                     owner_key: None,
+                    agent: None,
                     last_output: self.clock.monotonic_now(),
                 },
             );
@@ -673,6 +715,7 @@ impl ProcessSessions {
                     secrets,
                     background: true,
                     owner_key: Some(owner_key.to_owned()),
+                    agent: None,
                     last_output: self.clock.monotonic_now(),
                 },
             );
@@ -703,9 +746,39 @@ impl ProcessSessions {
                 secrets,
                 background: true,
                 owner_key: Some(row.owner_key.clone()),
+                agent: session_agent_context_from_row(row),
                 last_output: self.clock.monotonic_now(),
             },
         );
+    }
+
+    /// Records the coding-agent context one session started under.
+    pub fn set_agent_context(
+        &self,
+        computer: Id,
+        session: &str,
+        context: Option<SessionAgentContext>,
+    ) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = sessions.get_mut(session)
+            && entry.computer == computer
+        {
+            entry.agent = context;
+        }
+    }
+
+    /// Returns the coding-agent context one live session started under.
+    #[must_use]
+    pub fn agent_context(&self, computer: Id, session: &str) -> Option<SessionAgentContext> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .filter(|entry| entry.computer == computer)
+            .and_then(|entry| entry.agent.clone())
     }
 
     /// Records that one Run is about to start a session on one Computer.
@@ -2356,6 +2429,7 @@ mod tests {
                 text: "new".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk {
                 cursor: 12,
@@ -2363,6 +2437,7 @@ mod tests {
                 text: "er".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             exited: false,
             exit_code: None,
@@ -2408,6 +2483,7 @@ mod tests {
                 text: delivered,
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2454,6 +2530,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2478,6 +2555,7 @@ mod tests {
                 text: format!("{suffix}xxxx"),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: true,
@@ -2517,6 +2595,7 @@ mod tests {
                 text: part1.to_owned(),
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2547,6 +2626,7 @@ mod tests {
                 text: format!("{part2}xxxx"),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: true,
@@ -2591,6 +2671,7 @@ mod tests {
                 text: "1234567890s1234567890s".to_owned(),
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2624,6 +2705,7 @@ mod tests {
                 text: "1234567890s".to_owned(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: true,
@@ -2734,6 +2816,7 @@ mod tests {
                 text: "hello".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: neha::computer::Chunk {
                 cursor: 7,
@@ -2741,6 +2824,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             exited: false,
             exit_code: None,
@@ -2806,6 +2890,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: neha::computer::Chunk {
                 cursor: 7,
@@ -2813,6 +2898,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             exited: true,
             exit_code: Some(0),
@@ -3021,6 +3107,7 @@ mod tests {
                 text: "hello".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk {
                 cursor: 7,
@@ -3028,6 +3115,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             exited: false,
             exit_code: None,
@@ -3077,6 +3165,7 @@ mod tests {
                         text: secret[..half].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3130,6 +3219,7 @@ mod tests {
                         text: secret[half..].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3169,6 +3259,7 @@ mod tests {
                         text: secret[..half].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3215,6 +3306,7 @@ mod tests {
                         text: "xyz".to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3287,6 +3379,7 @@ mod tests {
                 text: "ok".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -3355,6 +3448,7 @@ mod tests {
                     text: piece.to_owned(),
                     lost_bytes: 0,
                     at_end: index == 399,
+                    full_output_path: None,
                 },
                 stderr: Chunk::default(),
                 exited: index == 399,
@@ -3384,5 +3478,44 @@ mod tests {
             (computer_cursor, 0),
             "the final cursor accounts for every raw byte exactly once"
         );
+    }
+
+    #[test]
+    fn windowed_preserves_full_output_path_on_evicted_chunk() {
+        use neha::computer::{Chunk, ProcessReply};
+
+        let scrubber = crate::run::redaction::Scrubbed::new(None, &[]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let reply = ProcessReply {
+            watch_id: None,
+            session: "session-spilled".to_owned(),
+            stdout: Chunk {
+                cursor: 0,
+                next_cursor: 1030,
+                text: "tail\n!".to_owned(),
+                lost_bytes: 1024,
+                at_end: true,
+                full_output_path: Some(".neha-outputs/session-spilled.stdout.log".to_owned()),
+            },
+            stderr: Chunk::default(),
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+            conversation: None,
+        };
+        let windowed = sessions
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
+            .expect("windowed preserves spill pointer");
+        assert_eq!(
+            windowed.stdout.full_output_path.as_deref(),
+            Some(".neha-outputs/session-spilled.stdout.log")
+        );
+        assert_eq!(windowed.stdout.lost_bytes, 1024);
+        assert_eq!(windowed.stderr.full_output_path, None);
     }
 }

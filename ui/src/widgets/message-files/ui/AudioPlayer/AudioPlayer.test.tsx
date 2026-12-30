@@ -5,7 +5,7 @@ import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { createAudioPlaybackController } from "@/shared/lib/interaction";
 import { claimAudioChannel } from "@/shared/voice";
-import { fileOf } from "@/test/fakeSpace";
+import { fileOf } from "@/test/builders";
 import AudioPlayer from "./AudioPlayer";
 
 function audioFile(overrides: Partial<FileSummary> = {}): FileSummary {
@@ -71,6 +71,14 @@ describe("AudioPlayer", () => {
 
     await waitFor(() => expect(view.container.querySelector(".file-card")).toBeTruthy());
     expect(view.container.querySelector(".audio-player")).toBeNull();
+
+    // A refused play released its file-player claim, so the next audio owner
+    // does not pause an already-failed player.
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+    pause.mockClear();
+    const release = claimAudioChannel("read-aloud", vi.fn());
+    expect(pause).not.toHaveBeenCalled();
+    release();
   });
 
   it("pauses the media element when the player is cleaned up", () => {

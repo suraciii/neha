@@ -141,76 +141,84 @@ function renderPanel(options: Options = {}) {
   const templateLink = typeof sourceLink === "function" ? sourceLink : () => sourceLink ?? null;
   return render(() => (
     <BotPanel
-      initialTab={options.initialTab}
-      intent={options.intent ?? null}
-      onIntentHandled={options.onIntentHandled ?? (() => {})}
-      soloLocal={options.getSoloLocal ? options.getSoloLocal() : options.soloLocal}
-      mobile={options.mobile}
-      account={space.account}
-      boards={[]}
-      commands={commands}
-      bot={bot()}
-      computer={options.computer ?? null}
-      computers={options.computers ?? []}
-      models={options.models ?? []}
-      providers={options.providers ?? []}
-      voiceConfig={options.voiceConfig}
-      deploymentCredit={options.deploymentCredit}
-      allowPersonalProviders={options.allowPersonalProviders}
-      rules={[]}
-      memories={options.memories ?? memories()}
-      users={users()}
-      skills={options.skills ?? []}
-      mcps={options.mcps ?? []}
-      packages={options.packages}
-      computeSupported={options.computeSupported}
-      status="idle"
-      activity={null}
-      busy={options.getBusy ? options.getBusy() : (options.busy ?? false)}
-      error={null}
-      onClose={() => {}}
-      onRename={options.onRename ?? answer}
-      onDescription={options.onDescription ?? answer}
-      onInstructions={options.onInstructions ?? answer}
-      onPicture={answer}
-      onAccess={options.onAccess ?? accessAnswer}
-      onResponseMode={options.onResponseMode ?? answer}
-      onToggleTools={options.onToggleTools}
-      onManagePlugins={() => {}}
-      onOpenComputerSettings={options.onOpenComputerSettings}
-      onRequestDelete={options.onRequestDelete ?? (() => {})}
-      onShareAsTemplate={options.onShareAsTemplate}
-      publicPagesEnabled={options.publicPagesEnabled}
-      tempChatEnabled={options.tempChatEnabled}
-      templateLink={templateLink()}
-      onTemplateLinkChanged={options.onTemplateLinkChanged}
-      channelsEnabled={options.channelsEnabled}
-      onOpenChannels={options.onOpenChannels}
-      onModel={options.onModel ?? answer}
-      onGrantAdd={() => {}}
-      onGrantRemove={() => {}}
-      onReadGrantAdd={() => {}}
-      onReadGrantRemove={() => {}}
-      onFullAccess={() => {}}
-      onMove={() => {}}
-      onReset={() => {}}
-      onRuleAdd={() => {}}
-      onRulesRemove={() => {}}
-      onMemoryRemove={() => {}}
-      onMemorySave={answer}
-      standing={standing}
-      onAutomationLoad={() => {}}
-      onAutomationHistory={() => {}}
-      onAutomationPause={() => {}}
-      onAutomationRun={() => {}}
-      onAutomationRemove={async () => {}}
-      onAutomationEdit={() => {}}
-      notificationBusy={() => false}
-      notificationMuted={() => (options.notificationMuted ? options.notificationMuted() : false)}
-      onNotificationMute={async (_scope, muted) =>
-        options.onNotificationMute ? options.onNotificationMute(muted) : answer()
-      }
-      groupIds={[]}
+      bot={{
+        bot: () => bot(),
+        computer: () => options.computer ?? null,
+        computers: () => options.computers ?? [],
+        rules: () => [],
+        memories: () => options.memories ?? memories(),
+        users: () => users(),
+        skills: () => options.skills ?? [],
+        mcps: () => options.mcps ?? [],
+        packages: () => options.packages,
+        computeSupported: () => options.computeSupported,
+        standing: () => standing,
+        status: () => "idle",
+        activity: () => null,
+        busy: () => (options.getBusy ? options.getBusy() : (options.busy ?? false)),
+        error: () => null,
+        voiceConfig: () => options.voiceConfig,
+        groupIds: () => [],
+        inGroup: () => undefined,
+        vaultEvents: () => undefined,
+      }}
+      workspace={{
+        account: () => space.account,
+        soloLocal: () => (options.getSoloLocal ? options.getSoloLocal() : options.soloLocal),
+        mobile: () => options.mobile,
+        boards: () => [],
+        commands,
+        models: () => options.models ?? [],
+        providers: () => options.providers ?? [],
+        deploymentCredit: () => options.deploymentCredit,
+        billingUrl: () => undefined,
+        allowPersonalProviders: () => options.allowPersonalProviders,
+        vendors: () => undefined,
+        publicPagesEnabled: () => options.publicPagesEnabled,
+        tempChatEnabled: () => options.tempChatEnabled,
+        templateLink: () => templateLink(),
+        channelsEnabled: () => options.channelsEnabled,
+        settingsOpen: () => undefined,
+      }}
+      actions={{
+        renameBot: options.onRename ?? answer,
+        saveBotDescription: options.onDescription ?? answer,
+        saveBotInstructions: options.onInstructions ?? answer,
+        saveBotPicture: answer,
+        updateBotAccess: (access) => (options.onAccess ? options.onAccess(access) : accessAnswer()),
+        setResponseMode: options.onResponseMode ?? answer,
+        setBotTools: options.onToggleTools,
+        saveBotModel: options.onModel ?? answer,
+        grantFolder: () => {},
+        dropGrant: () => {},
+        grantReadFolder: () => {},
+        dropReadGrant: () => {},
+        setFullAccess: () => {},
+        moveBotTo: () => {},
+        resetWorkspace: () => {},
+        removeRules: () => {},
+        saveMemory: answer,
+        removeMemory: () => {},
+        loadAutomations: () => {},
+      }}
+      nav={{
+        initialTab: () => options.initialTab,
+        intent: () => options.intent ?? null,
+        onIntentHandled: options.onIntentHandled ?? (() => {}),
+        onClose: () => {},
+        managePlugins: () => {},
+        requestDelete: () => options.onRequestDelete?.(),
+        shareAsTemplate: options.onShareAsTemplate,
+        templateLinkChanged: options.onTemplateLinkChanged,
+        openChannels: options.onOpenChannels,
+        openComputerSettings: options.onOpenComputerSettings,
+      }}
+      notifications={{
+        muted: () => (options.notificationMuted ? options.notificationMuted() : false),
+        busy: () => false,
+        change: async (_scope, muted) =>
+          options.onNotificationMute ? options.onNotificationMute(muted) : answer(),
+      }}
     />
   ));
 }
@@ -1136,6 +1144,31 @@ describe("the Bot settings home", () => {
     expect(onShareAsTemplate).toHaveBeenCalledWith(space.bot);
     // The Share sheet remains the way to publish again.
     expect(view.container.querySelector("[data-bot-share]")).toBeTruthy();
+  });
+
+  it("keeps keyboard focus inside the panel after revoking removes its trigger", async () => {
+    const [link, setLink] = createSignal<BotTemplateStatusResult | null>(activeTemplateLink());
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: () => link(),
+      onTemplateLinkChanged: async () => {
+        setLink(revokedTemplateLink());
+      },
+    });
+    const scope = within(view.container);
+    flush(() => fireEvent.click(scope.getByRole("button", { name: "Revoke link" })));
+    flush(() => fireEvent.click(scope.getByRole("button", { name: "Revoke link" })));
+
+    await waitFor(() => {
+      expect(view.container.textContent).toContain("This link no longer works");
+    });
+    await waitFor(() => {
+      const active = document.activeElement;
+      expect(active).not.toBe(document.body);
+      expect(active).toBeInstanceOf(HTMLElement);
+      expect(panel(view).contains(active as Node)).toBe(true);
+    });
+    expect(document.activeElement).toBe(panel(view));
   });
 
   it("reports a failed revoke on the link row and keeps the link", async () => {
@@ -2492,6 +2525,77 @@ describe("sharing a Bot", () => {
     expect(shareSheet().querySelector('fieldset[aria-label="Group response mode"]')).toBeNull();
   });
 
+  it("reflects a remote response_mode update received while away on Memory", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    const modes = () =>
+      Array.from(
+        live.view.container
+          .querySelector<HTMLElement>('fieldset[aria-label="Group response mode"]')
+          ?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      );
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    const memoryTab =
+      live.view.container.querySelector<HTMLButtonElement>('[data-bot-tab="memory"]');
+    if (!memoryTab) throw new Error("no memory tab");
+    flush(() => fireEvent.click(memoryTab));
+    await waitFor(() => expect(panel(live.view).getAttribute("data-bot-section")).toBe("memory"));
+
+    // A remote update arrives while BotInfoTab is unmounted.
+    flush(() => live.setBot((known) => ({ ...known, response_mode: "all" })));
+
+    const backBtn = live.view.container.querySelector<HTMLButtonElement>("[data-bot-back]");
+    if (!backBtn) throw new Error("no back button");
+    flush(() => fireEvent.click(backBtn));
+    await waitFor(() => expect(panel(live.view).getAttribute("data-bot-section")).toBe("info"));
+
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("reflects authoritative response_mode after an in-flight write fails while away on Memory", async () => {
+    const [bot] = createSignal<Bot>({ ...space.bot, response_mode: "all" });
+    let finishWrite!: (saved: boolean) => void;
+    const onResponseMode = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishWrite = resolve;
+        }),
+    );
+    const view = renderPanel({ getBot: bot, onResponseMode });
+    const modes = () =>
+      Array.from(
+        view.container
+          .querySelector<HTMLElement>('fieldset[aria-label="Group response mode"]')
+          ?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      );
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true");
+
+    // Start switching to "mentions" optimistically, then leave the home tab
+    // before the write fails.
+    flush(() => fireEvent.click(modes()[0] as HTMLButtonElement));
+    expect(onResponseMode).toHaveBeenCalledWith("mentions");
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    const memoryTab = view.container.querySelector<HTMLButtonElement>('[data-bot-tab="memory"]');
+    if (!memoryTab) throw new Error("no memory tab");
+    flush(() => fireEvent.click(memoryTab));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("memory"));
+
+    finishWrite(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bot().response_mode).toBe("all");
+
+    const backBtn = view.container.querySelector<HTMLButtonElement>("[data-bot-back]");
+    if (!backBtn) throw new Error("no back button");
+    flush(() => fireEvent.click(backBtn));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("offers both panes to a shared Space and only a copy to a personal Local Deployment", async () => {
     const [solo, setSolo] = createSignal(false);
     const live = renderLive({
@@ -2892,7 +2996,7 @@ describe("the identity editor and the profile's one-time request", () => {
     expect(handled).toHaveBeenCalledTimes(1);
     identity.unmount();
 
-    const picture = renderPanel({
+    const _picture = renderPanel({
       intent: { bot: space.bot.id, kind: "picture" },
       onIntentHandled: vi.fn(),
     });
@@ -3091,6 +3195,33 @@ describe("a profile request that arrives with the Bot's own read", () => {
     flush(() => fireEvent.keyDown(desc, { key: "Escape" }));
     expect(desc.value).toBe("Fresh notes");
     expect(view.container.querySelector("[data-bot-description-error]")).toBeNull();
+  });
+
+  it("reads changing values through its grouped ports without remounting the panel", () => {
+    const [bot, setBot] = createSignal<Bot>({ ...space.bot, name: "Scout" });
+    const [busy, setBusy] = createSignal(false);
+    const [muted, setMuted] = createSignal(false);
+    const view = renderPanel({ getBot: bot, getBusy: busy, notificationMuted: () => muted() });
+    const root = panel(view);
+    openIdentity(view);
+    expect(field(view, "bot_name").value).toBe("Scout");
+    const scope = within(view.container);
+    const bell = () =>
+      scope.getByRole("switch", {
+        name: t("notify.bot.switch", { name: bot().name }),
+      }) as HTMLInputElement;
+    expect(bell().checked).toBe(true);
+
+    flush(() => setBot({ ...bot(), name: "Scout Updated" }));
+    expect(field(view, "bot_name").value).toBe("Scout Updated");
+    expect(bell().checked).toBe(true);
+
+    flush(() => setBusy(true));
+    expect(field(view, "bot_name").disabled).toBe(true);
+    flush(() => setBusy(false));
+    flush(() => setMuted(true));
+    expect(bell().checked).toBe(false);
+    expect(panel(view)).toBe(root);
   });
 
   it("keeps Share and picture clicks alive while an inline save marks the panel busy", async () => {

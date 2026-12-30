@@ -30,57 +30,78 @@ function renderPanel(options: PanelOptions = {}) {
   const onOpenApprovals = vi.fn(options.onOpenApprovals ?? (() => {}));
   const view = render(() => (
     <BotPanel
-      initialTab={options.initialTab ?? "rules"}
-      account={space.account}
-      boards={[]}
-      commands={commands}
-      bot={bot()}
-      computer={computer()}
-      computers={computers()}
-      models={[]}
-      providers={[]}
-      rules={options.rules ?? []}
-      memories={options.memories ?? memories()}
-      users={[]}
-      skills={[]}
-      mcps={[]}
-      status="idle"
-      activity={null}
-      busy={false}
-      error={null}
-      onClose={() => {}}
-      onRename={async () => true}
-      onDescription={async () => true}
-      onInstructions={async () => true}
-      onPicture={async () => true}
-      onAccess={() => ({ ok: true })}
-      onResponseMode={async () => true}
-      onManagePlugins={() => {}}
-      onRequestDelete={() => {}}
-      onModel={async () => true}
-      onGrantAdd={() => {}}
-      onGrantRemove={() => {}}
-      onReadGrantAdd={() => {}}
-      onReadGrantRemove={() => {}}
-      onFullAccess={() => {}}
-      onMove={() => {}}
-      onReset={() => {}}
-      onRuleAdd={async () => {}}
-      onRulesRemove={onRulesRemove}
-      onMemoryRemove={() => {}}
-      onMemorySave={async () => true}
-      onOpenApprovals={onOpenApprovals}
-      standing={emptyAutomations()}
-      onAutomationLoad={() => {}}
-      onAutomationHistory={() => {}}
-      onAutomationPause={() => {}}
-      onAutomationRun={() => {}}
-      onAutomationRemove={async () => {}}
-      onAutomationEdit={() => {}}
-      notificationBusy={() => false}
-      notificationMuted={() => false}
-      onNotificationMute={async () => true}
-      groupIds={[]}
+      bot={{
+        bot,
+        computer,
+        computers,
+        rules: () => options.rules ?? [],
+        memories: () => options.memories ?? memories(),
+        users: () => [],
+        skills: () => [],
+        mcps: () => [],
+        packages: () => undefined,
+        computeSupported: () => undefined,
+        standing: () => emptyAutomations(),
+        status: () => "idle",
+        activity: () => null,
+        busy: () => false,
+        error: () => null,
+        voiceConfig: () => undefined,
+        groupIds: () => [],
+        inGroup: () => undefined,
+        vaultEvents: () => undefined,
+      }}
+      workspace={{
+        account: () => space.account,
+        soloLocal: () => undefined,
+        mobile: () => undefined,
+        boards: () => [],
+        commands,
+        models: () => [],
+        providers: () => [],
+        deploymentCredit: () => undefined,
+        billingUrl: () => undefined,
+        allowPersonalProviders: () => undefined,
+        vendors: () => undefined,
+        publicPagesEnabled: () => undefined,
+        tempChatEnabled: () => undefined,
+        templateLink: () => null,
+        channelsEnabled: () => undefined,
+        settingsOpen: () => undefined,
+      }}
+      actions={{
+        renameBot: async () => true,
+        saveBotDescription: async () => true,
+        saveBotInstructions: async () => true,
+        saveBotPicture: async () => true,
+        updateBotAccess: async () => ({ ok: true }),
+        setResponseMode: async () => true,
+        saveBotModel: async () => true,
+        grantFolder: () => {},
+        dropGrant: () => {},
+        grantReadFolder: () => {},
+        dropReadGrant: () => {},
+        setFullAccess: () => {},
+        moveBotTo: () => {},
+        resetWorkspace: () => {},
+        removeRules: onRulesRemove,
+        saveMemory: async () => true,
+        removeMemory: () => {},
+        loadAutomations: () => {},
+      }}
+      nav={{
+        initialTab: () => options.initialTab ?? "rules",
+        intent: () => null,
+        onClose: () => {},
+        managePlugins: () => {},
+        requestDelete: () => {},
+        openApprovals: onOpenApprovals,
+      }}
+      notifications={{
+        muted: () => false,
+        busy: () => false,
+        change: async () => true,
+      }}
     />
   ));
   return Object.assign(view, { onRulesRemove, onOpenApprovals });

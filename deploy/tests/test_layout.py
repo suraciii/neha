@@ -363,7 +363,47 @@ class DeploymentLayoutTests(unittest.TestCase):
 class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.release = load_yaml(REPO_ROOT / ".github" / "workflows" / "release.yml")
+        self.release_promote = load_yaml(
+            REPO_ROOT / ".github" / "workflows" / "release-promote.yml"
+        )
         self.nightly = load_yaml(REPO_ROOT / ".github" / "workflows" / "nightly.yml")
+
+    def test_release_promote_is_least_privilege_and_serialized_with_release(self) -> None:
+        self.assertEqual(
+            self.release_promote["concurrency"]["group"],
+            self.release["concurrency"]["group"],
+            "release-promote.yml must share concurrency.group with release.yml",
+        )
+        self.assertIs(self.release_promote["concurrency"]["cancel-in-progress"], False)
+        jobs = self.release_promote["jobs"]
+        self.assertEqual(set(jobs), {"promote"})
+        perms = jobs["promote"].get("permissions") or {}
+        self.assertNotIn("id-token", perms)
+        self.assertNotIn("attestations", perms)
+        promote_text = (
+            REPO_ROOT / ".github" / "workflows" / "release-promote.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("NEHA_RELEASE_SIGNING_KEY", promote_text)
+        self.assertNotIn("ANDROID_KEYSTORE", promote_text)
+        uses = [str(step.get("uses", "")) for step in jobs["promote"].get("steps", [])]
+        self.assertFalse(
+            any(u.startswith("Swatinem/rust-cache") for u in uses),
+            "release-promote.yml must not use mutable rust-cache",
+        )
+
+    def test_release_promote_verifies_draft_asset_sizes_and_digests_against_manifest(self) -> None:
+        steps = self.release_promote["jobs"]["promote"].get("steps", [])
+        verify_step = next(
+            step
+            for step in steps
+            if "Verify all 23 draft assets and the signed manifest" in str(step.get("name", ""))
+        )
+        run_script = str(verify_step.get("run", ""))
+        self.assertIn("neha-release-manifest verify", run_script)
+        self.assertIn("required_artifacts", run_script)
+        self.assertIn('asset.get("size")', run_script)
+        self.assertIn('asset.get("digest")', run_script)
+        self.assertIn("sha256:", run_script)
 
     def test_attested_release_jobs_never_use_mutable_rust_cache(self) -> None:
         attested_jobs = 0

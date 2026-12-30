@@ -31,7 +31,9 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 7. Production code of every `domain` crate never touches filesystem,
    environment, process, async I/O, or direct wall-clock tokens
    (`std::fs`, `std::env`, `std::process`, `tokio::{fs,net,process}`,
-   `SystemTime::now`, `Instant::now`) outside a shrinking allowlist.
+   `SystemTime::now`, `Instant::now`, `Timestamp::now`) outside a shrinking
+   allowlist; the single `Timestamp::now` definition file (the clock seam) is
+   exempt.
 8. Production code reads the `events` table (`FROM events`, `JOIN events`, or
    `events_from`) only in the event-stream, fanout, pruning, metadata, migration,
    and compatibility-fallback modules listed in `EVENT_READ_ALLOWLIST`.
@@ -156,8 +158,17 @@ DOMAIN_IO_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("tokio::process", re.compile(r"\btokio\s*::\s*process\b")),
     ("SystemTime::now", re.compile(r"\bSystemTime\s*::\s*now\b")),
     ("Instant::now", re.compile(r"\bInstant\s*::\s*now\b")),
+    ("Timestamp::now", re.compile(r"\bTimestamp\s*::\s*now\b")),
 )
 DOMAIN_IO_TOKEN_NAMES = frozenset(token for token, _ in DOMAIN_IO_PATTERNS)
+
+# The one definition file of the injected clock seam. `Timestamp::now` owns
+# the single operating-system wall-clock read the whole workspace builds on;
+# every other domain production file must read time through an injected
+# [`Clock`], so this file is the sole exemption for that token.
+DOMAIN_IO_DEFINITION_FILES: dict[str, frozenset[str]] = {
+    "crates/neha/src/time.rs": frozenset({"Timestamp::now"}),
+}
 
 # Shrinking ratchet of existing production environment, filesystem, process,
 # and direct-clock reads inside `domain` crates. Keys are
@@ -186,6 +197,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         {
             "neha-host",
             "neha-host-api",
+            "neha-computer-daemon",
             "neha-gateway",
             "neha-deployment",
             "neha-relay",
@@ -209,13 +221,18 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-mcp",
             "neha-channel",
             "neha-computer",
+            "neha-computer-daemon",
             "neha-loop",
         },
         "keep `neha-host` the pure Control Plane; the Deployment runtime lives in `neha-deployment`",
     ),
     "neha-computer": (
         {"neha-vault"},
-        "keep `neha-computer` an infra adapter below the Vault domain; wire credential lookups through its port",
+        "keep `neha-computer` a shared runtime below the Vault domain; wire credential lookups through its port",
+    ),
+    "neha-computer-daemon": (
+        {"neha-vault"},
+        "keep `neha-computer-daemon` an infra adapter below the Vault domain; wire credential lookups through its port",
     ),
     "neha-ssh": (
         {"neha-vault"},
@@ -366,6 +383,7 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "landing",
     "management",
     "mcp_discovery",
+    "mcp_url_plugin",
     "member_leave",
     "plane",
     "public_links",
@@ -382,10 +400,8 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
 COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("approvals", "runs"),
     ("automation", "chats"),
-    ("board", "runs"),
     ("bots", "plugins"),
     ("chats", "board"),
-    ("plugins", "bots"),
     ("runs", "automation"),
     ("runs", "skill"),
 })
@@ -430,6 +446,13 @@ NEHA_APP_API_PATH_RE = re.compile(
     r"""["']/api/|\}/api/|(?:https?|wss?)://[^"'\s]*/api/"""
 )
 
+# Raw API paths in Android Java sources must use the generated `Endpoints`
+# constants and path builders; match bare, format-prefixed, and absolute URL
+# literals.
+JAVA_API_PATH_RE = re.compile(
+    r'"/api/|%(?:\d+\$)?s/api/|(?:https?|wss?)://[^"\s]*/api/'
+)
+
 # Shrinking ratchet of documented migration/diagnostic exceptions to the
 # production `information_schema.` ban. Entries are workspace-relative file
 # paths; stale entries fail. Never add an entry for a startup or read probe:
@@ -458,9 +481,8 @@ NORMAL_SQLX_ALLOWED_CRATES = frozenset({
 SQLX_TOKEN_RE = re.compile(r"\bsqlx\b")
 
 # Production modules that own the ordered event stream, fanout, pruning,
-# projection metadata/recovery, offline migration, or the rolling-upgrade
-# fallbacks still needed while a pre-77 Pod may serve. A new event read stays
-# out of every other module: materialize the fact in its canonical table.
+# projection metadata/recovery, or offline migration/backfill. A new event read
+# stays out of every other module: materialize the fact in its canonical table.
 EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-record-sql/src/postgres/schema/security.rs",
     "crates/neha-record-sql/src/migration.rs",
@@ -471,10 +493,6 @@ EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-record-sql/src/store/postgres.rs",
     "crates/neha-record-sql/src/store/projection_metadata.rs",
     "crates/neha-record-sql/src/store/reads.rs",
-    "crates/neha-record-sql/src/store/reads/automation.rs",
-    "crates/neha-record-sql/src/store/reads/route.rs",
-    "crates/neha-record-sql/src/store/reads/runs.rs",
-    "crates/neha-record-sql/src/store/reads/snapshot.rs",
     "crates/neha-record-sql/src/store/sqlite.rs",
     "crates/neha-record/src/store/mod.rs",
     "crates/neha-record/src/store/reader/mod.rs",
@@ -1231,6 +1249,7 @@ def check_domain_io_fence(
                 continue
             cleaned, _ = cache.stripped_no_strings(path)
             rel = path.relative_to(root).as_posix()
+            exempt_tokens = DOMAIN_IO_DEFINITION_FILES.get(rel, frozenset())
             starts = _line_starts(cleaned)
             hits: dict[str, int] = {}
             for token, pattern in DOMAIN_IO_PATTERNS:
@@ -1247,6 +1266,8 @@ def check_domain_io_fence(
                     if token in DOMAIN_IO_TOKEN_NAMES:
                         hits.setdefault(token, _line_of(starts, use_match.start()))
             for token, lineno in sorted(hits.items(), key=lambda item: item[1]):
+                if token in exempt_tokens:
+                    continue
                 key = (crate, token, rel)
                 if key in allowlist:
                     seen_allowlisted.add(key)
@@ -2016,7 +2037,7 @@ def check_control_plane_isolation(
 CONTROL_PLANE_STORE_ACCESSOR_RE = re.compile(
     r"\bpub(?:\([^)]*\))?\s+fn\s+store\s*\(\s*&self\s*\)"
 )
-CONTROL_PLANE_STORE_CALL_RE = re.compile(r"\.store\(\)")
+CONTROL_PLANE_STORE_CALL_RE = re.compile(r"\.store\s*\(\s*\)|\.store\s*\.[a-z_]")
 
 
 def check_control_plane_store_boundary(
@@ -2027,7 +2048,7 @@ def check_control_plane_store_boundary(
     Production callers reach Host state through `ControlPlane::spaces`,
     `sessions`, `accounts`, and `maintenance`; `ControlPlane::store` is a
     test-only accessor, and the Deployment runtime and Control Plane routes
-    must not call it.
+    must neither call it nor reach through a `.store.` field access.
     """
     problems: list[str] = []
     host_src = root / "crates" / "neha-host" / "src"
@@ -2062,13 +2083,15 @@ def check_control_plane_store_boundary(
             if is_test_path(path, crate_src, test_only):
                 continue
             cleaned, _ = cache.stripped_no_strings(path)
-            for lineno, line in enumerate(cleaned.splitlines(), 1):
-                if CONTROL_PLANE_STORE_CALL_RE.search(line):
-                    rel = path.relative_to(root).as_posix()
-                    problems.append(
-                        f"{rel}:{lineno}: production code must not call `.store()` "
-                        "(use ControlPlane::spaces/sessions/accounts/maintenance)"
-                    )
+            starts = _line_starts(cleaned)
+            for match in CONTROL_PLANE_STORE_CALL_RE.finditer(cleaned):
+                rel = path.relative_to(root).as_posix()
+                lineno = _line_of(starts, match.start())
+                problems.append(
+                    f"{rel}:{lineno}: production code must not reach the raw Host store "
+                    "(`.store()` or `.store.`) "
+                    "(use ControlPlane::spaces/sessions/accounts/maintenance)"
+                )
     return problems
 
 
@@ -2863,12 +2886,172 @@ def check_command_domain_fences(
     return problems
 
 
+_TS_REGEX_PREFIX_CHARS = set("(,=:[!&|?{};+-*%<>~^")
+
+
+def strip_ts_comments(src: str) -> str:
+    """Blank TypeScript/TSX comments while keeping literals and line numbers.
+
+    Strings, template literals (including their `${...}` expressions), and
+    regex literals are copied verbatim. Comments keep their newlines, so the
+    returned text has the same line numbering as `src`; scanning the whole
+    result lets `UI_API_PATH_RE` see a template interpolation that spans
+    lines.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    mode = "code"
+    template_braces: list[int] = []
+    brace_depth = 0
+    last = ""
+
+    def blank(start: int, end: int) -> None:
+        out.append("".join("\n" if ch == "\n" else " " for ch in src[start:end]))
+
+    while i < n:
+        c = src[i]
+        if mode == "template":
+            if c == "\\" and i + 1 < n:
+                out.append(src[i : i + 2])
+                i += 2
+                continue
+            if c == "`":
+                out.append(c)
+                i += 1
+                mode = "code"
+                last = "`"
+                continue
+            if c == "$" and i + 1 < n and src[i + 1] == "{":
+                out.append("${")
+                i += 2
+                template_braces.append(brace_depth)
+                mode = "code"
+                last = "{"
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            if i > 0 and src[i - 1] == ":":
+                # A URL in JSX text (`https://...`) is content, not a comment.
+                out.append(c)
+                i += 1
+                continue
+            end = src.find("\n", i + 2)
+            end = n if end == -1 else end
+            blank(i, end)
+            i = end
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            blank(i, end)
+            i = end
+            continue
+        if c in ('"', "'"):
+            quote = c
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            last = quote
+            continue
+        if c == "`":
+            out.append(c)
+            i += 1
+            mode = "template"
+            continue
+        if c == "/" and (last == "" or (last in _TS_REGEX_PREFIX_CHARS and last != "<")):
+            j = i + 1
+            in_class = False
+            while j < n:
+                ch = src[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    j += 1
+                    break
+                elif ch == "\n":
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            last = "/"
+            continue
+        if c == "{":
+            brace_depth += 1
+        elif c == "}":
+            if template_braces and brace_depth == template_braces[-1]:
+                template_braces.pop()
+                out.append(c)
+                i += 1
+                mode = "template"
+                continue
+            brace_depth = max(0, brace_depth - 1)
+        out.append(c)
+        if not c.isspace():
+            last = c
+        i += 1
+    return "".join(out)
+
+
+def strip_java_comments(src: str) -> str:
+    """Blank `//` and `/* ... */` comments in Java source while preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            end = src.find("\n", i + 2)
+            end = n if end == -1 else end
+            out.append(" " * (end - i))
+            i = end
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            out.append("".join("\n" if ch == "\n" else " " for ch in src[i:end]))
+            i = end
+            continue
+        if c in ('"', "'"):
+            quote = c
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def check_endpoint_paths(root: Path) -> list[str]:
     """Keep public API routes on the same declarations as their clients.
 
-    Routers register `ep::` constants; the UI must not hard-code `/api/` paths
-    (including prefixed template or absolute URL forms); and the `neha-app`
-    request builders must not embed raw `/api/` strings.
+    Routers register `ep::` constants; the UI, Desktop shell, Android app,
+    `neha-app` request builders, and Computer daemon must not embed raw `/api/`
+    strings outside their generated endpoint declarations.
     """
     problems: list[str] = []
     for router in (
@@ -2896,16 +3079,51 @@ def check_endpoint_paths(root: Path) -> list[str]:
         if path.suffix not in (".ts", ".tsx"):
             continue
         rel = path.relative_to(ui)
-        if rel.parts[0] in ("generated", "test") or re.search(r"\.(test|testkit)\.", path.name):
+        if rel.parts[0] == "generated" or re.search(r"\.(test|testkit)\.", path.name):
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith(("//", "/*", "*")):
+        source = strip_ts_comments(path.read_text(encoding="utf-8"))
+        for match in UI_API_PATH_RE.finditer(source):
+            number = source.count("\n", 0, match.start()) + 1
+            problems.append(
+                f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints"
+            )
+    desktop = root / "apps/desktop/src"
+    if not desktop.is_dir():
+        problems.append("apps/desktop/src: missing Desktop source directory for endpoint scan")
+    else:
+        for path in sorted(desktop.rglob("*.js")):
+            rel = path.relative_to(desktop)
+            if rel.parts[0] == "generated":
                 continue
-            if UI_API_PATH_RE.search(line):
-                problems.append(f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints")
+            source = strip_ts_comments(path.read_text(encoding="utf-8"))
+            for match in UI_API_PATH_RE.finditer(source):
+                number = source.count("\n", 0, match.start()) + 1
+                problems.append(
+                    f"apps/desktop/src/{rel.as_posix()}:{number}: use generated/endpoints.js constants"
+                )
+    android = root / "apps/android/android/app/src/main/java"
+    if not android.is_dir():
+        problems.append(
+            "apps/android/android/app/src/main/java: missing Android source directory for endpoint scan"
+        )
+    else:
+        for path in sorted(android.rglob("*.java")):
+            rel = path.relative_to(android)
+            if rel.as_posix() == "ai/neha/android/Endpoints.java":
+                continue
+            source = strip_java_comments(path.read_text(encoding="utf-8"))
+            for match in JAVA_API_PATH_RE.finditer(source):
+                number = source.count("\n", 0, match.start()) + 1
+                problems.append(
+                    f"apps/android/android/app/src/main/java/{rel.as_posix()}:{number}: "
+                    "use Endpoints constants"
+                )
     for relative in NEHA_APP_REQUEST_FILES:
         path = root / relative
         if not path.is_file():
+            problems.append(
+                f"{relative}: NEHA_APP_REQUEST_FILES lists a missing request-building file"
+            )
             continue
         source = strip_comments_and_strings(
             path.read_text(encoding="utf-8"), preserve_strings=True
@@ -2916,6 +3134,23 @@ def check_endpoint_paths(root: Path) -> list[str]:
                 problems.append(
                     f"{relative}:{number}: use host_api or space_api endpoint constants"
                 )
+    daemon = root / "crates/neha-computer-daemon/src/daemon"
+    if not daemon.is_dir():
+        problems.append(
+            "crates/neha-computer-daemon/src/daemon: missing Computer daemon directory for endpoint scan"
+        )
+    else:
+        for path in sorted(daemon.rglob("*.rs")):
+            relative = path.relative_to(root).as_posix()
+            source = strip_comments_and_strings(
+                path.read_text(encoding="utf-8"), preserve_strings=True
+            )
+            source, _ = strip_cfg_test_items(source)
+            for number, line in enumerate(source.splitlines(), 1):
+                if NEHA_APP_API_PATH_RE.search(line):
+                    problems.append(
+                        f"{relative}:{number}: use neha::with_computer_bot_endpoints! constants"
+                    )
     return problems
 
 

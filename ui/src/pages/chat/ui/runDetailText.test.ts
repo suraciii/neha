@@ -2,6 +2,7 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { toolDisplayName } from "@/shared/lib/tools";
 import {
   actionErrorDetail,
   actionErrorLine,
@@ -61,6 +62,74 @@ describe("actionHeadline", () => {
     );
     expect(headline.lead).toBe("列出电脑");
     expect(headline.hint).toBe("3 台电脑");
+  });
+
+  it("localizes app and browser action chains and hides recorded app handles", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(actionHeadline(action({ tool: "app_act", summary: "click → type" }))).toEqual({
+      lead: "操作应用",
+      body: "点击 → 输入",
+      hint: null,
+    });
+    expect(actionHeadline(action({ tool: "browser_act", summary: "click → fill → …" }))).toEqual({
+      lead: "浏览器操作",
+      body: "点击 → 填写 → …",
+      hint: null,
+    });
+    expect(
+      actionHeadline(
+        action({ tool: "app_observe", summary: "Google Chrome · 天眼日志（后台查看）" }),
+      ),
+    ).toEqual({
+      lead: "查看应用",
+      body: "Google Chrome · 天眼日志（后台查看）",
+      hint: null,
+    });
+    expect(actionHeadline(action({ tool: "app_observe", summary: "app-1 window 12345" }))).toEqual({
+      lead: "查看应用",
+      body: null,
+      hint: null,
+    });
+    expect(actionHeadline(action({ tool: "app_click", summary: "@snap-1:e1" }))).toEqual({
+      lead: toolDisplayName("app_click"),
+      body: null,
+      hint: null,
+    });
+    expect(actionHeadline(action({ tool: "app_snapshot", summary: "window notes" }))).toEqual({
+      lead: toolDisplayName("app_snapshot"),
+      body: null,
+      hint: null,
+    });
+    expect(
+      actionHeadline(action({ tool: "app_snapshot", summary: "app_snapshot: window w1" })),
+    ).toEqual({
+      lead: toolDisplayName("app_snapshot"),
+      body: null,
+      hint: null,
+    });
+    expect(actionHeadline(action({ tool: "app_observe", summary: "window notes" }))).toEqual({
+      lead: "查看应用",
+      body: null,
+      hint: null,
+    });
+    for (const summary of [
+      'type secret "bank" into @obs-1:e4',
+      'type secret "bank" into @snap-1:e1',
+      'type secret "bank" (password) into window notes',
+    ]) {
+      expect(actionHeadline(action({ tool: "app_type_secret", summary })), summary).toEqual({
+        lead: toolDisplayName("app_type_secret"),
+        body: null,
+        hint: null,
+      });
+    }
+    expect(
+      actionHeadline(action({ tool: "app_observe", summary: "Close the window settings" })),
+    ).toEqual({
+      lead: "查看应用",
+      body: "Close the window settings",
+      hint: null,
+    });
   });
 });
 

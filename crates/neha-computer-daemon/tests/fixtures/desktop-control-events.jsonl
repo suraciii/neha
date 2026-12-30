@@ -1,0 +1,15 @@
+{"event":"connected"}
+{"event":"disconnected"}
+{"event":"screen","change":"opened","viewers":1,"controlled":false}
+{"event":"screen","change":"closed","viewers":0,"controlled":false}
+{"event":"screen","change":"control_changed","viewers":2,"controlled":true}
+{"event":"action","phase":"started","bot_id":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}
+{"event":"action","phase":"finished","bot_id":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","status":"success"}
+{"event":"action","phase":"cancelled","bot_id":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}
+{"event":"connect_failed","reason":"credential"}
+{"event":"connect_failed","reason":"version_mismatch"}
+{"event":"connect_failed","reason":"space_outdated"}
+{"event":"update_required","reason":"version_mismatch"}
+{"event":"update_available"}
+{"event":"desktop_update","space_key":"https://space.example.com","computer_id":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","space_url":"https://space.example.com","request_id":"update-1","target_version":"2027.1.1","target_build_id":"build-1","manifest_path":"/api/computer/update/manifest","expected_sha256":"abababababababababababababababababababababababababababababababab","desktop_feed_ticket":"ticket-1"}
+{"event":"desktop_update","space_key":"https://peer-abc.p2p.neha.invalid","computer_id":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","space_url":null,"request_id":"update-p2p","target_version":"2027.1.1","target_build_id":null,"manifest_path":"/api/computer/update/manifest","expected_sha256":null,"desktop_feed_ticket":null}

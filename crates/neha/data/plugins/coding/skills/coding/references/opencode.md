@@ -24,6 +24,7 @@ Install after User confirmation.
 
 - Choose a short safe session ID starting with `ses` (matching `^ses[A-Za-z0-9._-]+$` and at most 128 characters, such as `ses_fix_auth`); `opencode` rejects IDs that do not start with `ses`, and creates a `ses*` ID automatically if it does not exist yet:
   `opencode run --standalone --format json --auto -s <ses_id> "<task>"`
+- Stream directly to stdout/stderr; never redirect output to a `.log` file or append `; echo "EXIT=$?"`. The exit wake and `process_read(view: "conversation")` return the scrubbed reply and `agent_session_id`; pass the brief as the normal prompt argument.
 - Or omit `-s` on the first run and read `sessionID` from the first NDJSON event (`{"type":"step_start","sessionID":"ses_...",...}`), then pass `-s <sessionID>` on resume.
 - Pass `--standalone` to run a private server rather than depending on a shared background service, `--auto` to auto-approve non-denied permissions (v2 uses `--auto`, not `--dangerously-skip-permissions`), and `-m <provider/model>` when choosing a specific model.
 - **Completion check**: `opencode run --format json` still exits `0` on validation, quota, and provider errors (`{"type":"error",...}`). Inspect the JSON stream to confirm there is no `"type":"error"` event and a final `"type":"text"` response arrived.

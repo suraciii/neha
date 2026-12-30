@@ -232,7 +232,19 @@ impl Store {
 
     /// Opens a projection over this record, attaching it to raw test appends.
     pub async fn open_projected(&self) -> Result<Arc<ProjectedStore>, StoreError> {
-        let projected = ProjectedStore::open(self.backend()).await?;
+        self.open_projected_with_clock(Arc::new(super::SystemClock))
+            .await
+    }
+
+    /// Opens a projection over this record with an explicit wall clock.
+    ///
+    /// Space runtimes pass their own clock so event timestamps and presence
+    /// deadlines follow the same seam as every other timer.
+    pub async fn open_projected_with_clock(
+        &self,
+        clock: Arc<dyn neha_record::clock::Clock>,
+    ) -> Result<Arc<ProjectedStore>, StoreError> {
+        let projected = ProjectedStore::open_with_clock(self.backend(), clock).await?;
         #[cfg(any(test, feature = "test-support"))]
         self.attach_projected_for_test(&projected);
         Ok(projected)

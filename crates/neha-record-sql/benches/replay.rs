@@ -754,7 +754,11 @@ async fn run_certify(events: usize) -> Result<CertifyReport, Box<dyn Error>> {
     rebuild_projections_offline(&db_path).await?;
     let store = Arc::new(SqliteStore::open(&db_path).await?);
     let started = Instant::now();
-    let projected = ProjectedStore::open(store).await?;
+    let projected = ProjectedStore::open_with_clock(
+        store,
+        std::sync::Arc::new(neha_record_sql::store::SystemClock),
+    )
+    .await?;
     let certify_millis = millis(started.elapsed());
     projected.checkpoint().await?;
     drop(projected);
@@ -769,7 +773,11 @@ async fn run_cold_open(events: usize) -> Result<ColdOpenReport, Box<dyn Error>> 
     let rss_before = resident_kib();
     let started = Instant::now();
     let store = Arc::new(SqliteStore::open(&db_path).await?);
-    let projected = ProjectedStore::open(store).await?;
+    let projected = ProjectedStore::open_with_clock(
+        store,
+        std::sync::Arc::new(neha_record_sql::store::SystemClock),
+    )
+    .await?;
     let open_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let rss_after = resident_kib();
     let peak_kib = peak_resident_kib();

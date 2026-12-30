@@ -1,6 +1,7 @@
 // The fake Space's fixed fixtures and pure builders. Tests that need a
 // particular shape call one of these instead of hand-building a record, and
 // the state, helpers, and command modules share the same starting data.
+import { spaceEndpoints } from "@/generated/endpoints";
 import type {
   Account,
   AutomationFireView,
@@ -759,13 +760,13 @@ export const spaceSkill: Skill = {
 // provider's. The bind route sets the Space's cookie and redirects to the
 // provider, so the page opens exactly this URL and adds nothing to it.
 export function bindUrl(signIn: string): string {
-  return `${window.location.origin}/api/mcp/signin/bind?sign_in=${signIn}`;
+  return `${window.location.origin}${spaceEndpoints.mcpSigninBind}?sign_in=${signIn}`;
 }
 
 // The browser callback an Admin registers with an authorization server. The
 // Space derives it from the origin the browser reached it at.
 export function oauthRedirectUri(): string {
-  return `${window.location.origin}/api/mcp/signin`;
+  return `${window.location.origin}${spaceEndpoints.mcpSignin}`;
 }
 
 // The fixed explanation the Space's poll reports for a browser sign-in a newer

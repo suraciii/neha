@@ -850,18 +850,6 @@ pub trait RecordBackend:
         crate::projection::MAX_AUTHORITY_KIND_VERSION
     }
 
-    /// Returns whether `TaskState::Draft`, `TaskCreated.title` / `TaskUpdated.title`,
-    /// and `GroupArchived` may be written now (`min_reader_version >= 73`).
-    fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    /// Whether every reader understands schema 75 writes: Local consents,
-    /// process origins, larger Files and Bot invitation Cards.
-    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-
     /// Returns whether every reader understands schema 79 Workspace archive
     /// multipart uploads.
     ///

@@ -274,23 +274,6 @@ pub(crate) struct TaskCreateOptions {
     pub(crate) source_chat: Option<Id>,
 }
 
-/// Refuses schema-73 writes (`TaskState::Draft`, `Task.title`, `GroupArchived`)
-/// while a PostgreSQL rolling upgrade still has N-1 Pods (`min_reader_version < 73`).
-pub(crate) async fn require_unified_group_task_writable(
-    store: &neha_record_sql::store::ProjectedStore,
-) -> Result<(), ApiError> {
-    if !store
-        .unified_group_task_writable()
-        .await
-        .map_err(store_error)?
-    {
-        return Err(ApiError::unavailable(
-            "this Space is mid-upgrade; finish migrate-schema --contract before using Draft Tasks, Task titles, or Group archive",
-        ));
-    }
-    Ok(())
-}
-
 /// Refuses schema-81 writes (`TaskState::InProgress`, an unbound `Blocked`, and
 /// `TaskStateChanged.source`) while a PostgreSQL rolling upgrade still has N-1
 /// Pods (`min_reader_version < 81`).
@@ -537,9 +520,6 @@ async fn create_task(
             deduped_file_ids.push(file_id);
         }
     }
-    if title.is_some() || initial_state == Some(TaskState::Draft) {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -682,8 +662,6 @@ async fn create_task(
         {
             existing.id
         } else {
-            crate::commands::file_quota::check_file_reader(context.core.store.backend(), file.size)
-                .await?;
             let new_file_id = Id::new();
             cloned_file_events.push(neha::record::FileAdded {
                 file: new_file_id,
@@ -709,10 +687,7 @@ async fn create_task(
         && let Some(source_chat) = source_chat
     {
         let card_message = Id::new();
-        let card_title = crate::commands::runs::self_containers::fallback_task_card_title(
-            title.as_deref(),
-            &text,
-        );
+        let card_title = neha::record::fallback_task_card_title(title.as_deref(), &text);
         let card_input = serde_json::to_value(neha::record::TaskCardReference {
             task,
             group,
@@ -922,9 +897,6 @@ pub(in crate::commands) async fn task_promote(
     } = command;
     let title = normalize_optional_title(title)?;
     let initial_state = check_backlog_state(initial_state)?;
-    if title.is_some() || initial_state == Some(TaskState::Draft) {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -1175,9 +1147,6 @@ pub(in crate::commands) async fn task_update(
         ));
     }
     let title = normalize_optional_title(title)?;
-    if title.is_some() || clear_title {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -1674,7 +1643,7 @@ pub(in crate::commands) async fn task_cancel(
         })
         .map_err(json_error)?;
         let mut drafts = if let Some(run) = &active {
-            crate::commands::runs::stop_end_events(context.core, run).await?
+            crate::commands::cleanup::stop_end_events(context.core, run).await?
         } else {
             Vec::new()
         };
@@ -1896,7 +1865,7 @@ pub(in crate::commands) async fn task_complete(
             let chain =
                 resolve_claim(context.core.store, context.core.state, &binding_task).await?;
             if let Some(run) = &active {
-                drafts.extend(crate::commands::runs::stop_end_events(context.core, run).await?);
+                drafts.extend(crate::commands::cleanup::stop_end_events(context.core, run).await?);
             }
             let ended = active
                 .iter()
@@ -2028,9 +1997,6 @@ pub(in crate::commands) async fn task_set_state(
         return Err(ApiError::invalid_argument(
             "a reason is only valid with state=\"blocked\"",
         ));
-    }
-    if target == TaskState::Draft || title.is_some() {
-        require_unified_group_task_writable(context.core.store).await?;
     }
     if matches!(target, TaskState::InProgress | TaskState::Blocked) {
         require_task_status_honesty_writable(context.core.store).await?;
@@ -2267,7 +2233,7 @@ pub(in crate::commands) async fn task_set_state(
         }
         let chain = resolve_claim(context.core.store, context.core.state, &binding_task).await?;
         let mut drafts = if let Some(run) = &active {
-            crate::commands::runs::stop_end_events(context.core, run).await?
+            crate::commands::cleanup::stop_end_events(context.core, run).await?
         } else {
             Vec::new()
         };

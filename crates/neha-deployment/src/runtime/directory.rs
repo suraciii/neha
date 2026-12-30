@@ -465,9 +465,10 @@ impl Hosting {
             self.mark_invitation_refresh(space_id);
             return;
         };
-        let appended = runtime
-            .server
-            .store
+        // Bind the Space's projected record locally: this is the Space
+        // projection, not the Control Plane's raw Host store.
+        let record = &runtime.server.store;
+        let appended = record
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 command.to_owned(),
@@ -505,8 +506,10 @@ impl Hosting {
             self.mark_invitation_refresh(space_id);
             return;
         };
-        let appended = server
-            .store
+        // Bind the Space's projected record locally: this is the Space
+        // projection, not the Control Plane's raw Host store.
+        let record = &server.store;
+        let appended = record
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 format!("space-invitation-refresh:{}", Id::new()),
@@ -1092,6 +1095,11 @@ fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
         HostingError::DirectoryUnavailable => {
             SpaceDirectoryError::unavailable("the Space directory is unavailable; try again")
         }
+        HostingError::SpaceRefused { .. } => SpaceDirectoryError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "space_store_refused",
+            "the Space cannot be opened safely; restore it from a backup",
+        ),
         HostingError::Unavailable(ref message) => {
             tracing::warn!(
                 target: "neha::hosting",

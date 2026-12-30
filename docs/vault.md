@@ -34,7 +34,7 @@ A `contact` entry has no secret field. Its values are public details a Bot may r
 
 An `ssh` entry in the Vault stores a credential a Bot's shell or skill script uses; the secret reaches the command that needs it and never the Chat. An [SSH Computer](computer.md#add-an-ssh-computer) is a machine the Space signs in to on its own with a credential it seals, not a Vault entry.
 
-A custom schema is a flat JSON Schema object that declares one to twelve fields (see [CONTEXT.md](../CONTEXT.md) for the schema model and [Vault](../specs/vault.md) for the product boundary). The browser's field builder requires at least one secret field; a custom schema file can declare public fields alone.
+A custom schema is a flat JSON Schema object that declares one to twelve fields (see [CONTEXT.md](../CONTEXT.md) for the schema model and [Vault](../specs/vault.md) for the product boundary). The browser's field builder and a custom schema file both allow readable fields alone or a mix of readable and secret fields.
 
 ## Open the Vault
 
@@ -88,7 +88,7 @@ Choose **Contact** in the add menu. The form asks for the contact's name, phone,
 
 Choose **Custom** in the add menu. Add a row for each field, and name its key, title, and type. Say whether the field is required, and whether it is secret.
 
-The form requires at least one secret field. A secret field is write-only: it is never shown again. A multiline secret string, for a private key or a certificate, can load its value from a file instead of typing it.
+A secret field is write-only: it is never shown again. The other fields are readable, so a Bot you grant access to can read them. A multiline secret string, for a private key or a certificate, can load its value from a file instead of typing it.
 
 A readable field may offer a list of choices or a default value. The key is lower case with underscores, unique in the entry (see [Vault](../specs/vault.md) for template and schema boundaries).
 
@@ -142,7 +142,7 @@ The fields come from the request's template or schema, and the form may prefill 
 
 Fill the fields. Password and API key fields mask what you type and offer an eye toggle for the current draft; a multiline secret field also offers loading from a local file; a one-time code field (`one_time_code`) stays visible while you type and hints OS OTP autofill while remaining sealed from the Bot and Record. A request whose fields are all readable saves those values; the entry then holds no secret.
 
-When the request allows saving, the **Securely save to your Vault** checkbox is on by default. Leave it on to save the entry in the Vault, or turn it off to keep the answer for this Run only: the Vault does not list it, and its values and grant end when the Run finishes.
+When the request allows saving, the **Securely save to your Vault** checkbox (or **Save to your Vault** when the form holds readable fields) is on by default. Leave it on to save the entry in the Vault, or turn it off to keep the answer for this Run only: the Vault does not list it, and its values and grant end when the Run finishes. The hint under the checkbox says whether the fields stay encrypted or are readable details.
 
 One-off requests (`ephemeral_only`), such as verification codes, hide Vault branding, reuse tabs, and the save checkbox; their answers are always scoped to the current Run and removed when the Run ends.
 
@@ -187,7 +187,7 @@ The browser origin check protects against page drift: a page that navigates away
 - If you submitted or granted that entry during the current Run (including one-off passwords or verification codes), the Bot types it directly without asking a second time.
 - If the Bot autofills a pre-existing saved entry from an earlier Run into a screen or app, Neha shows a one-time Approval Card (`Allow once` / `Deny`) naming the entry and field before typing.
 
-You can also fill a field yourself while you hold control of a Screen. The panel's **Vault** button lists your saved logins, and choosing a field types it on the Screen from the Space's sealed copy. This is your own action, not a Bot action: no Approval Card is shown, the value is not returned to your browser, and the fill writes no `neha.vault.used` event, record entry, or log line. The Space accepts only your persistent entries and only single-line text, integer, or number fields; multiline secret and file fields are refused. The Computer must accept composed text.
+You can also fill a field yourself while you hold control of a Screen. The panel's **Vault** button lists your saved logins, payment cards, contacts, and custom entries that have single-line fields, and choosing a field types it on the Screen from the Space's sealed copy. This is your own action, not a Bot action: no Approval Card is shown, the value is not returned to your browser, and the fill writes no `neha.vault.used` event, record entry, or log line. The Space accepts only your persistent entries and only single-line text, integer, or number fields; multiline secret and file fields are refused. The Computer must accept composed text.
 
 Neha refuses a name whose variable would replace the environment the Space sets, such as `PATH` or a name starting with `NEHA_` (enforced by Vault name validation; see [Vault](../specs/vault.md)).
 

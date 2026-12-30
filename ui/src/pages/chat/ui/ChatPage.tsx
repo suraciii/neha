@@ -27,6 +27,7 @@ import { setDraft, setDraftQuote, setQuestionDraft, setThreadDraft } from "../mo
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
 import ChatView from "./ChatView";
 import { SubagentList } from "./chat/ChatHeader";
+import type { ChatViewProps } from "./chat/props";
 
 const BotTemplateDrawer = lazy(() => import("./BotTemplateDrawer"));
 const ChatSidebar = lazy(() => import("./ChatSidebar"));
@@ -715,10 +716,6 @@ export default function ChatPage(props: ChatPageProps) {
             () => page.run.activities(),
             (values) => values.activities.filter((entry): entry is RunActivity => entry !== null),
           );
-          const groupWaitingOn = shown(
-            () => page.run.groupWaitingOn(),
-            (values) => values.groupWaitingOn,
-          );
           const computer = shown(
             () => chat.activeComputer,
             (values) => values.computer,
@@ -819,289 +816,289 @@ export default function ChatPage(props: ChatPageProps) {
             () => focusMessage(),
             () => null,
           );
+          // The view's five grouped ports. Every changing value stays an
+          // accessor (or a getter over the frozen retiring record), so a Chat
+          // that leaves or changes under the page updates without a snapshot.
+          const viewPorts: ChatViewProps = {
+            session: {
+              conversationId: () => pane.id,
+              conversationLoaded: () => retiring() || chat.conversationLoaded,
+              hasEarlierMessages: () => !retiring() && chat.hasEarlierMessages,
+              detachedMessageIds: () =>
+                shown(
+                  () => chat.detachedMessageIds,
+                  (values) => values.detachedMessageIds,
+                )() ?? [],
+              loadingEarlierMessages: () => !retiring() && chat.loadingEarlierMessages,
+              onLoadEarlierMessages: () => (retiring() ? undefined : loadEarlierMessages),
+              onReadQuoteSource: () =>
+                retiring() || group() ? undefined : (message) => readQuoteSource(pane.id, message),
+              groupMessageVersion: () => (retiring() ? 0 : chat.groupMessageVersion),
+              onNoteThreads: () => (retiring() ? undefined : noteThreads),
+              runThreadOf,
+              computer,
+              computers: () => chat.computers,
+              localComputerId,
+              messages,
+              files,
+              approvals,
+              approvalSeqs: () => chat.approvalSeqs,
+              credentials,
+              credentialSeqs: () => chat.credentialSeqs,
+              vaultEntries,
+              questions,
+              answerableQuestions: () =>
+                attentionUnsupported() ? undefined : chat.attention.questions,
+              onRetryQuestions: refreshQuestions,
+              groupApprovals,
+              activities,
+              submitting,
+              status,
+              inFlightMode,
+              queue,
+              busy,
+              canStop: stoppable,
+              stopping,
+              activity,
+              stopped,
+              focus: paneFocus,
+              focusMessage: paneMessage,
+              locate: () => (pane.id === chat.activeChat?.id ? locate() : null),
+              onLocateHandled: (request) => {
+                setLocate((current) => (current?.request === request ? null : current));
+              },
+              onFocused: () => {
+                if (retiring()) return;
+                setFocus(null);
+                setFocusMessage(null);
+              },
+              waiting,
+              waitingRun,
+              claim: controlRequestClaim,
+              onClaimed: () => {
+                clearControlRequestIntent();
+                setControlRequestClaim(false);
+              },
+              controlRequestPending,
+              onControlRequest: (run, takeControl) => {
+                if (!retiring()) void decideControlRequest(run, takeControl, localComputerId());
+              },
+              deciding,
+              answering,
+              decidingQuestion,
+              draft: () => chat.drafts[pane.id] ?? "",
+              edits: () => chat.draftEdits[pane.id] ?? 0,
+              onDraft: (text) => setDraft(setChat, pane.id, text),
+              onEdit: (text) => setDraft(setChat, pane.id, text, true),
+              quote: () => chat.draftQuotes[pane.id]?.quote,
+              quoteRevision: () => chat.draftQuotes[pane.id]?.revision ?? 0,
+              onQuote: (quote) => setDraftQuote(setChat, pane.id, quote),
+              threadDrafts,
+              threadDraftEdits,
+              onThreadDraft: (thread, text) => setThreadDraft(setChat, pane.id, thread, text),
+              onThreadEdit: (thread, text) => setThreadDraft(setChat, pane.id, thread, text, true),
+              questionDrafts: () => chat.questionDrafts,
+              onQuestionDraft: (question, draft) => setQuestionDraft(setChat, question, draft),
+              onSend: (text, files, route, inFlightMode, onSent, options) =>
+                retiring()
+                  ? Promise.resolve("failed")
+                  : sendMessage(text, files, route, inFlightMode, onSent, options),
+              unreadThreads: () => allUnreadThreads()[pane.id],
+              readSeqs,
+              readBaselineSeq,
+              openReadSeq: () =>
+                !retiring() && openReadSeq()?.conversation === pane.id
+                  ? (openReadSeq()?.readSeq ?? null)
+                  : null,
+              onActiveThreadChange: () => (retiring() ? undefined : setActiveThreadId),
+              onGroupStreamVisibleChange: () =>
+                retiring() ? undefined : onGroupStreamVisibleChange,
+              onGroupThreadsLoaded: () => (retiring() ? undefined : onGroupThreadsLoaded),
+              onMarkThreadRead: () => (retiring() ? undefined : markThreadRead),
+              onMarkAllThreadsRead: () => (retiring() ? undefined : markAllThreadsRead),
+              onDecide: (approval, allow, lasting, outgoingDraft) => {
+                if (!retiring()) decideApproval(approval, allow, lasting, outgoingDraft);
+              },
+              onDecideQuestion: (question, decision) => {
+                if (!retiring()) void decideQuestion(question, decision);
+              },
+              onSaveCredential: (request, submission) => {
+                if (!retiring()) void saveCredential(request, submission);
+              },
+              onGrantCredential: (request, entry, persistent) => {
+                if (!retiring()) void grantCredential(request, entry, persistent);
+              },
+              onDeclineCredential: (request) => {
+                if (!retiring()) void declineCredential(request);
+              },
+              onAllowAll: (cards) => {
+                if (!retiring()) void allowAllApprovals(cards);
+              },
+              onStop: () => {
+                if (!retiring()) void stopRun();
+              },
+              onBotModel: (model, thinking) => {
+                const known = bot();
+                if (known === null) return Promise.resolve(false);
+                return onBotModel(known.id, model, thinking);
+              },
+              onRefreshConversation: refreshConversation,
+            },
+            workspace: {
+              account,
+              users,
+              models: () => (workspace() === "ready" ? models() : undefined),
+              providers,
+              vendors,
+              vendorsLoading: () => !vendorsLoaded(),
+              billingUrl,
+              quotaStatus: () => props.shell.workspace.quotaStatus?.(),
+              onRefreshQuotaStatus: props.shell.workspace.refreshQuotaStatus,
+              groups,
+              boards,
+              soloLocal,
+              publicPagesEnabled: props.shell.publicPagesEnabled,
+              templateLinkOf: props.shell.templateLinks.statusOf,
+              featureFlags: () => props.shell.featureFlags?.(),
+              commands,
+              pageEvents,
+              taskEvents,
+              attentionEntries,
+              peopleEvents,
+              allowPersonalProviders: () => chat.spacePolicy.allowPersonalProviders ?? undefined,
+              spaceSettings: () => props.shell.workspace.spaceSettings?.(),
+              computerCapability: () =>
+                computer()?.kind === "hosted" && computer()?.id === chat.activeComputer?.id
+                  ? sharedComputerCapability()
+                  : null,
+              error,
+              readFailed,
+              syncError: () => syncError?.() ?? false,
+              onRetryWorkspace,
+              onRecheckWorkspace,
+              onRefreshComputers: refreshComputers,
+              providerBusy,
+              onConnectVendor: onConnectVendor
+                ? (input) =>
+                    onConnectVendor?.(input, { assignBot: bot()?.id }) ?? Promise.resolve(false)
+                : undefined,
+              onConnectProvider: onConnectProvider
+                ? (input) =>
+                    onConnectProvider?.(input, { assignBot: bot()?.id }) ?? Promise.resolve(false)
+                : undefined,
+              onPreviewProvider,
+              onTestProvider,
+              notificationBusy,
+              notificationMuted,
+              onNotificationMute,
+            },
+            team: {
+              bot,
+              skippedTemplatePlugins: () => {
+                const current = bot();
+                return current
+                  ? props.shell.navigate.skippedTemplatePluginsOf?.(current.id)
+                  : undefined;
+              },
+              chat: openChat,
+              group,
+              bots: () => chat.bots,
+              threadRequest: () => (retiring() ? null : threadRequest()),
+              onClearThreadRequest: clearThreadRequest,
+              groupMembersRequest,
+              onClearGroupMembersRequest: clearGroupMembersRequest,
+              onChangeMember: (member, add) => {
+                const shownGroup = group();
+                if (retiring() || shownGroup === null) return Promise.resolve(null);
+                return changeGroupMember(shownGroup, member, add);
+              },
+              onChangeGrant: (principal, role) => {
+                const shownGroup = group();
+                if (retiring() || shownGroup === null) return Promise.resolve(null);
+                return changeGroupGrant(shownGroup, principal, role);
+              },
+              onChangeSubscription: (bot, subscription) => {
+                const shownGroup = group();
+                if (retiring() || shownGroup === null) return Promise.resolve(null);
+                return changeGroupSubscription(shownGroup, bot, subscription);
+              },
+              onGroupAction: (action) => {
+                const shownGroup = group();
+                if (retiring() || shownGroup === null) return Promise.resolve(null);
+                if (action === "leave") return leaveGroup(shownGroup);
+                if (action === "archive") return archiveGroup(shownGroup, true);
+                return deleteGroup(shownGroup);
+              },
+              onGroupSettings,
+              onRestoreGroup: () => {
+                const shownGroup = group();
+                if (retiring() || shownGroup === null) return Promise.resolve(null);
+                return archiveGroup(shownGroup, false);
+              },
+              onCreateBoard,
+              onOpenBoardTask,
+              onOpenBotMemory: (botId) => openBotSettings(botId, "memory"),
+              onOpenBotModel: (botId) => openBotSettings(botId, "info"),
+              onCreatedBot,
+              onOpenTemplateCard: (reference, botId, status) =>
+                setTemplateDrawer({ reference, bot: botId, status }),
+              templateShareHint: () =>
+                templateHintChat() === pane.id ? t("bot.template.shareBlocked") : null,
+              onDismissTemplateShareHint: () => setTemplateHintChat(null),
+            },
+            actions: {
+              onOpenAction,
+              onOpenTaskRef,
+              onOpenRun,
+              onOpenPlan: () => (!retiring() && currentPlan() ? openPlanPeek : undefined),
+              onOpenPlugins,
+              onOpenModelsSettings,
+              onOpenBotComputerSettings: (botId) => openBotSettings(botId, "computer"),
+              onOpenComputers,
+              onOpenPersonalModelsSettings,
+              onOpenApprovalsSettings,
+              onOpenChannels,
+              onBack: () => {
+                if (!retiring()) closeChat();
+              },
+              onBot: () => {
+                if (!retiring() && bot()) toggleSidebar();
+              },
+              onBotSettings: () =>
+                bot() && !group() && openChat()?.bot_usable !== false
+                  ? () => {
+                      const shown = bot();
+                      if (!retiring() && shown) openBotPanel(shown, "info");
+                    }
+                  : undefined,
+            },
+            chrome: {
+              mobile: isMobile,
+              digest: () => (!group() && pane.id === primaryChat() ? digest.card() : null),
+              onDigestToggle: digest.toggle,
+              onDigestDismiss: digest.dismiss,
+              onDigestOpenSheet: () => props.shell.navigate.onOpenAttentionSheet(),
+              screenOpen: () => !leavingChat() && screenOpen(),
+              onScreenToggle: () => {
+                if (leavingChat()) return;
+                setScreenOpen(!screenOpen());
+                setControlRequestClaim(false);
+              },
+              sidebarOpen: () => !!sidebarBot(),
+              retiring,
+              onRetired: () => finishChatRetire(pane.id),
+              onDockedPaneChange: (docked) => {
+                if (!untrack(retiring)) setChatDockedPane(docked);
+              },
+            },
+          };
           return (
             <div
               class={`chat-pane${retiring() ? " chat-pane--retiring" : fullDetail() ? " chat-pane--covered" : ""}`}
               aria-hidden={retiring() || fullDetail() || overlayDetail() ? "true" : undefined}
               inert={retiring() || fullDetail() || overlayDetail()}
             >
-              <ChatView
-                conversationId={pane.id}
-                soloLocal={soloLocal()}
-                publicPagesEnabled={props.shell.publicPagesEnabled()}
-                featureFlags={props.shell.featureFlags?.()}
-                conversationLoaded={retiring() || chat.conversationLoaded}
-                hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
-                detachedMessageIds={
-                  shown(
-                    () => chat.detachedMessageIds,
-                    (values) => values.detachedMessageIds,
-                  )() ?? []
-                }
-                loadingEarlierMessages={!retiring() && chat.loadingEarlierMessages}
-                onLoadEarlierMessages={retiring() ? undefined : loadEarlierMessages}
-                onReadQuoteSource={
-                  retiring() || group() ? undefined : (message) => readQuoteSource(pane.id, message)
-                }
-                groupMessageVersion={retiring() ? 0 : chat.groupMessageVersion}
-                onNoteThreads={retiring() ? undefined : noteThreads}
-                runThreadOf={runThreadOf}
-                account={account()}
-                users={users()}
-                models={workspace() === "ready" ? models() : undefined}
-                providers={providers()}
-                quotaStatus={props.shell.workspace.quotaStatus?.()}
-                onRefreshQuotaStatus={props.shell.workspace.refreshQuotaStatus}
-                answerableQuestions={attentionUnsupported() ? undefined : chat.attention.questions}
-                onRetryQuestions={refreshQuestions}
-                vendors={vendors()}
-                vendorsLoading={!vendorsLoaded()}
-                billingUrl={billingUrl()}
-                groups={groups()}
-                boards={boards()}
-                commands={commands}
-                pageEvents={pageEvents()}
-                taskEvents={taskEvents()}
-                threadRequest={retiring() ? null : threadRequest()}
-                onClearThreadRequest={clearThreadRequest}
-                attentionEntries={attentionEntries()}
-                onCreateBoard={onCreateBoard}
-                onCreatedBot={onCreatedBot}
-                onOpenTemplateCard={(reference, botId, status) =>
-                  setTemplateDrawer({ reference, bot: botId, status })
-                }
-                templateLinkOf={props.shell.templateLinks.statusOf}
-                templateShareHint={
-                  templateHintChat() === pane.id ? t("bot.template.shareBlocked") : null
-                }
-                onDismissTemplateShareHint={() => setTemplateHintChat(null)}
-                onOpenBoardTask={onOpenBoardTask}
-                onOpenRun={onOpenRun}
-                onOpenPlan={!retiring() && currentPlan() ? openPlanPeek : undefined}
-                onOpenPlugins={onOpenPlugins}
-                onOpenModelsSettings={onOpenModelsSettings}
-                onOpenBotComputerSettings={(botId) => openBotSettings(botId, "computer")}
-                onOpenComputers={onOpenComputers}
-                onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
-                onOpenApprovalsSettings={onOpenApprovalsSettings}
-                onOpenChannels={onOpenChannels}
-                peopleEvents={peopleEvents()}
-                allowPersonalProviders={chat.spacePolicy.allowPersonalProviders ?? undefined}
-                spaceSettings={props.shell.workspace.spaceSettings?.()}
-                computerCapability={
-                  computer()?.kind === "hosted" && computer()?.id === chat.activeComputer?.id
-                    ? sharedComputerCapability()
-                    : null
-                }
-                onOpenAction={onOpenAction}
-                onGroupSettings={onGroupSettings}
-                onOpenBotMemory={(botId) => openBotSettings(botId, "memory")}
-                onOpenBotModel={(botId) => openBotSettings(botId, "info")}
-                groupMembersRequest={groupMembersRequest()}
-                onClearGroupMembersRequest={clearGroupMembersRequest}
-                digest={!group() && pane.id === primaryChat() ? digest.card() : null}
-                onDigestToggle={digest.toggle}
-                onDigestDismiss={digest.dismiss}
-                onDigestOpenSheet={() => props.shell.navigate.onOpenAttentionSheet()}
-                providerBusy={providerBusy()}
-                onConnectVendor={
-                  onConnectVendor
-                    ? (input) =>
-                        onConnectVendor?.(input, { assignBot: bot()?.id }) ?? Promise.resolve(false)
-                    : undefined
-                }
-                onConnectProvider={
-                  onConnectProvider
-                    ? (input) =>
-                        onConnectProvider?.(input, { assignBot: bot()?.id }) ??
-                        Promise.resolve(false)
-                    : undefined
-                }
-                onPreviewProvider={onPreviewProvider}
-                onTestProvider={onTestProvider}
-                bot={bot()}
-                skippedTemplatePlugins={(() => {
-                  const current = bot();
-                  return current
-                    ? props.shell.navigate.skippedTemplatePluginsOf?.(current.id)
-                    : undefined;
-                })()}
-                chat={openChat()}
-                group={group()}
-                bots={chat.bots}
-                groupApprovals={groupApprovals()}
-                activities={activities()}
-                groupWaitingOn={groupWaitingOn()}
-                computer={computer()}
-                computers={chat.computers}
-                localComputerId={localComputerId()}
-                messages={messages()}
-                files={files()}
-                approvals={approvals()}
-                approvalSeqs={chat.approvalSeqs}
-                credentials={credentials()}
-                credentialSeqs={chat.credentialSeqs}
-                vaultEntries={vaultEntries()}
-                questions={questions()}
-                submitting={submitting()}
-                stopping={stopping()}
-                status={status()}
-                queue={queue()}
-                busy={busy()}
-                canStop={stoppable()}
-                onStop={() => {
-                  if (!retiring()) void stopRun();
-                }}
-                onBotModel={(model, thinking) => {
-                  const known = bot();
-                  if (known === null) return Promise.resolve(false);
-                  return onBotModel(known.id, model, thinking);
-                }}
-                activity={activity()}
-                stopped={stopped()}
-                focus={paneFocus()}
-                focusMessage={paneMessage()}
-                locate={pane.id === chat.activeChat?.id ? locate() : null}
-                onLocateHandled={(request) => {
-                  setLocate((current) => (current?.request === request ? null : current));
-                }}
-                onFocused={() => {
-                  if (retiring()) return;
-                  setFocus(null);
-                  setFocusMessage(null);
-                }}
-                deciding={deciding()}
-                answering={answering()}
-                decidingQuestion={decidingQuestion()}
-                error={error()}
-                readFailed={readFailed()}
-                syncError={syncError?.() ?? false}
-                onRetryWorkspace={onRetryWorkspace}
-                onRecheckWorkspace={onRecheckWorkspace}
-                onRefreshComputers={refreshComputers}
-                onRefreshConversation={refreshConversation}
-                draft={chat.drafts[pane.id] ?? ""}
-                edits={chat.draftEdits[pane.id] ?? 0}
-                onDraft={(text) => setDraft(setChat, pane.id, text)}
-                onEdit={(text) => setDraft(setChat, pane.id, text, true)}
-                quote={chat.draftQuotes[pane.id]?.quote}
-                quoteRevision={chat.draftQuotes[pane.id]?.revision ?? 0}
-                onQuote={(quote) => setDraftQuote(setChat, pane.id, quote)}
-                threadDrafts={threadDrafts()}
-                threadDraftEdits={threadDraftEdits()}
-                onThreadDraft={(thread, text) => setThreadDraft(setChat, pane.id, thread, text)}
-                onThreadEdit={(thread, text) =>
-                  setThreadDraft(setChat, pane.id, thread, text, true)
-                }
-                questionDrafts={chat.questionDrafts}
-                onQuestionDraft={(question, draft) => setQuestionDraft(setChat, question, draft)}
-                inFlightMode={inFlightMode()}
-                onSend={(text, files, route, inFlightMode, onSent, options) =>
-                  retiring()
-                    ? Promise.resolve("failed")
-                    : sendMessage(text, files, route, inFlightMode, onSent, options)
-                }
-                onChangeMember={(member, add) => {
-                  const shownGroup = group();
-                  if (retiring() || shownGroup === null) return Promise.resolve(null);
-                  return changeGroupMember(shownGroup, member, add);
-                }}
-                onChangeGrant={(principal, role) => {
-                  const shownGroup = group();
-                  if (retiring() || shownGroup === null) return Promise.resolve(null);
-                  return changeGroupGrant(shownGroup, principal, role);
-                }}
-                onChangeSubscription={(bot, subscription) => {
-                  const shownGroup = group();
-                  if (retiring() || shownGroup === null) return Promise.resolve(null);
-                  return changeGroupSubscription(shownGroup, bot, subscription);
-                }}
-                onGroupAction={(action) => {
-                  const shownGroup = group();
-                  if (retiring() || shownGroup === null) return Promise.resolve(null);
-                  if (action === "leave") return leaveGroup(shownGroup);
-                  if (action === "archive") return archiveGroup(shownGroup, true);
-                  return deleteGroup(shownGroup);
-                }}
-                onRestoreGroup={() => {
-                  const shownGroup = group();
-                  if (retiring() || shownGroup === null) return Promise.resolve(null);
-                  return archiveGroup(shownGroup, false);
-                }}
-                onOpenTaskRef={onOpenTaskRef}
-                notificationBusy={notificationBusy}
-                notificationMuted={notificationMuted}
-                onNotificationMute={onNotificationMute}
-                unreadThreads={allUnreadThreads()[pane.id]}
-                readSeqs={readSeqs()}
-                readBaselineSeq={readBaselineSeq()}
-                openReadSeq={
-                  !retiring() && openReadSeq()?.conversation === pane.id
-                    ? (openReadSeq()?.readSeq ?? null)
-                    : null
-                }
-                onActiveThreadChange={retiring() ? undefined : setActiveThreadId}
-                onGroupStreamVisibleChange={retiring() ? undefined : onGroupStreamVisibleChange}
-                onGroupThreadsLoaded={retiring() ? undefined : onGroupThreadsLoaded}
-                onMarkThreadRead={retiring() ? undefined : markThreadRead}
-                onMarkAllThreadsRead={retiring() ? undefined : markAllThreadsRead}
-                onDecide={(approval, allow, lasting, outgoingDraft) => {
-                  if (!retiring()) decideApproval(approval, allow, lasting, outgoingDraft);
-                }}
-                onDecideQuestion={(question, decision) => {
-                  if (!retiring()) void decideQuestion(question, decision);
-                }}
-                onSaveCredential={(request, submission) => {
-                  if (!retiring()) void saveCredential(request, submission);
-                }}
-                onGrantCredential={(request, entry, persistent) => {
-                  if (!retiring()) void grantCredential(request, entry, persistent);
-                }}
-                onDeclineCredential={(request) => {
-                  if (!retiring()) void declineCredential(request);
-                }}
-                onAllowAll={(cards) => {
-                  if (!retiring()) void allowAllApprovals(cards);
-                }}
-                waiting={waiting()}
-                waitingRun={waitingRun()}
-                controlRequestPending={controlRequestPending()}
-                onControlRequest={(run, takeControl) => {
-                  if (!retiring()) void decideControlRequest(run, takeControl, localComputerId());
-                }}
-                screenOpen={!leavingChat() && screenOpen()}
-                claim={controlRequestClaim()}
-                onClaimed={() => {
-                  clearControlRequestIntent();
-                  setControlRequestClaim(false);
-                }}
-                onScreenToggle={() => {
-                  if (leavingChat()) return;
-                  setScreenOpen(!screenOpen());
-                  setControlRequestClaim(false);
-                }}
-                sidebarOpen={!!sidebarBot()}
-                onBotSettings={
-                  bot() && !group() && openChat()?.bot_usable !== false
-                    ? () => {
-                        const shown = bot();
-                        if (!retiring() && shown) openBotPanel(shown, "info");
-                      }
-                    : undefined
-                }
-                onBack={() => {
-                  if (!retiring()) closeChat();
-                }}
-                onBot={() => {
-                  if (!retiring() && bot()) toggleSidebar();
-                }}
-                onDockedPaneChange={(docked) => {
-                  if (!untrack(retiring)) setChatDockedPane(docked);
-                }}
-                retiring={retiring()}
-                onRetired={() => finishChatRetire(pane.id)}
-                mobile={isMobile()}
-              />
+              <ChatView {...viewPorts} />
             </div>
           );
         }}

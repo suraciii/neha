@@ -136,12 +136,22 @@
     scrollbar-gutter: stable both-edges;
   }
 
+  .coding-conv__stream:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
   .coding-conv__column {
     display: flex;
     flex-direction: column;
     gap: var(--gap-section);
     width: min(100%, var(--measure-read));
+    min-height: 100%;
     margin: 0 auto;
+  }
+
+  .coding-conv__column:has(> .coding-conv__notice) {
+    gap: var(--gap-item);
   }
 
   .coding-conv__trimmed {
@@ -154,7 +164,11 @@
   }
 
   .coding-conv__time-sep {
+    display: flex;
     align-self: center;
+    align-items: center;
+    gap: var(--gap-item);
+    width: min(100%, 232px);
     margin: 0;
     color: var(--ink-time);
     font-size: var(--text-sm);
@@ -162,11 +176,23 @@
     line-height: 1.4;
   }
 
+  .coding-conv__time-sep::before,
+  .coding-conv__time-sep::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+  }
+
   .coding-conv__turn {
     display: flex;
     flex-direction: column;
     gap: var(--gap-cluster);
     min-width: 0;
+  }
+
+  .coding-conv__turn:has(> .coding-conv__reply) {
+    gap: var(--gap-group);
   }
 
   /* A Bot instruction sits on the right on a calm neutral surface rather than
@@ -192,6 +218,7 @@
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    line-break: strict;
     font-size: var(--text-md);
     line-height: 1.55;
   }
@@ -206,27 +233,38 @@
   .coding-conv__fold {
     display: inline-flex;
     align-items: center;
+    gap: var(--sp-1);
     min-height: var(--h-ctl-sm);
     margin-top: 2px;
     padding: 0;
     border: 0;
+    border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink-3);
     font: inherit;
     font-size: var(--text-sm);
+    font-weight: 500;
     line-height: 1.4;
     cursor: pointer;
   }
 
+  .coding-conv__fold .icon {
+    width: 14px;
+    height: 14px;
+  }
+
   .coding-conv__fold:hover {
+    background: transparent;
     color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .coding-conv__started-group {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 2px;
+    gap: var(--gap-detail);
     min-width: 0;
   }
 
@@ -241,10 +279,26 @@
 
   .coding-conv__source {
     margin: 0;
+    max-width: 100%;
     color: var(--ink-4);
     font-size: var(--text-sm);
-    line-height: 1.4;
+    line-height: var(--lh-base);
     text-align: end;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__started {
+    color: var(--ink-3);
+    line-height: var(--lh-base);
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__filename,
+  .coding-conv__phrase {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: top;
     overflow-wrap: anywhere;
   }
 
@@ -258,7 +312,7 @@
   .coding-conv__reply {
     display: flex;
     flex-direction: column;
-    gap: var(--gap-detail);
+    gap: var(--gap-cluster);
     min-width: 0;
   }
 
@@ -287,22 +341,70 @@
     margin-bottom: 0;
   }
 
+  .coding-conv__reply-markdown .md-heading--3 {
+    margin-bottom: var(--sp-2);
+    font-size: var(--text-lg);
+    line-height: var(--lh-snug);
+    text-wrap: pretty;
+  }
+
+  .coding-conv__reply-markdown .md-list {
+    padding-inline-start: 1.45em;
+  }
+
+  .coding-conv__reply-markdown .md-list .md-list {
+    list-style: disc;
+  }
+
+  .coding-conv__reply-markdown .md-li::marker {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .coding-conv__reply-markdown ol > .md-li + .md-li {
+    margin-top: var(--gap-item);
+  }
+
+  .coding-conv__reply-markdown .md-li > .md-p:has(+ ul) {
+    margin-bottom: var(--gap-detail);
+  }
+
+  .coding-conv__reply-markdown .md-quote > :last-child {
+    margin: 0;
+  }
+
   /* The single activity line while the agent works: neutral ink and a moving
      ring, never a success or failure word. */
   .coding-conv__live {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--gap-cluster);
     margin-top: 2px;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
     line-height: 1.5;
+  }
+
+  .coding-conv__live > .run-status-mark {
+    flex: none;
+    width: 18px;
+    block-size: 1lh;
   }
 
   .coding-conv__live-text {
     min-width: 0;
-    font-variant-numeric: tabular-nums;
+    line-break: strict;
+    text-wrap: pretty;
     overflow-wrap: anywhere;
+  }
+
+  html:lang(zh) .coding-conv__live-text {
+    text-wrap: wrap;
+  }
+
+  .coding-conv__live-unit {
+    white-space: nowrap;
   }
 
   /* The single neutral ending line at the foot of the transcript, and the
@@ -316,13 +418,23 @@
     overflow-wrap: anywhere;
   }
 
+  .coding-conv__turn-note {
+    text-align: start;
+    text-wrap: pretty;
+  }
+
+  .coding-conv__turn:has(> .coding-conv__reply) + .coding-conv__ended {
+    padding-block-start: var(--sp-1);
+  }
+
   .coding-conv__notice {
     display: flex;
+    flex: 1 0 auto;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--gap-item);
-    min-height: min(240px, 100%);
+    gap: var(--gap-detail);
+    min-height: 140px;
     padding: var(--sp-7) var(--sp-3);
     text-align: center;
   }
@@ -333,7 +445,13 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.7;
+    text-wrap: balance;
+    line-break: strict;
     overflow-wrap: anywhere;
+  }
+
+  .coding-conv__quiet:has(.coding-conv__phrase) {
+    text-wrap: wrap;
   }
 
   .coding-conv__error {
@@ -410,6 +528,34 @@
     .coding-conv__jump {
       outline: 1px solid ButtonText;
     }
+
+    .coding-conv__bubble {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .coding-conv__fold {
+      outline: 1px solid ButtonText;
+      outline-offset: -1px;
+    }
+
+    .coding-conv__fold:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -3px;
+    }
+
+    .coding-conv__stream:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .coding-conv__live .spinner__track {
+      stroke: Canvas;
+    }
+
+    .coding-conv__live .spinner__arc {
+      stroke: CanvasText;
+    }
   }
 
   .coding-conv__foot {
@@ -442,6 +588,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--gap-cluster);
+    width: max-content;
     padding: var(--sp-4);
     color: var(--ink);
   }
@@ -486,6 +633,11 @@
     text-align: end;
   }
 
+  .coding-conv__info-row > .coding-conv__info-value {
+    flex: 1;
+    min-width: 40%;
+  }
+
   .coding-conv__info-row--path {
     align-items: center;
   }
@@ -516,6 +668,12 @@
     border-top: 1px solid var(--line);
   }
 
+  .coding-conv__info-copy > .coding-conv__info-label {
+    flex: none;
+    max-width: 34%;
+    text-wrap: balance;
+  }
+
   .coding-conv__info-code {
     flex: 1 1 auto;
     min-width: 0;
@@ -534,6 +692,11 @@
   .coding-conv__info-stop {
     align-self: flex-start;
     min-height: var(--h-composer);
+  }
+
+  .coding-conv__more[aria-expanded="true"] {
+    background: var(--sunken);
+    color: var(--ink);
   }
 
   /* The row and Run-detail entry: a quiet link with the conversation glyph and
@@ -569,10 +732,22 @@
       max-height: none;
     }
 
+    .coding-conv__stop-actions .btn,
+    .coding-conv__info .icon-btn {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+
     .coding-conv .dialog__head {
       align-items: flex-start;
       gap: var(--gap-cluster);
       padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-3);
+    }
+
+    .coding-conv .dialog__head .icon-btn:not(.dialog__close) {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      margin: calc(var(--sp-1) / -2);
     }
 
     .coding-conv__stop-confirm {
@@ -592,6 +767,23 @@
       max-width: min(92%, 540px);
     }
 
+    .coding-conv__fold {
+      min-width: 44px;
+      min-height: var(--h-ctl-lg);
+    }
+
+    html:lang(en) .coding-conv__live-text {
+      text-wrap: balance;
+    }
+
+    .coding-conv__time-sep {
+      width: min(54%, 232px);
+    }
+
+    .coding-conv__column:has(> .coding-conv__time-sep) {
+      padding-block-end: var(--sp-4);
+    }
+
     /* A phone sheet already fills the screen: expanding it would change
        nothing the reader can see. */
     .coding-conv .dialog__expand {
@@ -606,12 +798,18 @@
        words rather than clipping a long return label. */
     .coding-conv__foot .btn {
       flex: 1 1 auto;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .coding-conv__stop-tray {
       transition: none;
+    }
+
+    .coding-conv__live .spinner__ring {
+      animation: none;
     }
   }
 }

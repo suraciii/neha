@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use neha::computer::ScreenCommand;
 use neha::id::Id;
-use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, HostFrame, Picture, ToolOutput,
 };
@@ -1712,6 +1712,13 @@ impl RemoteRuntime {
         mut authorize: impl FnMut() -> Option<String> + Send,
     ) -> ActionResult {
         let id = self.next_id();
+        let conversation_read = matches!(
+            call,
+            neha_computer::ProcessCall::Read {
+                view: neha_computer::ProcessReadView::Conversation,
+                ..
+            }
+        );
         // A lazy runtime binds its channel on the first call, which also holds
         // the Run's demand against the Worker: a process_start may be the first
         // thing a Run does on a sleeping Computer. A channel that closed before
@@ -1724,6 +1731,23 @@ impl RemoteRuntime {
                 Ok(link) => link,
                 Err(message) => return self.bind_failure_result(message),
             };
+            // An older Computer does not know the conversation view; never send
+            // it a frame it would refuse to decode. Answer with a readable
+            // explanation and point the Bot at the raw stream instead.
+            if conversation_read
+                && !link.has_capability(neha::computer::CODING_CONVERSATION_CAPABILITY)
+            {
+                let session = match &call {
+                    neha_computer::ProcessCall::Read { session, .. } => session.as_str(),
+                    _ => "",
+                };
+                let reply = neha::coding_conversation::unavailable_conversation_reply(
+                    session,
+                    neha::coding_conversation::CONVERSATION_OLD_COMPUTER_NOTE,
+                );
+                let text = serde_json::to_string(&reply).unwrap_or_default();
+                return ActionResult::succeeded(ToolOutput::full(text));
+            }
             let bot = self.bot.to_string();
             let run = run.to_string();
             let bot_folder = self.bot_folder.clone();

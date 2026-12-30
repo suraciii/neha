@@ -5,6 +5,16 @@ const { formatComputerStatus, messages, normalizeLocale, validLocale } = require
 const { CHANNELS } = require("./ipc-channels");
 const { buildMenuTemplate, connectPhoneItem } = require("./menu");
 
+/** @param {{ track?: string } | null | undefined} state */
+function updaterIsNightly(state) {
+  return state?.track === "nightly";
+}
+
+/** @param {{ nightlyRun?: number | null } | null | undefined} state */
+function updaterNightlyRun(state) {
+  return state?.nightlyRun ?? "";
+}
+
 /**
  * @typedef {{
  *   Tray: new (iconPath: string) => any,
@@ -22,7 +32,7 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   connectPhone?: () => void,
  *   openLocalSpaceInBrowser?: () => void,
  *   turnOffRemoteAccess?: () => void,
- *   updaterState?: { status?: string, availableVersion?: string | null, progress?: number } | null,
+ *   updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null } | null,
  *   checkForUpdate?: () => void,
  *   downloadUpdate?: () => void,
  *   installUpdate?: () => void,
@@ -97,7 +107,7 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
@@ -137,12 +147,16 @@ function createTray({
     /** @type {any[]} */
     let updateItems = [];
     const uState = currentUpdaterState;
+    const nightly = updaterIsNightly(uState);
+    const nightlyRun = nightly ? updaterNightlyRun(uState) : "";
     if (uState?.status === "ready") {
       const click = installUpdate ?? checkForUpdate;
       if (typeof click === "function") {
         updateItems = [
           {
-            label: copy.updateRestartEllipsis(uState.availableVersion ?? ""),
+            label: nightly
+              ? copy.updateNightlyRestartEllipsis(nightlyRun)
+              : copy.updateRestartEllipsis(uState.availableVersion ?? ""),
             click,
           },
         ];
@@ -160,10 +174,12 @@ function createTray({
     } else if (uState?.status === "downloading") {
       updateItems = [
         {
-          label: copy.updateDownloading(
-            uState.availableVersion ?? "",
-            Math.round(uState.progress ?? 0),
-          ),
+          label: nightly
+            ? copy.updateNightlyDownloading(nightlyRun, Math.round(uState.progress ?? 0))
+            : copy.updateDownloading(
+                uState.availableVersion ?? "",
+                Math.round(uState.progress ?? 0),
+              ),
           enabled: false,
         },
       ];
@@ -323,6 +339,8 @@ function createTrayShell({ ctx, electron, lib }) {
     const version = state?.currentVersion ?? app.getVersion?.() ?? "0.0.0";
     const current = { label: `${appName} v${version}`, enabled: false };
     if (!state) return [current, { label: copy.updateCheck, enabled: false }];
+    const nightly = updaterIsNightly(state);
+    const nightlyRun = nightly ? updaterNightlyRun(state) : "";
 
     /** @type {string} */
     let label = copy.updateCheck;
@@ -332,13 +350,17 @@ function createTrayShell({ ctx, electron, lib }) {
       label = copy.updateChecking;
       enabled = false;
     } else if (state.status === "downloading") {
-      label = copy.updateDownloading(state.availableVersion ?? "", Math.round(state.progress));
+      label = nightly
+        ? copy.updateNightlyDownloading(nightlyRun, Math.round(state.progress))
+        : copy.updateDownloading(state.availableVersion ?? "", Math.round(state.progress));
       enabled = false;
     } else if (state.status === "available") {
       label = copy.updateDownloadEllipsis(state.availableVersion ?? "");
       click = () => void ctx.downloadUpdateFromMenu();
     } else if (state.status === "ready") {
-      label = copy.updateRestartEllipsis(state.availableVersion ?? "");
+      label = nightly
+        ? copy.updateNightlyRestartEllipsis(nightlyRun)
+        : copy.updateRestartEllipsis(state.availableVersion ?? "");
       click = () => void ctx.installUpdateFromMenu();
     } else if (state.status === "installing") {
       label = copy.updateInstalling;
@@ -352,6 +374,8 @@ function createTrayShell({ ctx, electron, lib }) {
     const state = ctx.desktopUpdater?.getState();
     if (!state) return [];
     if (state.availableVersion === state.dismissedVersion) return [];
+    const nightly = updaterIsNightly(state);
+    const nightlyRun = nightly ? updaterNightlyRun(state) : "";
     if (state?.status === "available") {
       return [
         {
@@ -373,10 +397,15 @@ function createTrayShell({ ctx, electron, lib }) {
         label: copy.updateAvailable,
         submenu: [
           {
-            label: copy.updateRestart(state.availableVersion ?? ""),
+            label: nightly
+              ? copy.updateNightlyRestart(nightlyRun)
+              : copy.updateRestart(state.availableVersion ?? ""),
             click: () => void ctx.installUpdateFromMenu(),
           },
-          { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
+          {
+            label: nightly ? copy.updateViewChanges : copy.updateReleaseNotes,
+            click: () => void ctx.openReleaseNotesFromMenu(),
+          },
           { label: copy.updateNotNow, click: () => ctx.desktopUpdater?.dismiss() },
         ],
       },
@@ -401,24 +430,29 @@ function createTrayShell({ ctx, electron, lib }) {
     const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const result = await ctx.desktopUpdater.check({ manual: true });
     if (result.supported === false) {
+      const state = ctx.desktopUpdater.getState?.() ?? {};
+      const nightly = result.reason === "nightly" && updaterIsNightly(state);
+      const reason =
+        result.reason === "nightly" && !updaterIsNightly(state) ? "development" : result.reason;
       const answer = await ctx.showMessageDialog({
         type: "info",
-        buttons: [copy.cancel, copy.updateViewReleases],
+        buttons: [copy.cancel, nightly ? copy.updateViewNightly : copy.updateViewReleases],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        message: copy.updateUnsupportedMessage(result.reason, result.message),
-        detail: copy.updateUnsupportedDetail,
+        message: copy.updateUnsupportedMessage(reason, result.message),
+        detail: nightly ? copy.updateNightlyDetail : copy.updateUnsupportedDetail,
       });
       if (answer.response === 1) await ctx.openReleaseNotesFromMenu();
     } else if (result.ok && result.status === "upToDate") {
+      const state = ctx.desktopUpdater.getState?.() ?? {};
       await ctx.showMessageDialog({
         type: "info",
         buttons: [copy.ok],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        message: copy.updateUpToDate,
+        message: updaterIsNightly(state) ? copy.updateNightlyUpToDate : copy.updateUpToDate,
       });
     } else if (result.ok && result.status === "available") {
       const state = ctx.desktopUpdater.getState();
@@ -438,6 +472,7 @@ function createTrayShell({ ctx, electron, lib }) {
       ctx.confirmingInstall = true;
       try {
         const state = ctx.desktopUpdater.getState();
+        const nightly = updaterIsNightly(state);
         const ask = ctx.desktopUpdater.confirmation?.() ?? {
           required: false,
           remoteSession: false,
@@ -453,7 +488,9 @@ function createTrayShell({ ctx, electron, lib }) {
           defaultId: 0,
           cancelId: 0,
           noLink: true,
-          message: copy.updateRestartConfirm(state.availableVersion ?? ""),
+          message: nightly
+            ? copy.updateNightlyRestartConfirm(updaterNightlyRun(state))
+            : copy.updateRestartConfirm(state.availableVersion ?? ""),
           ...(detail ? { detail } : {}),
         });
         if (answer.response === 1) {
@@ -502,13 +539,16 @@ function createTrayShell({ ctx, electron, lib }) {
     ctx.confirmingInstall = true;
     try {
       const state = ctx.desktopUpdater.getState();
+      const nightly = updaterIsNightly(state);
       const answer = await ctx.showMessageDialog({
         type: "question",
         buttons: [copy.cancel, copy.updateRestartAction],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        message: copy.updateRestartConfirm(state.availableVersion ?? ""),
+        message: nightly
+          ? copy.updateNightlyRestartConfirm(updaterNightlyRun(state))
+          : copy.updateRestartConfirm(state.availableVersion ?? ""),
         detail: first.remoteSession ? copy.updateStopDetailRemote : copy.updateStopDetail,
       });
       if (answer.response !== 1) return;
@@ -770,6 +810,12 @@ function createTrayShell({ ctx, electron, lib }) {
     });
   }
 
+  /** Removes the native tray icon and drops the shell's reference to it. */
+  function destroyTray() {
+    ctx.tray?.destroy();
+    ctx.tray = null;
+  }
+
   /** The status-item icon each platform ships. */
   function trayIconPath() {
     const iconDir = ctx.appIdentity?.iconDir ?? "build";
@@ -792,6 +838,7 @@ function createTrayShell({ ctx, electron, lib }) {
     desktopUpdateAvailableMenu,
     desktopUpdateMenuItems,
     downloadUpdateFromMenu,
+    destroyTray,
     installMenu,
     installTray,
     installUpdateFromMenu,

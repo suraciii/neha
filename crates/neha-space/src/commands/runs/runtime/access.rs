@@ -79,6 +79,54 @@ impl RedactingRuntime<'_> {
         worker.draining_reason(target)
     }
 
+    /// Why a `request_control` call cannot promise a usable screen right now.
+    ///
+    /// This is a zero-cold-start check over Space state: it never wakes a
+    /// Worker or probes a VNC socket. A Computer without a screen, a draining
+    /// Worker, a paused/quota-refused Hosted Compute policy, or a closed Space
+    /// refuses the tool call instead of showing a takeover card nobody can use.
+    pub(super) async fn control_request_denial(&self) -> Option<String> {
+        if self.is_closed() {
+            return Some("the Space is closed".to_owned());
+        }
+        let target = self.computer;
+        let (kind, owner) = match self.state.read() {
+            Ok(state) => match state.computers.get(&target) {
+                Some(view) => (view.kind.clone(), view.owner),
+                None => return Some("that Computer does not exist".to_owned()),
+            },
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let links: Option<&dyn neha_bot::ports::BotLinksPort> =
+            self.log.as_ref().map(|log| log.links()).or_else(|| {
+                self.plane
+                    .map(|plane| plane.links.as_ref() as &dyn neha_bot::ports::BotLinksPort)
+            });
+        let screen_available = match kind.as_str() {
+            "hosted" => links.is_some_and(|links| links.offers_screen(target, "hosted")),
+            "local" => links.is_some_and(|links| links.supports_local_control(target)),
+            _ => false,
+        };
+        if !screen_available {
+            return Some(if kind == "local" {
+                "this Local screen is read-only".to_owned()
+            } else {
+                "the Bot's Computer has no screen".to_owned()
+            });
+        }
+        if let Some(reason) = self.draining_denial(target) {
+            return Some(reason);
+        }
+        if kind == "hosted"
+            && let Some(plane) = self.plane
+            && let Some(meter) = plane.compute_meter.as_ref()
+            && let Err(refusal) = meter.check_allowed(owner, self.acting).await
+        {
+            return Some(refusal.message());
+        }
+        None
+    }
+
     /// Why this Run may no longer send a frame to one Computer.
     ///
     /// A lazy Computer bind, a Vault selection, and the audit can each wait;
@@ -119,13 +167,10 @@ impl RedactingRuntime<'_> {
         action: &neha_computer::Action,
         target: Id,
     ) -> Option<&'static str> {
-        let is_app = matches!(
-            action,
-            neha_computer::Action::Screen { command } if command.is_app()
-        );
-        if !is_app {
-            return None;
-        }
+        let command = match action {
+            neha_computer::Action::Screen { command } if command.is_app() => command,
+            _ => return None,
+        };
         let offered = self.log.as_ref().is_some_and(|log| {
             self.state.read().is_ok_and(|state| {
                 state.runs.get(&self.run).is_some_and(|run| {
@@ -136,7 +181,27 @@ impl RedactingRuntime<'_> {
                     .is_some_and(|view| log.links().offers_apps(&state, view, self.acting))
             })
         });
-        (!offered).then_some(neha::computer::LOCAL_APP_CONTROL_REFUSAL)
+        if !offered {
+            return Some(neha::computer::LOCAL_APP_CONTROL_REFUSAL);
+        }
+        // The approval planner asks the User for a missing operating-system
+        // permission first. This is the dispatch safety net for a call that
+        // reaches the Computer before the grant lands, so it fails closed on an
+        // unknown observation instead of letting the daemon report a technical
+        // error.
+        let log = self.log.as_ref()?;
+        let links = log.links();
+        let accessibility_granted = links.permission_granted(target, "accessibility") == Some(true)
+            || links.permission_granted(target, "atspi") == Some(true);
+        let screen_recording_granted =
+            links.permission_granted(target, "screen_recording") == Some(true);
+        app_permission_missing(
+            accessibility_granted,
+            screen_recording_granted,
+            links.platform_os(target),
+            command,
+        )
+        .then_some(neha::computer::APP_PERMISSION_REFUSAL)
     }
 
     pub(super) fn grant_denial(&self, target: Id) -> Option<String> {
@@ -321,5 +386,109 @@ impl RedactingRuntime<'_> {
             Ok(false) => Err(DIRECT_SSH_DECISION_CHANGED.to_owned()),
             Err(_) => Err("the SSH Computer's settings could not be checked".to_owned()),
         }
+    }
+}
+
+/// Whether one Local app action still lacks the operating-system permission
+/// its driver needs.
+///
+/// Every app action needs accessibility (or Linux `atspi`); a macOS
+/// `app_observe` with `screenshot: true` also needs screen recording. An
+/// unknown OS never enforces screen recording.
+fn app_permission_missing(
+    accessibility_granted: bool,
+    screen_recording_granted: bool,
+    platform_os: Option<&str>,
+    command: &neha_computer::ScreenCommand,
+) -> bool {
+    if !accessibility_granted {
+        return true;
+    }
+    let screenshot = matches!(
+        command,
+        neha_computer::ScreenCommand::AppObserve {
+            screenshot: true,
+            ..
+        }
+    );
+    screenshot && platform_os == Some("macos") && !screen_recording_granted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_permission_missing;
+    use neha_computer::ScreenCommand;
+
+    #[test]
+    fn app_permission_fallback_requires_accessibility_and_macos_screen_recording() {
+        let observe_screenshot = ScreenCommand::AppObserve {
+            app: None,
+            window: None,
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: true,
+            max_elements: None,
+        };
+        let observe_text = ScreenCommand::AppObserve {
+            app: None,
+            window: None,
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
+            max_elements: None,
+        };
+        let windows = ScreenCommand::AppWindows { query: None };
+
+        // An unknown observation fails closed: missing accessibility refuses
+        // every app action.
+        assert!(app_permission_missing(false, true, Some("macos"), &windows));
+        assert!(app_permission_missing(
+            false,
+            false,
+            Some("windows"),
+            &observe_screenshot
+        ));
+
+        // A macOS screenshot observation also needs screen recording.
+        assert!(app_permission_missing(
+            true,
+            false,
+            Some("macos"),
+            &observe_screenshot
+        ));
+        assert!(!app_permission_missing(
+            true,
+            true,
+            Some("macos"),
+            &observe_screenshot
+        ));
+        // Text observations and other platforms never require screen
+        // recording.
+        assert!(!app_permission_missing(
+            true,
+            false,
+            Some("macos"),
+            &observe_text
+        ));
+        assert!(!app_permission_missing(
+            true,
+            false,
+            Some("windows"),
+            &observe_screenshot
+        ));
+        assert!(!app_permission_missing(
+            true,
+            false,
+            None,
+            &observe_screenshot
+        ));
+        assert!(!app_permission_missing(
+            true,
+            false,
+            Some("linux"),
+            &windows
+        ));
     }
 }

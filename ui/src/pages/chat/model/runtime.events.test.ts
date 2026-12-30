@@ -2153,3 +2153,111 @@ describe("the runtime's overlapping refresh ordering", () => {
     expect(Object.keys(fixture.chatState.files).sort()).toEqual(["f1", "f2"]);
   });
 });
+
+describe("the runtime's approval wait boundary", () => {
+  it("marks the action that waited for an approval and keeps the mark through its finish", async () => {
+    const live = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const fixture = runtime({
+      state: { chats: [live], activeChat: live, runs: { h1: { active: {}, last: null } } },
+    });
+    await fixture.value.selectChat(live);
+    flush();
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
+    flush();
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.approval.requested",
+        {
+          approval: "ap1",
+          run: "r1",
+          bot: "b1",
+          chat: "h1",
+          acting: "u1",
+          action: "a1",
+          index: 0,
+          step: 1,
+          call: "call1",
+          tool: "app_act",
+          computer: "c1",
+          arguments: { actions: [{ kind: "click" }] },
+          summary: "整理日志",
+          reason: "rule",
+          ambiguous: false,
+          rule: null,
+          lasting_scope: null,
+          cwd: null,
+          path_style: "posix",
+          cautions: [],
+          handoff: false,
+          expires_at: null,
+        },
+        "6",
+      ),
+    );
+    flush();
+    fixture
+      .record()
+      .handleRecordEvent(
+        event(
+          "neha.approval.decided",
+          { approval: "ap1", run: "r1", allow: true, lasting: false, user: "u1", rule: null },
+          "7",
+          { kind: "user", id: "u1" },
+        ),
+      );
+    flush();
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.action.started",
+        {
+          run: "r1",
+          step: 1,
+          action: "a1",
+          tool: "app_act",
+          server: null,
+          computer: "c1",
+          arguments: { actions: [{ kind: "click" }] },
+        },
+        "8",
+      ),
+    );
+    flush();
+    expect(fixture.value.activity()?.actions.find((entry) => entry.action === "a1")?.waited).toBe(
+      true,
+    );
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.action.finished",
+        {
+          run: "r1",
+          step: 1,
+          action: "a1",
+          tool: "app_act",
+          server: null,
+          status: "succeeded",
+          output: "",
+          truncated: false,
+          omitted_bytes: 0,
+          error: null,
+          image: null,
+        },
+        "9",
+      ),
+    );
+    flush();
+    expect(fixture.value.activity()?.actions.find((entry) => entry.action === "a1")).toMatchObject({
+      action: "a1",
+      status: "succeeded",
+      waited: true,
+    });
+  });
+});

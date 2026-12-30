@@ -264,8 +264,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         ctx.destroyCompanion?.();
         ctx.sleepBlocker.release();
         ctx.voiceSleepBlocker?.release();
-        ctx.tray?.destroy();
-        ctx.tray = null;
+        ctx.destroyTray();
       });
 
       app
@@ -293,8 +292,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           ctx.installUiProtocol();
           // Files left from an earlier run are temporary copies; clear them first.
           ctx.clearOpenedFiles?.();
-          ctx.model = ctx.healSavedModel(ctx.readModel());
-          ctx.lastSystemLocale = ctx.systemLocale();
+          ctx.loadSavedState();
           ctx.installTray();
           ctx.createWindow();
           ctx.registerIpc();

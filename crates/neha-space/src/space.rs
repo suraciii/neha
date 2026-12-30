@@ -15,7 +15,7 @@ pub use start::{
     Startup, prepare_start, start, start_with_ui, start_with_ui_prepared, start_with_ui_public,
 };
 #[cfg(feature = "test-support")]
-pub use start::{start_with_clock, start_with_worker_config};
+pub use start::{start_with_clock, start_with_loopback_push, start_with_worker_config};
 
 use axum::Router;
 use neha::id::Id;

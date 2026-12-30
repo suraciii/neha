@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "@/shared/i18n";
-import { usageOf } from "@/test/fakeSpace";
+import { usageOf } from "@/test/builders";
 import BotUsageGroup from "./BotUsageGroup";
 
 beforeEach(() => setLocale("en-US"));

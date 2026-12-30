@@ -326,6 +326,14 @@ impl ModelView {
     }
 }
 
+/// Keeps a field optional in the client type while it always serializes.
+///
+/// `granted_computers` is optional for readers written before it existed, but
+/// the command surface has always answered `[]` for a Bot with no grants.
+fn never_skip_serializing<T>(_: &T) -> bool {
+    false
+}
+
 /// A Bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -393,7 +401,7 @@ pub struct BotView {
     ///
     /// The projection leaves it empty; a command fills it for the Bot's owner,
     /// because a non-owner must never learn the owner's other machines.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "never_skip_serializing")]
     pub granted_computers: Vec<Id>,
     /// Its thinking level; absent uses the Space's default.
     #[serde(default)]
@@ -2091,6 +2099,17 @@ pub struct ApprovalAudienceView {
     pub expired: bool,
     /// Whether this viewer may answer the waiting Approval.
     pub can_answer: bool,
+    /// Whether this viewer is the direct (L1) responder for the Approval.
+    ///
+    /// A direct responder is the Acting User, the Local Computer's owner, a
+    /// Space management approver, or a Group/Board writer who inherits an
+    /// orphaned Approval after its Acting User lost the right to answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    /// Whether only the owner of the Local Computer the action touches may
+    /// answer it. Derived for the reader-safe L3 notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_only: bool,
 }
 
 /// A lasting rule a User gave a Bot.

@@ -25,7 +25,7 @@ final class DirectGrant {
     /** How long before a grant expires the shell asks for a new one. */
     static final long RENEW_MARGIN_SECONDS = 10L * 24 * 60 * 60;
     /** The Space's renewal endpoint, reached through the bridge. */
-    static final String RENEW_PATH = "/api/host/direct/renew-grant";
+    static final String RENEW_PATH = Endpoints.Host.DIRECT_RENEW_GRANT;
     /** Largest renewal answer accepted; a real one is a few hundred bytes. */
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
     private static final String GRANT_PREFIX = "neha-grant/1:";

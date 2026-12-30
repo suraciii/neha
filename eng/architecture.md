@@ -55,7 +55,7 @@ The built-in Bot loop runs in-process inside the Space; only the Bot's Computer-
 
 Clients, Computers, Model providers, and MCP servers use four isolated planes that never share a connection:
 
-- **Command surface**: Typed WebSocket commands and Record event stream between a Space and GUI/CLI; Files travel over HTTP. Declare public HTTP and WebSocket paths in the `endpoints` module of `neha-host-api` or `neha-space-api`. Routers use the pattern constants. Clients pass raw path segments to the builders and supply the origin, query, and transport separately; `just check-arch` rejects hard-coded `/api/` paths in UI template/URL literals and the `neha-app` request builders. `neha-wire` generates the TypeScript paths and wire types under `ui/src/generated`; `just wire-types` checks them. See [Space](../specs/space/README.md).
+- **Command surface**: Typed WebSocket commands and Record event stream between a Space and GUI/CLI; Files travel over HTTP. Declare public HTTP and WebSocket paths in the `endpoints` module of `neha-host-api` or `neha-space-api`. Routers use the pattern constants. Clients pass raw path segments to the builders and supply the origin, query, and transport separately; `just check-arch` rejects hard-coded `/api/` paths in UI template/URL literals and the `neha-app` request builders. `neha-wire` generates the TypeScript paths and wire types under `ui/src/generated` plus the Desktop and Android endpoint modules; `just wire-types` checks all three. See [Space](../specs/space/README.md).
 - **Computer channel**: Local Computers and Workers dial out over HTTPS/WSS (screens use dedicated outbound WebSockets); SSH Computers are dialed by the Space. See [Computer](../specs/computer/README.md).
 - **Model access**: Model calls leave from the Space via provider-neutral adapters (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages). Hosted Deployments resolve Deployment Models, credit balances, and Hosted Compute policy through the domain-owned billing ports (re-exported by `neha_space::seam`), the Host Control Plane seam (`neha_host::control_plane::seam`), and the shared transfer vocabulary in `neha::seam`. See [Model and Billing](../specs/model-billing.md).
 - **Tool access**: MCP calls leave from the Space with Vault credentials that never reach a Computer or Bot. See [Plugin](../specs/plugin.md).
@@ -91,7 +91,8 @@ crates/
   neha-sandbox/            infra (base): local sandbox runtime and process isolation
   neha-blob/               infra: File blob store (OpenDAL)
   neha-channel/            infra: external Chat channel protocol clients
-  neha-computer/           infra: resident Computer (`daemon` feature builds `neha-worker`)
+  neha-computer/           infra (base): in-process Computer runtime, channel vocabulary, and picture encoding
+  neha-computer-daemon/    infra: resident Computer daemon, desktop/screen drivers, browser tools, and `neha-worker`
   neha-mcp/                infra: MCP clients, plugins, package indexes, skills, secret scrubbing
   neha-model-client/       infra: Model provider clients, catalogs, and SSE streaming
   neha-p2p/                infra: self-hosted peer-to-peer transport and rendezvous adapter (`iroh`)
@@ -125,7 +126,7 @@ app (composition root, delivery shells, wire contracts *-api, binaries)
  └── wires ─────────► infra  (heavy I/O & protocol adapters; implement domain ports)
 ```
 
-The workspace has 32 crates: 5 domain, 5 `infra(base)` capability crates, 10 `infra` adapters, and 12 `app` crates. The domain layer contains `neha`, `neha-loop`, `neha-record`, `neha-vault`, and `neha-bot`. The infra base capability crates are `neha-sql`, `neha-crypto`, `neha-net`, `neha-telemetry`, and `neha-sandbox`; the infra adapters are `neha-blob`, `neha-channel`, `neha-computer`, `neha-mcp`, `neha-model-client`, `neha-p2p`, `neha-push-relay`, `neha-record-sql`, `neha-ssh`, and `neha-supervisor-client`. The app layer contains `neha-space`, `neha-host`, `neha-deployment`, `neha-p2p-ffi`, `neha-relay`, `neha-gateway`, `neha-supervisor-docker`, `neha-supervisor-k8s`, `neha-app`, `neha-wire`, and the two `*-api` wire crates.
+The workspace has 33 crates: 5 domain, 6 `infra(base)` capability crates, 10 `infra` adapters, and 12 `app` crates. The domain layer contains `neha`, `neha-loop`, `neha-record`, `neha-vault`, and `neha-bot`. The infra base capability crates are `neha-sql`, `neha-crypto`, `neha-net`, `neha-telemetry`, `neha-sandbox`, and `neha-computer`; the infra adapters are `neha-blob`, `neha-channel`, `neha-computer-daemon`, `neha-mcp`, `neha-model-client`, `neha-p2p`, `neha-push-relay`, `neha-record-sql`, `neha-ssh`, and `neha-supervisor-client`. The app layer contains `neha-space`, `neha-host`, `neha-deployment`, `neha-p2p-ffi`, `neha-relay`, `neha-gateway`, `neha-supervisor-docker`, `neha-supervisor-k8s`, `neha-app`, `neha-wire`, and the two `*-api` wire crates.
 
 Four rules govern layer boundaries and crate dependencies:
 

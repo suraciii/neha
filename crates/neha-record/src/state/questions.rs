@@ -209,6 +209,59 @@ where
 }
 
 impl State {
+    /// Returns whether `account` may answer one Question and whether it is the
+    /// direct (L1) responder for it.
+    ///
+    /// A shared Group or Board Question belongs to its Acting User while that
+    /// User can still answer. If the Acting User leaves or loses the right to
+    /// answer, every writer who may still answer is promoted to direct so an
+    /// orphaned Question never loses its L1 owner.
+    #[must_use]
+    pub fn question_audience(&self, question: &QuestionView, account: Id) -> QuestionAudience {
+        let can_answer = question.pending()
+            && self.users.contains_key(&account)
+            && self.question_refusal(question, account).is_none();
+        if !self.is_threaded_container(question.chat) {
+            return QuestionAudience {
+                can_answer,
+                direct: can_answer && account == question.acting,
+            };
+        }
+        let acting_can = self.users.contains_key(&question.acting)
+            && self.question_refusal(question, question.acting).is_none();
+        QuestionAudience {
+            can_answer,
+            direct: can_answer && (account == question.acting || !acting_can),
+        }
+    }
+
+    /// Returns every User who is a direct (L1) responder for one Question,
+    /// using the same authority as [`Self::question_audience`].
+    #[must_use]
+    pub fn question_direct_recipients(&self, chat: Id, bot: Id, acting: Id) -> Vec<Id> {
+        let threaded = self.is_threaded_container(chat);
+        let can_answer = |user: Id| -> bool {
+            self.users.contains_key(&user)
+                && self.reads_conversation(chat, user)
+                && self.can_act_in_conversation(chat, bot, user)
+        };
+        let acting_can = can_answer(acting);
+        let direct = |user: Id| -> bool {
+            can_answer(user) && (user == acting || (threaded && !acting_can))
+        };
+        let mut recipients: Vec<Id> = if threaded {
+            self.users
+                .keys()
+                .copied()
+                .filter(|user| direct(*user))
+                .collect()
+        } else {
+            [acting].into_iter().filter(|user| direct(*user)).collect()
+        };
+        recipients.sort_unstable();
+        recipients
+    }
+
     /// Returns a Question by identifier.
     #[must_use]
     pub fn question(&self, question: Id) -> Option<&QuestionView> {
@@ -327,4 +380,13 @@ impl State {
         }
         None
     }
+}
+
+/// The answerability and direct-responsibility of one Question for one viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuestionAudience {
+    /// Whether this viewer may answer the Question.
+    pub can_answer: bool,
+    /// Whether this viewer is the direct (L1) responder for the Question.
+    pub direct: bool,
 }

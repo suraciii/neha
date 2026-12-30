@@ -13,9 +13,14 @@ import {
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { AccountCreditSummary, ThinkingLevel } from "@/shared/api";
+import type { AccountCreditSummary, Bot, ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
-import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
+import {
+  COMPANION_START_DICTATION_EVENT,
+  COMPANION_START_VOICE_EVENT,
+  preflightDesktopVoiceStart,
+  releaseDesktopVoiceStart,
+} from "@/shared/desktop";
 import {
   botVoiceChoice,
   DICTATION_WAVE_BAR_FACTORS,
@@ -24,6 +29,7 @@ import {
   dictationVoiceChoice,
   formatDictationTime,
   insertDictationText,
+  SILENCE_PEAK_THRESHOLD,
   speechVoiceChoice,
   type VoiceSessionMode,
   voiceSessionMode,
@@ -68,9 +74,9 @@ import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
 import { attachmentLabels } from "./attachmentLabels";
 import ComposerQuote from "./ComposerQuote";
+import { useChatView } from "./context";
 import { hasMentionToken } from "./groupMentions";
 import type { ChatIdentity } from "./identity";
-import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
 import { useComposerFit } from "./useComposerFit";
@@ -78,40 +84,16 @@ import "./Composer.group.css";
 
 const VoiceDock = lazy(() => import("./VoiceDock"));
 
-type ComposerProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "group"
-  | "bot"
-  | "bots"
-  | "chat"
-  | "models"
-  | "providers"
-  | "vendors"
-  | "billingUrl"
-  | "groups"
-  | "submitting"
-  | "draft"
-  | "mobile"
-  | "busy"
-  | "canStop"
-  | "inFlightMode"
-  | "error"
-  | "onRefreshConversation"
-  | "onBotModel"
-  | "allowPersonalProviders"
-  | "onOpenModelsSettings"
-  | "onOpenPersonalModelsSettings"
-  | "commands"
-  | "featureFlags"
-  | "retiring"
-  | "templateShareHint"
-  | "onDismissTemplateShareHint"
-> & {
+// The composer's own props. Shared Conversation, workspace, Group, and chrome
+// state comes from the page-private Chat context; only the composer's
+// controller and the view-specific overrides are passed in.
+interface ComposerProps {
   identity: ChatIdentity;
   status: ChatStatusView;
   composer: ComposerController;
-  conversationId?: ChatViewProps["conversationId"];
+  // The Chat's send-in-flight state. The view reads it from the session port;
+  // a Group Thread passes its own busy-submitting value.
+  submitting: boolean;
   placeholder?: string;
   // When set, the Bot has no usable Model yet: the composer stays visible in
   // place but locked with this calm placeholder until a Model is ready.
@@ -129,15 +111,14 @@ type ComposerProps = Pick<
   // The Bot's Model cannot run but another can be chosen: the draft stays
   // editable and pressing send opens the chooser without sending anything.
   modelChoice?: ComposerModelChoice;
+  // Whether a Personal Model may be chosen here. The view resolves the Space
+  // policy and its own fallback; a Thread passes the page's raw policy.
+  allowPersonalProviders?: boolean;
   // The single Chat's scoped wait target, so the Dock can move focus to the
   // Card that waits and know whether that Card is already in view.
   onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
   canJumpToWait?: (kind?: VoiceSessionWaitKind) => boolean;
   waitInView?: (kind: VoiceSessionWaitKind) => boolean;
-  // Whether the Bot's Screen is open beside the Chat and the existing toggle
-  // that opens or hides it. The Dock uses them for its controlled prompt.
-  screenOpen?: boolean;
-  onScreenToggle?: () => void;
   // Tells the Chat when the live conversation has replaced the composer, so
   // the jobline and status rows never repeat what the Dock already says.
   onVoiceActiveChange?: (active: boolean) => void;
@@ -151,13 +132,9 @@ type ComposerProps = Pick<
   // Tells the Chat whether the composer's end control owns Stop in this state,
   // so the single-Chat jobline shows its own Stop only while this is false.
   onComposerStopChange?: (active: boolean) => void;
-  // The followed Run's stop is on its way to the Space, and the page handler
-  // that stops it; absent on a view that only mounts a send composer.
-  stopping?: boolean;
-  onStop?: () => void;
   /** Reports IME composition state so empty-chat motion waits for committed text. */
   onComposingChange?: (composing: boolean) => void;
-};
+}
 
 interface DictationRestore {
   // The inserted transcript's span in `value`.
@@ -244,11 +221,13 @@ function ComposerTooltipButton(props: {
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
+  const view = useChatView();
   const uploadLabelId = createUniqueId();
   const [modelError, setModelError] = createSignal<string | null>(null);
   const modelBlocked = () => Boolean(props.modelBlockedPlaceholder);
   const canPost = () =>
-    !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
+    !modelBlocked() &&
+    (!view.team.group() || canPostGroup(view.team.group(), view.workspace.account()));
   const { composer, identity, status } = props;
   const attachmentNameLabels = createMemo(() =>
     attachmentLabels(composer.attachments().map((attachment) => attachment.file.name)),
@@ -274,7 +253,7 @@ export default function Composer(props: ComposerProps) {
   };
   // The phone pill stays one compact row until the draft truly wraps.
   const draftMultiline = useComposerFit({
-    draft: () => props.draft,
+    draft: () => view.session.draft(),
     form: fitForm,
     input: fitInput,
   });
@@ -311,13 +290,14 @@ export default function Composer(props: ComposerProps) {
   // A Cmd/Ctrl+D press is held until the D key comes up; releasing it ends
   // the same recording, so one press never leaves the microphone running.
   let dictationHold = false;
+  let dictationHeardSpeech = false;
   let suppressClick = false;
   let suppressClickTimer: ReturnType<typeof setTimeout> | undefined;
 
   // An older Space that predates voice_input never shows the microphone nor
   // answers the shortcut; the check is tolerant of lightweight command mocks.
   const voiceSupported = () => {
-    const commands = props.commands;
+    const commands = view.workspace.commands;
     if (commands && typeof commands.connectionRevision === "function") {
       commands.connectionRevision();
     }
@@ -327,7 +307,7 @@ export default function Composer(props: ComposerProps) {
   // A live voice conversation needs this Space's `voice_session` capability,
   // a 1:1 Chat, and a loaded Chat so the session has a conversation to join.
   const voiceSessionSupported = () => {
-    const commands = props.commands;
+    const commands = view.workspace.commands;
     if (commands && typeof commands.connectionRevision === "function") {
       commands.connectionRevision();
     }
@@ -335,16 +315,17 @@ export default function Composer(props: ComposerProps) {
   };
 
   const voiceSessionAvailable = () =>
-    !props.group &&
-    Boolean(props.bot) &&
-    Boolean(props.chat) &&
+    !view.team.group() &&
+    Boolean(view.team.bot()) &&
+    Boolean(view.team.chat()) &&
     voiceSessionSupported() &&
-    isFeatureEnabled(props.featureFlags ?? {}, "voice_realtime");
+    isFeatureEnabled(view.workspace.featureFlags() ?? {}, "voice_realtime");
 
   // The native engine is opt-in behind its own Labs flag. Turning it off keeps
   // the call alive and only retires the quiet native tag; the Space falls back
   // to cascade for the next turn. Turning voice_realtime off still hangs up.
-  const voiceLiveTalker = () => isFeatureEnabled(props.featureFlags ?? {}, "voice_live_talker");
+  const voiceLiveTalker = () =>
+    isFeatureEnabled(view.workspace.featureFlags() ?? {}, "voice_live_talker");
   const voiceDockEngine = (): VoiceSessionEngine =>
     voiceLiveTalker() && voiceEngine() === "native" ? "native" : "cascade";
 
@@ -353,12 +334,12 @@ export default function Composer(props: ComposerProps) {
   // keeps the ordinary controls.
   const voiceEntryVisible = () =>
     voiceSessionAvailable() &&
-    props.draft === "" &&
+    view.session.draft() === "" &&
     composer.attachments().length === 0 &&
     canPost() &&
     !modelBlocked() &&
     !props.submitting &&
-    !props.busy &&
+    !view.session.busy() &&
     !status.waitingForAnswer() &&
     !status.myQuestionWaiting() &&
     !dictating();
@@ -419,167 +400,179 @@ export default function Composer(props: ComposerProps) {
   }
 
   function openVoiceDock() {
-    if (!voiceSessionAvailable() || voiceSession() !== null) return;
+    if (!voiceSessionAvailable()) return;
+    if (voiceSession() !== null) {
+      const phase = voicePhase();
+      if (phase === "failed" || phase === "closed") retryVoiceDock();
+      return;
+    }
     startVoiceDock();
   }
 
   function startVoiceDock() {
     if (!voiceSessionAvailable()) return;
-    const chatId = props.chat?.id ?? props.bot?.chat;
+    const chatId = view.team.chat()?.id ?? view.team.bot()?.chat;
     if (!chatId) return;
-    // Read-aloud and a live voice conversation never play together; opening
-    // the dock silences the reader first.
-    stopSpeak();
-    const initialMode = voiceSessionMode();
-    setVoiceMode(initialMode);
-    setVoiceEngine(null);
-    setVoiceScreenControlled(false);
-    screenOpenRequested = false;
-    setVoiceMuted(false);
-    setVoiceWaiting(null);
-    setVoiceError(null);
-    setVoiceLevel({ rms: 0, peak: 0 });
-    setVoiceTranscript(null);
-    setVoiceAecActive(null);
-    setVoicePhase("connecting");
-    const stt = dictationVoiceChoice();
-    const tts = speechVoiceChoice();
-    const botId = props.bot?.id ?? props.chat?.bot ?? "";
-    const savedVoice = botId === "" ? null : botVoiceChoice(botId);
-    const voice =
-      savedVoice === null ? null : resolveVoiceForApi(savedVoice, currentTtsApi()) || null;
-    const session = openVoiceSession({
-      chatId,
-      mode: initialMode,
-      locale: locale(),
-      ...(stt === null ? {} : { sttProviderId: stt.providerId, sttModelId: stt.modelId }),
-      ...(tts === null ? {} : { ttsProviderId: tts.providerId, ttsModelId: tts.modelId }),
-      ...(voice === null ? {} : { voice }),
-      callbacks: {
-        onPhase: (phase) => {
-          if (gone()) return;
-          untrack(() => {
-            setVoicePhase(phase);
-            if (phase === "failed" || phase === "closed") {
+    const botId = view.team.bot()?.id ?? view.team.chat()?.bot ?? "";
+    const begin = () => {
+      const currentChat = view.team.chat()?.id ?? view.team.bot()?.chat;
+      const currentBot = view.team.bot()?.id ?? view.team.chat()?.bot ?? "";
+      if (gone() || !voiceSessionAvailable() || currentChat !== chatId || currentBot !== botId) {
+        releaseDesktopVoiceStart();
+        return;
+      }
+      // Read-aloud and a live voice conversation never play together; opening
+      // the dock silences the reader first.
+      stopSpeak();
+      const initialMode = voiceSessionMode();
+      setVoiceMode(initialMode);
+      setVoiceEngine(null);
+      setVoiceScreenControlled(false);
+      screenOpenRequested = false;
+      setVoiceMuted(false);
+      setVoiceWaiting(null);
+      setVoiceError(null);
+      setVoiceLevel({ rms: 0, peak: 0 });
+      setVoiceTranscript(null);
+      setVoiceAecActive(null);
+      setVoicePhase("connecting");
+      const stt = dictationVoiceChoice();
+      const tts = speechVoiceChoice();
+      const savedVoice = botId === "" ? null : botVoiceChoice(botId);
+      const voice =
+        savedVoice === null ? null : resolveVoiceForApi(savedVoice, currentTtsApi()) || null;
+      const session = openVoiceSession({
+        chatId,
+        mode: initialMode,
+        locale: locale(),
+        ...(stt === null ? {} : { sttProviderId: stt.providerId, sttModelId: stt.modelId }),
+        ...(tts === null ? {} : { ttsProviderId: tts.providerId, ttsModelId: tts.modelId }),
+        ...(voice === null ? {} : { voice }),
+        callbacks: {
+          onPhase: (phase) => {
+            if (gone()) return;
+            untrack(() => {
+              setVoicePhase(phase);
+              if (phase === "failed" || phase === "closed") {
+                setVoiceTranscript(null);
+                setVoiceAecActive(null);
+                setVoiceScreenControlled(false);
+                screenOpenRequested = false;
+              }
+              // A transient failure notice clears as soon as the conversation is
+              // live again; terminal failures stay until the reader leaves.
+              if (phase !== "failed" && phase !== "closed") {
+                setVoiceError((current) => (current?.recoverable ? null : current));
+              }
+            });
+          },
+          onTranscript: (transcript) => {
+            if (gone()) return;
+            untrack(() => {
+              // Only the unfinished utterance is a preview; a final transcript is
+              // about to be sent as a Message and leaves the line empty.
+              setVoiceTranscript(transcript.kind === "partial" ? transcript.text : null);
+            });
+          },
+          onTranscriptClear: () => {
+            if (gone()) return;
+            untrack(() => setVoiceTranscript(null));
+          },
+          onAec: (active) => {
+            if (gone()) return;
+            untrack(() => setVoiceAecActive(active));
+          },
+          onWaiting: (waiting) => {
+            if (gone()) return;
+            untrack(() => setVoiceWaiting(waiting));
+          },
+          onError: (failure) => {
+            if (gone()) return;
+            untrack(() => setVoiceError(failure));
+          },
+          onLevel: (level) => {
+            if (gone()) return;
+            untrack(() => setVoiceLevel(level));
+          },
+          onMode: (mode) => {
+            if (gone()) return;
+            untrack(() => setVoiceMode(mode));
+          },
+          onReady: (ready) => {
+            if (gone()) return;
+            untrack(() => setVoiceEngine(ready.engine));
+          },
+          onEngineChanged: (change) => {
+            if (gone()) return;
+            untrack(() => setVoiceEngine(change.engine));
+          },
+          onScreenControl: (control) => {
+            if (gone()) return;
+            untrack(() => {
+              setVoiceScreenControlled(control.controlled);
+              if (!control.controlled) {
+                screenOpenRequested = false;
+                return;
+              }
+              // The Space asked for the Screen when Take control paused the Run;
+              // never toggle an already-open Screen closed, and issue one open
+              // request even if the Space repeats the frame.
+              if (
+                control.openScreen &&
+                !screenOpenRequested &&
+                view.chrome.screenOpen() !== true &&
+                view.chrome.onScreenToggle
+              ) {
+                screenOpenRequested = true;
+                view.chrome.onScreenToggle();
+              }
+            });
+          },
+          onMute: (muted) => {
+            if (gone()) return;
+            untrack(() => setVoiceMuted(muted));
+          },
+          onClose: (close) => {
+            // Every end of the conversation passes here, including one the
+            // shell asked for or a Composer being torn down; the shell's
+            // keep-alive ends with it before anything else.
+            stopListeningForVoiceCallStop();
+            notifyVoiceCallEnded();
+            if (gone()) return;
+            untrack(() => {
               setVoiceTranscript(null);
               setVoiceAecActive(null);
               setVoiceScreenControlled(false);
               screenOpenRequested = false;
-            }
-            // A transient failure notice clears as soon as the conversation is
-            // live again; terminal failures stay until the reader leaves.
-            if (phase !== "failed" && phase !== "closed") {
-              setVoiceError((current) => (current?.recoverable ? null : current));
-            }
-          });
+              if (close.reason === "hangup") {
+                closeVoiceDock();
+                return;
+              }
+              // A failed or unexpectedly closed session stays on screen with its
+              // calm explanation and a way back to the keyboard.
+              setVoicePhase("failed");
+              if (close.failure) setVoiceError(close.failure);
+            });
+          },
         },
-        onTranscript: (transcript) => {
-          if (gone()) return;
-          untrack(() => {
-            // Only the unfinished utterance is a preview; a final transcript is
-            // about to be sent as a Message and leaves the line empty.
-            setVoiceTranscript(transcript.kind === "partial" ? transcript.text : null);
-          });
-        },
-        onTranscriptClear: () => {
-          if (gone()) return;
-          untrack(() => setVoiceTranscript(null));
-        },
-        onAec: (active) => {
-          if (gone()) return;
-          untrack(() => setVoiceAecActive(active));
-        },
-        onWaiting: (waiting) => {
-          if (gone()) return;
-          untrack(() => setVoiceWaiting(waiting));
-        },
-        onError: (failure) => {
-          if (gone()) return;
-          untrack(() => setVoiceError(failure));
-        },
-        onLevel: (level) => {
-          if (gone()) return;
-          untrack(() => setVoiceLevel(level));
-        },
-        onMode: (mode) => {
-          if (gone()) return;
-          untrack(() => setVoiceMode(mode));
-        },
-        onReady: (ready) => {
-          if (gone()) return;
-          untrack(() => {
-            setVoiceEngine(ready.engine);
-            if (ready.engine !== "native") {
-              setVoiceScreenControlled(false);
-              screenOpenRequested = false;
-            }
-          });
-        },
-        onEngineChanged: (change) => {
-          if (gone()) return;
-          untrack(() => {
-            setVoiceEngine(change.engine);
-            if (change.engine !== "native") {
-              setVoiceScreenControlled(false);
-              screenOpenRequested = false;
-            }
-          });
-        },
-        onScreenControl: (control) => {
-          if (gone()) return;
-          untrack(() => {
-            setVoiceScreenControlled(control.controlled);
-            if (!control.controlled) {
-              screenOpenRequested = false;
-              return;
-            }
-            // The Space asked for the Screen when Take control paused the Run;
-            // never toggle an already-open Screen closed, and issue one open
-            // request even if the Space repeats the frame.
-            if (
-              control.openScreen &&
-              !screenOpenRequested &&
-              props.screenOpen !== true &&
-              props.onScreenToggle
-            ) {
-              screenOpenRequested = true;
-              props.onScreenToggle();
-            }
-          });
-        },
-        onMute: (muted) => {
-          if (gone()) return;
-          untrack(() => setVoiceMuted(muted));
-        },
-        onClose: (close) => {
-          // Every end of the conversation passes here, including one the
-          // shell asked for or a Composer being torn down; the shell's
-          // keep-alive ends with it before anything else.
-          stopListeningForVoiceCallStop();
-          notifyVoiceCallEnded();
-          if (gone()) return;
-          untrack(() => {
-            setVoiceTranscript(null);
-            setVoiceAecActive(null);
-            setVoiceScreenControlled(false);
-            screenOpenRequested = false;
-            if (close.reason === "hangup") {
-              closeVoiceDock();
-              return;
-            }
-            // A failed or unexpectedly closed session stays on screen with its
-            // calm explanation and a way back to the keyboard.
-            setVoicePhase("failed");
-            if (close.failure) setVoiceError(close.failure);
-          });
-        },
-      },
+      });
+      setVoiceSession(session);
+      setVoiceOpen(true);
+      detachVoiceCallStop = listenForVoiceCallStop(stopVoiceSession);
+      notifyVoiceCallStarted();
+      void session.start();
+    };
+    // In the Desktop shell the main process settles call ownership (stopping
+    // another Space's call) before this page opens the microphone. A browser
+    // tab has no shell and starts directly.
+    const pending = preflightDesktopVoiceStart(botId);
+    if (pending === null) {
+      begin();
+      return;
+    }
+    void pending.then((allowed) => {
+      if (allowed && voiceSession() === null) begin();
     });
-    setVoiceSession(session);
-    setVoiceOpen(true);
-    detachVoiceCallStop = listenForVoiceCallStop(stopVoiceSession);
-    notifyVoiceCallStarted();
-    void session.start();
   }
 
   function exitVoiceDock(_reason: "keyboard" | "hangup") {
@@ -595,9 +588,9 @@ export default function Composer(props: ComposerProps) {
   }
 
   const openModelSettings = (): (() => void) | undefined => {
-    if (props.onOpenModelsSettings) return () => props.onOpenModelsSettings?.();
-    if (props.onOpenPersonalModelsSettings) {
-      return () => props.onOpenPersonalModelsSettings?.();
+    if (view.actions.onOpenModelsSettings) return () => view.actions.onOpenModelsSettings?.();
+    if (view.actions.onOpenPersonalModelsSettings) {
+      return () => view.actions.onOpenPersonalModelsSettings?.();
     }
     return undefined;
   };
@@ -605,7 +598,12 @@ export default function Composer(props: ComposerProps) {
   function insertDictated(text: string, info: { rawText: string; polished: boolean }) {
     const selection = pendingSelection;
     pendingSelection = undefined;
-    const insertion = insertDictationText(props.draft, text, selection?.start, selection?.end);
+    const insertion = insertDictationText(
+      view.session.draft(),
+      text,
+      selection?.start,
+      selection?.end,
+    );
     composer.edit(insertion.value);
     if (info.polished && info.rawText !== text) {
       setRestore({
@@ -628,11 +626,11 @@ export default function Composer(props: ComposerProps) {
   function restoreDictation(): boolean {
     const info = restore();
     if (info === null) return false;
-    if (props.draft.slice(info.start, info.end) !== info.inserted) {
+    if (view.session.draft().slice(info.start, info.end) !== info.inserted) {
       setRestore(null);
       return false;
     }
-    const value = `${props.draft.slice(0, info.start)}${info.rawText}${props.draft.slice(info.end)}`;
+    const value = `${view.session.draft().slice(0, info.start)}${info.rawText}${view.session.draft().slice(info.end)}`;
     setRestore(null);
     composer.edit(value);
     const caret = info.start + info.rawText.length;
@@ -647,9 +645,22 @@ export default function Composer(props: ComposerProps) {
   const dictation = createDictation({
     voiceSupported,
     polishEnabled: () => dictationPolishEnabled(),
-    chatId: () => props.chat?.id ?? props.bot?.chat ?? undefined,
+    chatId: () => view.team.chat()?.id ?? view.team.bot()?.chat ?? undefined,
     onInsert: insertDictated,
   });
+
+  createEffect(
+    () => ({ phase: dictation.phase(), level: dictation.level() }),
+    ({ phase, level }) => {
+      if (phase === "idle" || phase === "failed" || phase === "starting") {
+        dictationHeardSpeech = false;
+        return;
+      }
+      if (phase === "recording" && level >= SILENCE_PEAK_THRESHOLD) {
+        dictationHeardSpeech = true;
+      }
+    },
+  );
 
   const dictating = () => {
     const current = dictation.phase();
@@ -681,7 +692,8 @@ export default function Composer(props: ComposerProps) {
     return null;
   };
 
-  const micDisabled = () => props.submitting || !canPost() || (!props.bot && !props.group);
+  const micDisabled = () =>
+    props.submitting || !canPost() || (!view.team.bot() && !view.team.group());
 
   function beginDictation() {
     if (!voiceSupported() || micDisabled()) return;
@@ -815,11 +827,26 @@ export default function Composer(props: ComposerProps) {
     endDictationHold();
   }
 
+  function onShortcutKeyDown(event: KeyboardEvent) {
+    if (!dictationHold) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {
+      event.preventDefault();
+    }
+  }
+
   function onShortcutBlur() {
     if (!dictationHold) return;
     dictationHold = false;
     clearPress();
-    void dictation.cancel();
+    const current = dictation.phase();
+    if (current === "transcribing") return;
+    if (current === "recording" && (dictationHeardSpeech || dictation.partial().trim() !== "")) {
+      // The reader already said something before focus moved: finish and
+      // submit the take instead of discarding it.
+      void dictation.stop();
+    } else {
+      void dictation.cancel();
+    }
   }
 
   function onInputKeyDown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
@@ -836,7 +863,7 @@ export default function Composer(props: ComposerProps) {
           return;
         }
       }
-      if (key === "d" && props.draft === "" && voiceSupported() && !micDisabled()) {
+      if (key === "d" && view.session.draft() === "" && voiceSupported() && !micDisabled()) {
         const current = dictation.phase();
         if (dictationHold) {
           event.preventDefault();
@@ -868,22 +895,25 @@ export default function Composer(props: ComposerProps) {
     void dictation.cancel();
   };
   const onCompanionStartVoice = (event: Event) => {
-    const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
-    if (botId && props.bot?.id !== botId) return;
+    const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
+    if (detail?.botId && view.team.bot()?.id !== detail.botId) return;
     openVoiceDock();
+    detail?.onHandled?.();
   };
   const onCompanionStartDictation = (event: Event) => {
-    const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
-    if (botId && props.bot?.id !== botId) return;
+    const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
+    if (detail?.botId && view.team.bot()?.id !== detail.botId) return;
     if (!micDisabled() && voiceSupported() && !dictating()) {
       void dictation.start();
     }
+    detail?.onHandled?.();
   };
   const onVisibilityChange = () => {
     if (document.hidden) onWindowHidden();
   };
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("neha:window-hidden", onWindowHidden);
+  window.addEventListener("keydown", onShortcutKeyDown);
   window.addEventListener("keyup", onShortcutKeyUp);
   window.addEventListener("blur", onShortcutBlur);
   window.addEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
@@ -894,7 +924,7 @@ export default function Composer(props: ComposerProps) {
   createEffect(
     () => {
       const info = restore();
-      return info === null ? null : ([info, props.draft] as const);
+      return info === null ? null : ([info, view.session.draft()] as const);
     },
     (current) => {
       if (current === null) return;
@@ -905,7 +935,8 @@ export default function Composer(props: ComposerProps) {
   // Switching Chat, Group, or Thread starts a fresh visit-local dictation.
   let conversationKey: string | undefined;
   createEffect(
-    () => `${props.bot?.id ?? ""}|${props.group?.id ?? ""}|${props.chat?.id ?? ""}`,
+    () =>
+      `${view.team.bot()?.id ?? ""}|${view.team.group()?.id ?? ""}|${view.team.chat()?.id ?? ""}`,
     (next) => {
       if (conversationKey === undefined) {
         conversationKey = next;
@@ -918,6 +949,7 @@ export default function Composer(props: ComposerProps) {
         clearPress();
         pendingSelection = undefined;
         setRestore(null);
+        releaseDesktopVoiceStart();
         void dictation.cancel();
         stopVoiceDock();
       });
@@ -928,29 +960,17 @@ export default function Composer(props: ComposerProps) {
   createEffect(
     () => voiceSessionAvailable(),
     (available) => {
-      if (!available) untrack(() => stopVoiceDock());
-    },
-  );
-  // Screen control belongs to the native engine and its Labs flag: a fallback
-  // or a retired flag clears the controlled prompt even before the next frame.
-  createEffect(
-    () => ({ engine: voiceDockEngine(), live: voiceLiveTalker() }),
-    (next, previous) => {
-      if (previous === undefined) return;
-      if (
-        (previous.live && !next.live) ||
-        (previous.engine === "native" && next.engine !== "native")
-      ) {
+      if (!available) {
         untrack(() => {
-          setVoiceScreenControlled(false);
-          screenOpenRequested = false;
+          releaseDesktopVoiceStart();
+          stopVoiceDock();
         });
       }
     },
   );
   let wasRetiring: boolean | undefined;
   createEffect(
-    () => props.retiring === true,
+    () => view.chrome.retiring() === true,
     (retiring) => {
       if (wasRetiring === undefined) {
         wasRetiring = retiring;
@@ -964,14 +984,17 @@ export default function Composer(props: ComposerProps) {
         clearPress();
         pendingSelection = undefined;
         setRestore(null);
+        releaseDesktopVoiceStart();
         void dictation.cancel();
         stopVoiceDock();
       });
     },
   );
   onCleanup(() => {
+    releaseDesktopVoiceStart();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("neha:window-hidden", onWindowHidden);
+    window.removeEventListener("keydown", onShortcutKeyDown);
     window.removeEventListener("keyup", onShortcutKeyUp);
     window.removeEventListener("blur", onShortcutBlur);
     window.removeEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
@@ -993,18 +1016,18 @@ export default function Composer(props: ComposerProps) {
   // chooser the reader has open. Only reacting with no Bot, no Models, or no
   // write path at all (a Group, an unread Space) hides it.
   const modelValue = createMemo(() => {
-    const bot = props.bot;
-    const models = props.models;
-    const onModel = props.onBotModel;
-    if (props.group || !bot || !models || models.length === 0 || !onModel) return undefined;
+    const bot = view.team.bot();
+    const models = view.workspace.models();
+    const onModel = view.session.onBotModel;
+    if (view.team.group() || !bot || !models || models.length === 0 || !onModel) return undefined;
     return { bot, models, onModel };
   });
   // A Personal Model is usable only from a Bot no Group can reach.
   const privateBot = () =>
-    props.bot?.access.kind === "owner_only" &&
-    !(props.groups ?? []).some((group) =>
+    view.team.bot()?.access.kind === "owner_only" &&
+    !(view.workspace.groups() ?? []).some((group) =>
       group.members.some(
-        (member) => member.member.kind === "bot" && member.member.id === props.bot?.id,
+        (member) => member.member.kind === "bot" && member.member.id === view.team.bot()?.id,
       ),
     );
   // The visible placeholder is the field's name too, stated explicitly so the
@@ -1012,10 +1035,10 @@ export default function Composer(props: ComposerProps) {
   // Only a failure whose draft and Files are still in this visit's composer
   // can be retried here; an older upload error with a newer draft falls back
   // to the shared Banner path without offering a Retry that would send it.
-  const uploadFailure = () => !props.group && composer.sendFailure() === "upload";
+  const uploadFailure = () => !view.team.group() && composer.sendFailure() === "upload";
   const attachmentFailure = () =>
     composer.attachmentError() ??
-    (composer.sendFailure() === "file_too_large" ? (props.error ?? null) : null);
+    (composer.sendFailure() === "file_too_large" ? (view.workspace.error() ?? null) : null);
   // The waits that keep their own sentence: takeover, screen control, and a
   // credential request never read as an ordinary Question answer.
   const specialWait = () =>
@@ -1026,7 +1049,7 @@ export default function Composer(props: ComposerProps) {
   // The send control's word follows the work the draft would join, and the
   // recorded Sending preference, never a per-Message mode of its own.
   const sendMode = (): "join" | "queue" | "answer" | "retry" | null => {
-    if (props.group || modelBlocked() || props.modelChoice?.needs()) return null;
+    if (view.team.group() || modelBlocked() || props.modelChoice?.needs()) return null;
     if (composer.sendFailure() !== null && composer.sendFailure() !== "file_too_large") {
       return "retry";
     }
@@ -1035,8 +1058,10 @@ export default function Composer(props: ComposerProps) {
       return "queue";
     }
     if (specialWait()) return null;
-    if (props.busy || status.waitingForAnswer()) {
-      return props.inFlightMode === "steer" && props.canStop && !status.waitingForAnswer()
+    if (view.session.busy() || status.waitingForAnswer()) {
+      return view.session.inFlightMode() === "steer" &&
+        view.session.canStop() &&
+        !status.waitingForAnswer()
         ? "join"
         : "queue";
     }
@@ -1077,57 +1102,62 @@ export default function Composer(props: ComposerProps) {
     }
     if (action === "stop") {
       event.preventDefault();
-      if (!props.stopping && !props.submitting) props.onStop?.();
+      if (!view.session.stopping() && !props.submitting) view.session.onStop?.();
     }
   }
   const singleSubscribedGroupBot = () => {
-    const group = props.group;
+    const group = view.team.group();
     if (!group) return null;
     const bots = group.members.filter((entry) => entry.member.kind === "bot");
     if (bots.length !== 1 || bots[0]?.subscription !== "new_threads") return null;
     const id = bots[0].member.id;
-    return props.bots?.find((bot) => bot.id === id)?.name ?? null;
+    return view.team.bots()?.find((bot) => bot.id === id)?.name ?? null;
   };
   const fieldLabel = () => {
     if (props.modelBlockedPlaceholder) return props.modelBlockedPlaceholder;
     if (props.placeholder) return props.placeholder;
-    if (props.group) {
+    if (view.team.group()) {
       const botName = singleSubscribedGroupBot();
       return botName
         ? t("group.composer.newThreadBot", { name: botName })
         : t("group.composer.newThread");
     }
-    if (!props.bot)
-      return t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty");
-    if (status.myQuestionWaiting()) return t("chat.placeholder.question", { name: props.bot.name });
+    const bot = view.team.bot();
+    if (!bot)
+      return t(view.chrome.mobile() ? "chat.placeholder.ask.empty" : "chat.placeholder.empty");
+    if (status.myQuestionWaiting()) return t("chat.placeholder.question", { name: bot.name });
     if (status.waitingForAnswer() && status.chatApprovalsWaiting().length > 0) {
       return t("chat.placeholder.approval");
     }
-    if (!uploadFailure() && !specialWait() && (props.busy || status.waitingForAnswer())) {
-      return props.inFlightMode === "steer" && props.canStop && !status.waitingForAnswer()
+    if (!uploadFailure() && !specialWait() && (view.session.busy() || status.waitingForAnswer())) {
+      return view.session.inFlightMode() === "steer" &&
+        view.session.canStop() &&
+        !status.waitingForAnswer()
         ? t("chat.placeholder.steer")
         : t("chat.placeholder.queue");
     }
-    return t(props.mobile ? "chat.placeholder.ask" : "chat.placeholder", { name: props.bot.name });
+    return t(view.chrome.mobile() ? "chat.placeholder.ask" : "chat.placeholder", {
+      name: bot.name,
+    });
   };
   // A Group's header names the wait and its Question wording names the Group,
   // not the Bot, so the Chat-only notice stays out of a Group composer.
   // Only the ordinary ask/message prompt may clip to one line on a phone;
   // blocked, waiting, and queued sentences keep their wrapping.
   const idlePrompt = () =>
-    !props.group &&
+    !view.team.group() &&
     !props.placeholder &&
     !props.modelBlockedPlaceholder &&
-    props.bot !== null &&
-    !props.busy &&
+    view.team.bot() !== null &&
+    !view.session.busy() &&
     !status.myQuestionWaiting() &&
     !status.waitingForAnswer() &&
     !specialWait() &&
     !uploadFailure();
-  const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
-  const approvalNotice = () => (props.group ? null : status.approvalNotice());
+  const notice = () => (view.team.group() || status.queueLabel() ? null : status.sendNotice());
+  const approvalNotice = () => (view.team.group() ? null : status.approvalNotice());
   const statusLine = () => {
-    if (!props.busy && approvalNotice() === null) return false;
+    if (!view.session.busy() && approvalNotice() === null) return false;
     return status.queueLabel() !== null || notice() !== null || approvalNotice() !== null;
   };
   const deliveryText = () => {
@@ -1141,19 +1171,21 @@ export default function Composer(props: ComposerProps) {
     }
     return t("chat.composer.unknown");
   };
-  const modelOf = (bot: ChatViewProps["bot"]) => {
-    const models = props.models;
+  const modelOf = (bot: Bot | null) => {
+    const models = view.workspace.models();
     if (!bot || !models) return undefined;
     return bot.model === null
       ? models.find((model) => model.is_default)
       : models.find((model) => model.id === bot.model);
   };
-  const currentModel = () => modelOf(props.bot);
+  const currentModel = () => modelOf(view.team.bot());
   const hasImageAttachment = () =>
     composer.attachments().some((attachment) => isImageFile(attachment.file));
   const currentModelProvider = () => {
     const model = currentModel();
-    return model ? props.providers?.find((entry) => entry.id === model.provider) : undefined;
+    return model
+      ? view.workspace.providers()?.find((entry) => entry.id === model.provider)
+      : undefined;
   };
   const imagesUnknownMetadata = () => {
     const model = currentModel();
@@ -1164,32 +1196,34 @@ export default function Composer(props: ComposerProps) {
   };
   const canConfigureCurrentModel = () => {
     const model = currentModel();
-    if (!model || !props.onOpenModelsSettings) return false;
+    if (!model || !view.actions.onOpenModelsSettings) return false;
     if (model.scope === "deployment") return false;
     if (model.scope === "personal") return Boolean(props.allowPersonalProviders);
-    return props.account.is_admin;
+    return view.workspace.account().is_admin;
   };
   // In a 1:1 Chat we check the Chat's Bot; in a Group or Group Thread we check
   // any explicitly @-mentioned Bot (or all Bots on `@all` / when there is only
   // one or every Bot in the Group uses a text-only Model).
   const imageWarningText = (): string | null => {
     if (!hasImageAttachment()) return null;
-    if (!props.group && props.bot) {
+    if (!view.team.group() && view.team.bot()) {
       if (currentModel()?.reads_images !== false) return null;
       return imagesUnknownMetadata()
         ? t("chat.attachments.imagesIgnoredUnknown")
         : t("chat.attachments.imagesIgnored");
     }
-    if (!props.group || !props.bots || !props.models) return null;
-    const memberBots = props.group.members
+    const group = view.team.group();
+    const bots = view.team.bots();
+    if (!group || !bots || !view.workspace.models()) return null;
+    const memberBots = group.members
       .filter((member) => member.member.kind === "bot")
-      .map((member) => props.bots?.find((entry) => entry.id === member.member.id))
+      .map((member) => bots.find((entry) => entry.id === member.member.id))
       .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
     if (memberBots.length === 0) return null;
-    const mentionsAll = hasMentionToken(props.draft, "all");
+    const mentionsAll = hasMentionToken(view.session.draft(), "all");
     const mentioned = mentionsAll
       ? memberBots
-      : memberBots.filter((entry) => hasMentionToken(props.draft, entry.name));
+      : memberBots.filter((entry) => hasMentionToken(view.session.draft(), entry.name));
     const targets = mentioned.length > 0 ? mentioned : memberBots;
     const textOnly = targets.filter((entry) => modelOf(entry)?.reads_images === false);
     if (textOnly.length === 0) return null;
@@ -1204,9 +1238,9 @@ export default function Composer(props: ComposerProps) {
   };
   const hasVisionModel = () => {
     const providerById = new Map(
-      (props.providers ?? []).map((provider) => [provider.id, provider]),
+      (view.workspace.providers() ?? []).map((provider) => [provider.id, provider]),
     );
-    return (props.models ?? []).some((model) => {
+    return (view.workspace.models() ?? []).some((model) => {
       if (isVoiceOnlyModel(model) || !model.reads_images) return false;
       if (model.overrides?.enabled === false) return false;
       if (model.tools === false) return false;
@@ -1214,7 +1248,7 @@ export default function Composer(props: ComposerProps) {
       if (provider && provider.enabled === false) return false;
       if ((model.scope ?? "space") === "personal") {
         if (props.allowPersonalProviders === false || !privateBot()) return false;
-        if (provider?.owner != null && provider.owner !== props.account.id) return false;
+        if (provider?.owner != null && provider.owner !== view.workspace.account().id) return false;
       }
       return true;
     });
@@ -1223,29 +1257,33 @@ export default function Composer(props: ComposerProps) {
   // that would do nothing: only the Bot's owner can change its Model, and only
   // while the view hands the composer a chooser to open.
   const canSwitchModel = () =>
-    props.bot?.owner === props.account.id &&
+    view.team.bot()?.owner === view.workspace.account().id &&
     modelValue() !== undefined &&
     props.modelPicker !== undefined;
   const canAddVisionModel = () => {
-    if (!props.bot || props.bot.owner !== props.account.id || hasVisionModel()) return false;
-    if (props.account.is_admin && props.onOpenModelsSettings) return true;
+    const bot = view.team.bot();
+    if (!bot || bot.owner !== view.workspace.account().id || hasVisionModel()) return false;
+    if (view.workspace.account().is_admin && view.actions.onOpenModelsSettings) return true;
     return (
       props.allowPersonalProviders === true &&
       privateBot() &&
-      props.onOpenPersonalModelsSettings !== undefined
+      view.actions.onOpenPersonalModelsSettings !== undefined
     );
   };
   const openVisionModelSettings = () => {
-    if (props.account.is_admin && props.onOpenModelsSettings) {
-      props.onOpenModelsSettings();
+    if (view.workspace.account().is_admin && view.actions.onOpenModelsSettings) {
+      view.actions.onOpenModelsSettings();
     } else {
-      props.onOpenPersonalModelsSettings?.();
+      view.actions.onOpenPersonalModelsSettings?.();
     }
   };
   // The main Group composer is the one mounted for the Group itself: ChatView
   // gives it the Group's own Conversation id, while a Group Thread gives its
   // composer the Thread-scoped id. A direct Chat or Task never sets `group`.
-  const mainGroup = () => props.group != null && props.conversationId === props.group.id;
+  const mainGroup = () => {
+    const group = view.team.group();
+    return group != null && view.session.conversationId() === group.id;
+  };
   // A Group draft moves its text above the controls; an idle or attachment-only
   // composer stays one pill. Dictation replaces the field, so its strip keeps
   // the base row.
@@ -1254,9 +1292,12 @@ export default function Composer(props: ComposerProps) {
   // pill until it wraps (useComposerFit). Desktop and one-to-one Chats keep
   // the controls they always had.
   const groupPhone = createMediaQuery("(max-width: 900px)");
-  const phoneGroup = () => props.group != null && groupPhone();
+  const phoneGroup = () => view.team.group() != null && groupPhone();
   const composedGroup = () =>
-    mainGroup() && props.draft.trim() !== "" && !dictating() && (!groupPhone() || draftMultiline());
+    mainGroup() &&
+    view.session.draft().trim() !== "" &&
+    !dictating() &&
+    (!groupPhone() || draftMultiline());
 
   return (
     <form
@@ -1415,13 +1456,15 @@ export default function Composer(props: ComposerProps) {
               <Icon name="info" size="sm" />
               <span>{warning()}</span>
             </p>
-            <Show when={!props.group && imagesUnknownMetadata() && canConfigureCurrentModel()}>
+            <Show
+              when={!view.team.group() && imagesUnknownMetadata() && canConfigureCurrentModel()}
+            >
               <Button
                 variant="link"
                 size="sm"
                 class="composer__switch-model"
                 onClick={() =>
-                  props.onOpenModelsSettings?.(currentModel()?.id, currentModel()?.scope)
+                  view.actions.onOpenModelsSettings?.(currentModel()?.id, currentModel()?.scope)
                 }
               >
                 {t("chat.attachments.enableImages")}
@@ -1430,7 +1473,7 @@ export default function Composer(props: ComposerProps) {
             <Show
               when={
                 canAddVisionModel() &&
-                !(!props.group && imagesUnknownMetadata() && canConfigureCurrentModel())
+                !(!view.team.group() && imagesUnknownMetadata() && canConfigureCurrentModel())
               }
               fallback={
                 <Show when={canSwitchModel()}>
@@ -1493,18 +1536,18 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
-      <Show when={voiceOpen() ? null : (props.templateShareHint ?? null)}>
+      <Show when={voiceOpen() ? null : (view.team.templateShareHint() ?? null)}>
         {(hint) => (
           <div class="composer__status" data-template-share-hint>
             <p class="composer__pending" role="status">
               {hint()}
             </p>
-            <Show when={props.onDismissTemplateShareHint}>
+            <Show when={view.team.onDismissTemplateShareHint}>
               <Button
                 variant="link"
                 size="sm"
                 class="composer__switch-model"
-                onClick={() => props.onDismissTemplateShareHint?.()}
+                onClick={() => view.team.onDismissTemplateShareHint?.()}
               >
                 {t("bot.template.shareBlocked.dismiss")}
               </Button>
@@ -1537,11 +1580,11 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
-      <Show when={!props.group && composer.unconfirmed()}>
+      <Show when={!view.team.group() && composer.unconfirmed()}>
         {(pending) => (
           <div class="composer__delivery" role="status">
             <p class="composer__delivery-text">{deliveryText()}</p>
-            <Show when={props.onRefreshConversation && !pending().delivered}>
+            <Show when={view.session.onRefreshConversation && !pending().delivered}>
               <Button
                 variant="ghost"
                 size="sm"
@@ -1782,7 +1825,9 @@ export default function Composer(props: ComposerProps) {
                 icon="plus"
                 label={t("chat.attach")}
                 tooltip={t("chat.attach")}
-                disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
+                disabled={
+                  (!view.team.bot() && !view.team.group()) || props.submitting || !canPost()
+                }
                 onClick={composer.attach}
               />
               {/* On a phone the field and the `+` share one pill, as the reference
@@ -1790,7 +1835,7 @@ export default function Composer(props: ComposerProps) {
               wrapper generates no box there. */}
               <div class="composer__field">
                 <Show
-                  when={props.group}
+                  when={view.team.group()}
                   fallback={
                     <textarea
                       ref={setInput}
@@ -1799,8 +1844,8 @@ export default function Composer(props: ComposerProps) {
                       rows={1}
                       placeholder={fieldLabel()}
                       aria-label={fieldLabel()}
-                      value={props.draft}
-                      disabled={!props.bot || !canPost()}
+                      value={view.session.draft()}
+                      disabled={!view.team.bot() || !canPost()}
                       aria-describedby={composer.hintId}
                       onFocus={() => {
                         inputTouched = true;
@@ -1832,7 +1877,7 @@ export default function Composer(props: ComposerProps) {
                     rows={1}
                     placeholder={fieldLabel()}
                     aria-label={fieldLabel()}
-                    value={props.draft}
+                    value={view.session.draft()}
                     disabled={!canPost()}
                     aria-describedby={composer.hintId}
                     role="combobox"
@@ -1842,6 +1887,14 @@ export default function Composer(props: ComposerProps) {
                     aria-activedescendant={composer.activeMentionOptionId()}
                     onFocus={() => {
                       inputTouched = true;
+                    }}
+                    onCompositionStart={() => {
+                      composing = true;
+                      props.onComposingChange?.(true);
+                    }}
+                    onCompositionEnd={() => {
+                      composing = false;
+                      props.onComposingChange?.(false);
                     }}
                     onInput={(event) => {
                       inputTouched = true;
@@ -1862,13 +1915,13 @@ export default function Composer(props: ComposerProps) {
                 <Show when={modelValue()}>
                   {(value) => (
                     <ChatModelValue
-                      account={props.account}
+                      account={view.workspace.account()}
                       bot={value().bot}
                       models={value().models}
-                      providers={props.providers ?? []}
-                      vendors={props.vendors ?? []}
+                      providers={view.workspace.providers() ?? []}
+                      vendors={view.workspace.vendors() ?? []}
                       deploymentCredit={props.deploymentCredit}
-                      billingUrl={props.billingUrl}
+                      billingUrl={view.workspace.billingUrl()}
                       privateBot={privateBot()}
                       allowPersonalProviders={props.allowPersonalProviders !== false}
                       defaultThinking={props.defaultThinking}
@@ -1877,8 +1930,8 @@ export default function Composer(props: ComposerProps) {
                       onModel={value().onModel}
                       modelPicker={props.modelPicker}
                       onError={setModelError}
-                      onOpenModelsSettings={props.onOpenModelsSettings}
-                      onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
+                      onOpenModelsSettings={view.actions.onOpenModelsSettings}
+                      onOpenPersonalModelsSettings={view.actions.onOpenPersonalModelsSettings}
                     />
                   )}
                 </Show>
@@ -1923,15 +1976,15 @@ export default function Composer(props: ComposerProps) {
                         title={showStop() ? t("chat.stop") : undefined}
                         ariaLabel={
                           showStop()
-                            ? props.stopping
+                            ? view.session.stopping()
                               ? t("chat.stopping")
                               : t("chat.stop.aria", { name: status.title() })
                             : t("chat.send")
                         }
-                        ariaBusy={showStop() && props.stopping}
+                        ariaBusy={showStop() && view.session.stopping()}
                         disabled={
                           showStop()
-                            ? props.stopping || props.submitting
+                            ? view.session.stopping() || props.submitting
                             : !composer.canSubmit() || !canPost()
                         }
                         onKeyDown={(event) => {
@@ -1963,13 +2016,13 @@ export default function Composer(props: ComposerProps) {
             <Loading fallback={null}>
               <VoiceDock
                 session={session}
-                botName={props.bot?.name ?? props.chat?.bot_name ?? t("chat.title")}
+                botName={view.team.bot()?.name ?? view.team.chat()?.bot_name ?? t("chat.title")}
                 phase={voicePhase()}
                 mode={voiceMode()}
                 engine={voiceDockEngine()}
                 screenControlled={voiceScreenControlled()}
-                screenOpen={props.screenOpen === true}
-                onOpenScreen={props.onScreenToggle}
+                screenOpen={view.chrome.screenOpen() === true}
+                onOpenScreen={view.chrome.onScreenToggle}
                 muted={voiceMuted()}
                 level={voiceLevel()}
                 waiting={voiceWaiting()}
@@ -1988,7 +2041,7 @@ export default function Composer(props: ComposerProps) {
           )}
         </Show>
       </div>
-      <Show when={props.group && composer.mentionOpen()}>
+      <Show when={view.team.group() && composer.mentionOpen()}>
         <div
           class="mention"
           id={composer.mentionId}
@@ -2043,7 +2096,7 @@ export default function Composer(props: ComposerProps) {
         type="file"
         multiple
         hidden
-        disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
+        disabled={(!view.team.bot() && !view.team.group()) || props.submitting || !canPost()}
         onChange={composer.pick}
       />
     </form>

@@ -15,5 +15,8 @@ neha = { path = "../neha" }
 serde = { workspace = true, features = ["derive"] }
 ts-rs.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

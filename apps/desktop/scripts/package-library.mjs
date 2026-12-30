@@ -87,12 +87,64 @@ export function flavorBuilderConfig(baseBuild, identity) {
 }
 
 /**
- * Writes a temporary electron-builder JSON config for a non-stable flavor
- * outside the repository and returns its path plus an idempotent cleanup hook.
+ * Resolves the electron-builder config override for a Nightly build.
+ *
+ * Returns null when no overlay is needed (stable/beta builds, or Nightly
+ * without a configured feed). For a configured Nightly feed on macOS, an
+ * unsigned or unnotarized build forces `publish: null` so no app-update.yml is
+ * emitted and the client fails closed to manual downloads. Windows writes the
+ * generic feed even when unsigned (HTTPS + SHA-512 protects the download).
+ *
+ * `detectUpdateChannel` is disabled because electron-builder otherwise infers
+ * channel `ci` from `0.0.<N>-ci.g<sha7>` and writes `ci.yml` / `ci-mac.yml`
+ * instead of the `latest*.yml` pointers used by the R2 feed.
  */
-export function writeFlavorConfig(desktopDir, identity) {
+export function nightlyUpdateConfig(env = process.env, { platform = "win", signing = null } = {}) {
+  if (releaseChannel(env) !== "nightly") return null;
+  const feedUrl =
+    typeof env.NEHA_NIGHTLY_FEED_URL === "string" ? env.NEHA_NIGHTLY_FEED_URL.trim() : "";
+  if (feedUrl === "") return null;
+  let parsedFeedUrl;
+  try {
+    parsedFeedUrl = new URL(feedUrl);
+  } catch {
+    throw new Error(`NEHA_NIGHTLY_FEED_URL is not a valid URL: ${feedUrl}`);
+  }
+  if (parsedFeedUrl.protocol !== "https:") {
+    throw new Error(`NEHA_NIGHTLY_FEED_URL must use https: ${feedUrl}`);
+  }
+  if (
+    parsedFeedUrl.username ||
+    parsedFeedUrl.password ||
+    parsedFeedUrl.search ||
+    parsedFeedUrl.hash ||
+    /[?#]/.test(feedUrl)
+  ) {
+    throw new Error(
+      `NEHA_NIGHTLY_FEED_URL must not include credentials, query, or fragment: ${feedUrl}`,
+    );
+  }
+  const normalizedFeedUrl = parsedFeedUrl.toString().replace(/\/+$/, "");
+  if (platform === "darwin" && !(signing?.signed && signing?.notarize)) {
+    return { publish: null };
+  }
+  return {
+    publish: [{ provider: "generic", url: normalizedFeedUrl }],
+    detectUpdateChannel: false,
+  };
+}
+
+/**
+ * Writes a temporary electron-builder JSON config for a non-stable flavor or
+ * a Nightly update overlay outside the repository and returns its path plus an
+ * idempotent cleanup hook.
+ */
+export function writeFlavorConfig(desktopDir, identity, overrides = null) {
   const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
   const config = flavorBuilderConfig(pkg.build, identity);
+  if (overrides !== null && overrides !== undefined) {
+    Object.assign(config, overrides);
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neha-desktop-builder-"));
   const file = path.join(dir, `electron-builder-${identity.id}.json`);
   fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, "utf8");

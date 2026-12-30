@@ -1058,9 +1058,10 @@ pub(crate) fn truncate_error(error: &str) -> String {
 }
 
 /// Truncates one failure text to the length a channel message carries.
+#[cfg(test)]
 pub(crate) fn truncate_error_for(error: &str, locale: ChannelLocale) -> String {
     if error.trim().is_empty() {
         return copy::unknown_reason(locale).to_owned();
     }
-    error.chars().take(ERROR_TEXT_LIMIT).collect()
+    error.chars().take(copy::ERROR_TEXT_LIMIT).collect()
 }

@@ -579,6 +579,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.
                 SpaceCall::ControlRequest { reason } => {
+                    if let Some(denial) = self.control_request_denial().await {
+                        return Ok(ActionResult::failed(denial));
+                    }
                     if let Ok(mut aside) = self.standing_aside.lock() {
                         *aside = Some(Yield::ControlRequest { reason });
                     }

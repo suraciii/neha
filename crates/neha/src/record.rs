@@ -47,7 +47,7 @@ mod data {
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
         BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_TASK_REASON_CHARS,
         MAX_TASK_TITLE_CHARS, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource,
-        TaskUpdated, validate_task_reason, validate_task_title,
+        TaskUpdated, fallback_task_card_title, validate_task_reason, validate_task_title,
     };
     pub use group::{
         GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
@@ -100,8 +100,8 @@ pub use data::{
     ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
     TaskTransitionSource, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
     VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
-    apply_outgoing_draft_override, parse_automation_time, validate_task_reason,
-    validate_task_title,
+    apply_outgoing_draft_override, fallback_task_card_title, parse_automation_time,
+    validate_task_reason, validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]

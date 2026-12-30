@@ -702,3 +702,125 @@ test("supports side-by-side dev flavor packaging for macOS and refuses publishin
   }
   assert.equal(fs.existsSync(path.dirname(written.path)), false);
 });
+
+test("resolves the Nightly generic feed overlay only for signed and notarized macOS builds", () => {
+  const env = {
+    NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
+    NEHA_NIGHTLY_FEED_URL: "https://updates.example/nightly",
+  };
+  assert.deepEqual(
+    library.nightlyUpdateConfig(env, {
+      platform: "darwin",
+      signing: { signed: true, notarize: true },
+    }),
+    {
+      publish: [{ provider: "generic", url: "https://updates.example/nightly" }],
+      detectUpdateChannel: false,
+    },
+  );
+  assert.deepEqual(
+    library.nightlyUpdateConfig(env, {
+      platform: "darwin",
+      signing: { signed: false, notarize: false },
+    }),
+    { publish: null },
+  );
+  assert.deepEqual(
+    library.nightlyUpdateConfig(env, {
+      platform: "darwin",
+      signing: { signed: true, notarize: false },
+    }),
+    { publish: null },
+  );
+  assert.equal(
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "stable", NEHA_NIGHTLY_FEED_URL: env.NEHA_NIGHTLY_FEED_URL },
+      { platform: "darwin", signing: { signed: true, notarize: true } },
+    ),
+    null,
+  );
+  assert.equal(
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" },
+      { platform: "darwin", signing: { signed: true, notarize: true } },
+    ),
+    null,
+  );
+  assert.equal(
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" },
+      { platform: "darwin", signing: { signed: false, notarize: false } },
+    ),
+    null,
+  );
+
+  // An unsigned Nightly with a configured feed drops update metadata.
+  assert.deepEqual(
+    mac.packageAssetNames("0.0.42-ci.gabcdef0", "arm64", "stable", { updateManifest: false }),
+    [
+      "Neha-0.0.42-ci.gabcdef0-mac-arm64.dmg",
+      "Neha-0.0.42-ci.gabcdef0-mac-arm64.zip",
+      "Neha-0.0.42-ci.gabcdef0-mac-arm64.zip.blockmap",
+    ],
+  );
+  assert.equal(
+    mac.expectedMacResources("stable", { updateManifest: false }).includes("app-update.yml"),
+    false,
+  );
+
+  const written = library.writeFlavorConfig(
+    path.join(__dirname, ".."),
+    library.identityForFlavor("stable"),
+    library.nightlyUpdateConfig(env, {
+      platform: "darwin",
+      signing: { signed: true, notarize: true },
+    }),
+  );
+  try {
+    const parsed = JSON.parse(fs.readFileSync(written.path, "utf8"));
+    assert.deepEqual(parsed.publish, [
+      { provider: "generic", url: "https://updates.example/nightly" },
+    ]);
+    assert.equal(parsed.detectUpdateChannel, false);
+    assert.equal(parsed.appId, "ai.neha.desktop");
+  } finally {
+    written.cleanup();
+  }
+
+  const unsigned = library.writeFlavorConfig(
+    path.join(__dirname, ".."),
+    library.identityForFlavor("stable"),
+    library.nightlyUpdateConfig(env, {
+      platform: "darwin",
+      signing: { signed: false, notarize: false },
+    }),
+  );
+  try {
+    const parsed = JSON.parse(fs.readFileSync(unsigned.path, "utf8"));
+    assert.equal(parsed.publish, null);
+    assert.equal(parsed.detectUpdateChannel, undefined);
+  } finally {
+    unsigned.cleanup();
+  }
+});
+
+test("rejects non-HTTPS or malformed Nightly feed URLs and normalizes trailing slashes", () => {
+  const nightly = (feedUrl) =>
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", NEHA_NIGHTLY_FEED_URL: feedUrl },
+      { platform: "darwin", signing: { signed: true, notarize: true } },
+    );
+  assert.deepEqual(nightly("https://updates.example/nightly/"), {
+    publish: [{ provider: "generic", url: "https://updates.example/nightly" }],
+    detectUpdateChannel: false,
+  });
+  for (const feedUrl of [
+    "http://updates.example/nightly",
+    "updates.example/nightly",
+    "https://updates.example/nightly?channel=nightly",
+    "https://updates.example/nightly#feed",
+    "https://user:secret@updates.example/nightly",
+  ]) {
+    assert.throws(() => nightly(feedUrl), undefined, feedUrl);
+  }
+});

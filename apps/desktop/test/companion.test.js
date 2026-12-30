@@ -2026,28 +2026,72 @@ test("companion shell reports live voice to the bar/tray and routes stopVoice to
     voice,
   });
   assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Neha" } });
-  assert.deepEqual(shell.companionStateView().voice, voice);
+  assert.deepEqual(shell.companionStateView().voice, {
+    ...voice,
+    botName: "Neha",
+    spaceKey: selection.LOCAL_KEY,
+    spaceLabel: "This computer",
+  });
 
-  // With calls in two Spaces, the active Space owns the tray indicator and
-  // the hang-up action; the bar sees its own Space's real voice fields.
+  // Switching to Space B keeps the call in Space A visible and hang-upable:
+  // the projected voice card names the calling Space even though B is active.
+  ctx.activeKey = hostedKey;
+  shell.updateCompanionSnapshot(hostedKey, {
+    signedIn: true,
+    bots: [{ id: "b2", name: "Scout", primary: true }],
+    voice: { ...voice, active: false, botId: null, phase: "idle", muted: false },
+  });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Neha" } });
+  const projected = shell.companionStateView().voice;
+  assert.equal(projected?.active, true);
+  assert.equal(projected?.botId, "b1");
+  assert.equal(projected?.botName, "Neha");
+  assert.equal(projected?.phase, "speaking");
+  assert.equal(projected?.muted, true);
+  assert.equal(projected?.spaceKey, selection.LOCAL_KEY);
+  assert.equal(projected?.spaceLabel, "This computer");
+  assert.equal(projected?.canVoice, true);
+  assert.equal(projected?.canDictate, true);
+
+  // A call started from Space B's own page takes the microphone: the shell
+  // stops Space A's call and moves the tray/Bar card to B.
+  sent.length = 0;
   shell.updateCompanionSnapshot(hostedKey, {
     signedIn: true,
     bots: [{ id: "b2", name: "Scout", primary: true }],
     voice: { ...voice, botId: "b2", phase: "listening", muted: false },
   });
-  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Neha" } });
+  assert.deepEqual(
+    sent.map((entry) => ({ key: entry.key, channel: entry.channel, payload: entry.payload })),
+    [
+      {
+        key: selection.LOCAL_KEY,
+        channel: CHANNELS.companionCommand,
+        payload: { type: "stopVoice" },
+      },
+    ],
+  );
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Scout" } });
+  const hostedVoice = shell.companionStateView().voice;
+  assert.equal(hostedVoice?.active, true);
+  assert.equal(hostedVoice?.botId, "b2");
+  assert.equal(hostedVoice?.botName, "Scout");
+  assert.equal(hostedVoice?.phase, "listening");
+  assert.equal(hostedVoice?.muted, false);
+  assert.equal(hostedVoice?.spaceKey, hostedKey);
+  assert.equal(hostedVoice?.spaceLabel, "Hosted");
 
-  // Ending the local call hands the tray indicator to the hosted call.
+  // Space A's late inactive snapshot does not disturb Space B's call.
   shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
     signedIn: true,
     bots: [{ id: "b1", name: "Neha", primary: true }],
     voice: { ...voice, active: false, botId: null, phase: "idle", muted: false },
   });
   assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Scout" } });
-  assert.equal(shell.companionStateView().voice?.active, false);
 
   // stopVoice from any companion surface targets the calling Space, not the
   // active Space (which has no call).
+  ctx.activeKey = selection.LOCAL_KEY;
   sent.length = 0;
   assert.deepEqual(shell.handleCompanionAction({ type: "stopVoice" }), { ok: true });
   assert.deepEqual(
@@ -2559,6 +2603,14 @@ test("companion voice controls stay in the Bar while Neha is hidden and target t
         canDictate: true,
       },
     });
+    // The call in the other Space still projects into the Bar, so a blur
+    // cannot hide its mute/hang-up controls either.
+    const crossSpaceVoice = shell.companionStateView().voice;
+    assert.equal(crossSpaceVoice?.active, true);
+    assert.equal(crossSpaceVoice?.spaceKey, hostedKey);
+    assert.equal(crossSpaceVoice?.botName, "Scout");
+    barWindow.events.get("blur")?.();
+    assert.equal(barWindow.visible, true);
     sent.length = 0;
     assert.deepEqual(shell.handleCompanionAction({ type: "setVoiceMuted", muted: true }), {
       ok: true,
@@ -2626,6 +2678,21 @@ test("companion clears ended voice ephemera on Bar close and stops another Space
     },
   });
   const menus = [];
+  const hookCalls = [];
+  const powerCalls = [];
+  let nextBlockerId = 51;
+  const powerSaveBlocker = {
+    start(type) {
+      const id = nextBlockerId;
+      nextBlockerId += 1;
+      powerCalls.push(["start", type, id]);
+      return id;
+    },
+    isStarted: () => true,
+    stop(id) {
+      powerCalls.push(["stop", id]);
+    },
+  };
   const runtime = createPlatformOrbHarness("darwin", {
     Menu: {
       buildFromTemplate: (template) => {
@@ -2633,10 +2700,15 @@ test("companion clears ended voice ephemera on Bar close and stops another Space
         return { popup() {} };
       },
     },
+    powerSaveBlocker,
   });
   const { shell, ctx } = runtime;
   ctx.spaces.get(localKey).view = makeSpaceView(localKey);
   ctx.spaces.set(hostedKey, { key: hostedKey, view: makeSpaceView(hostedKey) });
+  ctx.setSpaceVoiceActive = (key, active) => {
+    hookCalls.push([key, active]);
+    return true;
+  };
   let mainShown = 0;
   ctx.showMainWindow = () => {
     mainShown += 1;
@@ -2688,9 +2760,12 @@ test("companion clears ended voice ephemera on Bar close and stops another Space
     shell.closeCompanionBar();
     assert.equal(shell.companionStateView().voice?.active, true);
     assert.equal(shell.companionStateView().voice?.phase, "listening");
+    assert.deepEqual(hookCalls, [[localKey, true]]);
+    assert.deepEqual(powerCalls, [["start", "prevent-app-suspension", 51]]);
 
     // 2. Starting voice in Space B (hostedKey) stops a live call in Space A
-    // (localKey) first, through both the Bar action and the Orb context menu.
+    // (localKey) first and releases its background keep-alive, through both
+    // the Bar action and the Orb context menu.
     shell.updateCompanionSnapshot(hostedKey, {
       signedIn: true,
       bots: [{ id: "b2", name: "Scout", primary: true }],
@@ -2715,6 +2790,14 @@ test("companion clears ended voice ephemera on Bar close and stops another Space
         { key: hostedKey, payload: { type: "startVoice", botId: "b2" } },
       ],
     );
+    assert.deepEqual(hookCalls, [
+      [localKey, true],
+      [localKey, false],
+    ]);
+    assert.deepEqual(powerCalls, [
+      ["start", "prevent-app-suspension", 51],
+      ["stop", 51],
+    ]);
 
     sent.length = 0;
     shell.syncCompanion();
@@ -2729,6 +2812,11 @@ test("companion clears ended voice ephemera on Bar close and stops another Space
         { key: hostedKey, payload: { type: "startVoice", botId: "b2" } },
       ],
     );
+    assert.deepEqual(hookCalls, [
+      [localKey, true],
+      [localKey, false],
+    ]);
+    assert.equal(powerCalls.length, 2);
 
     // 3. When the target Space B has a missing/dead view, starting voice fails
     // without killing the live call in Space A.
@@ -2840,20 +2928,24 @@ test("companion voice keep-alive follows live snapshots, restores throttling, an
     assert.deepEqual(powerCalls, [["start", "prevent-app-suspension", 31]]);
     assert.deepEqual(remoteBlockerCalls, []);
 
-    // Repeated snapshots and a second live Space share the same blocker.
+    // Repeated snapshots are no-ops.
     shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(true) });
     assert.deepEqual(hookCalls, [[localKey, true]]);
+
+    // A call reported from another Space preempts the first: its view is
+    // restored immediately while the single sleep blocker stays held.
     shell.updateCompanionSnapshot(hostedKey, { signedIn: true, bots, voice: voice(true) });
     assert.deepEqual(hookCalls, [
       [localKey, true],
+      [localKey, false],
       [hostedKey, true],
     ]);
     assert.equal(powerCalls.length, 1);
 
-    // Ending one call restores only its Space; the blocker lasts until the last
-    // call ends.
+    // The preempted Space's late inactive snapshot is a no-op, and ending the
+    // owning call restores its view and releases the blocker.
     shell.updateCompanionSnapshot(localKey, { signedIn: true, bots, voice: voice(false) });
-    assert.deepEqual(hookCalls.at(-1), [localKey, false]);
+    assert.equal(hookCalls.length, 3);
     assert.equal(powerCalls.length, 1);
     shell.updateCompanionSnapshot(hostedKey, { signedIn: true, bots, voice: voice(false) });
     assert.deepEqual(hookCalls.at(-1), [hostedKey, false]);
@@ -2904,6 +2996,104 @@ test("companion voice keep-alive follows live snapshots, restores throttling, an
     assert.equal(hookCalls.length, finalHookCalls);
     assert.equal(powerCalls.length, finalPowerCalls);
     assert.deepEqual(remoteBlockerCalls, []);
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("starting a voice call retires bar dictation before the start command", () => {
+  const localKey = selection.LOCAL_KEY;
+  const events = [];
+  const localView = {
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => events.push({ target: "space", channel, payload }),
+    },
+  };
+  const runtime = createPlatformOrbHarness("darwin", {});
+  const { shell, ctx } = runtime;
+  ctx.spaces.get(localKey).view = localView;
+  ctx.showMainWindow = () => {};
+  try {
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+    });
+    shell.openCompanionBar();
+    const bar = runtime.windows.at(-1);
+    bar.webContents.send = (channel, payload) => events.push({ target: "bar", channel, payload });
+    shell.handleCompanionAction({ type: "setBarDictating", active: true });
+    const before = shell.companionStateView().barDictationCancelSeq;
+    events.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "startVoice", botId: "b1" }), {
+      ok: true,
+    });
+    const seq = shell.companionStateView().barDictationCancelSeq;
+    assert.ok(seq > before, "the cancel sequence advances on every call start");
+    const barIndex = events.findIndex(
+      (event) =>
+        event.target === "bar" &&
+        event.channel === CHANNELS.companionChanged &&
+        event.payload.barDictationCancelSeq === seq,
+    );
+    const startIndex = events.findIndex(
+      (event) =>
+        event.target === "space" &&
+        event.channel === CHANNELS.companionCommand &&
+        event.payload.type === "startVoice",
+    );
+    assert.ok(
+      barIndex >= 0 && startIndex >= 0 && barIndex < startIndex,
+      `the Bar receives the cancel signal before the Space starts: ${JSON.stringify(events)}`,
+    );
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("a renderer start intent takes ownership even when its old active snapshot is still stored", () => {
+  const sent = [];
+  const localKey = selection.LOCAL_KEY;
+  const hostedKey = "https://hosted.example";
+  const makeView = (key) => ({
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ key, channel, payload }),
+    },
+  });
+  const runtime = createPlatformOrbHarness("darwin", {});
+  const { shell, ctx } = runtime;
+  ctx.spaces.get(localKey).view = makeView(localKey);
+  ctx.spaces.set(hostedKey, { key: hostedKey, view: makeView(hostedKey) });
+  ctx.showMainWindow = () => {};
+  try {
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      voice: { active: true, botId: "b1", phase: "listening", muted: false },
+    });
+    // The hosted call took the owner while the local Space's previous active
+    // snapshot was still stored.
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "b2", name: "Scout", primary: true }],
+      voice: { active: true, botId: "b2", phase: "listening", muted: false },
+    });
+    assert.equal(shell.companionStateView().voice?.spaceKey, hostedKey);
+    sent.length = 0;
+
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      voiceStart: true,
+      voice: { active: true, botId: "b1", phase: "starting", muted: false },
+    });
+    assert.equal(shell.companionStateView().voice?.spaceKey, localKey);
+    assert.deepEqual(
+      sent.map(({ key, payload }) => ({ key, payload })),
+      [{ key: hostedKey, payload: { type: "stopVoice" } }],
+      "the previous owner is stopped before the new Space starts",
+    );
   } finally {
     shell.destroyCompanion();
   }

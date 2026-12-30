@@ -7,6 +7,7 @@
 // native OS notifications stay live without keeping extra renderers alive.
 
 const { messages: desktopMessages } = require("./i18n");
+const { spaceEndpoints } = require("./generated/endpoints");
 
 const ACTIVE_POLL_MS = 20_000;
 const HIDDEN_POLL_MS = 60_000;
@@ -438,7 +439,7 @@ function createSpaceMonitor({ ctx, electron, lib }) {
 
     let changed = false;
     try {
-      const response = await fetcher(`${entry.origin}/api/space/attention`, {
+      const response = await fetcher(`${entry.origin}${spaceEndpoints.spaceAttention}`, {
         redirect: "error",
         headers: { accept: "application/json" },
         signal: controller?.signal,

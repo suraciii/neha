@@ -445,37 +445,6 @@ async fn a_recovered_run_whose_pump_dies_is_closed_after_the_handoff() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_single_reply_cannot_exceed_the_action_budget() {
-    let calls = [
-        ("shell", json!({"command": "printf 1"})),
-        ("shell", json!({"command": "printf 2"})),
-        ("shell", json!({"command": "printf 3"})),
-        ("shell", json!({"command": "printf 4"})),
-        ("shell", json!({"command": "printf 5"})),
-    ];
-    let mut fixture = fixture(
-        "[limits]\nrun_max_actions = 2\n",
-        vec![tools(&calls), text("unused")],
-    )
-    .await;
-    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "run", None).await);
-    let finished = wait_finished(&mut fixture.socket, run).await;
-
-    assert_eq!(finished["status"], "failed");
-    assert_eq!(finished["actions"].as_array().unwrap().len(), 2);
-    assert_eq!(fixture.recorded.lock().unwrap().len(), 1);
-    let events = fixture.events().await;
-    let error = event(&events, EventKind::RunFinished, run).data["error"]
-        .as_str()
-        .unwrap();
-    assert!(error.contains("Action limit"), "{error}");
-    assert!(error.contains("actions used: 2"), "{error}");
-    assert!(error.contains("limit: 2"), "{error}");
-
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn queueing_does_not_spend_the_runs_wall_clock_budget() {
     let mut fixture = fixture("", vec![text("done")]).await;
     let pause = neha_space::test_support::server::pause_work_for_test(fixture.bot);

@@ -241,7 +241,7 @@ pub struct ControlPlane {
     /// identity-provider secrets, reads the shared value. A Host or All
     /// process owns the authoritative configuration and answers from its own
     /// answer, so a stale shared value can never turn its capability on.
-    pub reads_shared_direct_invitations: bool,
+    pub(crate) reads_shared_direct_invitations: bool,
     /// The sign-in methods this deployment offers, from `[auth]`.
     pub auth: AuthConfig,
     /// The transport external sign-in uses, present only when `auth` names a
@@ -252,33 +252,33 @@ pub struct ControlPlane {
     /// The Passkey configuration for the external HTTPS origin a Local Space
     /// also serves. Its RP ID is that host, so a credential registered there
     /// would not verify under the loopback RP ID, and vice versa.
-    pub external_passkeys: Option<crate::auth::passkey::Passkeys>,
+    pub(crate) external_passkeys: Option<crate::auth::passkey::Passkeys>,
     /// Authenticator enrollment challenges.
-    pub authenticators: crate::auth::authenticator::Challenges,
+    pub(crate) authenticators: crate::auth::authenticator::Challenges,
     /// The proxy policy every Space inherits.
     pub proxy: ProxyConfig,
     /// The bounded password-hashing pool.
-    pub password_work: Arc<tokio::sync::Semaphore>,
+    pub(crate) password_work: Arc<tokio::sync::Semaphore>,
     /// Argon2id cost parameters for password hashing.
     pub password_hash_params: crate::auth::password::PasswordHashParams,
     /// Per-instance dummy password hash used when an unknown account signs in.
-    pub dummy_password_hash: Arc<std::sync::OnceLock<String>>,
+    pub(crate) dummy_password_hash: Arc<std::sync::OnceLock<String>>,
     /// Serializes Account freeze and resume decisions.
-    pub account_changes: tokio::sync::Mutex<()>,
+    pub(crate) account_changes: tokio::sync::Mutex<()>,
     /// The HTTP client that delivers email.
     pub mail_http: reqwest::Client,
     /// Deployment Model catalog metadata.
     pub catalog: neha_model_client::CatalogStore,
     /// How open registration is gated.
-    pub env_registration_mode: crate::RegistrationMode,
+    pub(crate) env_registration_mode: crate::RegistrationMode,
     /// The default Space quota per Account.
-    pub env_default_space_quota: u32,
+    pub(crate) env_default_space_quota: u32,
     /// The optional Operator contact link for asking for more Deployment
     /// credit, validated once at startup from `NEHA_BILLING_SUPPORT_URL`.
     pub billing_support_url: Option<String>,
     /// In-process Account-level in-flight Deployment credit reservations shared
     /// across Spaces hosted by this process.
-    pub account_reservations: Arc<neha::billing::QuotaReservations>,
+    pub(crate) account_reservations: Arc<neha::billing::QuotaReservations>,
     /// The client-installer distribution this Deployment offers, resolved once
     /// at startup from `NEHA_CLIENT_DOWNLOADS_*`.
     pub client_downloads: crate::client_downloads::ClientDownloads,
@@ -292,14 +292,14 @@ pub struct ControlPlane {
     pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
     /// The running direct-access runtime, once `--direct` brought its P2P
     /// endpoint online.
-    pub direct_access: std::sync::RwLock<Option<Arc<dyn direct::DirectAccess>>>,
+    pub(crate) direct_access: std::sync::RwLock<Option<Arc<dyn direct::DirectAccess>>>,
     /// Where the deployment runtime wrote the current Desktop session ticket.
     ///
     /// The runtime derives the file from the configuration directory and
     /// reports it here, so the Control Plane can remove it when a password,
     /// passkey, confirmed Authenticator, second Member, or a redeemed ticket
     /// withdraws desktop auto-restore.
-    pub desktop_ticket_path: std::sync::Mutex<Option<std::path::PathBuf>>,
+    pub(crate) desktop_ticket_path: std::sync::Mutex<Option<std::path::PathBuf>>,
     /// Whether this deployment started shutting down its listener and Spaces.
     ///
     /// Readiness answers `503` from the first stop request on, so a Service
@@ -474,6 +474,13 @@ impl ControlPlane {
     #[must_use]
     pub fn maintenance(&self) -> HostMaintenance<'_> {
         HostMaintenance::new(self)
+    }
+
+    /// Returns the Host database backend name (`sqlite` or `postgres`), for
+    /// operator diagnostics.
+    #[must_use]
+    pub fn database_backend(&self) -> &'static str {
+        self.store.backend_name()
     }
 
     /// Closes the database pools exclusively owned by this Control Plane.

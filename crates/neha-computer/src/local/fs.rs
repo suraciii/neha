@@ -1071,7 +1071,7 @@ pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
 /// home (`USERPROFILE`) is an ordinary `C:\...` path. The prefix is lexical, so
 /// folding it on every platform lets a Unix test exercise the Windows spelling;
 /// a real POSIX path has no such prefix and passes through unchanged.
-pub(crate) fn normalize_dos_path(path: &Path) -> PathBuf {
+pub fn normalize_dos_path(path: &Path) -> PathBuf {
     let path = path.to_string_lossy();
     if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
         PathBuf::from(format!("\\\\{unc}"))
@@ -2343,6 +2343,479 @@ fn open_target_file(
         // A FIFO with no reader refuses a non-blocking write this way.
         Some(libc::ENXIO) => Err(ByteError::Failed(format!("{shown} is not a regular file"))),
         _ => Err(ByteError::Failed(format!("cannot write {shown}: {error}"))),
+    }
+}
+
+/// Error returned by [`open_file_below_root`] when opening a regular file
+/// strictly below a trusted root without following symlinks.
+#[derive(Debug)]
+pub(super) enum OpenBelowError {
+    NotFound,
+    Unsafe(&'static str),
+    Io,
+}
+
+/// Opens a regular file strictly below `root` without following any symlink at
+/// `root`, any intermediate directory, or the final file component.
+///
+/// On Unix, every component is walked with `openat` + `O_NOFOLLOW` +
+/// `O_CLOEXEC` (and `O_DIRECTORY` for directories, `O_NONBLOCK` for the final
+/// file), eliminating check-then-open TOCTOU races. When `reject_hard_links` is
+/// true, files with `nlink() > 1` are also refused via `fstat` on the opened
+/// descriptor.
+#[cfg(unix)]
+pub(super) fn open_file_below_root(
+    root: &Path,
+    path: &Path,
+    reject_hard_links: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenBelowError> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::fs::MetadataExt as _;
+
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path escapes its allowed root"))?;
+    let mut parts: Vec<OsString> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_os_string()),
+            _ => {
+                return Err(OpenBelowError::Unsafe(
+                    "transcript path contains an invalid component",
+                ));
+            }
+        }
+    }
+    let Some(name) = parts.pop() else {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    };
+
+    let mut dir = open_directory_path(root).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return OpenBelowError::NotFound;
+        }
+        match error.raw_os_error() {
+            Some(libc::ELOOP) => OpenBelowError::Unsafe("transcript path uses a symlink"),
+            Some(libc::ENOTDIR)
+                if std::fs::symlink_metadata(root)
+                    .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+            {
+                OpenBelowError::Unsafe("transcript path uses a symlink")
+            }
+            Some(libc::ENOTDIR) => OpenBelowError::Unsafe("transcript path is not a directory"),
+            _ => OpenBelowError::Io,
+        }
+    })?;
+
+    for part in &parts {
+        dir = open_directory_at(&dir, part).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return OpenBelowError::NotFound;
+            }
+            match error.raw_os_error() {
+                Some(libc::ELOOP) => OpenBelowError::Unsafe("transcript path uses a symlink"),
+                Some(libc::ENOTDIR) if is_symlink_at(&dir, part) => {
+                    OpenBelowError::Unsafe("transcript path uses a symlink")
+                }
+                Some(libc::ENOTDIR) => OpenBelowError::Unsafe("transcript path is not a directory"),
+                _ => OpenBelowError::Io,
+            }
+        })?;
+    }
+
+    let c_leaf = c_name(&name)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path contains an invalid component"))?;
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `dir` is a live directory descriptor and `c_leaf` is
+    // NUL-terminated; a non-negative return is a fresh owned descriptor.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c_leaf.as_ptr(), flags) };
+    if fd < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Err(OpenBelowError::NotFound);
+        }
+        return Err(match error.raw_os_error() {
+            Some(libc::ELOOP) => OpenBelowError::Unsafe("transcript path uses a symlink"),
+            Some(libc::ENXIO | libc::EISDIR) => {
+                OpenBelowError::Unsafe("transcript path is not a regular file")
+            }
+            _ => OpenBelowError::Io,
+        });
+    }
+    // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let metadata = file.metadata().map_err(|_| OpenBelowError::Io)?;
+    if !metadata.is_file() {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    }
+    if reject_hard_links && metadata.nlink() > 1 {
+        return Err(OpenBelowError::Unsafe("transcript path uses a hard link"));
+    }
+    Ok((file, metadata))
+}
+
+/// Non-Unix fallback for [`open_file_below_root`], verifying `root` and every
+/// normal component against symlinks and Windows reparse points before opening.
+#[cfg(not(unix))]
+pub(super) fn open_file_below_root(
+    root: &Path,
+    path: &Path,
+    reject_hard_links: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenBelowError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path escapes its allowed root"))?;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_os_string()),
+            _ => {
+                return Err(OpenBelowError::Unsafe(
+                    "transcript path contains an invalid component",
+                ));
+            }
+        }
+    }
+    let Some(name) = parts.pop() else {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    };
+
+    let root_meta = std::fs::symlink_metadata(root).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            OpenBelowError::NotFound
+        } else {
+            OpenBelowError::Io
+        }
+    })?;
+    if root_meta.file_type().is_symlink() || is_reparse_point(&root_meta) {
+        return Err(OpenBelowError::Unsafe("transcript path uses a symlink"));
+    }
+    if !root_meta.is_dir() {
+        return Err(OpenBelowError::Unsafe("transcript path is not a directory"));
+    }
+
+    let mut current = root.to_path_buf();
+    for part in &parts {
+        current.push(part);
+        let meta = std::fs::symlink_metadata(&current).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                OpenBelowError::NotFound
+            } else {
+                OpenBelowError::Io
+            }
+        })?;
+        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+            return Err(OpenBelowError::Unsafe("transcript path uses a symlink"));
+        }
+        if !meta.is_dir() {
+            return Err(OpenBelowError::Unsafe("transcript path is not a directory"));
+        }
+    }
+
+    current.push(&name);
+    let leaf_meta = std::fs::symlink_metadata(&current).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            OpenBelowError::NotFound
+        } else {
+            OpenBelowError::Io
+        }
+    })?;
+    if leaf_meta.file_type().is_symlink() || is_reparse_point(&leaf_meta) {
+        return Err(OpenBelowError::Unsafe("transcript path uses a symlink"));
+    }
+    if !leaf_meta.is_file() {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    }
+    if reject_hard_links && is_hard_link(&current, &leaf_meta) {
+        return Err(OpenBelowError::Unsafe("transcript path uses a hard link"));
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open(&current)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                OpenBelowError::NotFound
+            } else {
+                OpenBelowError::Io
+            }
+        })?;
+    let metadata = file.metadata().map_err(|_| OpenBelowError::Io)?;
+    if !metadata.is_file() {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    }
+    Ok((file, metadata))
+}
+
+/// An opened `.neha-outputs` spill directory pinned against symlink swaps.
+///
+/// On Unix, every open, create, stat, and unlink runs relative to the opened
+/// directory descriptor with `O_NOFOLLOW` so a Hosted sandbox shell cannot
+/// redirect host spill writes or pruning outside the workspace via symlinks.
+#[cfg(unix)]
+pub(super) struct SpillDir {
+    dir: std::fs::File,
+}
+
+#[cfg(unix)]
+impl SpillDir {
+    /// Opens or creates `anchor / relative_parent / dir_name` without following
+    /// symlinks along `relative_parent` or `dir_name`.
+    pub(super) fn open_or_create(
+        anchor: &Path,
+        relative_parent: &Path,
+        dir_name: &str,
+        _strict_ancestors: bool,
+    ) -> std::io::Result<Self> {
+        let mut current = open_directory_path(anchor)?;
+        for component in relative_parent.components() {
+            match component {
+                Component::Normal(part) => {
+                    current = open_directory_at(&current, part)?;
+                }
+                Component::CurDir => {}
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "spill parent path must be relative without parent traversal",
+                    ));
+                }
+            }
+        }
+        let dir = open_or_create_directory(&current, OsStr::new(dir_name), dir_name)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        Ok(Self { dir })
+    }
+
+    /// Atomically creates a new private (`0600`) spill file inside this folder
+    /// without following symlinks.
+    pub(super) fn create_new_file(&self, file_name: &str) -> std::io::Result<std::fs::File> {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _};
+
+        let name = c_name(OsStr::new(file_name))
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `self.dir` is a live directory descriptor and `name` is
+        // NUL-terminated; a non-negative return is a fresh owned descriptor.
+        let fd =
+            unsafe { libc::openat(self.dir.as_raw_fd(), name.as_ptr(), flags, super::FILE_MODE) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+
+    /// Unlinks one file directly inside this pinned directory.
+    pub(super) fn unlink(&self, file_name: &str) {
+        use std::os::fd::AsRawFd as _;
+
+        let Ok(name) = c_name(OsStr::new(file_name)) else {
+            return;
+        };
+        // SAFETY: `self.dir` is a live directory descriptor and `name` is
+        // NUL-terminated.
+        unsafe {
+            libc::unlinkat(self.dir.as_raw_fd(), name.as_ptr(), 0);
+        }
+    }
+
+    /// Best-effort cleanup of stale or excess regular `.log` files directly
+    /// inside this pinned directory.
+    pub(super) fn prune_logs(
+        &self,
+        now: std::time::SystemTime,
+        max_files: usize,
+        max_age: std::time::Duration,
+    ) {
+        use std::os::fd::{AsRawFd as _, IntoRawFd as _};
+
+        let Ok(opened) = open_directory_at(&self.dir, OsStr::new(".")) else {
+            return;
+        };
+        // SAFETY: `opened` transfers ownership of a valid directory descriptor
+        // to `fdopendir`, which `closedir` releases below.
+        let stream = unsafe { libc::fdopendir(opened.into_raw_fd()) };
+        if stream.is_null() {
+            return;
+        }
+        let mut kept: Vec<(std::time::SystemTime, OsString)> = Vec::new();
+        while let Ok(Some(name)) = next_directory_entry(stream) {
+            if Path::new(&name).extension().and_then(OsStr::to_str) != Some("log") {
+                continue;
+            }
+            let Ok(stat) = fstatat(&self.dir, &name) else {
+                continue;
+            };
+            if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                continue;
+            }
+            let modified = spill_stat_modified(&stat);
+            if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+                if let Ok(c) = c_name(&name) {
+                    // SAFETY: `self.dir` is a live directory descriptor and `c`
+                    // is NUL-terminated.
+                    unsafe {
+                        libc::unlinkat(self.dir.as_raw_fd(), c.as_ptr(), 0);
+                    }
+                }
+            } else {
+                kept.push((modified, name));
+            }
+        }
+        // SAFETY: `stream` is the open directory stream created above.
+        unsafe {
+            libc::closedir(stream);
+        }
+        let retain = max_files.saturating_sub(1);
+        if kept.len() > retain {
+            kept.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+            for (_, stale) in kept.into_iter().skip(retain) {
+                if let Ok(c) = c_name(&stale) {
+                    // SAFETY: `self.dir` is a live directory descriptor and `c`
+                    // is NUL-terminated.
+                    unsafe {
+                        libc::unlinkat(self.dir.as_raw_fd(), c.as_ptr(), 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn spill_stat_modified(stat: &libc::stat) -> std::time::SystemTime {
+    let secs = stat.st_mtime as i64;
+    let nanos = (stat.st_mtime_nsec as i64).clamp(0, 999_999_999) as u32;
+    if secs >= 0 {
+        std::time::UNIX_EPOCH + std::time::Duration::new(secs as u64, nanos)
+    } else {
+        std::time::UNIX_EPOCH
+    }
+}
+
+/// An opened `.neha-outputs` spill directory verified against reparse points.
+#[cfg(windows)]
+pub(super) struct SpillDir {
+    path: PathBuf,
+}
+
+#[cfg(windows)]
+impl SpillDir {
+    pub(super) fn open_or_create(
+        anchor: &Path,
+        relative_parent: &Path,
+        dir_name: &str,
+        strict_ancestors: bool,
+    ) -> std::io::Result<Self> {
+        let target = if relative_parent.as_os_str().is_empty() {
+            anchor.join(dir_name)
+        } else {
+            anchor.join(relative_parent).join(dir_name)
+        };
+        let path = if strict_ancestors {
+            win::create_verified_directory(&target)?
+        } else {
+            win::create_workspace_directory(&target)?
+        };
+        Ok(Self { path })
+    }
+
+    pub(super) fn create_new_file(&self, file_name: &str) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.path.join(file_name))
+    }
+
+    pub(super) fn unlink(&self, file_name: &str) {
+        let _ = std::fs::remove_file(self.path.join(file_name));
+    }
+
+    pub(super) fn prune_logs(
+        &self,
+        now: std::time::SystemTime,
+        max_files: usize,
+        max_age: std::time::Duration,
+    ) {
+        let Ok(entries) = std::fs::read_dir(&self.path) else {
+            return;
+        };
+        let mut kept: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(OsStr::to_str) != Some("log") {
+                continue;
+            }
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() || is_reparse_point(&metadata) {
+                continue;
+            }
+            let modified = metadata
+                .modified()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                kept.push((modified, path));
+            }
+        }
+        let retain = max_files.saturating_sub(1);
+        if kept.len() > retain {
+            kept.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+            for (_, stale) in kept.into_iter().skip(retain) {
+                let _ = std::fs::remove_file(stale);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(super) struct SpillDir;
+
+#[cfg(not(any(unix, windows)))]
+impl SpillDir {
+    pub(super) fn open_or_create(
+        _anchor: &Path,
+        _relative_parent: &Path,
+        _dir_name: &str,
+        _strict_ancestors: bool,
+    ) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "spill files are unsupported on this platform",
+        ))
+    }
+
+    pub(super) fn create_new_file(&self, _file_name: &str) -> std::io::Result<std::fs::File> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "spill files are unsupported on this platform",
+        ))
+    }
+
+    pub(super) fn unlink(&self, _file_name: &str) {}
+
+    pub(super) fn prune_logs(
+        &self,
+        _now: std::time::SystemTime,
+        _max_files: usize,
+        _max_age: std::time::Duration,
+    ) {
     }
 }
 

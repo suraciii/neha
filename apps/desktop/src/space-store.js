@@ -5,6 +5,7 @@
 // composition root hands this module the shared shell context.
 
 const { CHANNELS } = require("./ipc-channels");
+const { hostEndpoints, spaceEndpoints } = require("./generated/endpoints");
 const {
   detectSystemTimeZone,
   messages: desktopMessages,
@@ -388,7 +389,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     if (validLocale(ctx.model?.locale) !== safe) {
       ctx.writeModel(selection.setLocale(ctx.model, safe));
     }
-    ctx.pickerLocale = safe;
+    ctx.setPickerLocale(safe);
     ctx.applyWindowTitle?.();
     ctx.pushAttention?.();
     // An open launcher or picker row names this computer in the new language.
@@ -513,7 +514,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     let changed = false;
     for (const root of selection.catalogRoots(ctx.model)) {
       try {
-        const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
+        const response = await session.defaultSession.fetch(`${root}${hostEndpoints.spaces}`, {
           redirect: "error",
           signal: AbortSignal.timeout(4_000),
         });
@@ -594,12 +595,11 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       ctx.log("could not forget the Space the catalog dropped:", errorMessage(error));
       return false;
     }
-    if (ctx.rootReturnKey === key) ctx.rootReturnKey = null;
+    ctx.clearRootReturnKey(key);
     if (entry) {
-      const wasActive = ctx.activeKey === entry.key;
       ctx.spaces.delete(entry.key);
       entry.view?.webContents.close();
-      if (wasActive) ctx.activeKey = null;
+      ctx.clearActiveSpace(entry.key);
     }
 
     return true;
@@ -646,7 +646,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     try {
       const answer = await sendSpaceRequest(rootOrigin, {
         method: "GET",
-        path: `/api/host/space-domain?host=${encodeURIComponent(host)}`,
+        path: `${hostEndpoints.spaceDomain}?host=${encodeURIComponent(host)}`,
         headers: { accept: "application/json" },
         timeout: 5_000,
       });
@@ -671,7 +671,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     try {
       const info = await sendSpaceRequest(key, {
         method: "GET",
-        path: "/api/space/bootstrap",
+        path: spaceEndpoints.spaceBootstrap,
         headers: { accept: "application/json" },
         timeout: 5_000,
       });
@@ -717,7 +717,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       try {
         return await sendSpaceRequest(targetOrigin, {
           method: "GET",
-          path: "/api/host/config",
+          path: hostEndpoints.config,
           headers: { accept: "application/json" },
           timeout: 5_000,
         });
@@ -739,7 +739,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         }
         if (
           redirected !== null &&
-          redirected.pathname === "/api/host/config" &&
+          redirected.pathname === hostEndpoints.config &&
           redirected.search === "" &&
           redirected.hash === ""
         ) {
@@ -869,7 +869,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         message: "that Space is not saved here",
       };
     }
-    if (ctx.rootReturnKey === key) ctx.rootReturnKey = null;
+    ctx.clearRootReturnKey(key);
     // Removing a Space stops the Local Computer it started and forgets that one
     // pairing. Every other Space's daemon and pairing stay exactly as they were.
     try {
@@ -917,7 +917,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
           cookieName = candidates[0].name;
           const response = await send(origin, {
             method: "POST",
-            path: "/api/logout/space",
+            path: spaceEndpoints.logoutSpace,
             headers: {
               cookie: `${cookieName}=${candidates[0].value}`,
               accept: "application/json",
@@ -945,7 +945,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
               hostCookieName = hosts[0].name;
               const response = await sendSpaceRequest(origin, {
                 method: "POST",
-                path: "/api/host/logout",
+                path: hostEndpoints.logout,
                 headers: { accept: "application/json", cookie, "content-type": "application/json" },
                 body: "{}",
                 timeout: 5_000,
@@ -963,10 +963,9 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     if (cookieName !== null) await ctx.clearSpaceCookies(origin, cookieName);
     if (hostCookieName !== null) await ctx.clearSpaceCookies(origin, hostCookieName);
     if (entry) {
-      const wasActive = ctx.activeKey === entry.key;
       ctx.spaces.delete(entry.key);
       entry.view?.webContents.close();
-      if (wasActive) ctx.activeKey = null;
+      ctx.clearActiveSpace(entry.key);
     }
     // A direct Space owns its bridge child and private pairing state; removing
     // the row stops both before the saved list forgets the key it used.
@@ -1026,7 +1025,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
 
   async function openSavedSpace() {
     // The one read of the saved list; the menu and the picker read it from here.
-    ctx.model = ctx.healSavedModel(ctx.readModel());
+    loadSavedModel();
     const key = selection.nextAfterRemoval(ctx.model);
     if (key === null) {
       await ctx.showLauncher();
@@ -1045,6 +1044,27 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     }
   }
 
+  /**
+   * Loads the saved Space list into the shell, healing stale entries.
+   */
+  function loadSavedModel() {
+    ctx.model = ctx.healSavedModel(ctx.readModel());
+    return ctx.model;
+  }
+
+  /**
+   * Loads the saved Space list and the operating system language at startup.
+   *
+   * The startup path used to assign `ctx.model` and `ctx.lastSystemLocale`
+   * directly; the saved-state fields belong to this module, so lifecycle calls
+   * this transition instead.
+   */
+  function loadSavedState() {
+    loadSavedModel();
+    ctx.lastSystemLocale = ctx.systemLocale();
+    return ctx.model;
+  }
+
   return {
     addRemoteSpace,
     binaryPath,
@@ -1061,6 +1081,8 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     hostedComputerWorkspace,
     labelFor,
     localComputerWorkspace,
+    loadSavedModel,
+    loadSavedState,
     log,
     logLoadError,
     navigationError,

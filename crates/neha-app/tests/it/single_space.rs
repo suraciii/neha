@@ -138,7 +138,7 @@ async fn open_space_socket(
             .parse()
             .expect("a Bearer header"),
     );
-    let (mut socket, _) = neha_computer::daemon::connect_websocket(request, None, true)
+    let (mut socket, _) = neha_computer_daemon::daemon::connect_websocket(request, None, true)
         .await
         .expect("connect_websocket dials *.localhost via loopback");
     socket
@@ -873,7 +873,7 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
             .expect("a replaced Computer Bearer header"),
     );
     assert!(
-        neha_computer::daemon::connect_websocket(replaced_request, None, true)
+        neha_computer_daemon::daemon::connect_websocket(replaced_request, None, true)
             .await
             .is_err(),
         "a replaced credential is refused"
@@ -888,7 +888,7 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
             .expect("a Computer Bearer header"),
     );
     let (mut computer_socket, _) =
-        neha_computer::daemon::connect_websocket(computer_request, None, true)
+        neha_computer_daemon::daemon::connect_websocket(computer_request, None, true)
             .await
             .expect("the Computer channel connects to *.localhost via loopback");
     let _ = computer_socket.close(None).await;
@@ -953,7 +953,7 @@ async fn a_local_ticket_first_records_one_default_computer() {
             .expect("a replaced Computer Bearer header"),
     );
     assert!(
-        neha_computer::daemon::connect_websocket(replaced_request, None, true)
+        neha_computer_daemon::daemon::connect_websocket(replaced_request, None, true)
             .await
             .is_err(),
         "the replaced credential is refused"
@@ -968,7 +968,7 @@ async fn a_local_ticket_first_records_one_default_computer() {
             .expect("a Computer Bearer header"),
     );
     let (mut computer_socket, _) =
-        neha_computer::daemon::connect_websocket(computer_request, None, true)
+        neha_computer_daemon::daemon::connect_websocket(computer_request, None, true)
             .await
             .expect("the Computer channel connects to *.localhost via loopback");
     let _ = computer_socket.close(None).await;

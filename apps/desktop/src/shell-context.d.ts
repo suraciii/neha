@@ -252,7 +252,9 @@ export interface ShellContext {
   allViews: () => WebContentsView[];
   applyWindowTitle: () => void;
   attach: (view: WebContentsView | null | undefined) => void;
+  clearActiveSpace: (key: string) => boolean;
   clearSpaceCookies: (origin: string, onlyName?: string | null) => Promise<boolean>;
+  clearRootReturnKey: (key: string) => void;
   closePicker: () => void;
   createView: (
     url: string,
@@ -305,6 +307,7 @@ export interface ShellContext {
   retryLoadError: () => Promise<boolean>;
   setSpaceVoiceActive: (spaceKey: string, active: boolean) => boolean;
   setOnline: (entry: SpaceEntry, online: boolean) => void;
+  setPickerLocale: (locale: unknown) => "en-US" | "zh-CN" | null;
   settleEntry: (entry: SpaceEntry, url: string) => void;
   showLauncher: () => void;
   showLocalRecovery: () => void;
@@ -336,10 +339,13 @@ export interface ShellContext {
   killTree: (child: SpaceChild | null | undefined, signal?: NodeJS.Signals) => void;
   localSpaceTransitionsPending: () => boolean;
   localRecoveryState: () => LocalRecoveryStatus;
+  resetLocalSpaceAddress: () => void;
   openLocalSpace: () => Promise<void>;
   recoverLocalSpaceAfterAbortedInstall: () => void;
   restoreLocalSpaceBackup: (confirmation?: unknown) => Promise<{ ok: boolean; code?: string }>;
   restartLocalSpace: () => Promise<boolean>;
+  setLocalSpaceNeedsStart: (needsStart: boolean) => void;
+  setLocalSpaceRecovery: (state: LocalSpaceRefusalState | null) => void;
   spaceEnv: () => NodeJS.ProcessEnv;
   startSpace: () => Promise<{
     child: import("node:child_process").ChildProcess;
@@ -497,6 +503,8 @@ export interface ShellContext {
   hostedComputerWorkspace: (key: string) => string;
   labelFor: (key: string | null) => string;
   localComputerWorkspace: () => string;
+  loadSavedModel: () => SavedModel;
+  loadSavedState: () => SavedModel;
   log: (...args: unknown[]) => void;
   logLoadError: (message: string, origin: unknown, error: unknown) => void;
   navigationError: (error: unknown) => string;
@@ -599,6 +607,7 @@ export interface ShellContext {
   }[];
   desktopUpdateMenuItems: () => { label: string; enabled: boolean; click?: () => void }[];
   downloadUpdateFromMenu: () => Promise<void>;
+  destroyTray: () => void;
   installMenu: () => void;
   installTray: () => void;
   installUpdateFromMenu: () => Promise<void>;
@@ -730,12 +739,9 @@ export interface ShellLib {
   applyPairing: typeof import("./local-computer").applyPairing;
   findPairing: typeof import("./local-computer").findPairing;
   localComputerId: typeof import("./local-computer").localComputerId;
-  localComputerStatus: typeof import("./local-computer").localComputerStatus;
-  localComputerDesktopUpdate: typeof import("./local-computer").localComputerDesktopUpdate;
+  parseDesktopControlEvent: typeof import("./local-computer").parseDesktopControlEvent;
+  desktopControlStatus: typeof import("./local-computer").desktopControlStatus;
   redactLocalComputerLogLine: typeof import("./local-computer").redactLocalComputerLogLine;
-  isLocalComputerAction: typeof import("./local-computer").isLocalComputerAction;
-  localComputerActionPhase: typeof import("./local-computer").localComputerActionPhase;
-  localComputerConnectFailure: typeof import("./local-computer").localComputerConnectFailure;
   CREDENTIAL_REJECTED: typeof import("./local-computer").CREDENTIAL_REJECTED;
   machineName: typeof import("./local-computer").machineName;
   detectedMachineName: typeof import("./local-computer").detectedMachineName;
@@ -752,8 +758,6 @@ export interface ShellLib {
   startRemotePairing: typeof import("./local-computer").startRemotePairing;
   stopComputerDaemon: typeof import("./local-computer").stopComputerDaemon;
   workspaceSlug: typeof import("./local-computer").workspaceSlug;
-  ACTION_TARGET: typeof import("./local-computer").ACTION_TARGET;
-  STATUS_TARGET: typeof import("./local-computer").STATUS_TARGET;
   ensureAgentDesktop: typeof import("./agent-desktop").ensureAgentDesktop;
   MANIFEST: typeof import("./agent-desktop").MANIFEST;
   ensureOfficeRuntime: typeof import("./office-runtime").ensureOfficeRuntime;

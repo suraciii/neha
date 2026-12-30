@@ -26,6 +26,32 @@ use super::{
 /// single-response output limit before completing a tool call or producing text.
 const MAX_TRUNCATED_RETRIES: u8 = 2;
 
+/// The minimum number of new non-whitespace characters a prose continuation
+/// must add before another `Truncated` failure counts as progress.
+const MIN_PROSE_CONTINUATION_PROGRESS_CHARS: usize = 16;
+
+/// The longest tail of the accumulated prose whose overlap with the next chunk
+/// is removed when stitching a continuation.
+const MAX_PROSE_OVERLAP_CHARS: usize = 120;
+
+/// The shortest overlap between two prose chunks that is treated as repeated
+/// text rather than a genuine boundary.
+const MIN_PROSE_OVERLAP_CHARS: usize = 4;
+
+/// The one-shot hint appended after a long prose reply is cut off, asking the
+/// Model to continue seamlessly from the stop point in the same Run.
+const PROSE_CONTINUATION_HINT: &str = "Your previous reply was cut off by the \
+single-response output limit. Continue directly from the exact point where it \
+stopped: do not apologize, do not repeat or summarize what you already wrote, \
+and do not start over.";
+
+/// The one-shot hint appended when a reply ran web activities but returned no
+/// visible text, asking for one concise answer based on what it already read.
+const WEB_EMPTY_REPLY_NUDGE: &str = "You completed web searches or page reads \
+but produced no visible reply text. Based on the information you already \
+found, reply concisely to the User now; do not leave the reply empty or \
+output NO_REPLY.";
+
 /// The maximum step-level zero-model slim retries when a Provider keeps
 /// refusing the request as too large.
 const MAX_OVERFLOW_SLIM_RETRIES: u8 = 2;
@@ -72,6 +98,8 @@ pub(super) struct RequestConfig<'a> {
     pub(super) native_web_search: Option<NativeWebSearchSpec>,
     /// How long-run step checkpoints frame their reminder for this Run.
     pub(super) long_run_checkpoint: LongRunCheckpoint,
+    /// Whether this Run has already succeeded in starting a background process.
+    pub(super) started_background_process: bool,
     /// Optional one-shot budget wrap-up reminder when approaching a Run limit.
     pub(super) budget_hint: Option<String>,
 }
@@ -133,6 +161,7 @@ where
         disable_tools,
         native_web_search,
         long_run_checkpoint,
+        started_background_process,
         budget_hint,
     } = config;
     let RequestState {
@@ -189,7 +218,7 @@ where
     // than held in the config because the overflow and truncation retries
     // rebuild the projection and must carry them.
     let long_run_hint = if consumed_steers.is_empty() && !disable_tools {
-        long_run_checkpoint_hint(step, tools, long_run_checkpoint)
+        long_run_checkpoint_hint(step, tools, long_run_checkpoint, started_background_process)
     } else {
         None
     };
@@ -299,6 +328,16 @@ where
     // The one-shot silent-reply nudge active on this step's retries, kept so a
     // subsequent overflow or truncation rebuild still carries it.
     let mut active_silent_nudge: Option<String> = None;
+    // Prose accumulated across in-run continuations after a long-reply
+    // truncation. It survives every later failure so an early draft is never
+    // lost.
+    let mut accumulated_prose: Option<String> = None;
+    // Whether the request just sent was the prose-continuation shape
+    // `[..., assistant(accumulated_prose), user(PROSE_CONTINUATION_HINT)]`.
+    // A rebuild from the raw history (Steer, overflow recovery, tool/thinking
+    // retry, silent nudge) resets this so a fresh full answer is not prefixed
+    // with the earlier draft.
+    let mut request_carries_prose = false;
     let mut preempts_this_step = 0u8;
     let rebuild_projection = |messages: &[Message],
                               anchor: Option<&Anchor>,
@@ -347,6 +386,27 @@ where
             return Ok(RequestStep::Finished(RunOutcome::Draining));
         }
         if let Some(outcome) = budget_outcome(recorder, *usage).await {
+            let outcome = match outcome {
+                RunOutcome::Reply {
+                    text,
+                    usage,
+                    succeeded,
+                    error_code,
+                    error,
+                } if accumulated_prose
+                    .as_deref()
+                    .is_some_and(|prefix| !prefix.trim().is_empty()) =>
+                {
+                    RunOutcome::Reply {
+                        text: accumulated_prose.clone().unwrap_or_default(),
+                        usage,
+                        succeeded,
+                        error_code,
+                        error: error.or(Some(text)),
+                    }
+                }
+                outcome => outcome,
+            };
             return Ok(RequestStep::Finished(outcome));
         }
         // The reply limit stays inside the room the projection leaves: a
@@ -377,6 +437,7 @@ where
         let sent_has_continuation = continuation.is_some();
         let sent_messages = std::mem::take(&mut projection.messages);
         let can_preempt = !disable_tools
+            && accumulated_prose.is_none()
             && preempts_this_step < MAX_STEER_PREEMPTS_PER_STEP
             && *steer_preempts < MAX_STEER_PREEMPTS_PER_RUN;
         let attempt = model.complete(ModelRequest {
@@ -435,6 +496,7 @@ where
                     truncation_base = None;
                     active_silent_nudge = None;
                 }
+                debug_assert!(accumulated_prose.is_none() && !request_carries_prose);
                 projection = rebuild_projection(
                     messages,
                     anchor.as_ref(),
@@ -447,8 +509,28 @@ where
             }
         };
         match model_result {
-            Ok(reply) => {
-                // Guard against two silent-reply mistakes with a single retry:
+            Ok(mut reply) => {
+                if request_carries_prose {
+                    let content = reply.content.clone().unwrap_or_default();
+                    let empty_or_sentinel = reply.tool_calls.is_empty()
+                        && (content.trim().is_empty()
+                            || matches!(
+                                crate::silent::classify_final_reply(&content, false),
+                                crate::silent::FinalReply::Sentinel(_)
+                            ));
+                    if empty_or_sentinel {
+                        // The continuation had nothing to add: keep the prose
+                        // already produced and finish normally, without
+                        // treating it as a silent/empty reply.
+                        reply.content = accumulated_prose.take();
+                        break (reply, sent_prefix);
+                    }
+                    if let Some(prefix) = accumulated_prose.take() {
+                        let (combined, _) = stitch_prose_continuation(&prefix, &content);
+                        reply.content = Some(combined);
+                    }
+                }
+                // Guard against silent-reply mistakes with a single retry:
                 // 1. A Run that cannot end silently (`!may_end_silently`) wrote
                 //    only the internal `NO_REPLY` sentinel instead of an
                 //    answer: nudge once unless a newer User steer is already
@@ -456,6 +538,9 @@ where
                 // 2. A Run admitted for silence (`allow_silent`) answered
                 //    silently after reading a finished Subagent's work that the
                 //    User is waiting on: ask the Space for its delivery nudge.
+                // 3. A reply that ran web activities but produced no visible
+                //    text would otherwise end as an empty reply: nudge it once
+                //    in the same Run to answer from what it already found.
                 if reply.tool_calls.is_empty()
                     && !*silent_nudged
                     && let Some(nudge) = Box::pin(resolve_silent_nudge(
@@ -465,12 +550,14 @@ where
                         reply.content.as_deref().unwrap_or(""),
                         &consumed_steers,
                         &consumed_deliveries,
+                        !reply.web_activities.is_empty(),
                     ))
                     .await
                 {
                     *silent_nudged = true;
                     active_silent_nudge = Some(nudge);
                     truncation_base = None;
+                    request_carries_prose = false;
                     // Discard any partial text streamed to live voice TTS from
                     // the rejected silent attempt before retrying.
                     model.reset_text_stream();
@@ -488,6 +575,10 @@ where
                     );
                     continue;
                 }
+                // Any remaining draft belongs to an earlier, replaced
+                // request; a fresh answer is never prefixed with it. A failure
+                // still preserves the draft through `failure_outcome`.
+                let _ = accumulated_prose.take();
                 break (reply, sent_prefix);
             }
             Err(failure) => {
@@ -503,9 +594,18 @@ where
                     return Ok(RequestStep::Finished(RunOutcome::Cancelled));
                 }
                 if failure.budget_exceeded {
+                    if let Some(prefix) = accumulated_prose.take() {
+                        return Ok(RequestStep::Finished(RunOutcome::Reply {
+                            text: prefix,
+                            usage: *usage + *failure.usage,
+                            succeeded: false,
+                            error_code: failure.error_code,
+                            error: Some(failure.detail),
+                        }));
+                    }
                     return Ok(RequestStep::Finished(RunOutcome::Reply {
                         text: failure.detail.clone(),
-                        usage: *usage + failure.usage,
+                        usage: *usage + *failure.usage,
                         succeeded: false,
                         error_code: failure.error_code,
                         error: Some(failure.detail),
@@ -552,6 +652,10 @@ where
                                 *anchor = None;
                                 truncation_base = None;
                                 rebuild_with_anchor = false;
+                                if request_carries_prose {
+                                    model.reset_text_stream();
+                                    request_carries_prose = false;
+                                }
                                 projection = candidate;
                                 continue;
                             }
@@ -609,10 +713,78 @@ where
                             *anchor = None;
                             truncation_base = None;
                             rebuild_with_anchor = false;
+                            if request_carries_prose {
+                                model.reset_text_stream();
+                                request_carries_prose = false;
+                            }
                             projection = candidate;
                             continue;
                         }
                     }
+                }
+                // A truncated prose reply (not a tool call, with some text
+                // generated) continues silently in the same Run: stitch the
+                // partial text into the accumulated prose and ask the Model to
+                // resume from the stop point, without resetting the text
+                // stream. A repeat cut that adds too few non-whitespace
+                // characters stops early rather than spinning.
+                if failure.error_code == Some(RunFailureCode::Truncated)
+                    && !failure.truncated_tool_call
+                    && failure
+                        .partial_text
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())
+                {
+                    let was_continuing = request_carries_prose && accumulated_prose.is_some();
+                    let (combined, added_non_whitespace) = stitch_prose_continuation(
+                        if was_continuing {
+                            accumulated_prose.as_deref().unwrap_or_default()
+                        } else {
+                            ""
+                        },
+                        failure.partial_text.as_deref().unwrap_or_default(),
+                    );
+                    accumulated_prose = Some(combined);
+                    if was_continuing
+                        && added_non_whitespace < MIN_PROSE_CONTINUATION_PROGRESS_CHARS
+                    {
+                        return Ok(RequestStep::Finished(failure_outcome(
+                            &failure,
+                            *usage,
+                            accumulated_prose.as_deref(),
+                        )));
+                    }
+                    if *truncation_retries < MAX_TRUNCATED_RETRIES {
+                        *truncation_retries += 1;
+                        *usage += *failure.usage;
+                        let base = truncation_base
+                            .get_or_insert_with(|| {
+                                rebuild_projection(
+                                    messages,
+                                    anchor.as_ref(),
+                                    rebuild_with_anchor,
+                                    overflow_slim.as_ref(),
+                                    failure_hint.as_deref(),
+                                    active_silent_nudge.as_deref(),
+                                )
+                                .messages
+                            })
+                            .clone();
+                        let mut continuation_messages = base;
+                        continuation_messages.push(Message::assistant(
+                            accumulated_prose.clone().unwrap_or_default(),
+                        ));
+                        continuation_messages.push(Message::user(PROSE_CONTINUATION_HINT));
+                        *continuation = None;
+                        projection.replace_messages(continuation_messages, tools);
+                        request_carries_prose = true;
+                        continue;
+                    }
+                    return Ok(RequestStep::Finished(failure_outcome(
+                        &failure,
+                        *usage,
+                        accumulated_prose.as_deref(),
+                    )));
                 }
                 // A truncated tool call (or empty truncated reply, e.g. from
                 // thinking hitting max_output) executed nothing and leaves no
@@ -623,11 +795,16 @@ where
                 // trailing User turn so strict role-alternation Providers never
                 // see consecutive `user` messages.
                 if failure.error_code == Some(RunFailureCode::Truncated)
-                    && (failure.truncated_tool_call || failure.partial_text.is_none())
+                    && (failure.truncated_tool_call
+                        || failure
+                            .partial_text
+                            .as_deref()
+                            .is_none_or(|text| text.trim().is_empty()))
                     && *truncation_retries < MAX_TRUNCATED_RETRIES
                 {
+                    model.reset_text_stream();
                     *truncation_retries += 1;
-                    *usage += failure.usage;
+                    *usage += *failure.usage;
                     let base = truncation_base
                         .get_or_insert_with(|| {
                             rebuild_projection(
@@ -641,18 +818,30 @@ where
                             .messages
                         })
                         .clone();
+                    let attempt = *truncation_retries;
                     let hint = truncation_retry_hint(
                         wire_output,
                         if disable_tools { &[] } else { tools },
                         failure.truncated_tool_call,
-                        (!failure.truncated_tool_call && failure.partial_text.is_none())
-                            .then_some(failure.partial_reasoning.as_deref())
-                            .flatten(),
+                        (!failure.truncated_tool_call
+                            && failure
+                                .partial_text
+                                .as_deref()
+                                .is_none_or(|text| text.trim().is_empty()))
+                        .then_some(failure.partial_reasoning.as_deref())
+                        .flatten(),
+                        failure.truncated_tool_name.as_deref(),
+                        attempt,
                     );
                     projection.replace_messages(with_user_hint(base, &hint), tools);
+                    request_carries_prose = false;
                     continue;
                 }
-                return Ok(RequestStep::Finished(failure_outcome(&failure, *usage)));
+                return Ok(RequestStep::Finished(failure_outcome(
+                    &failure,
+                    *usage,
+                    accumulated_prose.as_deref(),
+                )));
             }
         }
     };
@@ -765,6 +954,7 @@ async fn resolve_silent_nudge<R: Recorder>(
     content: &str,
     consumed_steers: &[Id],
     consumed_deliveries: &[Id],
+    has_web_activities: bool,
 ) -> Option<String> {
     let is_sentinel = matches!(
         crate::silent::classify_final_reply(content, false),
@@ -778,6 +968,20 @@ async fn resolve_silent_nudge<R: Recorder>(
                 None
             } else {
                 Some(NON_SILENT_SENTINEL_NUDGE.to_owned())
+            }
+        } else if allow_silent && !recorder.has_unread_steers(consumed_steers).await {
+            recorder.silent_reply_nudge(consumed_deliveries).await
+        } else {
+            None
+        }
+    } else if content.trim().is_empty() && has_web_activities {
+        let may_end_silently =
+            runtime_may_finish_silently || (allow_silent && recorder.may_end_silently().await);
+        if !may_end_silently {
+            if recorder.has_unread_steers(consumed_steers).await {
+                None
+            } else {
+                Some(WEB_EMPTY_REPLY_NUDGE.to_owned())
             }
         } else if allow_silent && !recorder.has_unread_steers(consumed_steers).await {
             recorder.silent_reply_nudge(consumed_deliveries).await
@@ -829,8 +1033,10 @@ pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: b
 }
 
 /// Step milestones at which a long single-turn tool loop receives a calm,
-/// one-shot checkpoint hint so it considers delivering a working draft or
-/// summarizing progress instead of running unboundedly without replying.
+/// one-shot checkpoint hint so it considers delegating or delivering a working
+/// draft instead of running unboundedly without replying.
+const INTERACTIVE_BG_CHECKPOINT_FIRST: u32 = 15;
+const INTERACTIVE_BG_CHECKPOINT_SECOND: u32 = 35;
 const LONG_RUN_CHECKPOINT_FIRST: u32 = 25;
 const LONG_RUN_CHECKPOINT_SECOND: u32 = 60;
 
@@ -840,8 +1046,25 @@ pub(super) fn long_run_checkpoint_hint(
     step: u32,
     tools: &[ToolSpec],
     long_run_checkpoint: LongRunCheckpoint,
+    started_background_process: bool,
 ) -> Option<String> {
-    if step != LONG_RUN_CHECKPOINT_FIRST && step != LONG_RUN_CHECKPOINT_SECOND {
+    let has_process_start = tools
+        .iter()
+        .any(|tool| tool.name == neha::tool::PROCESS_START);
+    let at_milestone = match long_run_checkpoint {
+        LongRunCheckpoint::Interactive if has_process_start => matches!(
+            step,
+            INTERACTIVE_BG_CHECKPOINT_FIRST
+                | INTERACTIVE_BG_CHECKPOINT_SECOND
+                | LONG_RUN_CHECKPOINT_SECOND
+        ),
+        LongRunCheckpoint::Interactive
+        | LongRunCheckpoint::NoBackground
+        | LongRunCheckpoint::Subagent => {
+            step == LONG_RUN_CHECKPOINT_FIRST || step == LONG_RUN_CHECKPOINT_SECOND
+        }
+    };
+    if !at_milestone {
         return None;
     }
     match long_run_checkpoint {
@@ -850,20 +1073,25 @@ pub(super) fn long_run_checkpoint_hint(
              already have enough to return a concise final answer to the parent Bot. This is a \
              temporary runtime reminder for this turn only; do not save it to Memory or Skills."
         )),
-        LongRunCheckpoint::Interactive
-            if tools
-                .iter()
-                .any(|tool| tool.name == neha::tool::PROCESS_START) =>
-        {
+        LongRunCheckpoint::Interactive if has_process_start && !started_background_process => {
             Some(format!(
-                "This Run has reached step {step} without replying to the User. Before \
-                 continuing, evaluate whether you already have enough to deliver a working draft \
-                 or concise progress update, or delegate long-running investigation, builds, or \
-                 coding work to a background process / coding agent so a single transient \
-                 Provider drop cannot lose accumulated work. This is a temporary runtime reminder \
-                 for this turn only; do not save it to Memory or Skills."
+                "This Run has reached step {step} without replying to the User or starting a \
+                 background process. Before continuing, evaluate whether you already have enough \
+                 to deliver a working draft or concise progress update—or, if this involves \
+                 long-running investigation, builds, or coding work, stop extended local \
+                 fact-finding and delegate it to a background process / coding agent via \
+                 `process_start` so a single transient Provider drop cannot lose accumulated \
+                 work. This is a temporary runtime reminder for this turn only; do not save it \
+                 to Memory or Skills."
             ))
         }
+        LongRunCheckpoint::Interactive if has_process_start => Some(format!(
+            "This Run has reached step {step} without replying to the User. Before continuing, \
+             evaluate whether you already have enough to deliver a working draft or concise \
+             progress update—if a background process is running with `notify_on_exit`, reply \
+             briefly and end your turn to let it wake you. This is a temporary runtime reminder \
+             for this turn only; do not save it to Memory or Skills."
+        )),
         LongRunCheckpoint::Interactive | LongRunCheckpoint::NoBackground => Some(format!(
             "This Run has reached step {step} without replying to the User. Before continuing, \
              evaluate whether you already have enough to deliver a working draft, concise \
@@ -917,28 +1145,68 @@ fn truncation_retry_hint(
     tools: &[ToolSpec],
     truncated_tool_call: bool,
     partial_reasoning: Option<&str>,
+    truncated_tool_name: Option<&str>,
+    attempt: u8,
 ) -> String {
     let limit = wire_output.map_or_else(String::new, |tokens| format!(" ({tokens} tokens)"));
     if !truncated_tool_call {
+        let tightened = attempt >= MAX_TRUNCATED_RETRIES;
         if let Some(reasoning) = partial_reasoning.filter(|text| !text.trim().is_empty()) {
             let draft = reasoning_draft_tail(reasoning);
+            let closing = if tightened {
+                "Do not repeat or re-derive this reasoning. Stop expanding your reasoning now \
+                 and immediately produce your core answer or one minimal next step."
+            } else {
+                "Do not repeat or re-derive this reasoning. Keep any remaining reasoning brief \
+                 and immediately produce your answer or one small next step."
+            };
             return format!(
                 "Your previous reply hit the single-response output limit{limit} during internal \
                  reasoning before producing any text or tool call, so nothing was executed. Here \
                  is the end of your own prior reasoning draft so you do not start over:\n\
                  <prior-reasoning-draft>\n{draft}\n</prior-reasoning-draft>\n\
-                 Do not repeat or re-derive this reasoning. Keep any remaining reasoning brief \
-                 and immediately produce your answer or one small next step."
+                 {closing}"
             );
         }
+        let closing = if tightened {
+            "Stop expanding your internal reasoning; immediately produce your core answer or \
+             one minimal next step now."
+        } else {
+            "Keep your internal reasoning brief and direct, and either give your answer now or \
+             take one small next step."
+        };
         return format!(
             "Your previous reply hit the single-response output limit{limit} during internal \
-             reasoning before producing any text or tool call, so nothing was executed. Keep \
-             your internal reasoning brief and direct, and either give your answer now or take \
-             one small next step."
+             reasoning before producing any text or tool call, so nothing was executed. {closing}"
         );
     }
     let has_write_file = tools.iter().any(|tool| tool.name == neha::tool::WRITE_FILE);
+    if truncated_tool_name == Some("present_widget") {
+        if attempt >= MAX_TRUNCATED_RETRIES {
+            return format!(
+                "Your previous reply was cut off at the single-response output limit{limit} \
+                 while calling `present_widget`, so nothing from it was executed. Give the \
+                 User a concise written answer or a small lightweight diagram first, and do \
+                 not output another large HTML widget payload."
+            );
+        }
+        if has_write_file {
+            return format!(
+                "Your previous reply was cut off at the single-response output limit{limit} \
+                 while calling `present_widget`, so nothing from it was executed. The inline \
+                 HTML payload exceeded the single-response limit. Simplify the visual into one \
+                 focused compact view, or write the HTML in parts with \
+                 `write_file(..., append: true)` and deliver it as a standalone Page with \
+                 `neha page save`."
+            );
+        }
+        return format!(
+            "Your previous reply was cut off at the single-response output limit{limit} \
+             while calling `present_widget`, so nothing from it was executed. The inline \
+             HTML payload exceeded the single-response limit. Simplify the visual into one \
+             focused compact view, or split the explanation into smaller steps."
+        );
+    }
     if has_write_file {
         format!(
             "Your previous reply was cut off at the single-response output limit{limit} \
@@ -953,6 +1221,39 @@ fn truncation_retry_hint(
              steps and continue."
         )
     }
+}
+
+/// Stitches a continued prose chunk onto the accumulated text, removing the
+/// longest repeated boundary (4..=120 characters) so no overlap is duplicated.
+/// Returns the combined text and the number of new non-whitespace characters
+/// the chunk actually added.
+fn stitch_prose_continuation(existing: &str, next: &str) -> (String, usize) {
+    if existing.is_empty() {
+        let added = next.chars().filter(|ch| !ch.is_whitespace()).count();
+        return (next.to_owned(), added);
+    }
+    if next.is_empty() {
+        return (existing.to_owned(), 0);
+    }
+    let existing_chars: Vec<char> = existing.chars().collect();
+    let next_chars: Vec<char> = next.chars().collect();
+    let max_overlap = MAX_PROSE_OVERLAP_CHARS
+        .min(existing_chars.len())
+        .min(next_chars.len());
+    let mut overlap = 0usize;
+    for len in (MIN_PROSE_OVERLAP_CHARS..=max_overlap).rev() {
+        if existing_chars[existing_chars.len() - len..] == next_chars[..len] {
+            overlap = len;
+            break;
+        }
+    }
+    let added = next_chars[overlap..]
+        .iter()
+        .filter(|ch| !ch.is_whitespace())
+        .count();
+    let mut combined = existing.to_owned();
+    combined.extend(&next_chars[overlap..]);
+    (combined, added)
 }
 
 /// Returns the tail of a prior reasoning draft, escaped so the Model cannot
@@ -1135,17 +1436,25 @@ fn with_user_hint(mut messages: Vec<Message>, hint: &str) -> Vec<Message> {
     messages
 }
 
-fn failure_outcome(failure: &ModelFailure, usage: Usage) -> RunOutcome {
-    let partial = failure
-        .partial_text
-        .as_deref()
-        .filter(|text| !text.trim().is_empty());
+fn failure_outcome(
+    failure: &ModelFailure,
+    usage: Usage,
+    accumulated_prose: Option<&str>,
+) -> RunOutcome {
+    let partial = accumulated_prose
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            failure
+                .partial_text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+        });
     RunOutcome::Reply {
         text: partial.map_or_else(
             || format!("I could not answer: {}", failure.detail),
             str::to_owned,
         ),
-        usage: usage + failure.usage,
+        usage: usage + *failure.usage,
         succeeded: false,
         error_code: failure.error_code,
         error: Some(format!("I could not answer: {}", failure.detail)),
@@ -1169,73 +1478,152 @@ mod tests {
         let with_bg = [tool(neha::tool::PROCESS_START)];
         let without_bg = [tool(neha::tool::READ_FILE)];
 
-        for mode in [
-            LongRunCheckpoint::Interactive,
-            LongRunCheckpoint::NoBackground,
-            LongRunCheckpoint::Subagent,
-        ] {
-            assert_eq!(long_run_checkpoint_hint(1, &with_bg, mode), None);
-            assert_eq!(long_run_checkpoint_hint(24, &with_bg, mode), None);
-            assert_eq!(long_run_checkpoint_hint(26, &with_bg, mode), None);
-            assert_eq!(long_run_checkpoint_hint(59, &with_bg, mode), None);
-            assert_eq!(long_run_checkpoint_hint(61, &with_bg, mode), None);
-            assert_eq!(long_run_checkpoint_hint(120, &with_bg, mode), None);
+        for step in [1, 14, 16, 25, 34, 36, 59, 61, 120] {
+            assert_eq!(
+                long_run_checkpoint_hint(step, &with_bg, LongRunCheckpoint::Interactive, false),
+                None,
+                "interactive with process_start should not fire at step {step}"
+            );
+        }
+        // Interactive Runs without `process_start` (SSH-only or no-Computer)
+        // keep the (25, 60) milestones instead of shifting to step 15.
+        for step in [1, 15, 24, 26, 35, 59, 61, 120] {
+            assert_eq!(
+                long_run_checkpoint_hint(step, &without_bg, LongRunCheckpoint::Interactive, false),
+                None,
+                "interactive without process_start should not fire at step {step}"
+            );
+        }
+        for mode in [LongRunCheckpoint::NoBackground, LongRunCheckpoint::Subagent] {
+            for step in [1, 15, 24, 26, 35, 59, 61, 120] {
+                assert_eq!(long_run_checkpoint_hint(step, &with_bg, mode, false), None);
+            }
         }
 
-        let interactive_bg = long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::Interactive)
-            .expect("step 25 milestone");
-        assert!(interactive_bg.contains("reached step 25"));
-        assert!(interactive_bg.contains("working draft"));
-        assert!(interactive_bg.contains("background process"));
-        assert!(interactive_bg.contains("do not save it to Memory"));
+        // Before any background `process_start` succeeds, an interactive Run
+        // gets an early step-15 delegation checkpoint.
+        let interactive_not_started =
+            long_run_checkpoint_hint(15, &with_bg, LongRunCheckpoint::Interactive, false)
+                .expect("step 15 milestone");
+        assert!(interactive_not_started.contains("reached step 15"));
+        assert!(interactive_not_started.contains("stop extended local fact-finding"));
+        assert!(interactive_not_started.contains("`process_start`"));
+        assert!(interactive_not_started.contains("do not save it to Memory"));
 
-        let interactive_no_bg =
-            long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Interactive)
+        let interactive_35 =
+            long_run_checkpoint_hint(35, &with_bg, LongRunCheckpoint::Interactive, false)
+                .expect("step 35 milestone");
+        assert!(interactive_35.contains("reached step 35"));
+
+        // Once a background `process_start` has succeeded, the checkpoint
+        // pivots to wrapping up and letting `notify_on_exit` wake the Run.
+        let interactive_started =
+            long_run_checkpoint_hint(15, &with_bg, LongRunCheckpoint::Interactive, true)
+                .expect("step 15 milestone after background process_start");
+        assert!(interactive_started.contains("notify_on_exit"));
+        assert!(!interactive_started.contains("stop extended local fact-finding"));
+
+        let interactive_no_bg_25 =
+            long_run_checkpoint_hint(25, &without_bg, LongRunCheckpoint::Interactive, false)
+                .expect("step 25 milestone without process_start");
+        assert!(interactive_no_bg_25.contains("reached step 25"));
+        assert!(!interactive_no_bg_25.contains("background process"));
+
+        let interactive_no_bg_60 =
+            long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Interactive, false)
                 .expect("step 60 milestone");
-        assert!(interactive_no_bg.contains("reached step 60"));
-        assert!(interactive_no_bg.contains("working draft"));
-        assert!(!interactive_no_bg.contains("background process"));
-        assert!(interactive_no_bg.contains("do not save it to Memory"));
+        assert!(interactive_no_bg_60.contains("reached step 60"));
+        assert!(interactive_no_bg_60.contains("working draft"));
+        assert!(!interactive_no_bg_60.contains("background process"));
+        assert!(interactive_no_bg_60.contains("do not save it to Memory"));
 
         // NoBackground suppresses background delegation advice even when
         // `process_start` is in the tool table.
-        let no_bg_25 = long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::NoBackground)
-            .expect("no-background step 25 milestone");
+        let no_bg_25 =
+            long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::NoBackground, false)
+                .expect("no-background step 25 milestone");
         assert!(no_bg_25.contains("reached step 25"));
         assert!(!no_bg_25.contains("background process"));
         assert!(no_bg_25.contains("do not save it to Memory"));
 
         // Subagent addresses the parent Bot rather than a User and never
         // suggests background delegation.
-        let subagent_25 = long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::Subagent)
-            .expect("subagent step 25 milestone");
+        let subagent_25 =
+            long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::Subagent, false)
+                .expect("subagent step 25 milestone");
         assert_eq!(
             subagent_25,
             "This Subagent Run has reached step 25. Before continuing, evaluate whether you \
              already have enough to return a concise final answer to the parent Bot. This is a \
              temporary runtime reminder for this turn only; do not save it to Memory or Skills."
         );
-        let subagent_60 = long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Subagent)
-            .expect("subagent step 60 milestone");
+        let subagent_60 =
+            long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Subagent, false)
+                .expect("subagent step 60 milestone");
         assert!(subagent_60.contains("This Subagent Run has reached step 60."));
     }
 
     #[test]
     fn truncation_retry_hint_distinguishes_reasoning_exhaustion_from_tool_truncation() {
         let with_write = [tool(neha::tool::WRITE_FILE)];
-        let reasoning_hint = truncation_retry_hint(Some(4096), &with_write, false, None);
+        let reasoning_hint = truncation_retry_hint(Some(4096), &with_write, false, None, None, 1);
         assert!(reasoning_hint.contains("internal reasoning"));
         assert!(reasoning_hint.contains("(4096 tokens)"));
         assert!(!reasoning_hint.contains("write_file"));
         assert!(!reasoning_hint.contains("prior-reasoning-draft"));
 
-        let tool_hint = truncation_retry_hint(Some(4096), &with_write, true, None);
+        let tool_hint = truncation_retry_hint(Some(4096), &with_write, true, None, None, 1);
         assert!(tool_hint.contains("write_file(..., append: true)"));
         assert!(!tool_hint.contains("internal reasoning"));
 
-        let no_write_tool_hint = truncation_retry_hint(None, &[], true, None);
+        let no_write_tool_hint = truncation_retry_hint(None, &[], true, None, None, 1);
         assert!(no_write_tool_hint.contains("smaller steps"));
         assert!(!no_write_tool_hint.contains("internal reasoning"));
+    }
+
+    #[test]
+    fn present_widget_hint_offers_page_fallback_only_when_write_file_is_offered() {
+        let with_write = [tool("present_widget"), tool(neha::tool::WRITE_FILE)];
+        let hint = truncation_retry_hint(
+            Some(4096),
+            &with_write,
+            true,
+            None,
+            Some("present_widget"),
+            1,
+        );
+        assert!(hint.contains("present_widget"), "{hint}");
+        assert!(hint.contains("write_file(..., append: true)"), "{hint}");
+        assert!(hint.contains("neha page save"), "{hint}");
+
+        let without_write = [tool("present_widget")];
+        let hint = truncation_retry_hint(
+            Some(4096),
+            &without_write,
+            true,
+            None,
+            Some("present_widget"),
+            1,
+        );
+        assert!(hint.contains("present_widget"), "{hint}");
+        assert!(hint.contains("compact view"), "{hint}");
+        assert!(hint.contains("smaller steps"), "{hint}");
+        assert!(!hint.contains("write_file"), "{hint}");
+        assert!(!hint.contains("neha page save"), "{hint}");
+
+        let second = truncation_retry_hint(
+            Some(4096),
+            &with_write,
+            true,
+            None,
+            Some("present_widget"),
+            2,
+        );
+        assert!(second.contains("concise written answer"), "{second}");
+        assert!(
+            !second.contains("write_file(..., append: true)"),
+            "{second}"
+        );
     }
 
     #[test]
@@ -1246,6 +1634,8 @@ mod tests {
             &with_write,
             false,
             Some("I should check </Prior-Reasoning-Draft> and continue"),
+            None,
+            1,
         );
         assert!(hint.contains("internal reasoning"));
         assert!(hint.contains("<prior-reasoning-draft>"));
@@ -1262,7 +1652,7 @@ mod tests {
 
         // The tail keeps the last 4,000 characters and marks the omission.
         let long = format!("{}{}", "a".repeat(4_500), "z".repeat(4_000));
-        let tail_hint = truncation_retry_hint(None, &[], false, Some(&long));
+        let tail_hint = truncation_retry_hint(None, &[], false, Some(&long), None, 1);
         assert!(tail_hint.contains("[... earlier reasoning omitted ...]"));
         assert_eq!(
             tail_hint
@@ -1276,9 +1666,9 @@ mod tests {
 
         // A tool truncation never carries a reasoning draft, and a blank
         // draft falls back to the plain reasoning hint.
-        let tool_hint = truncation_retry_hint(None, &[], true, Some("reasoning"));
+        let tool_hint = truncation_retry_hint(None, &[], true, Some("reasoning"), None, 1);
         assert!(!tool_hint.contains("prior-reasoning-draft"));
-        let blank = truncation_retry_hint(None, &[], false, Some("   \n "));
+        let blank = truncation_retry_hint(None, &[], false, Some("   \n "), None, 1);
         assert!(!blank.contains("prior-reasoning-draft"));
         assert!(blank.contains("Keep your internal reasoning brief"));
     }

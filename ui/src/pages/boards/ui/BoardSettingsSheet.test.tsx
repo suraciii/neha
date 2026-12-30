@@ -10,7 +10,7 @@ import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import BoardSettingsSheet from "./BoardSettingsSheet";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };

@@ -105,6 +105,28 @@ background the app stops the connection and releases its socket. Returning to th
 Space reconnects automatically. The app never keeps the direct peer connection
 alive in the background.
 
+A live voice conversation is the exception: while it is open, the app keeps the
+Space WebView and a direct Space's connection running through a microphone
+foreground service (`VoiceCallService`), so the call and its microphone survive
+switching apps or locking the screen. The service shows a quiet ongoing
+notification with a **Hang up** action; the action hangs up silently, ending the
+call through the same close path as the in-app **Hang up** without opening the
+main window or asking you to unlock the phone. The page receives only a
+write-only, origin-limited voice signal channel and no native file, system, or
+token capability. Android starts the service only while the app is in the
+foreground and the microphone permission is granted; if Android refuses the
+foreground service (for example a background-start restriction or a denied
+microphone permission), the call stays in the foreground and background
+continuation is not guaranteed. On Android 13 and later, the call notification
+and its **Hang up** action need notification permission, and starting a call
+does not ask for it; without the permission the service still keeps the call
+alive but the notification and its action stay hidden, and the in-app **Hang
+up** still ends the call. Allow notifications for Neha in Android's app
+settings, or turn on notifications for a Space under **App settings →
+Notifications** (the app asks for notification permission only when you enable
+notifications for a Space). Ending the call, navigating to another page, or
+leaving the Space stops the service.
+
 Notifications are separate from that connection. When built-in notifications are
 enabled and **Real-time notifications** is on, the app runs one foreground
 service with a quiet ongoing notification so a Hosted Space can deliver messages

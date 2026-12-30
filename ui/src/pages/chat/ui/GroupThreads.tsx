@@ -11,6 +11,7 @@ import type {
   User,
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
+import { WAITING_KIND_KEYS } from "@/shared/lib/domain";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
@@ -77,7 +78,6 @@ export default function GroupThreads(props: GroupThreadsProps) {
   );
   const statusLabel = (status: ThreadSummary["status"]) => {
     if (status === "working") return t("chat.working");
-    if (status === "waiting") return t("chat.waiting.short");
     if (status === "failed") return t("chat.failed");
     return t("group.threads.status.idle");
   };
@@ -103,8 +103,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
   });
 
   const waitingEntry = (threadId: string) => props.waitingByThread?.get(threadId);
-  const isWaiting = (summary: ThreadSummary) =>
-    waitingEntry(summary.thread.id) !== undefined || summary.status === "waiting";
+  const isWaiting = (summary: ThreadSummary) => waitingEntry(summary.thread.id) !== undefined;
   const isUnread = (threadId: string) => Boolean(props.unreadThreads?.[threadId]);
   const runningCoding = (threadId: string) => props.codingThread?.(threadId)?.running ?? 0;
   const boundTask = (threadId: string) => boundTaskByThread().get(threadId) ?? null;
@@ -171,10 +170,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const rowTitle = (summary: ThreadSummary) =>
     boundTask(summary.thread.id)?.title?.trim() || plainPreview(summary.thread.preview);
   const waitingText = (summary: ThreadSummary) => {
-    const prompt = waitingEntry(summary.thread.id)?.prompt?.trim();
+    const entry = waitingEntry(summary.thread.id);
+    const prompt = entry?.prompt?.trim();
     if (prompt) return prompt;
     const preview = plainPreview(summary.thread.latest?.preview ?? "").trim();
-    return preview || t("chat.waiting.short");
+    return preview || (entry ? t(WAITING_KIND_KEYS[entry.kind]) : t("group.directory.waiting"));
   };
   const rowAvatar = (summary: ThreadSummary): RowAvatar | null => {
     const id = summary.thread.id;

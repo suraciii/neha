@@ -29,6 +29,55 @@ macro_rules! define_api_endpoints {
     };
 }
 
+/// Pass every `/api/bot/*` and `/api/computer/*` route to a consumer.
+///
+/// The Space HTTP surface and the Computer daemon both call these paths, so
+/// they live in the domain crate both can depend on. The consumer receives
+/// route entries in the same `NAME => "path";` form as [`define_api_endpoints!`].
+///
+/// A caller that lists other routes alongside them passes those through
+/// `prefix`, `between`, and `suffix` so the combined order stays one stable
+/// list; without them the Bot routes are followed directly by the Computer
+/// routes.
+#[macro_export]
+macro_rules! with_computer_bot_endpoints {
+    ($consumer:ident) => {
+        $crate::with_computer_bot_endpoints! {
+            $consumer,
+            prefix {}
+            between {}
+            suffix {}
+        }
+    };
+    ($consumer:ident, prefix { $($prefix:tt)* } between { $($between:tt)* } suffix { $($suffix:tt)* }) => {
+        $consumer! {
+            $($prefix)*
+            BOT_AUDIO_TRANSCRIBE => "/api/bot/audio/transcribe";
+            BOT_BOARD => "/api/bot/board";
+            BOT_EXPORT => "/api/bot/export";
+            BOT_FILES => "/api/bot/files";
+            BOT_FILES_BY_ID, bot_files_by_id(id) => "/api/bot/files/{id}";
+            BOT_LIBRARY => "/api/bot/library";
+            BOT_MESSAGES => "/api/bot/messages";
+            BOT_PAGES => "/api/bot/pages";
+            BOT_PAGES_BY_PAGE, bot_pages_by_page(page) => "/api/bot/pages/{page}";
+            BOT_TASKS => "/api/bot/tasks";
+            BOT_TASKS_BY_TASK, bot_tasks_by_task(task) => "/api/bot/tasks/{task}";
+            BOT_THREADS_BY_THREAD, bot_threads_by_thread(thread) => "/api/bot/threads/{thread}";
+            $($between)*
+            COMPUTER_PAIR => "/api/computer/pair";
+            COMPUTER_PAIR_TOKEN => "/api/computer/pair-token";
+            COMPUTER_SCREEN => "/api/computer/screen";
+            COMPUTER_SOCKET => "/api/computer/socket";
+            COMPUTER_TICKET => "/api/computer/ticket";
+            COMPUTER_UPDATE_ARTIFACT_BY_TARGET_BY_KIND, computer_update_artifact_by_target_by_kind(target, kind) => "/api/computer/update/artifact/{target}/{kind}";
+            COMPUTER_UPDATE_DESKTOP_BY_FILENAME, computer_update_desktop_by_filename(filename) => "/api/computer/update/desktop/{filename}";
+            COMPUTER_UPDATE_MANIFEST => "/api/computer/update/manifest";
+            $($suffix)*
+        }
+    };
+}
+
 /// The deployment addressing topology used to classify incoming HTTP requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutingTopology<'a> {

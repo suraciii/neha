@@ -35,6 +35,14 @@ type passwords from the screen; fill saved Vault logins blindly with
   `app_observe screenshot`, or `relative: true` for thousandths 0–999 of the
   window size.
 
+## Intent summaries
+
+Every `app_windows`, `app_observe`, and `app_act` call takes a short
+user-facing `summary` that says what the step is for, such as "find the log
+window in the existing login session". Write the intent, not coordinates,
+secrets, element refs, or internal app and window ids, and keep the same
+wording across consecutive observations and actions on one target.
+
 ## Limits
 
 - macOS `hover` is accessibility-only; it does not move the pointer.

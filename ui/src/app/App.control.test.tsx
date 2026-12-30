@@ -119,9 +119,8 @@ describe("the takeover Card", () => {
       "Not now",
     ]);
     // The header names the wait where it names an Approval's.
-    expect(element(view, ".chat__attention").textContent).toContain(
-      "Waiting for you to take control",
-    );
+    const jump = view.getByRole("button", { name: "Take control requested" });
+    expect(jump.textContent).toContain("Take control requested");
 
     press(view, "Not now");
     await waitFor(() =>
@@ -278,11 +277,9 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
 
     expect(card(view)).toBeNull();
-    // No Card means no jump target: the header states the wait in a
-    // noninteractive label, and the composer states the pause.
-    const attention = element(view, ".chat__attention");
-    expect(attention.tagName).not.toBe("BUTTON");
-    expect(attention.textContent).toContain("You have the screen");
+    // A screen held by the User is a session state, not a pending request:
+    // it has no header jump control; the composer states the pause.
+    expect(view.queryByRole("button", { name: "Take control requested" })).toBeNull();
     // The composer stays live, and says the Bot is paused while the User has
     // the screen.
     expect(element(view, ".composer__pending").textContent).toContain(
@@ -311,15 +308,12 @@ describe("the takeover Card", () => {
 
     record("neha.run.waiting", { run: "r1", reason: "control" });
     await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
-    // A control wait has no Card to jump to, so Attention is a label, not a
-    // button.
-    const attention = element(view, ".chat__attention");
-    expect(attention.tagName).not.toBe("BUTTON");
-    expect(attention.textContent).toContain("You have the screen");
+    // A screen held by the User is a session state, not a pending request.
+    expect(view.queryByRole("button", { name: "Take control requested" })).toBeNull();
 
     record("neha.action.started", { run: "r1", step: 1, action: "act1", tool: "shell" });
     await waitFor(() => expect(view.container.querySelector(".composer__pending")).toBeNull());
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Take control requested" })).toBeNull();
   });
 
   it("follows the state a stale answer returns instead of the pressed button", async () => {
@@ -388,7 +382,7 @@ describe("the takeover Card", () => {
       instruction: "The User cannot take over now; continue without them.",
     });
     await waitFor(() => expect(card(view)).toBeNull());
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Take control requested" })).toBeNull();
   });
 
   it("follows a Run that stands aside and resumes it when the screen is given back", async () => {
@@ -410,13 +404,15 @@ describe("the takeover Card", () => {
 
     record("neha.run.waiting", { run: "r1", reason: "control" });
     await waitFor(() => expect(element(view, ".composer__pending")).toBeTruthy());
-    expect(element(view, ".chat__attention").tagName).not.toBe("BUTTON");
+    expect(view.queryByRole("button", { name: "Take control requested" })).toBeNull();
 
     record(
       "neha.computer.control",
       { session: "s1", bot: "b1", controller: "u1", action: "released" },
       { kind: "user", id: "u1" },
     );
-    await waitFor(() => expect(view.container.querySelector(".chat__attention")).toBeNull());
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Take control requested" })).toBeNull(),
+    );
   });
 });

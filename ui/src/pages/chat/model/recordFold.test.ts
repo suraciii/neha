@@ -26,13 +26,14 @@ function host(known: Bot, opened: string | null = null) {
   const setPeopleEvents = vi.fn();
   const refreshApprovalPreferences = vi.fn();
   const refreshFeatureFlags = vi.fn();
+  const queueAttentionRefresh = vi.fn();
   const stub = {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
     bots: { refreshBots },
     botPage: { reloadPageBot, refreshRules },
     computers: { refreshComputers: vi.fn() },
-    scheduler: { queueAttentionRefresh: vi.fn() },
+    scheduler: { queueAttentionRefresh },
     chat: { bots: [known], activeBot: known, pageBot: known },
     accountId: () => "u1",
     pageBotId: () => opened,
@@ -52,6 +53,7 @@ function host(known: Bot, opened: string | null = null) {
     setPeopleEvents,
     refreshApprovalPreferences,
     refreshFeatureFlags,
+    queueAttentionRefresh,
   };
 }
 
@@ -171,6 +173,7 @@ describe("User removal events", () => {
     } as unknown as RecordEvent);
 
     expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(1);
     expect(world.refreshBots).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(world.reloadPageBot).toHaveBeenCalledWith("b1"));
   });
@@ -1123,6 +1126,7 @@ describe("Outgoing draft approvals", () => {
 
   function draftHost() {
     const state = emptyChatState();
+    const noteApprovalWait = vi.fn();
     const setChatState = ((update: unknown) => {
       if (typeof update === "function") (update as (draft: ChatState) => void)(state);
       else if (update && typeof update === "object") Object.assign(state, update);
@@ -1166,6 +1170,7 @@ describe("Outgoing draft approvals", () => {
         setBackgroundStatus: vi.fn(),
         holdChatRun: vi.fn(),
       },
+      activity: { noteApprovalWait },
       run: {
         isQuiet: () => true,
         isFollowing: () => false,
@@ -1182,8 +1187,14 @@ describe("Outgoing draft approvals", () => {
       },
       scheduler: { queueRefresh: vi.fn(), queueAttentionRefresh: vi.fn() },
     } as unknown as RecordHost;
-    return { host, state };
+    return { host, state, noteApprovalWait };
   }
+
+  it("remembers the action a requested approval waits for", () => {
+    const world = draftHost();
+    handleRecordEvent(world.host, requestedEvent());
+    expect(world.noteApprovalWait).toHaveBeenCalledWith("r1", "act1");
+  });
 
   it("folds a version 2 requested draft and freezes the final decided values", () => {
     const world = draftHost();
@@ -1846,5 +1857,60 @@ describe("Group Thread live message routing", () => {
       },
     } as unknown as RecordEvent);
     expect(registry.reviewContextOf?.("r1")).toBe("process_wake_external");
+  });
+
+  it("queues an attention refresh on neha.group.archived for both archive and unarchive", () => {
+    const queueAttentionRefresh = vi.fn();
+    let groups = [
+      {
+        id: "g1",
+        owner: "u1",
+        name: "Crew",
+        created: "2026-01-01T00:00:00Z",
+        members: [],
+        status: "idle" as const,
+        active_runs: [],
+        archived: false,
+      },
+    ];
+    const stub = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      groupEvents: {
+        read: () => ({ groups, activeGroup: groups[0] ?? null }),
+        write: (next: typeof groups) => {
+          groups = next;
+        },
+        refreshGroups: vi.fn(),
+        forgetGroup: vi.fn(),
+        backToList: vi.fn(),
+        accountId: () => "u1",
+        taskChanged: vi.fn(),
+        boardChanged: vi.fn(),
+      },
+      scheduler: { queueAttentionRefresh },
+    } as unknown as RecordHost;
+
+    handleRecordEvent(stub, {
+      seq: "10",
+      kind: "neha.group.archived",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { group: "g1", archived: true },
+    } as unknown as RecordEvent);
+    expect(groups[0]?.archived).toBe(true);
+    expect(queueAttentionRefresh).toHaveBeenCalledTimes(1);
+
+    handleRecordEvent(stub, {
+      seq: "11",
+      kind: "neha.group.archived",
+      version: 1,
+      at: "2026-01-02T10:01:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { group: "g1", archived: false },
+    } as unknown as RecordEvent);
+    expect(groups[0]?.archived).toBe(false);
+    expect(queueAttentionRefresh).toHaveBeenCalledTimes(2);
   });
 });

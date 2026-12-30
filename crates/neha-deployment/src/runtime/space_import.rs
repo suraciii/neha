@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
+use axum::extract::Query;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -23,6 +23,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::routes::{HostApiError, HostAuthed, require_admin_origin};
+use super::space_routes::LiveHosting;
 use super::*;
 
 /// The name an imported Space takes when the Operator did not supply one.
@@ -393,7 +394,7 @@ fn transfer_error_kind(error: &neha_space::transfer::TransferError) -> &'static 
 
 /// Imports one portable Space archive as a new active Space.
 pub(super) async fn import_space(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     query: Result<Query<ImportSpaceQuery>, QueryRejection>,

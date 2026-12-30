@@ -3009,6 +3009,50 @@ async fn hosted_control_routes_answer_a_refused_space_store_with_503() {
         serde_json::from_str::<Value>(&impact_body).expect("the impact refusal JSON")["code"],
         json!("space_store_refused")
     );
+
+    let leave = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/leave"),
+            DOMAIN,
+            Some(&member_cookie),
+            json!({}),
+        )
+        .await;
+    let leave_status = leave.status();
+    let leave_body = leave.text().await.expect("the leave refusal");
+    assert_eq!(
+        leave_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{leave_body}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&leave_body).expect("the leave refusal JSON")["code"],
+        json!("space_store_refused")
+    );
+
+    let remove = fixture
+        .remove_space_member(&root_cookie, &space_id.to_string(), member.id)
+        .await;
+    assert_eq!(remove.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        remove
+            .json::<Value>()
+            .await
+            .expect("the remove refusal JSON")["code"],
+        json!("space_store_refused")
+    );
+
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .space_membership_exists(space_id, member.id)
+            .await
+            .expect("the membership query"),
+        "a refused Space store must leave Membership intact"
+    );
 }
 
 #[tokio::test]

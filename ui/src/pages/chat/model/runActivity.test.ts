@@ -482,6 +482,47 @@ describe("live action evidence and Run state", () => {
   });
 });
 
+describe("approval waits in Run activity", () => {
+  it("marks an action that waited for an approval and keeps the mark through finish", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.setGroupActivities({ r1: emptyActivity() });
+    flush();
+    run.noteApprovalWait("r1", "a1");
+    run.startAction("r1", 1, "a1", "app_act", null, "c1");
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ action: "a1", waited: true });
+    expect(run.groupActivities().r1?.actions[0]).toMatchObject({ action: "a1", waited: true });
+    run.finishAction("r1", 1, "a1", "succeeded", null, null);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({
+      action: "a1",
+      status: "succeeded",
+      waited: true,
+    });
+
+    // A replay can deliver the approval after the start; the existing row is
+    // marked without waiting for another start event.
+    run.startAction("r1", 2, "a2", "app_act", null, "c1");
+    flush();
+    expect(run.activity()?.actions[1]?.waited).toBeUndefined();
+    run.noteApprovalWait("r1", "a2");
+    flush();
+    expect(run.activity()?.actions[1]?.waited).toBe(true);
+    expect(run.groupActivities().r1?.actions[1]?.waited).toBe(true);
+
+    // An action with no approval wait keeps no mark.
+    run.startAction("r1", 3, "a3", "app_act", null, "c1");
+    flush();
+    expect(run.activity()?.actions[2]?.waited).toBeUndefined();
+
+    // A caller that already knows the action waited can pass the mark directly.
+    run.startAction("r1", 4, "a4", "app_act", null, "c1", null, null, null, true);
+    flush();
+    expect(run.activity()?.actions[3]?.waited).toBe(true);
+  });
+});
+
 describe("active time across waits", () => {
   it("banks the active segment when a Run waits and keeps it through the resume", () => {
     vi.useFakeTimers();

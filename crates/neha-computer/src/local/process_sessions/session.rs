@@ -13,9 +13,11 @@ use neha::coding_conversation::{
     CodingAgentKind, CodingConversationInput, CodingConversationTurn, MAX_PROMPT_BYTES,
     parse_coding_conversation_turn,
 };
+use neha::coding_transcript::merge_stream_and_transcript;
 use tokio::sync::Notify;
 
 use crate::channel::{ProcessSignal, WatchReason};
+use crate::local::coding_transcript::{TranscriptObservation, TranscriptTracker};
 
 use super::*;
 
@@ -110,6 +112,9 @@ pub(super) struct Session {
     /// Recognition is a property of the command and never changes, so the
     /// write path can skip capturing standard input for every other program.
     pub(super) agent: Option<CodingAgentKind>,
+    /// The session's native transcript watermark and safe reader, when its
+    /// command drives one of the recognized coding agents.
+    pub(super) transcript: Option<TranscriptTracker>,
     /// The bounded opening standard input taken before the first standard
     /// output.
     pub(super) stdin_head: Mutex<StdinHead>,
@@ -124,7 +129,6 @@ pub(super) struct Session {
     /// The manager commits the next cursor before the daemon queues the reply;
     /// without this lock two in-flight answers could be queued in the opposite
     /// order, leaving the Space on a boundary the daemon has already passed.
-    #[cfg(feature = "daemon")]
     pub(super) answer_lock: Arc<tokio::sync::Mutex<()>>,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
@@ -638,8 +642,14 @@ impl Session {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             match stream {
-                Stream::Stdout => state.stdout_closed = true,
-                Stream::Stderr => state.stderr_closed = true,
+                Stream::Stdout => {
+                    state.stdout_closed = true;
+                    state.stdout.finish_spill();
+                }
+                Stream::Stderr => {
+                    state.stderr_closed = true;
+                    state.stderr.finish_spill();
+                }
             }
         }
         self.notify.notify_waiters();
@@ -745,7 +755,8 @@ impl Session {
     /// the window does not show.
     pub(super) fn peek_reply(&self) -> Result<ProcessReply, String> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let (stdout_budget, stderr_budget) = snapshot_budgets(&state.stdout, &state.stderr);
+        let (stdout_budget, stderr_budget) =
+            snapshot_budgets(&state.stdout, &state.stderr, MAX_READ_BYTES);
         let stdout = state.stdout.tail_chunk(stdout_budget, state.stdout_closed);
         let stderr = state.stderr.tail_chunk(stderr_budget, state.stderr_closed);
         Ok(ProcessReply {
@@ -800,12 +811,26 @@ impl Session {
     /// bounded standard-input head; the parse runs after it is released. A
     /// session whose command drives none of the recognized agents answers
     /// `Ok(None)`.
-    pub(super) fn conversation_turn(&self) -> Result<Option<CodingConversationTurn>, String> {
+    pub(super) async fn conversation_turn(&self) -> Result<Option<CodingConversationTurn>, String> {
         let Some(kind) = self.agent else {
             return Ok(None);
         };
         let snapshot = self.conversation_snapshot();
-        Ok(Some(conversation_turn_from(&self.command, kind, &snapshot)))
+        let running = !snapshot.exited;
+        let stream = conversation_turn_from(&self.command, kind, &snapshot);
+        let observation = match &self.transcript {
+            Some(tracker) => tracker.observe(&stream, running).await,
+            None => TranscriptObservation::default(),
+        };
+        Ok(Some(merge_stream_and_transcript(
+            kind,
+            &self.command,
+            &snapshot.stdin_head,
+            running,
+            &stream,
+            observation.slice.as_ref(),
+            observation.last_activity_at,
+        )))
     }
 
     /// Builds one conversation answer for a person's inspect without touching
@@ -813,11 +838,26 @@ impl Session {
     ///
     /// Only a session driven by one of the recognized coding agents answers;
     /// any other session is refused with the reason the view cannot be shown.
-    pub(super) fn conversation_reply(&self) -> Result<ProcessReply, String> {
+    pub(super) async fn conversation_reply(&self) -> Result<ProcessReply, String> {
         let Some(kind) = self.agent else {
             return Err("this session does not run a recognized coding agent".to_owned());
         };
         let snapshot = self.conversation_snapshot();
+        let running = !snapshot.exited;
+        let stream = conversation_turn_from(&self.command, kind, &snapshot);
+        let observation = match &self.transcript {
+            Some(tracker) => tracker.observe(&stream, running).await,
+            None => TranscriptObservation::default(),
+        };
+        let conversation = merge_stream_and_transcript(
+            kind,
+            &self.command,
+            &snapshot.stdin_head,
+            running,
+            &stream,
+            observation.slice.as_ref(),
+            observation.last_activity_at,
+        );
         Ok(ProcessReply {
             watch_id: None,
             session: self.id.clone(),
@@ -828,7 +868,7 @@ impl Session {
             signal: snapshot.signal,
             pty: self.pty,
             screen: None,
-            conversation: Some(conversation_turn_from(&self.command, kind, &snapshot)),
+            conversation: Some(conversation),
             written: 0,
             note: None,
         })
@@ -867,17 +907,50 @@ impl Session {
             return screen.content;
         }
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let (stdout_budget, stderr_budget) = snapshot_budgets(&state.stdout, &state.stderr);
+        let mut footer = String::new();
+        if let Some(path) = state.stdout.spill_path() {
+            footer.push_str(&format!("[full stdout: {path}]"));
+        }
+        if let Some(path) = state.stderr.spill_path() {
+            if !footer.is_empty() {
+                footer.push('\n');
+            }
+            footer.push_str(&format!("[full stderr: {path}]"));
+        }
+        let label_overhead = if state.stdout.total > 0 && state.stderr.total > 0 {
+            "[stdout]\n\n[stderr]\n".len()
+        } else {
+            0
+        };
+        let footer_overhead = if footer.is_empty() {
+            0
+        } else {
+            footer.len() + 1
+        };
+        let body_budget = MAX_READ_BYTES.saturating_sub(label_overhead + footer_overhead);
+        let (stdout_budget, stderr_budget) =
+            snapshot_budgets(&state.stdout, &state.stderr, body_budget);
         let stdout = decode_tail_lossy(&state.stdout.tail(stdout_budget));
         let stderr = decode_tail_lossy(&state.stderr.tail(stderr_budget));
-        match (stdout.is_empty(), stderr.is_empty()) {
+        let mut text = match (stdout.is_empty(), stderr.is_empty()) {
             (true, true) => String::new(),
             (false, true) => stdout,
             (true, false) => stderr,
             // A labeled section keeps the two streams apart: without it a
             // stack trace would read as part of the program's normal output.
             (false, false) => format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
+        };
+        if !footer.is_empty() {
+            let max_body = MAX_READ_BYTES.saturating_sub(footer_overhead);
+            if text.len() > max_body {
+                text.truncate(floor_char_boundary(&text, max_body));
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&footer);
         }
+        text
     }
 
     /// The marker one watch compares to see whether the session did anything.
@@ -1844,12 +1917,17 @@ pub(super) async fn finish(
             session.exit_pending.store(true, Ordering::SeqCst);
         }
         state.exited = true;
+        if let Some(transcript) = &session.transcript {
+            transcript.mark_ended();
+        }
         // A pump that missed the drain grace is still reading a descriptor a
         // descendant keeps open. No more of its output may join the session
         // after this point, and a reader that reaches the retained end must
         // see the stream as ended.
         state.stdout_closed = true;
         state.stderr_closed = true;
+        state.stdout.finish_spill();
+        state.stderr.finish_spill();
         if let Ok(status) = status {
             #[cfg(unix)]
             {

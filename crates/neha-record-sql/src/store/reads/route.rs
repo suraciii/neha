@@ -38,17 +38,26 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
     for chunk in batch_chunks(exec.dialect(), &ids.approvals) {
         let approval_ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT approval_id, chat_id, run_id FROM approvals WHERE ")
+        q.push("SELECT approval_id, chat_id, run_id, card_json FROM approvals WHERE ")
             .where_space()
             .push("approval_id ")
             .in_strings(&approval_ids);
         for row in exec.fetch_all(q).await? {
             let approval = required_id(row.get_str("approval_id")?)?;
+            let card_json = row.get_str("card_json")?;
+            let view = super::detail::decode_approval_card(&card_json)?;
             routing.approvals.insert(
                 approval,
                 ApprovalRouting {
                     chat: required_id(row.get_str("chat_id")?)?,
                     run: required_id(row.get_str("run_id")?)?,
+                    acting: view.acting,
+                    computer: view.computer,
+                    transfer_from: (view.tool == "transfer_file")
+                        .then_some(view.transfer_from)
+                        .flatten(),
+                    management: view.reason == neha::record::ApprovalReason::SpaceManagement,
+                    bot: view.bot,
                 },
             );
         }
@@ -142,13 +151,9 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
 
 /// Reads the origin facts recorded for one Task.
 ///
-/// SQLite and a schema-77 PostgreSQL reader take `tasks.external_taint` and
-/// `tasks.origin_message_id` directly. A Task row whose taint fact is missing
-/// (`NULL`) fails closed as tainted once every reader is at schema 77+: a
-/// missing fact cannot prove the Task clean. While PostgreSQL still admits a
-/// pre-77 writer (`min_reader_version < 77`), a populated `tasks.external_taint`
-/// column (written by a 77+ Pod) is still honored directly and only a `NULL`
-/// column falls back to the creating `TaskCreated` event.
+/// `tasks.external_taint` and `tasks.origin_message_id` are authoritative. A
+/// Task row whose taint fact is missing (`NULL`) fails closed as tainted: a
+/// missing fact cannot prove the Task clean.
 pub async fn read_task_created_origin(
     exec: &mut DbExec<'_>,
     task: Id,
@@ -159,9 +164,6 @@ pub async fn read_task_created_origin(
         .push("task_id = ")
         .bind(task);
     let Some(row) = exec.fetch_optional(q).await? else {
-        if !event_facts_readable(exec).await? {
-            return read_task_created_origin_from_events(exec, task).await;
-        }
         return Ok(None);
     };
     let origin_message = parse_id(row.get_opt_str("origin_message_id")?)?;
@@ -169,9 +171,6 @@ pub async fn read_task_created_origin(
         Some(0) => false,
         Some(1) => true,
         None => {
-            if !event_facts_readable(exec).await? {
-                return read_task_created_origin_from_events(exec, task).await;
-            }
             // A Task row exists without the fact: fail closed rather than prove
             // it clean.
             true
@@ -184,61 +183,15 @@ pub async fn read_task_created_origin(
     }))
 }
 
-/// Reads the origin facts one `TaskCreated` event recorded for a Task.
-///
-/// Only the pre-schema-77 PostgreSQL mixed-version fallback uses this read.
-async fn read_task_created_origin_from_events(
-    exec: &mut DbExec<'_>,
-    task: Id,
-) -> Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT data FROM events WHERE ")
-        .where_space()
-        .push("kind = ")
-        .bind(EventKind::TaskCreated.as_str())
-        .push(" AND ")
-        .json_text_field("data", "task")
-        .push(" = ")
-        .bind(task)
-        .push(" ORDER BY seq LIMIT 1");
-    let Some(row) = exec.fetch_optional(q).await? else {
-        return Ok(None);
-    };
-    let data = row.get_str("data")?;
-    let value = serde_json::from_str::<serde_json::Value>(&data)
-        .map_err(|_| corrupt("a TaskCreated event is not JSON"))?;
-    let origin_message = value
-        .get("origin_message")
-        .and_then(serde_json::Value::as_str)
-        .map(|text| {
-            text.parse::<Id>()
-                .map_err(|_| corrupt("a Task origin message is not an id"))
-        })
-        .transpose()?;
-    let external_taint = value
-        .get("external_taint")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    Ok(Some(neha_record::store::TaskCreatedOrigin {
-        origin_message,
-        external_taint,
-    }))
-}
-
 /// Returns the UI locale recorded on the most recent Run for `(chat, acting)`
 /// that named one, if any.
 ///
-/// The `runs.locale` column is the durable source. While PostgreSQL still
-/// admits a pre-77 writer (`min_reader_version < 77`), the most recent
-/// `RunQueued` event payload stays authoritative.
+/// The `runs.locale` column is the durable source.
 pub async fn read_last_run_locale(
     exec: &mut DbExec<'_>,
     chat: Id,
     acting: Id,
 ) -> Result<Option<String>, StoreError> {
-    if !event_facts_readable(exec).await? {
-        return read_last_run_locale_from_events(exec, chat, acting).await;
-    }
     let mut q = exec.sql();
     q.push("SELECT locale FROM runs WHERE ")
         .where_space()
@@ -255,94 +208,24 @@ pub async fn read_last_run_locale(
         .filter(|value| !value.trim().is_empty()))
 }
 
-/// Returns the UI locale recorded on the most recent `RunQueued` event for
-/// `(chat, acting)`, if any.
-///
-/// Only the pre-schema-77 PostgreSQL mixed-version fallback uses this read.
-async fn read_last_run_locale_from_events(
-    exec: &mut DbExec<'_>,
-    chat: Id,
-    acting: Id,
-) -> Result<Option<String>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT ")
-        .json_text_field("data", "locale")
-        .push(" AS locale FROM events WHERE ")
-        .where_space()
-        .push("kind = ")
-        .bind(EventKind::RunQueued.as_str())
-        .push(" AND acting = ")
-        .bind(acting)
-        .push(" AND ")
-        .json_text_field("data", "chat")
-        .push(" = ")
-        .bind(chat)
-        .push(" AND ")
-        .json_text_field("data", "locale")
-        .push(" IS NOT NULL ORDER BY seq DESC LIMIT 1");
-    let Some(row) = exec.fetch_optional(q).await? else {
-        return Ok(None);
-    };
-    Ok(row
-        .get_opt_str("locale")?
-        .filter(|value| !value.trim().is_empty()))
-}
-
 /// Reads the Schedule Automation lineage recorded for one Run.
 ///
-/// `runs.origin_automation_id` is authoritative once the schema-77 facts are
-/// readable; `NULL` then means the Run carries no inherited Schedule. While
-/// PostgreSQL still admits a pre-77 writer, a `NULL` column falls back to the
-/// `RunQueued` event at `queued_seq`; a column value the new writer recorded
-/// still wins.
+/// `runs.origin_automation_id` is authoritative; `NULL` means the Run carries
+/// no inherited Schedule.
 pub async fn read_run_origin_automation(
     exec: &mut DbExec<'_>,
     run: Id,
-    queued_seq: Seq,
+    _queued_seq: Seq,
 ) -> Result<Option<Id>, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT origin_automation_id FROM runs WHERE ")
         .where_space()
         .push("run_id = ")
         .bind(run);
-    let column = match exec.fetch_optional(q).await? {
-        Some(row) => parse_id(row.get_opt_str("origin_automation_id")?)?,
-        None => None,
-    };
-    if event_facts_readable(exec).await? || column.is_some() {
-        return Ok(column);
+    match exec.fetch_optional(q).await? {
+        Some(row) => parse_id(row.get_opt_str("origin_automation_id")?),
+        None => Ok(None),
     }
-    read_queued_origin_automation_from_events(exec, run, queued_seq).await
-}
-
-/// Reads the `RunQueued` event at `queued_seq` for its origin Automation.
-///
-/// Only the pre-schema-77 PostgreSQL mixed-version fallback uses this read.
-async fn read_queued_origin_automation_from_events(
-    exec: &mut DbExec<'_>,
-    run: Id,
-    queued_seq: Seq,
-) -> Result<Option<Id>, StoreError> {
-    let Some(cursor) = queued_seq.as_i64().checked_sub(1).and_then(Seq::from_i64) else {
-        return Ok(None);
-    };
-    let page = match read_events_from(exec, cursor, 1).await {
-        Ok(page) => page,
-        Err(StoreError::CursorExpired { .. }) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let Some(event) = page.events.into_iter().next() else {
-        return Ok(None);
-    };
-    if event.seq != queued_seq || event.kind != EventKind::RunQueued {
-        return Ok(None);
-    }
-    Ok(
-        serde_json::from_value::<neha::record::RunQueued>(event.data)
-            .ok()
-            .filter(|queued| queued.run == run)
-            .and_then(|queued| queued.origin_automation),
-    )
 }
 
 /// Reads one event page, filtering out unknown presentation-class rows.

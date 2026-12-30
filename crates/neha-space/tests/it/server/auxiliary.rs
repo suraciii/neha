@@ -165,6 +165,7 @@ async fn restore_invalidates_stored_credentials() {
 #[tokio::test(flavor = "multi_thread")]
 async fn provider_mcp_and_push_state_survive_a_real_restart_without_files() {
     let (directory, running, invite) = running().await;
+    neha_space::test_support::server::allow_loopback_push_for_test(&running);
     let (mut socket, token) = admin(&running, &invite).await;
     let authenticated = neha_space::test_support::server::authenticated(&running, &token).await;
     let account = authenticated.account.id;
@@ -229,6 +230,7 @@ async fn provider_mcp_and_push_state_survive_a_real_restart_without_files() {
     headers.lock().unwrap().clear();
 
     let restarted = crate::start(test_home(directory.path()), 0).await.unwrap();
+    neha_space::test_support::server::allow_loopback_push_for_test(&restarted);
     let status_after = crate::server::http_client()
         .clone()
         .get(format!("{}/api/push", restarted.url()))

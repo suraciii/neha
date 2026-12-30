@@ -7,7 +7,7 @@ use clap::{Args, ValueEnum};
 use neha_space::Home;
 use tokio::net::TcpListener;
 
-use neha_computer::signals;
+use neha_computer_daemon::signals;
 
 /// How one served process ended: a requested stop or an internal failure.
 enum ServeExit {

@@ -38,6 +38,20 @@ fn provider_key_aad(provider_id: Id) -> Vec<u8> {
     aad
 }
 
+/// Whether a Deployment Model name belongs to a speech-to-text,
+/// text-to-speech, or native realtime voice family.
+///
+/// Voice Models never call chat tools, never become a chat default, and never
+/// serve as a Bot's Model, regardless of what declaration or legacy row says.
+fn deployment_model_is_voice_only(name: &str) -> bool {
+    neha::model::speech_role_for_name(name).is_some()
+        || neha::model::realtime_dialog_kind_for_name(name).is_some()
+}
+
+fn host_model_tools(model: &HostModelRecord) -> bool {
+    model.tools && !deployment_model_is_voice_only(&model.name)
+}
+
 /// Whether one Deployment Provider is an official DeepSeek endpoint whose key
 /// may serve the Deployment's standalone web search.
 fn deployment_provider_is_deepseek(provider: &HostProviderRecord) -> bool {
@@ -124,6 +138,7 @@ fn admin_model_view(
     provider_name: String,
     default_model_id: Option<Id>,
 ) -> AdminModelView {
+    let tools = host_model_tools(&model);
     AdminModelView {
         is_default: default_model_id == Some(model.id),
         provider_name,
@@ -134,7 +149,7 @@ fn admin_model_view(
         context_limit: model.context_limit,
         max_output: model.max_output,
         reads_images: model.reads_images,
-        tools: model.tools,
+        tools,
         thinking: model.thinking,
         pricing: model.pricing,
         published: model.published,
@@ -309,7 +324,7 @@ fn build_delegated_catalog(
             ..DeploymentCatalog::default()
         };
     }
-    let published: Vec<HostModelRecord> = models
+    let mut published: Vec<HostModelRecord> = models
         .into_iter()
         .filter(|model| {
             model.published
@@ -317,6 +332,11 @@ fn build_delegated_catalog(
                 && enabled_providers.contains_key(&model.provider_id)
         })
         .collect();
+    for model in &mut published {
+        if deployment_model_is_voice_only(&model.name) {
+            model.tools = false;
+        }
+    }
     if published.is_empty() {
         return DeploymentCatalog {
             web_search,
@@ -325,15 +345,20 @@ fn build_delegated_catalog(
     }
     let is_free_model =
         |model: &HostModelRecord| model.pricing.as_ref().is_some_and(ModelPricing::is_free);
-    let is_free_tool_model = |model: &HostModelRecord| model.tools && is_free_model(model);
+    let is_free_tool_model =
+        |model: &HostModelRecord| host_model_tools(model) && is_free_model(model);
     let default_model_id = if has_positive_credit {
         config
             .default_model_id
-            .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+            .filter(|id| {
+                published
+                    .iter()
+                    .any(|model| model.id == *id && host_model_tools(model))
+            })
             .or_else(|| {
                 published
                     .iter()
-                    .find(|model| model.tools)
+                    .find(|model| host_model_tools(model))
                     .map(|model| model.id)
             })
     } else {
@@ -351,14 +376,16 @@ fn build_delegated_catalog(
                     .map(|model| model.id)
             })
             .or_else(|| {
-                config
-                    .default_model_id
-                    .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+                config.default_model_id.filter(|id| {
+                    published
+                        .iter()
+                        .any(|model| model.id == *id && host_model_tools(model))
+                })
             })
             .or_else(|| {
                 published
                     .iter()
-                    .find(|model| model.tools)
+                    .find(|model| host_model_tools(model))
                     .map(|model| model.id)
             })
     };
@@ -639,6 +666,8 @@ impl ControlPlane {
                         )));
                     }
                     let published = pricing.is_some() && (explicit_publish || publish_all_priced);
+                    let tools = !deployment_model_is_voice_only(&item.name)
+                        && matched.as_ref().is_none_or(|m| m.tools);
                     built.push(HostModelRecord {
                         id: Id::new(),
                         provider_id,
@@ -655,7 +684,7 @@ impl ControlPlane {
                             .or_else(|| matched.as_ref().and_then(|m| m.max_output))
                             .unwrap_or(FALLBACK_MAX_OUTPUT),
                         reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
-                        tools: matched.as_ref().is_none_or(|m| m.tools),
+                        tools,
                         thinking: matched.and_then(|m| m.thinking),
                         pricing,
                         published,
@@ -711,7 +740,7 @@ impl ControlPlane {
                             FALLBACK_MAX_OUTPUT
                         },
                         reads_images: item.reads_images,
-                        tools: item.tool_call,
+                        tools: !deployment_model_is_voice_only(&item.id) && item.tool_call,
                         thinking: item.thinking_for(protocol),
                         pricing: item
                             .pricing
@@ -819,6 +848,8 @@ impl ControlPlane {
                         )));
                     }
                     let published = pricing.is_some() && (explicit_publish || publish_all_priced);
+                    let tools = !deployment_model_is_voice_only(&item.name)
+                        && matched.as_ref().is_none_or(|m| m.tools);
                     rows.push(HostModelRecord {
                         id: Id::new(),
                         provider_id,
@@ -837,7 +868,7 @@ impl ControlPlane {
                             .or_else(|| matched.as_ref().and_then(|m| m.max_output))
                             .unwrap_or(FALLBACK_MAX_OUTPUT),
                         reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
-                        tools: matched.as_ref().is_none_or(|m| m.tools),
+                        tools,
                         thinking: matched.and_then(|m| m.thinking),
                         pricing,
                         published,
@@ -896,6 +927,13 @@ impl ControlPlane {
                         && (decl.published.unwrap_or(false)
                             || publish_set.contains(model_name.as_str())
                             || (decl.published.is_none() && publish_all_priced));
+                    let tools = if deployment_model_is_voice_only(&model_name) {
+                        false
+                    } else {
+                        decl.tools
+                            .or_else(|| matched.as_ref().map(|m| m.tools))
+                            .unwrap_or(true)
+                    };
                     rows.push(HostModelRecord {
                         id: Id::new(),
                         provider_id,
@@ -917,10 +955,7 @@ impl ControlPlane {
                             .reads_images
                             .or_else(|| matched.as_ref().map(|m| m.reads_images))
                             .unwrap_or(false),
-                        tools: decl
-                            .tools
-                            .or_else(|| matched.as_ref().map(|m| m.tools))
-                            .unwrap_or(true),
+                        tools,
                         thinking: decl.thinking.or_else(|| matched.and_then(|m| m.thinking)),
                         pricing,
                         published,
@@ -957,7 +992,10 @@ impl ControlPlane {
         // If no recommended Deployment default Model exists yet and we just
         // published a tool-capable Model, adopt the first published one in the
         // same Host DB transaction.
-        let adopt_default_model = models.iter().find(|m| m.published && m.tools).map(|m| m.id);
+        let adopt_default_model = models
+            .iter()
+            .find(|m| m.published && host_model_tools(m))
+            .map(|m| m.id);
         let default_model_id = self
             .store
             .insert_host_provider_with_models(&provider, &models, adopt_default_model)
@@ -1046,7 +1084,7 @@ impl ControlPlane {
                         context_limit: item.context_limit_stated.then_some(item.context_limit),
                         max_output: item.max_output_stated.then_some(item.max_output),
                         reads_images: item.reads_images,
-                        tools: item.tool_call,
+                        tools: !deployment_model_is_voice_only(&item.id) && item.tool_call,
                         thinking: item.thinking_for(protocol),
                         pricing: item
                             .pricing
@@ -1156,7 +1194,7 @@ impl ControlPlane {
                             context_limit: item.context_limit_stated.then_some(item.context_limit),
                             max_output: item.max_output_stated.then_some(item.max_output),
                             reads_images: item.reads_images,
-                            tools: item.tool_call,
+                            tools: !deployment_model_is_voice_only(&item.id) && item.tool_call,
                             thinking: item.thinking_for(protocol),
                             pricing: item
                                 .pricing
@@ -1186,6 +1224,8 @@ impl ControlPlane {
                 let matched = catalog
                     .as_deref()
                     .and_then(|cat| cat.lookup_model(effective_vendor, &model.name, protocol));
+                let tools = !deployment_model_is_voice_only(&model.name)
+                    && matched.as_ref().is_none_or(|m| m.tools);
                 AdminPreviewModelView {
                     name: model.name,
                     display_name: model
@@ -1198,7 +1238,7 @@ impl ControlPlane {
                         .max_output
                         .or_else(|| matched.as_ref().and_then(|m| m.max_output)),
                     reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
-                    tools: matched.as_ref().is_none_or(|m| m.tools),
+                    tools,
                     thinking: matched.as_ref().and_then(|m| m.thinking.clone()),
                     pricing: matched
                         .and_then(|m| m.pricing)
@@ -1676,6 +1716,8 @@ impl ControlPlane {
                         let matched = catalog.as_deref().and_then(|cat| {
                             cat.lookup_model(provider.vendor.as_deref(), &item.name, protocol)
                         });
+                        let tools = !deployment_model_is_voice_only(&item.name)
+                            && matched.as_ref().is_none_or(|m| m.tools);
                         HostModelRecord {
                             id: Id::new(),
                             provider_id: provider.id,
@@ -1692,7 +1734,7 @@ impl ControlPlane {
                                 .or_else(|| matched.as_ref().and_then(|m| m.max_output))
                                 .unwrap_or(FALLBACK_MAX_OUTPUT),
                             reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
-                            tools: matched.as_ref().is_none_or(|m| m.tools),
+                            tools,
                             thinking: matched.as_ref().and_then(|m| m.thinking.clone()),
                             pricing: matched
                                 .and_then(|m| m.pricing)
@@ -1732,7 +1774,7 @@ impl ControlPlane {
                                 FALLBACK_MAX_OUTPUT
                             },
                             reads_images: item.reads_images,
-                            tools: item.tool_call,
+                            tools: !deployment_model_is_voice_only(&item.id) && item.tool_call,
                             thinking: item.thinking_for(protocol),
                             pricing: item
                                 .pricing
@@ -1837,6 +1879,13 @@ impl ControlPlane {
             )));
         }
         let now = Timestamp::now().as_microseconds();
+        let tools = if deployment_model_is_voice_only(&model_name) {
+            false
+        } else {
+            decl.tools
+                .or_else(|| matched.as_ref().map(|m| m.tools))
+                .unwrap_or(true)
+        };
         let record = HostModelRecord {
             id: Id::new(),
             provider_id: provider.id,
@@ -1856,18 +1905,15 @@ impl ControlPlane {
                 .reads_images
                 .or_else(|| matched.as_ref().map(|m| m.reads_images))
                 .unwrap_or(false),
-            tools: decl
-                .tools
-                .or_else(|| matched.as_ref().map(|m| m.tools))
-                .unwrap_or(true),
+            tools,
             thinking: decl.thinking.or_else(|| matched.and_then(|m| m.thinking)),
             pricing,
             published,
             created_at: now,
             updated_at: now,
         };
-        let adopt_default =
-            (provider.enabled && record.published && record.tools).then_some(record.id);
+        let adopt_default = (provider.enabled && record.published && host_model_tools(&record))
+            .then_some(record.id);
         let default_model_id = self
             .store
             .insert_host_models(std::slice::from_ref(&record), adopt_default)
@@ -1956,6 +2002,9 @@ impl ControlPlane {
         if let Some(tools) = patch.tools {
             model.tools = tools;
         }
+        if deployment_model_is_voice_only(&model.name) {
+            model.tools = false;
+        }
         if let Some(reads_images) = patch.reads_images {
             model.reads_images = reads_images;
         }
@@ -1996,7 +2045,7 @@ impl ControlPlane {
                         "publish the Model before setting it as the Deployment default".to_owned(),
                     ));
                 }
-                if !model.tools {
+                if !host_model_tools(&model) {
                     return Err(HostingError::Message(
                         "the Deployment default Model must support tool calls".to_owned(),
                     ));
@@ -2015,7 +2064,7 @@ impl ControlPlane {
                 config.default_model_id = None;
             }
             default_update = HostDefaultModelUpdate::ClearIf(model.id);
-        } else if config.default_model_id == Some(model.id) && !model.tools {
+        } else if config.default_model_id == Some(model.id) && !host_model_tools(&model) {
             return Err(HostingError::Message(
                 "the Deployment default Model must support tool calls".to_owned(),
             ));
@@ -2855,6 +2904,102 @@ mod web_search_tests {
                     prop_assert_eq!(catalog.funded, expected_funded);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod voice_model_tests {
+    use super::{
+        HostAccountCreditRecord, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
+        admin_model_view, build_delegated_catalog, deployment_model_is_voice_only,
+    };
+    use neha::id::Id;
+    use neha::usage::ModelPricing;
+
+    fn model(provider: Id, id: Id, name: &str, tools: bool) -> HostModelRecord {
+        HostModelRecord {
+            id,
+            provider_id: provider,
+            name: name.to_owned(),
+            display_name: None,
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images: false,
+            tools,
+            thinking: None,
+            pricing: Some(ModelPricing::free()),
+            published: true,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn voice_model_names_are_recognized_across_speech_and_realtime_families() {
+        for name in [
+            "whisper-1",
+            "gpt-4o-transcribe",
+            "tts-1",
+            "nova-3",
+            "flux-general-en",
+            "gpt-realtime",
+            "qwen3.5-omni-flash-realtime",
+        ] {
+            assert!(deployment_model_is_voice_only(name), "{name}");
+        }
+        for name in ["gpt-4o", "deepseek-v4.1-flash", "custom-chat"] {
+            assert!(!deployment_model_is_voice_only(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn delegated_catalog_masks_voice_models_and_never_makes_them_default() {
+        let provider_id = Id::new();
+        let chat = Id::new();
+        let whisper = Id::new();
+        let realtime = Id::new();
+        let qwen = Id::new();
+        let providers = vec![HostProviderRecord {
+            id: provider_id,
+            name: "Hosted".to_owned(),
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://hosted.invalid/v1".to_owned(),
+            vendor: None,
+            sealed_api_key: vec![1, 2, 3],
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        }];
+        let models = vec![
+            model(provider_id, whisper, "whisper-1", true),
+            model(provider_id, realtime, "gpt-realtime", true),
+            model(provider_id, qwen, "qwen3.5-omni-flash-realtime", true),
+            model(provider_id, chat, "custom-chat", true),
+        ];
+        let config = HostDeploymentConfig {
+            default_model_id: Some(whisper),
+            ..HostDeploymentConfig::default()
+        };
+        let credit = HostAccountCreditRecord {
+            account_id: Id::new(),
+            granted_micro_usd: 10_000,
+            spent_micro_usd: 0,
+            compute_spent_micro_usd: 0,
+            suspended: false,
+            updated_at: 1,
+        };
+        let catalog = build_delegated_catalog(&config, Some(&credit), providers, models, None);
+        assert_eq!(
+            catalog.default_model_id,
+            Some(chat),
+            "a configured voice-only default falls through to the chat Model"
+        );
+        for id in [whisper, realtime, qwen] {
+            let voice = catalog.models.iter().find(|model| model.id == id).unwrap();
+            assert!(!voice.tools, "{:?} must not call tools", voice.name);
+            let view = admin_model_view(voice.clone(), "Hosted".to_owned(), None);
+            assert!(!view.tools, "{:?} admin view hides tools", voice.name);
         }
     }
 }

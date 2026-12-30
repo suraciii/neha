@@ -13,7 +13,7 @@
 use neha::id::Id;
 use neha::record::{APP_CARD_KIND, McpScope, McpTransport};
 use neha::surface::{McpAppCall, McpAppResource};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -22,12 +22,16 @@ use crate::mcp::{
     ResolvedMcpCredential, refresh_after_rejection,
 };
 use neha_record::state::McpServerView;
+use neha_space_api::responses::{
+    McpAppAuthStatus, McpAppCallResult, McpAppConfirmationStatus, McpAppOkStatus,
+    McpAppResourceContents, McpAppResourceResult, McpResourceContent,
+};
 
 use super::mcp_discovery::{
     CachedTool, CommandMcp, McpDiscoveryFailure, cached_tool, discover_server_tools,
     selected_mcp_credential, server_secret_set,
 };
-use super::{McpEnv, Outcome, ensure_result_size};
+use super::{McpEnv, Outcome, ensure_result_size, json_error};
 
 /// The fixed answer a relayed request gives when its server cannot be reached.
 ///
@@ -92,7 +96,7 @@ pub(super) async fn mcp_app_call(
                 duration_ms = started.elapsed().as_millis() as u64,
                 "relayed MCP app call requires sign-in"
             );
-            return Ok(auth_required(&view));
+            return auth_required_call(&view);
         }
     };
     let secrets = server_secret_set(&credential, &view);
@@ -134,11 +138,12 @@ pub(super) async fn mcp_app_call(
         if secrets.contains_unredacted_in_text(&scrubbed_name) {
             return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
         }
-        let confirmation = json!({
-            "status": "confirmation_required",
-            "tool": scrubbed_name,
-            "description": description,
-        });
+        let confirmation = serde_json::to_value(McpAppCallResult::ConfirmationRequired {
+            status: McpAppConfirmationStatus::ConfirmationRequired,
+            tool: scrubbed_name,
+            description,
+        })
+        .map_err(json_error)?;
         ensure_result_size(
             &confirmation,
             "the MCP server's tool description is too large to show",
@@ -177,7 +182,7 @@ pub(super) async fn mcp_app_call(
                 duration_ms = started.elapsed().as_millis() as u64,
                 "relayed MCP app call rejected by server auth"
             );
-            return Ok(auth_required(&view));
+            return auth_required_call(&view);
         }
         Err(RelayFailure::Unavailable) => {
             tracing::warn!(
@@ -230,7 +235,11 @@ pub(super) async fn mcp_app_call(
         );
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
-    let result = json!({"status": "ok", "result": redacted});
+    let result = serde_json::to_value(McpAppCallResult::Ok {
+        status: McpAppOkStatus::Ok,
+        result: redacted,
+    })
+    .map_err(json_error)?;
     ensure_result_size(&result, "the MCP server's answer is too large to show")?;
     tracing::info!(
         target: "neha::mcp_app",
@@ -270,7 +279,7 @@ pub(super) async fn mcp_app_resource(
                 duration_ms = started.elapsed().as_millis() as u64,
                 "relayed MCP app resource read requires sign-in"
             );
-            return Ok(auth_required(&view));
+            return auth_required_resource(&view);
         }
     };
     // The relay serves the MCP Apps extension only: another scheme is no app
@@ -300,7 +309,7 @@ pub(super) async fn mcp_app_resource(
                 duration_ms = started.elapsed().as_millis() as u64,
                 "relayed MCP app resource read rejected by server auth"
             );
-            return Ok(auth_required(&view));
+            return auth_required_resource(&view);
         }
         Err(RelayFailure::Unavailable) => {
             tracing::warn!(
@@ -335,31 +344,39 @@ pub(super) async fn mcp_app_resource(
         );
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
-    let mut content = serde_json::Map::new();
-    // The requested URI is the one the host already bounded and checked; a
-    // server's echoed URI never reaches the app.
-    content.insert("uri".to_owned(), json!(arguments.uri));
-    if let Some(mime_type) = resource.mime_type {
-        // A server names its own media type; one that spells a secret would
-        // hand the app a value the text scrubber would not see as a payload.
-        if secrets.contains_in_text(&mime_type) || secrets.contains_in_base64(&mime_type) {
-            tracing::warn!(
-                target: "neha::mcp_app",
-                event = "mcp_app.resource",
-                %server,
-                outcome = "credential_refused",
-                duration_ms = started.elapsed().as_millis() as u64,
-                "relayed MCP app resource refused for credential redaction"
-            );
-            return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
+    let mime_type = match resource.mime_type {
+        Some(mime_type) => {
+            // A server names its own media type; one that spells a secret
+            // would hand the app a value the text scrubber would not see as a
+            // payload.
+            if secrets.contains_in_text(&mime_type) || secrets.contains_in_base64(&mime_type) {
+                tracing::warn!(
+                    target: "neha::mcp_app",
+                    event = "mcp_app.resource",
+                    %server,
+                    outcome = "credential_refused",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "relayed MCP app resource refused for credential redaction"
+                );
+                return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
+            }
+            Some(mime_type)
         }
-        content.insert("mimeType".to_owned(), json!(mime_type));
-    }
-    content.insert("text".to_owned(), json!(text));
-    let result = json!({
-        "status": "ok",
-        "result": {"contents": [Value::Object(content)]},
-    });
+        None => None,
+    };
+    let result = serde_json::to_value(McpAppResourceResult::Ok {
+        status: McpAppOkStatus::Ok,
+        result: McpAppResourceContents {
+            // The requested URI is the one the host already bounded and
+            // checked; a server's echoed URI never reaches the app.
+            contents: vec![McpResourceContent {
+                uri: arguments.uri,
+                mime_type,
+                text,
+            }],
+        },
+    })
+    .map_err(json_error)?;
     ensure_result_size(&result, "the MCP resource is too large to show")?;
     tracing::info!(
         target: "neha::mcp_app",
@@ -651,11 +668,26 @@ fn http_failure(error: McpError) -> RelayFailure {
 }
 
 /// Returns the answer that asks the caller to connect the server's account.
-fn auth_required(view: &McpServerView) -> Outcome {
-    read_outcome(json!({
-        "status": "auth_required",
-        "server": view.name,
-    }))
+fn auth_required_call(view: &McpServerView) -> Result<Outcome, ApiError> {
+    Ok(read_outcome(
+        serde_json::to_value(McpAppCallResult::AuthRequired {
+            status: McpAppAuthStatus::AuthRequired,
+            server: view.name.clone(),
+        })
+        .map_err(json_error)?,
+    ))
+}
+
+/// Returns the answer that asks the reader to connect the server's account
+/// for a `ui://` resource read.
+fn auth_required_resource(view: &McpServerView) -> Result<Outcome, ApiError> {
+    Ok(read_outcome(
+        serde_json::to_value(McpAppResourceResult::AuthRequired {
+            status: McpAppAuthStatus::AuthRequired,
+            server: view.name.clone(),
+        })
+        .map_err(json_error)?,
+    ))
 }
 
 /// Checks one tool's arguments before they are sent.

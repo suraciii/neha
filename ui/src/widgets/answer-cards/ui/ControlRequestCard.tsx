@@ -10,6 +10,8 @@ interface ControlRequestCardProps {
   botName: string;
   // The same picture the Chat header and Approval Cards draw.
   botPicture?: BotPicture | null;
+  // The attention identity of the control request, when it is waiting.
+  waitId?: string;
   // What the User should do, in the Bot's words.
   text: string | null;
   // The User already accepted the request and has not taken the screen yet.
@@ -33,7 +35,12 @@ interface ControlRequestCardProps {
 // without them. The Card stays until the Space answers.
 export default function ControlRequestCard(props: ControlRequestCardProps) {
   return (
-    <article class="approval control-request" tabindex="-1" aria-live="polite">
+    <article
+      class="approval control-request"
+      data-wait-card={props.waitId}
+      tabindex="-1"
+      aria-live="polite"
+    >
       <header class="approval__head">
         <BotAvatar
           name={props.botName}

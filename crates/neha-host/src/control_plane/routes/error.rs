@@ -22,6 +22,12 @@ pub struct HostApiError {
 }
 
 impl HostApiError {
+    /// Splits the error into the status, stable code, and message parts a
+    /// sibling protocol layer reuses.
+    pub(crate) fn into_parts(self) -> (StatusCode, &'static str, String) {
+        (self.status, self.code, self.message)
+    }
+
     pub fn invalid(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
@@ -490,6 +496,14 @@ impl HostState for ControlPlane {
 impl<T: HostState + ?Sized> HostState for Arc<T> {
     fn control_plane(&self) -> &ControlPlane {
         (**self).control_plane()
+    }
+}
+
+/// A router state that carries the Control Plane beside an opaque runtime
+/// handle (the Space-lifecycle router's `Weak` to its runtime).
+impl<T> HostState for (Arc<ControlPlane>, T) {
+    fn control_plane(&self) -> &ControlPlane {
+        &self.0
     }
 }
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   Approval,
+  AttentionEntry,
   Bot,
   CatalogVendor,
   Chat,
@@ -32,12 +33,13 @@ import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { stubMatchMedia } from "@/test/browserEnv";
-import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
+import { botUsageOf, fileOf, pageOf } from "@/test/builders";
 import { installStreamLayout, mockScrollIntoView, type StreamLayout } from "@/test/readingLayout";
 import { requestGroupView } from "../model/groupView";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
 import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";
 import ChatView from "./ChatView";
+import { type ChatFlatProps, chatPortsFromFlat } from "./chat/chatPorts.testkit";
 
 const voiceMocks = vi.hoisted(() => ({ openVoiceSession: vi.fn() }));
 
@@ -309,6 +311,7 @@ interface Overrides {
   messages?: Message[] | Accessor<Message[]>;
   unreadThreads?: Record<string, UnreadThreadSummary>;
   approvals?: Approval[] | Accessor<Approval[]>;
+  groupApprovals?: ChatFlatProps["groupApprovals"];
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
   status?: ChatStatus | Accessor<ChatStatus>;
@@ -328,6 +331,7 @@ interface Overrides {
   onDecide?: ChatViewProps["onDecide"];
   credentials?: VaultRequest[];
   questions?: Record<string, QuestionView> | Accessor<Record<string, QuestionView>>;
+  attentionEntries?: AttentionEntry[];
   onDecideQuestion?: ChatViewProps["onDecideQuestion"];
   onSaveCredential?: ChatViewProps["onSaveCredential"];
   onGrantCredential?: ChatViewProps["onGrantCredential"];
@@ -352,7 +356,7 @@ interface Overrides {
   skippedTemplatePlugins?: readonly string[];
 }
 
-type ChatViewProps = Parameters<typeof ChatView>[0];
+type ChatViewProps = ChatFlatProps;
 
 // The page owns the draft and its edit count; the view only reads them and
 // writes them back, so the test stands in for the page.
@@ -404,6 +408,8 @@ function view(overrides: Overrides = {}) {
     unreadThreads: overrides.unreadThreads,
     files: overrides.files ?? {},
     approvals: overrides.approvals ?? [],
+    groupApprovals: overrides.groupApprovals ?? [],
+    attentionEntries: overrides.attentionEntries ?? [],
     approvalSeqs: overrides.approvalSeqs ?? {},
     credentialSeqs: overrides.credentialSeqs ?? {},
     credentials: overrides.credentials ?? [],
@@ -456,73 +462,92 @@ function view(overrides: Overrides = {}) {
     controlRequestPending: false,
     onControlRequest: () => undefined,
   };
-  const Harness = () => (
-    <ChatView
-      {...base}
-      bot={typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot)}
-      models={modelsValue()}
-      providers={providersValue()}
-      allowPersonalProviders={
-        typeof overrides.allowPersonalProviders === "function"
-          ? overrides.allowPersonalProviders()
-          : overrides.allowPersonalProviders
-      }
-      group={typeof overrides.group === "function" ? overrides.group() : (overrides.group ?? null)}
-      groups={overrides.groups}
-      threadRequest={
-        typeof overrides.threadRequest === "function"
-          ? overrides.threadRequest()
-          : overrides.threadRequest
-      }
-      onClearThreadRequest={overrides.onClearThreadRequest}
-      taskEvents={
-        typeof overrides.taskEvents === "function" ? overrides.taskEvents() : overrides.taskEvents
-      }
-      conversationLoaded={
-        typeof overrides.conversationLoaded === "function"
-          ? overrides.conversationLoaded()
-          : (overrides.conversationLoaded ?? true)
-      }
-      messages={
-        typeof overrides.messages === "function" ? overrides.messages() : (overrides.messages ?? [])
-      }
-      unreadThreads={overrides.unreadThreads}
-      approvals={
-        typeof overrides.approvals === "function"
-          ? overrides.approvals()
-          : (overrides.approvals ?? [])
-      }
-      status={
-        typeof overrides.status === "function" ? overrides.status() : (overrides.status ?? "idle")
-      }
-      focus={typeof overrides.focus === "function" ? overrides.focus() : (overrides.focus ?? null)}
-      focusMessage={
-        typeof overrides.focusMessage === "function"
-          ? overrides.focusMessage()
-          : (overrides.focusMessage ?? null)
-      }
-      files={overrides.files ?? {}}
-      questions={
-        typeof overrides.questions === "function"
-          ? overrides.questions()
-          : (overrides.questions ?? {})
-      }
-      locate={
-        typeof overrides.locate === "function" ? overrides.locate() : (overrides.locate ?? null)
-      }
-      sidebarOpen={overrides.sidebarOpen}
-      retiring={overrides.retiring}
-      draft={draft()}
-      edits={edits()}
-      onDraft={(text) => setDraft(text)}
-      onEdit={(text) => {
-        setEdits((count) => count + 1);
-        setDraft(text);
-      }}
-      onSend={onSend}
-      onGroupAction={overrides.onGroupAction}
-    />
-  );
+  const flat = {
+    ...base,
+    get bot() {
+      return typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot);
+    },
+    get models() {
+      return modelsValue();
+    },
+    get providers() {
+      return providersValue();
+    },
+    get allowPersonalProviders() {
+      return typeof overrides.allowPersonalProviders === "function"
+        ? overrides.allowPersonalProviders()
+        : overrides.allowPersonalProviders;
+    },
+    get group() {
+      return typeof overrides.group === "function" ? overrides.group() : (overrides.group ?? null);
+    },
+    get groups() {
+      return overrides.groups;
+    },
+    get threadRequest() {
+      return typeof overrides.threadRequest === "function"
+        ? overrides.threadRequest()
+        : overrides.threadRequest;
+    },
+    onClearThreadRequest: overrides.onClearThreadRequest,
+    get taskEvents() {
+      return typeof overrides.taskEvents === "function"
+        ? overrides.taskEvents()
+        : overrides.taskEvents;
+    },
+    get conversationLoaded() {
+      return typeof overrides.conversationLoaded === "function"
+        ? overrides.conversationLoaded()
+        : (overrides.conversationLoaded ?? true);
+    },
+    get messages() {
+      return typeof overrides.messages === "function"
+        ? overrides.messages()
+        : (overrides.messages ?? []);
+    },
+    get approvals() {
+      return typeof overrides.approvals === "function"
+        ? overrides.approvals()
+        : (overrides.approvals ?? []);
+    },
+    get status() {
+      return typeof overrides.status === "function"
+        ? overrides.status()
+        : (overrides.status ?? "idle");
+    },
+    get focus() {
+      return typeof overrides.focus === "function" ? overrides.focus() : (overrides.focus ?? null);
+    },
+    get focusMessage() {
+      return typeof overrides.focusMessage === "function"
+        ? overrides.focusMessage()
+        : (overrides.focusMessage ?? null);
+    },
+    get questions() {
+      return typeof overrides.questions === "function"
+        ? overrides.questions()
+        : (overrides.questions ?? {});
+    },
+    get locate() {
+      return typeof overrides.locate === "function"
+        ? overrides.locate()
+        : (overrides.locate ?? null);
+    },
+    get draft() {
+      return draft();
+    },
+    get edits() {
+      return edits();
+    },
+    onDraft: (text: string) => setDraft(text),
+    onEdit: (text: string) => {
+      setEdits((count) => count + 1);
+      setDraft(text);
+    },
+    onSend,
+    onGroupAction: overrides.onGroupAction,
+  };
+  const Harness = () => <ChatView {...chatPortsFromFlat(flat)} />;
   return render(() => <Harness />);
 }
 
@@ -1130,7 +1155,7 @@ describe("ChatView", () => {
       });
       await waitFor(() => expect(screen.container.querySelector(".chat__reply")).toBeTruthy());
       flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__reply")));
-      await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
       const picker = element<HTMLInputElement>(screen.container, ".thread-view input[type=file]");
       flush(() =>
         fireEvent.change(picker, {
@@ -2088,7 +2113,7 @@ describe("ChatView", () => {
     };
     const waiting = view({ status: "idle", credentials: [request] });
     const waitingHead = element<HTMLElement>(waiting.container, ".chat__job-head");
-    expect(waitingHead.textContent).toContain("Waiting for your answer");
+    expect(waitingHead.textContent).toContain("Waiting for a credential");
     expect(waitingHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
   });
 
@@ -2306,13 +2331,30 @@ describe("ChatView", () => {
     // The reference's header carries the identity and the state marks alone;
     // the Computer kind and its online state live in the Bot's details panel
     // and the Computer panel.
-    const screen = view({ status: "waiting", approvals: [firstUse] });
+    const screen = view({
+      status: "waiting",
+      approvals: [firstUse],
+      attentionEntries: [
+        {
+          kind: "approval",
+          approval: { ...firstUse, acting: "u1" } as never,
+          conversation: { id: "h1" } as never,
+          conversationId: "h1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "run",
+          waitingOn: "u1",
+        },
+      ],
+    });
     const header = element(screen.container, ".chat__head").textContent ?? "";
     expect(header).toContain("Scout");
     expect(header).not.toContain("Local Computer");
     expect(header).not.toContain("Online");
     expect(screen.container.querySelector(".chat__sub")).toBeNull();
-    expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
+    expect(element(screen.container, ".wait-jump").getAttribute("aria-label")).toContain(
+      "Approval needed",
+    );
   });
 
   it("opens the Bot's details from one identity control", () => {
@@ -3724,63 +3766,72 @@ describe("ChatView", () => {
       scrolled.push(this.getAttribute("data-message"));
     };
     try {
-      const screen = render(() => (
-        <ChatView
-          conversationId="h1"
-          conversationLoaded
-          account={account}
-          users={[]}
-          commands={commands}
-          pageEvents={0}
-          bot={bot}
-          models={modelChoices}
-          providers={modelProviders}
-          computer={computer}
-          messages={messages()}
-          files={{}}
-          approvals={[]}
-          credentials={[]}
-          questions={{}}
-          decidingQuestion={null}
-          answering={null}
-          submitting={false}
-          status="idle"
-          inFlightMode="steer"
-          queue={null}
-          busy={false}
-          canStop={false}
-          stopping={false}
-          onStop={() => undefined}
-          activity={null}
-          stopped={null}
-          focus={null}
-          focusMessage={focusMessage()}
-          onFocused={() => setFocusMessage(null)}
-          deciding={null}
-          error={null}
-          onSaveCredential={() => undefined}
-          onGrantCredential={() => undefined}
-          onDeclineCredential={() => undefined}
-          onDecide={() => undefined}
-          onDecideQuestion={() => undefined}
-          onAllowAll={() => undefined}
-          onBack={() => undefined}
-          onBot={() => undefined}
-          screenOpen={false}
-          onScreenToggle={() => undefined}
-          waiting={null}
-          waitingRun={null}
-          claim={false}
-          onClaimed={() => undefined}
-          controlRequestPending={false}
-          onControlRequest={() => undefined}
-          draft={draft()}
-          edits={edits()}
-          onDraft={(text) => setDraft(text)}
-          onEdit={(text) => setDraft(text)}
-          onSend={async () => "sent"}
-        />
-      ));
+      const screen = render(() => {
+        const ports = chatPortsFromFlat({
+          conversationId: "h1",
+          conversationLoaded: true,
+          account: account,
+          users: [],
+          commands: commands,
+          pageEvents: 0,
+          bot: bot,
+          models: modelChoices,
+          providers: modelProviders,
+          computer: computer,
+          get messages() {
+            return messages();
+          },
+          files: {},
+          approvals: [],
+          credentials: [],
+          questions: {},
+          decidingQuestion: null,
+          answering: null,
+          submitting: false,
+          status: "idle",
+          inFlightMode: "steer",
+          queue: null,
+          busy: false,
+          canStop: false,
+          stopping: false,
+          onStop: () => undefined,
+          activity: null,
+          stopped: null,
+          focus: null,
+          get focusMessage() {
+            return focusMessage();
+          },
+          onFocused: () => setFocusMessage(null),
+          deciding: null,
+          error: null,
+          onSaveCredential: () => undefined,
+          onGrantCredential: () => undefined,
+          onDeclineCredential: () => undefined,
+          onDecide: () => undefined,
+          onDecideQuestion: () => undefined,
+          onAllowAll: () => undefined,
+          onBack: () => undefined,
+          onBot: () => undefined,
+          screenOpen: false,
+          onScreenToggle: () => undefined,
+          waiting: null,
+          waitingRun: null,
+          claim: false,
+          onClaimed: () => undefined,
+          controlRequestPending: false,
+          onControlRequest: () => undefined,
+          get draft() {
+            return draft();
+          },
+          get edits() {
+            return edits();
+          },
+          onDraft: (text: string) => setDraft(text),
+          onEdit: (text: string) => setDraft(text),
+          onSend: async () => "sent",
+        });
+        return <ChatView {...ports} />;
+      });
       const stream = element<HTMLElement>(screen.container, ".chat__stream");
       Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
 
@@ -3819,63 +3870,70 @@ describe("ChatView", () => {
       message("first", "user", "2026-01-01T00:00:00.000Z", "m1"),
       message("second", "bot", "2026-01-01T00:01:00.000Z", "m2"),
     ]);
-    const screen = render(() => (
-      <ChatView
-        conversationId="h1"
-        conversationLoaded
-        account={account}
-        users={[]}
-        commands={commands}
-        pageEvents={0}
-        bot={bot}
-        models={modelChoices}
-        providers={modelProviders}
-        computer={computer}
-        messages={messages()}
-        files={{}}
-        approvals={[]}
-        credentials={[]}
-        questions={{}}
-        decidingQuestion={null}
-        answering={null}
-        submitting={false}
-        status="idle"
-        inFlightMode="steer"
-        queue={null}
-        busy={false}
-        canStop={false}
-        stopping={false}
-        onStop={() => undefined}
-        activity={null}
-        stopped={null}
-        focus={null}
-        focusMessage={null}
-        onFocused={() => undefined}
-        deciding={null}
-        error={null}
-        onSaveCredential={() => undefined}
-        onGrantCredential={() => undefined}
-        onDeclineCredential={() => undefined}
-        onDecide={() => undefined}
-        onDecideQuestion={() => undefined}
-        onAllowAll={() => undefined}
-        onBack={() => undefined}
-        onBot={() => undefined}
-        screenOpen={false}
-        onScreenToggle={() => undefined}
-        waiting={null}
-        waitingRun={null}
-        claim={false}
-        onClaimed={() => undefined}
-        controlRequestPending={false}
-        onControlRequest={() => undefined}
-        draft=""
-        edits={0}
-        onDraft={() => undefined}
-        onEdit={() => undefined}
-        onSend={async () => "sent"}
-      />
-    ));
+    const screen = render(() => {
+      const ports = chatPortsFromFlat({
+        conversationId: "h1",
+        conversationLoaded: true,
+        account: account,
+        users: [],
+        commands: commands,
+        pageEvents: 0,
+        bot: bot,
+        models: modelChoices,
+        providers: modelProviders,
+        computer: computer,
+        get messages() {
+          return messages();
+        },
+        files: {},
+        approvals: [],
+        credentials: [],
+        questions: {},
+        decidingQuestion: null,
+        answering: null,
+        submitting: false,
+        status: "idle",
+        inFlightMode: "steer",
+        queue: null,
+        busy: false,
+        canStop: false,
+        stopping: false,
+        onStop: () => undefined,
+        activity: null,
+        stopped: null,
+        focus: null,
+        get focusMessage() {
+          return null;
+        },
+        onFocused: () => undefined,
+        deciding: null,
+        error: null,
+        onSaveCredential: () => undefined,
+        onGrantCredential: () => undefined,
+        onDeclineCredential: () => undefined,
+        onDecide: () => undefined,
+        onDecideQuestion: () => undefined,
+        onAllowAll: () => undefined,
+        onBack: () => undefined,
+        onBot: () => undefined,
+        screenOpen: false,
+        onScreenToggle: () => undefined,
+        waiting: null,
+        waitingRun: null,
+        claim: false,
+        onClaimed: () => undefined,
+        controlRequestPending: false,
+        onControlRequest: () => undefined,
+        draft: "",
+        get edits() {
+          return 0;
+        },
+        onDraft: () => undefined,
+        onEdit: () => undefined,
+        onSend: async () => "sent",
+      });
+      return <ChatView {...ports} />;
+    });
     const stream = element<HTMLElement>(screen.container, ".chat__stream");
     Object.defineProperties(stream, {
       scrollHeight: { configurable: true, value: 1000 },
@@ -5796,8 +5854,40 @@ describe("ChatView Group views", () => {
           seq: "2",
         },
       },
+      attentionEntries: [
+        {
+          kind: "question",
+          question: {
+            question: "q1",
+            answer: null,
+            message: "m1",
+            run: "r1",
+            chat: "g1",
+            bot: "b1",
+            acting: "u1",
+            step: 1,
+            index: 0,
+            call: "ask",
+            input: { text: "Ship it?", options: ["Yes", "No"] },
+            decision: null,
+            expired: false,
+            expires_at: null,
+            closed: false,
+            seq: "2",
+            direct: true,
+            can_answer: true,
+            waiting_on: "u1",
+          },
+          conversation: testGroup(),
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Ship it?",
+          waitingOn: "u1",
+        },
+      ],
     });
-    expect(waiting.getByRole("button", { name: "Threads — Waiting" })).toBeTruthy();
+    expect(waiting.getByRole("button", { name: "Threads — Waiting on you" })).toBeTruthy();
   });
 });
 
@@ -7214,7 +7304,7 @@ describe("ChatView coding conversations", () => {
       "Scout with dsh · Read-only",
     );
     expect(element<HTMLElement>(document.body, ".coding-conv__ended").textContent).toBe(
-      "Ended · 9m 0s",
+      "Ended · 9 min",
     );
     expect(document.body.querySelector('.coding-conv [role="alert"]')).toBeNull();
     expect(document.body.querySelector(".coding-conv__switch")).toBeNull();
@@ -8525,5 +8615,224 @@ describe("ChatView Group credit banners and inline Unavailable deduplication", (
     );
     expect(screen.getByRole("button", { name: t("chat.onboarding.openModels") })).toBeTruthy();
     expect(screen.getByRole("link", { name: t("chat.quotaBanner.openBilling") })).toBeTruthy();
+  });
+});
+
+describe("ChatView waiting jump capsule", () => {
+  class TestIntersectionObserver implements IntersectionObserver {
+    static all: TestIntersectionObserver[] = [];
+    readonly root: Element | Document | null;
+    readonly rootMargin = "0px";
+    readonly scrollMargin = "0px";
+    readonly thresholds = [0];
+    readonly elements = new Set<Element>();
+    private readonly callback: IntersectionObserverCallback;
+
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.callback = callback;
+      this.root = options?.root ?? null;
+      TestIntersectionObserver.all.push(this);
+    }
+
+    observe(element: Element) {
+      this.elements.add(element);
+    }
+
+    unobserve(element: Element) {
+      this.elements.delete(element);
+    }
+
+    disconnect() {
+      this.elements.clear();
+    }
+
+    takeRecords() {
+      return [];
+    }
+
+    trigger(intersecting: boolean, ratio: number) {
+      const entries = [...this.elements].map(
+        (target) =>
+          ({
+            target,
+            isIntersecting: intersecting,
+            intersectionRatio: ratio,
+            rootBounds: { width: 600, height: 400 },
+            boundingClientRect: { width: 500, height: 120 },
+          }) as unknown as IntersectionObserverEntry,
+      );
+      this.callback(entries, this);
+    }
+  }
+
+  function approvalEntry(approval: Approval, conversation: Group | Chat): AttentionEntry {
+    return {
+      kind: "approval",
+      approval,
+      conversation,
+      conversationId: conversation.id,
+      bot: approval.bot,
+      botName: "Scout",
+      detail: "Shell command",
+      waitingOn: "u1",
+    };
+  }
+
+  it("hides while the card is fully on screen and jumps to its container without deciding", async () => {
+    TestIntersectionObserver.all = [];
+    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+    const onDecide = vi.fn();
+    const screen = view({
+      status: "waiting",
+      approvals: [firstUse],
+      attentionEntries: [approvalEntry(firstUse, { id: "h1" } as Chat)],
+      onDecide,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-wait-card="a1"]')).toBeTruthy(),
+    );
+    expect(screen.getByRole("button", { name: "Approval needed" })).toBeTruthy();
+    const card = screen.container.querySelector<HTMLElement>('[data-wait-card="a1"]')!;
+    const observer = await waitFor(() => {
+      const found = TestIntersectionObserver.all.find((known) => known.elements.has(card));
+      if (!found) throw new Error("no wait visibility observer");
+      return found;
+    });
+
+    flush(() => observer.trigger(true, 1));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Approval needed" })).toBeNull(),
+    );
+    flush(() => observer.trigger(true, 0.5));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Approval needed" })).toBeTruthy(),
+    );
+
+    const scrolled: Element[] = [];
+    const restore = mockScrollIntoView((target) => scrolled.push(target));
+    try {
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Approval needed" })));
+      await waitFor(() => expect(document.activeElement?.getAttribute("data-approval")).toBe("a1"));
+      expect(scrolled.map((target) => target.getAttribute("data-approval"))).toContain("a1");
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("opens the target Thread and focuses its card container", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const onDecide = vi.fn();
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-thread",
+        chat: "g1",
+        thread: "t1",
+        acting: "u1",
+      };
+      const root = { ...message("Root", "user", "2026-01-01T00:00:00.000Z", "m1"), chat: "g1" };
+      const screen = view({
+        conversationId: "g1",
+        group: testGroup(),
+        messages: [root],
+        commands: threadCommands(),
+        groupApprovals: [approval],
+        attentionEntries: [approvalEntry(approval, testGroup())],
+        onDecide,
+      });
+      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      flush(() => fireEvent.click(jump));
+      await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-approval")).toBe("a-thread"),
+      );
+      expect(document.activeElement?.closest("#thread-pane")).toBeTruthy();
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restoreScroll();
+    }
+  });
+
+  it("jumps back to the first of stacked private-Chat approvals", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const screen = view({
+        status: "waiting",
+        approvals: [firstUse, secondUse],
+        attentionEntries: [
+          approvalEntry(firstUse, { id: "h1" } as Chat),
+          approvalEntry(secondUse, { id: "h1" } as Chat),
+        ],
+      });
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-wait-card="a1"]')).toBeTruthy(),
+      );
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Next approval" })));
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-wait-card="a2"]')).toBeTruthy(),
+      );
+      const jump = await waitFor(() => screen.getByRole("button", { name: "2 waiting for you" }));
+      flush(() => fireEvent.click(jump));
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a1"),
+      );
+      expect(screen.container.querySelector('[data-wait-card="a1"]')).toBeTruthy();
+    } finally {
+      restoreScroll();
+    }
+  });
+
+  it("shares one phone slot between off-screen L1 and unread Threads", async () => {
+    TestIntersectionObserver.all = [];
+    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+    stubMatchMedia({ width: 390 });
+    const approval: Approval = { ...firstUse, chat: "g1", acting: "u1" };
+    const root = { ...message("Root", "user", "2026-01-01T00:00:00.000Z", "m1"), chat: "g1" };
+    const screen = view({
+      mobile: true,
+      conversationId: "g1",
+      group: testGroup(),
+      messages: [root],
+      commands: threadCommands(),
+      groupApprovals: [approval],
+      attentionEntries: [approvalEntry(approval, testGroup())],
+      unreadThreads: {
+        "t-unread": {
+          thread: "t-unread",
+          root_preview: "Other topic",
+          reply_count: 1,
+          read_seq: "1",
+          latest_seq: "2",
+          latest_at: "2026-01-01T00:05:00.000Z",
+          latest_author: { kind: "bot", id: "b1" },
+          latest_preview: "Reply",
+          latest_file: false,
+          latest_card: false,
+          has_mention: false,
+        },
+      },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-offscreen-wait="true"]')).toBeTruthy(),
+    );
+    expect(screen.container.querySelector('[data-offscreen-unread-threads="true"]')).toBeNull();
+    expect(
+      screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
+    ).toHaveLength(1);
+    expect(screen.container.querySelector('[data-offscreen-wait="true"]')?.textContent).toContain(
+      "Approval needed",
+    );
+    const card = screen.container.querySelector<HTMLElement>('[data-wait-card="a1"]')!;
+    const observer = TestIntersectionObserver.all.find((known) => known.elements.has(card));
+    if (!observer) throw new Error("no wait visibility observer");
+    flush(() => observer.trigger(true, 1));
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-offscreen-unread-threads="true"]')).toBeTruthy(),
+    );
+    expect(screen.container.querySelector('[data-offscreen-wait="true"]')).toBeNull();
+    expect(
+      screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
+    ).toHaveLength(1);
   });
 });

@@ -90,34 +90,11 @@ trait TailSource: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<EventPage, StoreError>>;
     fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>>;
-    fn same_local_screen(&self, _bot: Id, _other: Id) -> bool {
-        false
-    }
-}
-
-/// Whether two Bots share the same Local Computer screen.
-pub(super) fn same_local_screen(
-    state: &neha_record::state::SharedState,
-    bot: Id,
-    other: Id,
-) -> bool {
-    let Ok(state) = state.read() else {
-        return false;
-    };
-    let (Some(first), Some(second)) = (state.bots.get(&bot), state.bots.get(&other)) else {
-        return false;
-    };
-    first.computer == second.computer
-        && state
-            .computers
-            .get(&first.computer)
-            .is_some_and(|computer| computer.kind == "local")
 }
 
 /// The Space record as an ordered event source.
 struct ServerTail {
     record: Arc<dyn RecordBackend>,
-    state: neha_record::state::SharedState,
 }
 
 impl TailSource for ServerTail {
@@ -132,18 +109,19 @@ impl TailSource for ServerTail {
     fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>> {
         self.record.last_seq()
     }
-
-    fn same_local_screen(&self, bot: Id, other: Id) -> bool {
-        same_local_screen(&self.state, bot, other)
-    }
 }
 
 /// The ordered tail of one Chat's record events.
 pub(super) struct RecordTail {
     source: Arc<dyn TailSource>,
+    /// The Space whose projection resolves the Bot's current Home Computer;
+    /// unit tests without a Space supply `home_computer` instead.
+    server: Option<Arc<SpaceServer>>,
     chat: Id,
     bot: Id,
     account: Id,
+    /// The Home Computer a test attaches when no Space server is present.
+    home_computer: Option<Id>,
     cursor: Seq,
     /// Command identifiers this conversation wrote itself, so its own
     /// Messages are not injected back into the Talker as external context.
@@ -170,11 +148,12 @@ impl RecordTail {
         Self::from_source(
             Arc::new(ServerTail {
                 record: server.store.record(),
-                state: server.state.clone(),
             }),
+            Some(server),
             chat,
             bot,
             account,
+            None,
             cursor,
         )
     }
@@ -182,21 +161,39 @@ impl RecordTail {
     /// Builds a tail over any ordered event source.
     fn from_source(
         source: Arc<dyn TailSource>,
+        server: Option<Arc<SpaceServer>>,
         chat: Id,
         bot: Id,
         account: Id,
+        home_computer: Option<Id>,
         cursor: Seq,
     ) -> Self {
         Self {
             source,
+            server,
             chat,
             bot,
             account,
+            home_computer,
             cursor,
             own_commands: BTreeSet::new(),
             own_messages: BTreeSet::new(),
             tracked: BTreeSet::new(),
         }
+    }
+
+    /// The Bot's Home Computer when it is a Local Computer (whose single
+    /// physical screen is shared across Bots on that machine), or the test
+    /// override when no Space server is attached. Shared Hosted Computers give
+    /// each Bot its own virtual screen, so cross-Bot events never match them.
+    fn shared_local_computer(&self) -> Option<Id> {
+        self.home_computer.or_else(|| {
+            let server = self.server.as_ref()?;
+            let state = server.state.read().ok()?;
+            let computer_id = state.bots.get(&self.bot)?.computer;
+            let computer = state.computers.get(&computer_id)?;
+            (computer.kind == "local").then_some(computer_id)
+        })
     }
 
     /// Remembers a command this conversation issued.
@@ -400,18 +397,15 @@ impl RecordTail {
                 }
             }
             EventKind::ScreenControl => {
-                if id_at(&event.data, "controller") != Some(self.account) {
-                    return None;
-                }
-                let event_bot = id_at(&event.data, "bot")?;
-                if event_bot != self.bot && !self.source.same_local_screen(self.bot, event_bot) {
-                    return None;
-                }
-                let action: ScreenControlAction =
-                    serde_json::from_value(event.data.get("action")?.clone()).ok()?;
+                let change = screen_control_change(
+                    event,
+                    self.bot,
+                    self.account,
+                    self.shared_local_computer(),
+                )?;
                 Some(TailEvent::ScreenControl {
-                    controlled: matches!(action, ScreenControlAction::Claimed),
-                    session: str_at(&event.data, "session"),
+                    controlled: change.controlled,
+                    session: change.session,
                 })
             }
             EventKind::ApprovalDecided
@@ -456,6 +450,62 @@ impl RecordTail {
             _ => None,
         }
     }
+}
+
+/// One accepted `ScreenControl` event's effect on this listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ScreenControlChange {
+    /// Whether the listener's account now holds the screen.
+    pub(super) controlled: bool,
+    /// The session that now holds or just released the screen.
+    pub(super) session: Option<String>,
+}
+
+/// Returns the listener-visible change of one `ScreenControl` event, when it
+/// belongs to this conversation's account and the Bot's Home Computer.
+///
+/// A shared Local Computer has one desktop: our account holding control of
+/// another Bot on the same Computer is the same listener control, so the
+/// event matches by its Home Computer rather than only the Bot id. Another
+/// account's control is not this listener's and is ignored, matching the
+/// account-centric `screen_control_snapshot`. A record written before the
+/// event carried `computer` falls back to matching the Bot.
+///
+/// A move ends the control of the Computer the Bot just left, so its
+/// `moved` event still names that old Computer; it reaches the listener of
+/// the same Bot whichever Computer the Bot now has. Every other action
+/// matches the Bot's current Home Computer, or the Bot itself for a record
+/// written before events carried `computer`.
+pub(super) fn screen_control_change(
+    event: &Event,
+    bot: Id,
+    account: Id,
+    shared_local_computer: Option<Id>,
+) -> Option<ScreenControlChange> {
+    if event.kind != EventKind::ScreenControl {
+        return None;
+    }
+    if id_at(&event.data, "controller") != Some(account) {
+        return None;
+    }
+    let event_bot = id_at(&event.data, "bot")?;
+    let action: ScreenControlAction =
+        serde_json::from_value(event.data.get("action")?.clone()).ok()?;
+    let belongs = if action == ScreenControlAction::Moved {
+        event_bot == bot
+    } else {
+        match (shared_local_computer, id_at(&event.data, "computer")) {
+            (Some(local), Some(computer)) => computer == local,
+            _ => event_bot == bot,
+        }
+    };
+    if !belongs {
+        return None;
+    }
+    Some(ScreenControlChange {
+        controlled: matches!(action, ScreenControlAction::Claimed),
+        session: str_at(&event.data, "session"),
+    })
 }
 
 /// Reads the Chat's authoritative safety state for the native coordinator.
@@ -724,7 +774,7 @@ mod tests {
     }
 
     fn tail(source: Arc<FakeTail>, chat: Id, account: Id) -> RecordTail {
-        RecordTail::from_source(source, chat, Id::new(), account, Seq::ZERO)
+        RecordTail::from_source(source, None, chat, Id::new(), account, None, Seq::ZERO)
     }
 
     #[test]
@@ -832,6 +882,8 @@ mod tests {
         let run = Id::new();
         let other_bot = Id::new();
         let other_account = Id::new();
+        let computer = Id::new();
+        let other_computer = Id::new();
         let events = vec![
             event(
                 1,
@@ -861,17 +913,19 @@ mod tests {
                 serde_json::json!({
                     "session": "voice-session",
                     "bot": bot,
+                    "computer": computer,
                     "controller": account,
                     "action": "claimed",
                 }),
             ),
-            // Another Bot's screen control is not this conversation's business.
+            // Another Bot on another Computer is not this conversation's business.
             event(
                 5,
                 EventKind::ScreenControl,
                 serde_json::json!({
                     "session": "other",
                     "bot": other_bot,
+                    "computer": other_computer,
                     "controller": account,
                     "action": "claimed",
                 }),
@@ -935,6 +989,7 @@ mod tests {
                 serde_json::json!({
                     "session": "voice-session",
                     "bot": bot,
+                    "computer": computer,
                     "controller": account,
                     "action": "released",
                 }),
@@ -947,7 +1002,8 @@ mod tests {
             })],
             seq(12),
         );
-        let mut tail = RecordTail::from_source(source, chat, bot, account, Seq::ZERO);
+        let mut tail =
+            RecordTail::from_source(source, None, chat, bot, account, Some(computer), Seq::ZERO);
         let page = tail.poll().await.unwrap();
         let labels: Vec<&str> = page
             .events
@@ -987,6 +1043,147 @@ mod tests {
                 "resumed", "released",
             ],
             "control pauses are not cards; only takeover requests are waits"
+        );
+    }
+
+    #[tokio::test]
+    async fn screen_control_syncs_by_home_computer_and_listening_account_only() {
+        let chat = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let account = Id::new();
+        let other_account = Id::new();
+        let computer = Id::new();
+        let other_computer = Id::new();
+        let events = vec![
+            // The same account controlling another Bot on the shared Home
+            // Computer is this listener's control.
+            event(
+                1,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "shared-session",
+                    "bot": other_bot,
+                    "computer": computer,
+                    "controller": account,
+                    "action": "claimed",
+                }),
+            ),
+            // Another account's control of that same Computer is not.
+            event(
+                2,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "foreign-session",
+                    "bot": other_bot,
+                    "computer": computer,
+                    "controller": other_account,
+                    "action": "claimed",
+                }),
+            ),
+            // Another Computer's screen is not this Chat's Home Computer.
+            event(
+                3,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "elsewhere",
+                    "bot": bot,
+                    "computer": other_computer,
+                    "controller": account,
+                    "action": "claimed",
+                }),
+            ),
+            // The shared control our account held is released.
+            event(
+                4,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "shared-session",
+                    "bot": other_bot,
+                    "computer": computer,
+                    "controller": account,
+                    "action": "released",
+                }),
+            ),
+            // A record written before events carried the Computer matches the
+            // Bot instead.
+            event(
+                5,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "legacy-session",
+                    "bot": bot,
+                    "controller": account,
+                    "action": "expired",
+                }),
+            ),
+            event(
+                6,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "legacy-other",
+                    "bot": other_bot,
+                    "controller": account,
+                    "action": "claimed",
+                }),
+            ),
+            // A move ends the control of the Computer this Bot just left:
+            // the event still names the old Computer.
+            event(
+                7,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "moved-session",
+                    "bot": bot,
+                    "computer": other_computer,
+                    "controller": account,
+                    "action": "moved",
+                }),
+            ),
+            // Another Bot's move, even on this Home Computer, is not this
+            // conversation's Bot.
+            event(
+                8,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "other-moved",
+                    "bot": other_bot,
+                    "computer": computer,
+                    "controller": account,
+                    "action": "moved",
+                }),
+            ),
+        ];
+        let source = FakeTail::new(
+            vec![Ok(EventPage {
+                events,
+                next: seq(8),
+            })],
+            seq(8),
+        );
+        let mut tail =
+            RecordTail::from_source(source, None, chat, bot, account, Some(computer), Seq::ZERO);
+        let page = tail.poll().await.unwrap();
+        let changes: Vec<(bool, Option<&str>)> = page
+            .events
+            .iter()
+            .map(|event| match event {
+                TailEvent::ScreenControl {
+                    controlled,
+                    session,
+                } => (*controlled, session.as_deref()),
+                _ => panic!("unexpected tail event"),
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            vec![
+                (true, Some("shared-session")),
+                (false, Some("shared-session")),
+                (false, Some("legacy-session")),
+                (false, Some("moved-session")),
+            ],
+            "same-account shared Computer control, legacy own-Bot events, and the own Bot's move pass"
         );
     }
 

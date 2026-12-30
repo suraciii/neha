@@ -23,7 +23,7 @@ use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPla
 use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 use neha_record_sql::store::{ProjectedStore, SecretWrite};
 use neha_space_api::endpoints as ep;
-use neha_space_api::responses::{McpSignInState, McpSignInStatusResult};
+use neha_space_api::responses::{McpSignInStartResult, McpSignInState, McpSignInStatusResult};
 
 use super::{
     Account, ApiError, McpEnv, Outcome, json_error, mcp_reader_reachable, replay_owned, store_error,
@@ -60,7 +60,7 @@ pub(crate) const MAX_PENDING_SIGN_INS: usize = 64;
 /// The OAuth client appends `/{issuer_key}/callback` to this base, and the
 /// Client ID Metadata Document this Space serves names the same callback, so
 /// the sign-in plan and the metadata document share one path.
-pub(crate) const SIGN_IN_CALLBACK_PATH: &str = "/api/mcp/signin";
+pub(crate) const SIGN_IN_CALLBACK_PATH: &str = ep::MCP_SIGNIN;
 
 /// A browser sign-in the Space is waiting on.
 pub(crate) struct PendingSignIn {
@@ -891,7 +891,8 @@ pub(super) async fn mcp_sign_in_start(
     // flow that lives in this process's memory, and another process must not
     // hand them out. The receipt's actor is what `replay_owned` authorizes a
     // replay through, and recording it immediately keeps the row settled.
-    let answer = sign_in_start_answer(sign_in, &bind_url);
+    let answer =
+        serde_json::to_value(sign_in_start_answer(sign_in, &bind_url)).map_err(json_error)?;
     let stored = sign_in_start_marker();
     if let Err(error) = context
         .core
@@ -916,8 +917,11 @@ pub(super) async fn mcp_sign_in_start(
 }
 
 /// The answer `mcp_sign_in_start` returns and a replay repeats.
-fn sign_in_start_answer(sign_in: Id, url: &str) -> Value {
-    json!({"sign_in": sign_in, "url": url})
+fn sign_in_start_answer(sign_in: Id, url: &str) -> McpSignInStartResult {
+    McpSignInStartResult {
+        sign_in,
+        url: url.to_owned(),
+    }
 }
 
 /// The durable marker a sign-in start records under its command.
@@ -960,7 +964,7 @@ async fn sign_in_start_replay(
     };
     Ok(Outcome {
         committed: outcome.committed,
-        result: answer,
+        result: serde_json::to_value(answer).map_err(json_error)?,
         queued: Vec::new(),
         events: Vec::new(),
     })

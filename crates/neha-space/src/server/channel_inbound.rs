@@ -658,7 +658,7 @@ async fn handle_callback(
         Some(CallbackAction::QuestionOption { question, index }) => {
             let option_text = server.state.read().ok().and_then(|state| {
                 let view = state.questions.get(&question)?;
-                if !view.pending() || state.question_refusal(view, account.id).is_some() {
+                if !view.pending() || !state.question_audience(view, account.id).direct {
                     return None;
                 }
                 let run = state.runs.get(&view.run)?;
@@ -699,7 +699,7 @@ async fn handle_callback(
             let pending = server.state.read().ok().is_some_and(|state| {
                 state.questions.get(&question).is_some_and(|view| {
                     view.pending()
-                        && state.question_refusal(view, account.id).is_none()
+                        && state.question_audience(view, account.id).direct
                         && state.runs.get(&view.run).is_some_and(|run| {
                             run.status == RunStatus::Waiting && run.question == Some(view.question)
                         })
@@ -1309,10 +1309,16 @@ fn tagged_question_match(state: &State, account: Id, tag: &str) -> TaggedQuestio
         if state.question_refusal(question, account).is_some() {
             continue;
         }
-        known = true;
         if !question.pending() {
+            known = true;
             continue;
         }
+        // A shared Group/Board Question another member still owns is L2: it
+        // never reaches a channel, so its pending tag reads as unknown.
+        if !state.question_audience(question, account).direct {
+            continue;
+        }
+        known = true;
         let Some(run) = state.runs.get(&question.run) else {
             continue;
         };
@@ -1697,7 +1703,7 @@ fn delivered_bare_reply(
                 let Some(audience) = state.approval_audience(view, account) else {
                     continue;
                 };
-                if !audience.can_answer {
+                if !audience.can_answer || !audience.direct {
                     continue;
                 }
                 live.push(*card);
@@ -1727,7 +1733,7 @@ fn delivered_bare_reply(
                 if run.status != RunStatus::Waiting || run.question != Some(view.question) {
                     continue;
                 }
-                if state.question_refusal(view, account).is_some() {
+                if !state.question_audience(view, account).direct {
                     continue;
                 }
                 live.push(*card);
@@ -2097,8 +2103,7 @@ async fn status_summary(
             .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
             .filter_map(|view| {
                 let audience = state.approval_audience(view, account)?;
-                audience
-                    .can_answer
+                (audience.can_answer && audience.direct)
                     .then(|| (view.seq, view.approval, short(&audience.summary, 60)))
             })
             .collect();
@@ -2111,9 +2116,7 @@ async fn status_summary(
             .questions
             .values()
             .filter(|view| {
-                view.chat == chat
-                    && view.pending()
-                    && state.question_refusal(view, account).is_none()
+                view.chat == chat && view.pending() && state.question_audience(view, account).direct
             })
             .map(|view| (view.seq, view.question, short(&view.input.text, 60)))
             .collect();
@@ -2168,7 +2171,7 @@ async fn status_summary(
             let Some(audience) = state.approval_audience(view, account) else {
                 continue;
             };
-            if !audience.can_answer {
+            if !audience.can_answer || !audience.direct {
                 continue;
             }
             other_approvals.push((
@@ -2196,7 +2199,7 @@ async fn status_summary(
             if run.status != RunStatus::Waiting || run.question != Some(view.question) {
                 continue;
             }
-            if state.question_refusal(view, account).is_some() {
+            if !state.question_audience(view, account).direct {
                 continue;
             }
             other_questions.push((

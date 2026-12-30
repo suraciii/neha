@@ -153,16 +153,6 @@ fn set_step_cookies(head: &mut axum::http::HeaderMap, cookies: Vec<String>) {
     }
 }
 
-/// The wire name of one provider kind.
-fn provider_kind_name(kind: neha::config::ExternalProviderKind) -> &'static str {
-    match kind {
-        neha::config::ExternalProviderKind::Google => "google",
-        neha::config::ExternalProviderKind::GitHub => "github",
-        neha::config::ExternalProviderKind::Microsoft => "microsoft",
-        neha::config::ExternalProviderKind::Oidc => "oidc",
-    }
-}
-
 /// Turns one external sign-in step into a redirect response.
 fn redirect_step(step: ExternalStep) -> Response {
     let mut response = StatusCode::FOUND.into_response();
@@ -187,29 +177,17 @@ pub(super) async fn list_identities(
     State(hosting): State<Arc<ControlPlane>>,
     HostAuthed { account, .. }: HostAuthed,
 ) -> Result<Json<IdentitiesResponse>, HostApiError> {
-    let providers = hosting.external_providers();
     let identities = hosting
-        .store
-        .identities(account.id)
+        .linked_identities(account.id)
         .await?
         .into_iter()
-        .map(|identity| {
-            let provider = providers
-                .iter()
-                .find(|provider| provider.id == identity.provider_id);
-            LinkedIdentityView {
-                id: identity.id,
-                kind: provider
-                    .map_or("oidc", |provider| provider_kind_name(provider.kind))
-                    .to_owned(),
-                display_name: provider.map_or_else(
-                    || identity.provider_id.clone(),
-                    |provider| provider.brand_display_name().to_owned(),
-                ),
-                provider_id: identity.provider_id,
-                email: identity.email,
-                created_at: identity.created_at,
-            }
+        .map(|identity| LinkedIdentityView {
+            id: identity.id,
+            kind: identity.kind,
+            display_name: identity.display_name,
+            provider_id: identity.provider_id,
+            email: identity.email,
+            created_at: identity.created_at,
         })
         .collect();
     Ok(Json(IdentitiesResponse { identities }))
@@ -276,21 +254,6 @@ pub(super) async fn remove_linked_identity(
     let identity: Id = id
         .parse()
         .map_err(|_| HostApiError::invalid("enter a linked account identifier"))?;
-    // A way in counts only when this Deployment can actually offer it.
-    let providers: Vec<&str> = hosting
-        .external_providers()
-        .iter()
-        .map(|provider| provider.id.as_str())
-        .collect();
-    hosting
-        .store
-        .unlink_identity(
-            account.id,
-            identity,
-            hosting.password_login(),
-            hosting.email_otp_enabled(),
-            &providers,
-        )
-        .await?;
+    hosting.unlink_identity(account.id, identity).await?;
     Ok(StatusCode::NO_CONTENT)
 }

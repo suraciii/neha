@@ -21,8 +21,18 @@ import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/voice";
 import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
 import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
+import {
+  type ChatFlatProps,
+  chatPortsFromFlat,
+  messageTimelineActionsFromFlat,
+  messageTimelineViewFromFlat,
+} from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
-import MessageTimeline from "./MessageTimeline";
+import MessageTimeline, {
+  type MessageTimelineActions,
+  type MessageTimelineView,
+} from "./MessageTimeline";
 import { createChatStatus } from "./status";
 import { createMessageTimeline } from "./useMessageTimeline";
 
@@ -80,13 +90,13 @@ interface TimelineOptions {
   commands?: Commands;
   files?: Record<string, FileSummary>;
   tasks?: TaskView[];
-  onQuoteSelection?: Parameters<typeof MessageTimeline>[0]["onQuoteSelection"];
+  onQuoteSelection?: MessageTimelineActions["onQuoteSelection"];
   onReply?: (message: Message) => void;
   onPromoteTask?: (message: Message) => void;
-  onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
-  onOpenThread?: Parameters<typeof MessageTimeline>[0]["onOpenThread"];
-  onSend?: Parameters<typeof MessageTimeline>[0]["onSend"];
-  unreadThreads?: Parameters<typeof MessageTimeline>[0]["unreadThreads"];
+  onOpenRun?: ChatFlatProps["onOpenRun"];
+  onOpenThread?: MessageTimelineActions["onOpenThread"];
+  onSend?: ChatFlatProps["onSend"];
+  unreadThreads?: ChatFlatProps["unreadThreads"];
   busy?: boolean;
   botUsable?: boolean;
   onOpenPage?: (page: string) => void;
@@ -100,9 +110,10 @@ interface TimelineOptions {
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
   threadSummaries?: ThreadSummary[];
-  codingThread?: Parameters<typeof MessageTimeline>[0]["codingThread"];
+  codingThread?: MessageTimelineView["codingThread"];
   questions?: Record<string, QuestionView>;
-  groupApprovals?: Parameters<typeof MessageTimeline>[0]["groupApprovals"];
+  groupApprovals?: ChatFlatProps["groupApprovals"];
+  attentionEntries?: ChatFlatProps["attentionEntries"];
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -144,7 +155,6 @@ function renderTimeline(options: TimelineOptions) {
       queue: null,
       waiting: null,
       waitingRun: null,
-      groupWaitingOn: null,
     };
     const identity = createChatIdentity({
       account: viewer,
@@ -196,6 +206,7 @@ function renderTimeline(options: TimelineOptions) {
       credentialSeqs,
       questions,
       groupApprovals,
+      attentionEntries: options.attentionEntries ?? [],
       submitting: false,
       inFlightMode: "steer" as const,
       queue: null,
@@ -254,7 +265,17 @@ function renderTimeline(options: TimelineOptions) {
       status,
       timeline,
     };
-    return <MessageTimeline {...(props as unknown as Parameters<typeof MessageTimeline>[0])} />;
+    return (
+      <ChatViewProvider value={chatPortsFromFlat(props)}>
+        <MessageTimeline
+          timeline={timeline}
+          identity={identity}
+          status={status}
+          view={messageTimelineViewFromFlat(props)}
+          actions={messageTimelineActionsFromFlat(props)}
+        />
+      </ChatViewProvider>
+    );
   });
 }
 
@@ -1440,6 +1461,18 @@ describe("phone Group thread rows", () => {
       group,
       questions: { q1: question },
       messages: [root, questionMessage],
+      attentionEntries: [
+        {
+          kind: "question",
+          question: { ...question, direct: true, can_answer: true, waiting_on: "u1" },
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Question for you",
+          waitingOn: "u1",
+        },
+      ],
     });
     const row = await waitFor(() =>
       element<HTMLButtonElement>(view.container, 'button[data-thread-state="waiting"]'),
@@ -1535,6 +1568,41 @@ describe("phone Group thread rows", () => {
       threadSummaries: [threadSummary("t-wait0", { replies: 0, status: "waiting", latest: false })],
       credentials: [openCred, closedCred],
       messages: [waitRoot, credRoot, closedCredRoot],
+      attentionEntries: [
+        {
+          kind: "approval",
+          approval: {
+            approval: "a-wait0",
+            run: "r-wait0",
+            bot: "b1",
+            chat: "g1",
+            thread: "t-wait0",
+            action: "act",
+            step: 1,
+            tool: "shell",
+            summary: "Waiting for review",
+            reason: "rule",
+            rule: null,
+            decided: null,
+          },
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Waiting for review",
+          waitingOn: "u1",
+        },
+        {
+          kind: "credential",
+          request: openCred,
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "GitHub token",
+          waitingOn: "u1",
+        },
+      ],
     });
 
     const waitRow = await waitFor(() =>
@@ -1710,6 +1778,18 @@ describe("phone Group thread rows", () => {
       questions: { "q1-d": question },
       messages: [root, questionMessage],
       onOpenThread,
+      attentionEntries: [
+        {
+          kind: "question",
+          question: { ...question, direct: true, can_answer: true, waiting_on: "u1" },
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Question for you",
+          waitingOn: "u1",
+        },
+      ],
     });
     const row = await waitFor(() =>
       element<HTMLButtonElement>(

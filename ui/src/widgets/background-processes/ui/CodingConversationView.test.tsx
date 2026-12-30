@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, Show } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
@@ -12,7 +12,14 @@ import {
   shortcutLayerCount,
 } from "@/shared/lib/interaction";
 import { domRect, mockScrollIntoView } from "@/test/readingLayout";
-import CodingConversationView, { ViewConversationButton } from "./CodingConversationView";
+import CodingConversationView, {
+  cleanPrompt,
+  conversationContentKey,
+  isShellExpressionPrompt,
+  localDuration,
+  turnSeparatorLabel,
+  ViewConversationButton,
+} from "./CodingConversationView";
 
 type Snapshot = CommandResultMap["background_process_inspect"];
 type Conversation = NonNullable<Snapshot["conversation"]>;
@@ -21,6 +28,12 @@ type Turn = Conversation["turns"][number];
 const AT = "2026-05-01T09:00:00.000Z";
 const FIVE_MINUTES_LATER = "2026-05-01T09:05:00.000Z";
 const NINE_MINUTES_LATER = "2026-05-01T09:09:00.000Z";
+const NOW = "2026-06-01T12:00:00.000Z";
+const NOW_MS = Date.parse(NOW);
+
+function atOffset(milliseconds: number): string {
+  return new Date(NOW_MS + milliseconds).toISOString();
+}
 
 function turn(overrides: Partial<Turn> = {}): Turn {
   return {
@@ -251,6 +264,98 @@ afterEach(async () => {
   setLocale("en-US");
 });
 
+describe("CodingConversationView pure helpers", () => {
+  it("formats local durations with whole seconds, floored minutes, and floored hours", () => {
+    setLocale("en-US");
+    expect(localDuration(0)).toBe("0s");
+    expect(localDuration(59)).toBe("59s");
+    expect(localDuration(60)).toBe("1 min");
+    expect(localDuration(201)).toBe("3 min");
+    expect(localDuration(3599)).toBe("59 min");
+    expect(localDuration(3600)).toBe("1 hr");
+    expect(localDuration(7259)).toBe("2 hr");
+    flush(() => setLocale("zh-CN"));
+    expect(localDuration(59)).toBe("59 秒");
+    expect(localDuration(201)).toBe("3 分钟");
+    expect(localDuration(3600)).toBe("1 小时");
+    flush(() => setLocale("en-US"));
+  });
+
+  it("compares displayed minute buckets for turn separators and keeps dates across days", () => {
+    expect(
+      turnSeparatorLabel("2026-03-10T22:21:30.000Z", "2026-03-10T22:26:10.000Z", "UTC", "en-US"),
+    ).toBe("22:26");
+    expect(
+      turnSeparatorLabel("2026-03-10T22:21:59.000Z", "2026-03-10T22:26:00.000Z", "UTC", "en-US"),
+    ).toBe("22:26");
+    expect(
+      turnSeparatorLabel("2026-03-10T22:22:36.000Z", "2026-03-10T22:26:08.000Z", "UTC", "en-US"),
+    ).toBeNull();
+    expect(
+      turnSeparatorLabel("2026-03-10T22:26:00.000Z", "2026-03-10T22:21:00.000Z", "UTC", "en-US"),
+    ).toBeNull();
+    const crossDay = turnSeparatorLabel(
+      "2020-02-10T23:59:00.000Z",
+      "2020-02-11T00:00:00.000Z",
+      "UTC",
+      "en-US",
+    );
+    expect(crossDay).toMatch(/Feb 11/);
+    expect(crossDay?.endsWith("00:00")).toBe(true);
+    expect(turnSeparatorLabel(undefined, "2026-03-10T22:26:00.000Z", "UTC", "en-US")).toBeNull();
+    expect(turnSeparatorLabel("not a time", "2026-03-10T22:26:00.000Z", "UTC", "en-US")).toBeNull();
+  });
+
+  it("rejects only whole shell expressions as prompts", () => {
+    for (const expression of [
+      "$(cat $WS/file.txt)",
+      "  $(echo $(date))  ",
+      '$(printf "a)b")',
+      "`cat file`",
+      "$HOME",
+      ["$", "{WS}"].join(""),
+    ]) {
+      expect(isShellExpressionPrompt(expression), expression).toBe(true);
+      expect(cleanPrompt(expression), expression).toBe("");
+    }
+    for (const natural of [
+      "Please run $(cat file) and fix it.",
+      "Fix the `foo` bug",
+      "Cost is $5",
+      "$HOME/file",
+      "`unclosed",
+      "$(unclosed",
+      "Use $VAR in scripts",
+    ]) {
+      expect(isShellExpressionPrompt(natural), natural).toBe(false);
+      expect(cleanPrompt(natural), natural).toBe(natural);
+    }
+    expect(cleanPrompt(undefined)).toBe("");
+    expect(cleanPrompt("   ")).toBe("");
+  });
+
+  it("keys turn content by each turn's label and output_redirected flag", () => {
+    const base = conversationContentKey(
+      conversation({ turns: [turn({ label: "First", output_redirected: false })] }),
+    );
+    expect(
+      conversationContentKey(
+        conversation({ turns: [turn({ label: "First", output_redirected: false })] }),
+      ),
+    ).toBe(base);
+    expect(
+      conversationContentKey(
+        conversation({ turns: [turn({ label: "Second", output_redirected: false })] }),
+      ),
+    ).not.toBe(base);
+    expect(
+      conversationContentKey(
+        conversation({ turns: [turn({ label: "First", output_redirected: true })] }),
+      ),
+    ).not.toBe(base);
+  });
+});
+
 describe("CodingConversationView header", () => {
   it("reads the conversation and renders the safe header, prompt, and Markdown reply", async () => {
     const h = setup(() => snapshot());
@@ -476,8 +581,10 @@ describe("CodingConversationView header", () => {
     );
     const started = element(h.view.baseElement, ".coding-conv__started").textContent ?? "";
     expect(started).toContain("Bot ·");
-    // The first turn names the task's label, never an empty bubble.
-    expect(started).toContain("Fix the image preview");
+    // A turn without its own label names the started task, never borrowing the
+    // opened target's title.
+    expect(started).toContain("Started this task");
+    expect(started).not.toContain("Fix the image preview");
     expect(h.view.baseElement.querySelector(".coding-conv__bubble")).toBeNull();
   });
 
@@ -495,15 +602,15 @@ describe("CodingConversationView header", () => {
       }),
     );
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toBe(
+      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toContain(
         "正在读取文件…",
       ),
     );
     expect(element(h.view.baseElement, ".coding-conv__subtitle").textContent).toContain("只读");
-    expect(h.view.baseElement.textContent).toContain("进行中");
     expect(document.body.querySelector(".coding-conv__foot-text")).toBeNull();
     const info = await openInfo();
     expect(element(info, ".coding-conv__info-title").textContent).toBe("对话信息");
+    expect(infoRowValue(info, "状态")).toBe("进行中");
   });
 });
 
@@ -541,7 +648,9 @@ describe("CodingConversationView neutral ending", () => {
       expect(document.body.textContent).not.toContain("Completed");
       expect(h.onClose).not.toHaveBeenCalled();
       // The neutral status region only names the ending.
-      expect(element(document.body, ".sr-only[role='status']").textContent).toBe("Ended");
+      const ended = element(document.body, ".coding-conv__ended");
+      expect(ended.getAttribute("role")).toBe("status");
+      expect(ended.textContent).toBe("Ended");
     }
   });
 
@@ -549,12 +658,12 @@ describe("CodingConversationView neutral ending", () => {
     setup(() =>
       snapshot({
         conversation: conversation({
-          turns: [turn({ started_at: AT, ended_at: NINE_MINUTES_LATER })],
+          turns: [turn({ started_at: AT, ended_at: "2026-05-01T09:03:21.000Z" })],
         }),
       }),
     );
     await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
-    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 9m 0s");
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 3 min");
     cleanup();
 
     setup(() =>
@@ -575,6 +684,20 @@ describe("CodingConversationView neutral ending", () => {
     );
     await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
     expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
+    cleanup();
+
+    setLocale("zh-CN");
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ started_at: AT, ended_at: "2026-05-01T09:03:21.000Z" })],
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(within(document.body).getByText("已结束 · 用时 3 分钟")).toBeTruthy(),
+    );
+    setLocale("en-US");
   });
 
   it("measures the duration of the target turn, or the last turn when it is absent", async () => {
@@ -600,7 +723,7 @@ describe("CodingConversationView neutral ending", () => {
       { sessionId: "session-2" },
     );
     await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
-    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 5m 0s");
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 5 min");
     cleanup();
 
     setup(
@@ -625,11 +748,11 @@ describe("CodingConversationView neutral ending", () => {
       { sessionId: "session-missing" },
     );
     await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
-    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 20m 0s");
+    expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 20 min");
   });
 
   it("renders one activity line at the end while running, then a neutral ending line", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: new Date(AT) });
     let current = runningSnapshot({
       conversation: conversation({
         status: "running",
@@ -665,9 +788,11 @@ describe("CodingConversationView neutral ending", () => {
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(view.baseElement.querySelectorAll(".coding-conv__live")).toHaveLength(1);
-      expect(element(view.baseElement, ".coding-conv__live").getAttribute("role")).toBe("status");
+      expect(within(view.baseElement).getByText("Editing files…").getAttribute("role")).toBe(
+        "status",
+      );
       expect(element(view.baseElement, ".coding-conv__live-text").textContent).toBe(
-        "Editing files…",
+        "Editing files… · 0s",
       );
       expect(document.body.querySelector(".coding-conv__ended")).toBeNull();
       expect(inspectCalls(calls)).toHaveLength(1);
@@ -858,7 +983,7 @@ describe("CodingConversationView transcript states", () => {
       await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
       const note = document.body.querySelector(".coding-conv__quiet");
       if (sample.expectNote) {
-        expect(note?.textContent, sample.name).toBe("There is no conversation text to show.");
+        expect(note?.textContent, sample.name).toBe("Nothing was recorded for this conversation.");
       } else {
         expect(note, sample.name).toBeNull();
       }
@@ -872,6 +997,7 @@ describe("CodingConversationView transcript states", () => {
   });
 
   it("keeps the transcript and input when a running turn has no replies yet", async () => {
+    const recent = new Date(Date.now() - 15_000).toISOString();
     setup(() =>
       snapshot({
         status: "running",
@@ -879,13 +1005,13 @@ describe("CodingConversationView transcript states", () => {
         exit_code: undefined,
         conversation: conversation({
           status: "running",
-          turns: [turn({ status: "running", replies: [] })],
+          turns: [turn({ status: "running", replies: [], started_at: recent })],
         }),
       }),
     );
     await waitFor(() =>
       expect(document.body.querySelector(".coding-conv__live-text")?.textContent).toBe(
-        "Waiting for a reply…",
+        "Waiting for a reply… · 15s",
       ),
     );
     expect(document.body.querySelector(".coding-conv__quiet")).toBeNull();
@@ -978,6 +1104,671 @@ describe("CodingConversationView transcript states", () => {
     resolve?.();
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
     view.unmount();
+  });
+});
+
+describe("CodingConversationView honest states", () => {
+  async function waitForEndedLine(): Promise<HTMLElement> {
+    return waitFor(() => {
+      const ended = [...document.body.querySelectorAll<HTMLElement>('[role="status"]')].find(
+        (element) =>
+          element.textContent?.startsWith("Ended") === true ||
+          element.textContent?.startsWith("已结束") === true,
+      );
+      if (ended === undefined) throw new Error("the ended line did not appear");
+      return ended;
+    });
+  }
+
+  function activeRunning(overrides: Partial<Turn> = {}): Snapshot {
+    return runningSnapshot({
+      conversation: conversation({
+        status: "running",
+        turns: [
+          turn({
+            status: "running",
+            replies: [],
+            started_at: atOffset(-120_000),
+            ...overrides,
+          }),
+        ],
+      }),
+    });
+  }
+
+  it("renders the five running activity rungs with honest facts", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      const cases: { name: string; overrides: Partial<Turn>; expected: string }[] = [
+        {
+          name: "tool actions with steps and recency",
+          overrides: {
+            live_status: "reading",
+            activity_count: 3,
+            started_at: atOffset(-300_000),
+            last_activity_at: atOffset(-20_000),
+          },
+          expected: "Reading files… · 3 steps · active just now",
+        },
+        {
+          name: "one tool action",
+          overrides: {
+            live_status: "editing",
+            activity_count: 1,
+            started_at: atOffset(-300_000),
+            last_activity_at: atOffset(-5_000),
+          },
+          expected: "Editing files… · 1 step · active just now",
+        },
+        {
+          name: "tool action without steps keeps recency",
+          overrides: {
+            live_status: "running_command",
+            started_at: atOffset(-120_000),
+            last_activity_at: atOffset(-5_000),
+          },
+          expected: "Running a command… · active just now",
+        },
+        {
+          name: "tool action without recency falls back to trusted elapsed",
+          overrides: {
+            live_status: "searching",
+            activity_count: 2,
+            started_at: atOffset(-120_000),
+          },
+          expected: "Searching… · 2 steps · 2 min",
+        },
+        {
+          name: "working",
+          overrides: {
+            live_status: "working",
+            started_at: atOffset(-120_000),
+            last_activity_at: atOffset(-5_000),
+          },
+          expected: "Working… · 2 min · active just now",
+        },
+        {
+          name: "redirected output",
+          overrides: {
+            live_status: "waiting",
+            output_redirected: true,
+            started_at: atOffset(-120_000),
+          },
+          expected: "Running · 2 min · Output goes elsewhere and can’t be shown live",
+        },
+        {
+          name: "unstructured output",
+          overrides: {
+            live_status: "working",
+            unstructured_output: true,
+            started_at: atOffset(-60_000),
+            last_activity_at: atOffset(-5_000),
+          },
+          expected: "Running · 1 min · active just now (live chat unavailable)",
+        },
+        {
+          name: "unstructured output without trusted recency",
+          overrides: {
+            live_status: "working",
+            unstructured_output: true,
+            started_at: atOffset(-60_000),
+            last_activity_at: undefined,
+          },
+          expected: "Running · 1 min · (live chat unavailable)",
+        },
+        {
+          name: "zero output under thirty seconds",
+          overrides: {
+            live_status: undefined,
+            started_at: atOffset(-15_000),
+          },
+          expected: "Waiting for a reply… · 15s",
+        },
+        {
+          name: "zero output after thirty seconds",
+          overrides: {
+            live_status: undefined,
+            started_at: atOffset(-60_000),
+          },
+          expected: "Running · 1 min · No live output yet",
+        },
+      ];
+      for (const sample of cases) {
+        setup(() => activeRunning(sample.overrides));
+        await vi.advanceTimersByTimeAsync(0);
+        const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+        expect(stream.textContent, sample.name).toContain(sample.expected);
+        cleanup();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the working rung when unstructured output already has transcript progress", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        activeRunning({
+          live_status: "working",
+          unstructured_output: true,
+          replies: ["Streamed reply."],
+          started_at: atOffset(-120_000),
+          last_activity_at: atOffset(-5_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(stream.textContent).toContain("Working… · 2 min · active just now");
+      expect(stream.textContent).not.toContain("live chat unavailable");
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ticks the local clock without replacing the status node or stealing focus", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      const prompt = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
+      setup(() =>
+        activeRunning({
+          prompt,
+          live_status: "working",
+          started_at: atOffset(-59_000),
+          last_activity_at: atOffset(-59_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(stream.textContent).toContain("Working… · 59s · active just now");
+      const status = within(document.body).getByText("Working…");
+      expect(status.getAttribute("role")).toBe("status");
+      const fold = within(document.body).getByRole("button", { name: "Show full instruction" });
+      fold.focus();
+      expect(document.activeElement).toBe(fold);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(within(document.body).getByText("Working…")).toBe(status);
+      expect(status.getAttribute("role")).toBe("status");
+      expect(document.activeElement).toBe(fold);
+      expect(stream.textContent).toContain("Working… · 1 min · active 1m ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("switches rung five at 31 seconds and refreshes immediately on visibility and foreground", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      setup(() => activeRunning({ live_status: undefined, started_at: atOffset(0) }));
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(stream.textContent).toContain("Waiting for a reply… · 0s");
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(stream.textContent).toContain("Waiting for a reply… · 30s");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(stream.textContent).toContain("Running · 31s · No live output yet");
+
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(stream.textContent).toContain("Running · 31s · No live output yet");
+
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stream.textContent).toContain("Running · 1 min · No live output yet");
+
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(stream.textContent).toContain("Running · 1 min · No live output yet");
+
+      visibility.mockReturnValue("visible");
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stream.textContent).toContain("Running · 2 min · No live output yet");
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
+  it("removes the activity line and timer when the process exited even if the turn still says running", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      const h = setup(() =>
+        snapshot({
+          status: "exited",
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                status: "running",
+                live_status: "reading",
+                replies: ["Partial."],
+                started_at: atOffset(-15_000),
+              }),
+            ],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(within(stream).queryByText("Reading files…")).toBeNull();
+      expect(stream.textContent).not.toContain("Reading files…");
+      expect(within(document.body).getByText("Ended").getAttribute("role")).toBe("status");
+      expect(inspectCalls(h.calls)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(inspectCalls(h.calls)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses only the active turn's actions, time, and recency for the activity line", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        snapshot({
+          status: "running",
+          can_stop: true,
+          exit_code: undefined,
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                process_session_id: "session-0",
+                status: "completed",
+                prompt: "Earlier",
+                replies: ["Earlier reply."],
+                live_status: "reading",
+                activity_count: 5,
+                last_activity_at: atOffset(-1_000),
+                started_at: atOffset(-600_000),
+              }),
+              turn({
+                process_session_id: "session-1",
+                status: "running",
+                prompt: "Current",
+                replies: [],
+                live_status: undefined,
+                started_at: atOffset(-15_000),
+              }),
+            ],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const status = within(document.body).getByText("Waiting for a reply…");
+      expect(status.getAttribute("role")).toBe("status");
+      expect(status.parentElement?.textContent).toBe("Waiting for a reply… · 15s");
+      expect(status.parentElement?.textContent).not.toContain("Reading files…");
+      expect(status.parentElement?.textContent).not.toContain("steps");
+      expect(status.parentElement?.textContent).not.toContain("active just now");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the quiet reason, optional resume hint, and separate duration when the whole conversation is empty", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              prompt: undefined,
+              replies: undefined,
+              started_at: AT,
+              ended_at: "2026-05-01T09:03:21.000Z",
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(
+      within(document.body).getByText("Nothing was recorded for this conversation."),
+    ).toBeTruthy();
+    expect(
+      within(document.body).getByText(
+        "Open “…” at the top right for details or to copy the resume command.",
+      ),
+    ).toBeTruthy();
+    expect(within(document.body).getByText("Ended · 3 min").getAttribute("role")).toBe("status");
+    expect(document.body.querySelectorAll("[data-turn]")).toHaveLength(0);
+    expect(within(document.body).queryByRole("alert")).toBeNull();
+    expect(within(document.body).queryByRole("button", { name: "Read again" })).toBeNull();
+    const info = await openInfo();
+    expect(within(info).getByRole("button", { name: "Copy session ID" })).toBeTruthy();
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          agent_session_id: undefined,
+          resume_cmd: undefined,
+          turns: [turn({ prompt: undefined, replies: undefined })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(
+      within(document.body).getByText("Nothing was recorded for this conversation."),
+    ).toBeTruthy();
+    expect(
+      within(document.body).queryByText(
+        "Open “…” at the top right for details or to copy the resume command.",
+      ),
+    ).toBeNull();
+    const bareInfo = await openInfo();
+    expect(within(bareInfo).queryByRole("button", { name: "Copy session ID" })).toBeNull();
+    expect(within(bareInfo).queryByRole("button", { name: "Copy resume command" })).toBeNull();
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          agent_session_id: undefined,
+          resume_cmd: undefined,
+          turns: [turn({ prompt: undefined, replies: undefined, output_redirected: true })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(
+      within(document.body).getByText(
+        "The details didn’t reach this chat. The result may be in a file or summarized in chat.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(document.body).queryByText(
+        "Open “…” at the top right for details or to copy the resume command.",
+      ),
+    ).toBeNull();
+  });
+
+  it("renders the redirected quiet reason as Chinese phrases with the resume hint", async () => {
+    setLocale("zh-CN");
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: undefined, replies: undefined, output_redirected: true })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "编程对话" });
+    expect(stream.textContent).toContain(
+      "这段对话的详细过程未传回此处，结果可能已写入文件或在聊天中汇总。",
+    );
+    expect(stream.textContent).toContain("可在右上角「…」查看详情或复制续接命令。");
+    const phrases = [...stream.querySelectorAll("span")]
+      .filter((element) => element.classList.contains("coding-conv__phrase"))
+      .map((element) => element.textContent);
+    expect(phrases).toEqual([
+      "这段对话的详细过程未传回此处，",
+      "结果可能已写入文件或在聊天中汇总。",
+    ]);
+  });
+
+  it("shows an inline no-reply note for an ended prompt without text replies", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              prompt: "Do the thing",
+              replies: [],
+              output_redirected: true,
+              started_at: AT,
+              ended_at: "2026-05-01T09:03:21.000Z",
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(within(document.body).getByText("Do the thing")).toBeTruthy();
+    const note = within(document.body).getByText(
+      "Output went elsewhere, so no reply was recorded here.",
+    );
+    expect(note.getAttribute("role")).toBe("status");
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    expect(stream.textContent).not.toContain("dsh ·");
+    expect(within(document.body).getByText("Ended · 3 min")).toBeTruthy();
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: "Do the thing", replies: [], output_redirected: false })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(
+      within(document.body).getByText("No text reply was recorded for this run."),
+    ).toBeTruthy();
+    cleanup();
+
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                status: "running",
+                prompt: "Do the thing",
+                replies: [],
+                live_status: "waiting",
+                started_at: atOffset(-15_000),
+              }),
+            ],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        within(document.body).queryByText("No text reply was recorded for this run."),
+      ).toBeNull();
+      expect(
+        within(document.body).queryByText("Output went elsewhere, so no reply was recorded here."),
+      ).toBeNull();
+      const status = within(document.body).getByText("Waiting for a reply…");
+      expect(status.parentElement?.textContent).toBe("Waiting for a reply… · 15s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an earlier turn's own label and no-reply note without downgrading the conversation", async () => {
+    setup(() =>
+      snapshot({
+        session_id: "session-2",
+        label: "Opened target",
+        conversation: conversation({
+          status: "completed",
+          turns: [
+            turn({
+              process_session_id: "session-1",
+              label: "Early question",
+              prompt: undefined,
+              replies: [],
+              status: "completed",
+              started_at: "2026-05-01T09:21:30.000Z",
+              ended_at: "2026-05-01T09:22:00.000Z",
+            }),
+            turn({
+              process_session_id: "session-2",
+              label: "Later task",
+              prompt: "Second instruction",
+              replies: ["Second reply"],
+              status: "completed",
+              started_at: "2026-05-01T09:26:10.000Z",
+              ended_at: "2026-05-01T09:29:29.000Z",
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    expect(stream.textContent).toContain("Early question");
+    expect(stream.textContent).not.toContain("Opened target");
+    expect(within(stream).getByText("No reply recorded").getAttribute("role")).toBe("status");
+    expect(stream.textContent).toContain("Second instruction");
+    expect(stream.textContent).toContain("Second reply");
+    expect(within(stream).queryByText("Nothing was recorded for this conversation.")).toBeNull();
+    expect(
+      within(stream).queryByText(
+        "The details didn’t reach this chat. The result may be in a file or summarized in chat.",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps one neutral note on an earlier failed turn without a reply", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              process_session_id: "session-1",
+              prompt: "Failed attempt",
+              replies: [],
+              status: "failed",
+              exit_code: 2,
+              error: "The process exited with code 2",
+              started_at: AT,
+              ended_at: FIVE_MINUTES_LATER,
+            }),
+            turn({
+              process_session_id: "session-2",
+              prompt: "Second attempt",
+              replies: ["Second reply."],
+              started_at: NINE_MINUTES_LATER,
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(
+      within(document.body).getByText("No text reply was recorded for this run."),
+    ).toBeTruthy();
+    expect(within(document.body).queryByText("The process exited with code 2.")).toBeNull();
+  });
+
+  it("rejects a pure shell-expression prompt without hiding natural language that contains code", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: "$(cat $WS/file.txt)", replies: ["Real reply."] })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    expect(within(stream).queryByText("$(cat $WS/file.txt)")).toBeNull();
+    expect(stream.textContent).toContain("Started this task");
+    expect(stream.textContent).toContain("Real reply.");
+    cleanup();
+
+    const natural = "Please run $(cat $WS/file.txt) and fix it.";
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: natural, replies: ["Done."] })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(within(document.body).getByText(natural)).toBeTruthy();
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          agent_session_id: undefined,
+          resume_cmd: undefined,
+          turns: [turn({ prompt: "`cat file`", replies: [] })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(within(document.body).queryByText("`cat file`")).toBeNull();
+    expect(
+      within(document.body).getByText("Nothing was recorded for this conversation."),
+    ).toBeTruthy();
+    expect(
+      within(document.body).queryByText("No text reply was recorded for this run."),
+    ).toBeNull();
+    expect(document.body.querySelectorAll("[data-turn]")).toHaveLength(0);
+  });
+
+  it("shows the prompt source note only when a source file is known", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: undefined, prompt_source: undefined, replies: ["Reply."] })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(within(document.body).queryByText(/Instruction sent via file/)).toBeNull();
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [turn({ prompt: undefined, prompt_source: "handoff.md", replies: ["Reply."] })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    expect(stream.textContent).toContain("Instruction sent via file (handoff.md)");
+    const filenames = [...stream.querySelectorAll("span")]
+      .filter((element) => element.classList.contains("coding-conv__filename"))
+      .map((element) => element.textContent);
+    expect(filenames).toEqual(["(handoff.md)"]);
+  });
+
+  it("preserves an open fold and focus when a same-turn refresh changes its label", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      const prompt = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
+      let label = "First label";
+      setup(() =>
+        activeRunning({
+          prompt,
+          label,
+          live_status: "working",
+          started_at: atOffset(-15_000),
+          last_activity_at: atOffset(-1_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const fold = within(document.body).getByRole("button", { name: "Show full instruction" });
+      fireEvent.click(fold);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fold.getAttribute("aria-expanded")).toBe("true");
+      fold.focus();
+
+      label = "Second label";
+      await vi.advanceTimersByTimeAsync(2_500);
+      const expanded = within(document.body).getByRole("button", { name: "Collapse" });
+      expect(expanded).toBe(fold);
+      expect(expanded.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(fold);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -2308,15 +3099,17 @@ describe("CodingConversationView reduced motion", () => {
     );
     const body = within(h.view.baseElement);
     await waitFor(() => {
-      expect(body.getByText("Input file: handoff.md")).toBeTruthy();
+      expect(h.view.baseElement.textContent).toContain("Instruction sent via file (handoff.md)");
     });
-    expect(body.getByText("Editing files… · 4 steps · active 2m ago")).toBeTruthy();
+    expect(body.getByText("Editing files…")).toBeTruthy();
+    expect(h.view.baseElement.textContent).toContain("Editing files… · 4 steps · active 2m ago");
     h.view.unmount();
   });
 
   it("shows calm degraded status for running unstructured output without protocol jargon", async () => {
     setLocale("zh-CN");
     const justNow = new Date().toISOString();
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
     const h = setup(() =>
       runningSnapshot({
         conversation: conversation({
@@ -2324,6 +3117,7 @@ describe("CodingConversationView reduced motion", () => {
           turns: [
             turn({
               status: "running",
+              started_at: startedAt,
               prompt: undefined,
               prompt_source: "spec.md",
               replies: [],
@@ -2337,11 +3131,43 @@ describe("CodingConversationView reduced motion", () => {
     );
     const body = within(h.view.baseElement);
     await waitFor(() => {
-      expect(body.getByText("输入文件：spec.md")).toBeTruthy();
+      expect(h.view.baseElement.textContent).toContain("通过文件传入指令（spec.md）");
     });
-    expect(
-      body.getByText("正在运行（暂无法实时展示进度，完成后会汇总结果） · 刚刚有进展"),
-    ).toBeTruthy();
+    expect(body.getByText("正在运行")).toBeTruthy();
+    expect(h.view.baseElement.textContent).toContain(
+      "正在运行 · 已运行 1 分钟 · 刚刚有进展（暂无法实时展示对话）",
+    );
+    h.view.unmount();
+  });
+
+  it("drops the Chinese parentheses when unstructured output has no trusted recency", async () => {
+    setLocale("zh-CN");
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    const h = setup(() =>
+      runningSnapshot({
+        conversation: conversation({
+          status: "running",
+          turns: [
+            turn({
+              status: "running",
+              started_at: startedAt,
+              prompt: undefined,
+              prompt_source: "spec.md",
+              replies: [],
+              live_status: "working",
+              unstructured_output: true,
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitFor(() => {
+      expect(h.view.baseElement.textContent).toContain("通过文件传入指令（spec.md）");
+    });
+    expect(h.view.baseElement.textContent).toContain(
+      "正在运行 · 已运行 1 分钟 · 暂无法实时展示对话",
+    );
+    expect(h.view.baseElement.textContent).not.toContain("· （暂无法实时展示对话）");
     h.view.unmount();
   });
 });

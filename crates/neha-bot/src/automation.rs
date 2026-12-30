@@ -934,6 +934,39 @@ impl<'a> AutomationOps<'a> {
         }
     }
 
+    /// Records a Webhook delivery refused because the Automation can no longer
+    /// act in its Conversation, pausing the Automation and skipping the
+    /// occurrence atomically. The caller holds the decision lock.
+    pub async fn pause_and_skip_webhook(
+        &self,
+        work_id: Id,
+        scheduled_at: Timestamp,
+        command: Id,
+        fingerprint: String,
+    ) -> Result<AutomationOutcome, BotError> {
+        if let Some(firing) = self.occurrence(work_id, scheduled_at).await?.firing {
+            return Ok(firing.outcome);
+        }
+        let work = self.view(work_id)?;
+        match self
+            .skip_admission(
+                &work,
+                scheduled_at,
+                false,
+                command,
+                fingerprint,
+                None,
+                Admission::PauseAndSkip,
+            )
+            .await?
+        {
+            FireResult::Fired(outcome) => Ok(outcome),
+            FireResult::Check(_) => Err(BotError::internal(
+                "a Webhook delivery cannot be a quiet check",
+            )),
+        }
+    }
+
     /// Handles one due, manual, or Webhook occurrence.
     ///
     /// `webhook` carries the fenced delivery input for `fire_webhook`; a

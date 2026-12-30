@@ -386,14 +386,30 @@ window.
 
 ## Updates
 
-Packaged Stable builds check the official GitHub Releases after 20 seconds and
+Packaged Release builds check the official GitHub Releases after 20 seconds and
 every 12 hours. A newer Strict SemVer release downloads in the background. The
 Neha menu shows progress, as do the footers on **Spaces** and the launcher's
 saved Space list. When the download is ready, **Restart to Update** installs it.
 Closing Neha normally never starts the installer.
 
-Development builds and Nightly test builds do not check or self-update. A manual
-check says so and offers the official Releases page. There is no custom update
+Packaged Nightly builds (`0.0.<N>-ci.g<sha7>`) check the official R2 Nightly
+feed after 20 seconds and every 6 hours. Nightly updates are enabled only when
+the packaged `Resources/app-update.yml` parses to `provider: generic` with a
+clean `https://` URL (no credentials, query, or fragment); an unsigned macOS
+build (which has no `app-update.yml`), a build that fell back to the `github`
+provider, or an unpackaged run fails closed and shows the unsigned Nightly or
+development explanation instead. Nightly accepts only a newer Nightly run
+(`remote.run > current.run`), ignores CalVer and malformed versions, downloads
+in the background (including blockmap differential downloads), and never
+installs on quit (`autoInstallOnAppQuit = false`). A Nightly build also ignores
+every Space-triggered `applySpaceUpdate` request, never switches feeds, and
+never switches back to Release automatically; moving back to Release is manual
+and documented in [Install Neha](../../docs/install.md#release-channels).
+Unsigned macOS Nightly builds do not update automatically. Its **View changes**
+link opens `https://github.com/suraciii/neha/commits/main`; the unsigned
+fallback **View Nightly builds** link opens
+`https://github.com/suraciii/neha/blob/main/docs/install.md#release-channels`.
+Development builds do not check or self-update. There is no custom update
 source or channel switcher.
 
 Before restarting, Neha stops every Local Computer and the bundled Local Space and
@@ -404,15 +420,10 @@ to `<userData>/space-db-backup/`; File bytes are never copied. A failed backup
 cancels the update and leaves Neha running. While a refused Local Space awaits
 recovery on its recovery page, an update skips the backup and keeps the healthy
 copy already in `space-db-backup/`. The dismissed version and the
-**Receive Beta previews** choice are stored in
-`<userData>/desktop-update.json`.
-
-A Beta package starts on the Beta track: `electron-updater` runs with
-`allowPrerelease` on, `allowDowngrade` off, and `autoDownload` off, so the footer
-offers **Download vX** and **Release notes** before anything is fetched. The
-switch in that footer turns the track off without writing
-`autoUpdater.channel`; the next Stable release is how the app returns to the
-Stable track, and no install ever downgrades.
+legacy `receiveBeta` preference are stored in `<userData>/desktop-update.json`.
+The footer no longer exposes a Beta previews switch; existing Beta packages keep
+their main-process track behavior (`allowPrerelease` on, `allowDowngrade` off,
+`autoDownload` off while a Beta is offered), and no install ever downgrades.
 
 An installer that reports an error, or does not exit Neha within the watchdog
 period, also cancels the transaction and leaves the update ready to retry. A
@@ -436,10 +447,14 @@ computer**.
 
 Nightly packaging sets `NEHA_DESKTOP_UPDATE_CHANNEL=nightly` from GitHub Actions;
 the packaged version is `0.0.<run>-ci.g<sha7>`, with `0.0.0-ci.local` when no run
-number is present. A version the updater cannot parse, or the `0.0.0`
-placeholder, is treated as a test build. Release packaging sets
-`NEHA_DESKTOP_UPDATE_CHANNEL=stable` or `beta` and injects the workspace CalVer
-version (`2026.12.0` or `2026.12.0-beta.1`).
+number is present. When `NEHA_NIGHTLY_FEED_URL` is configured, the packaging
+overlay writes a generic publish feed so electron-builder generates
+`Resources/app-update.yml`; signed and notarized macOS builds get the feed, while
+unsigned macOS builds force `publish: null` and fail closed to manual downloads.
+The `0.0.0` placeholder and any version the updater cannot parse are development
+builds. Release packaging sets `NEHA_DESKTOP_UPDATE_CHANNEL=stable` or `beta`
+and injects the workspace CalVer version (`2026.12.0` or
+`2026.12.0-beta.1`).
 
 ## Package for Windows
 
@@ -474,8 +489,8 @@ editing `package.json`. The result is `dist/Neha-<version>-mac-arm64.dmg`,
 Signing reads `CSC_LINK` and `CSC_KEY_PASSWORD`. Notarization also needs
 `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and `APPLE_API_ISSUER`, with `APPLE_API_KEY`
 naming the `.p8` file. Without a certificate the script disables identity
-discovery, appends `-preview` to a non-nightly default version so the updater treats it
-as a test build, and writes an ad-hoc-signed preview package. `--publish always`
+discovery, appends `-preview` to a non-nightly default version so the updater
+does not auto-update it, and writes an ad-hoc-signed preview package. `--publish always`
 requires a Stable `YYYY.M.N` version plus signing and notarization credentials; it checks the app and sidecar
 architecture, hardened-runtime signatures, `spctl`, and stapled notarization
 ticket first, then uploads the Apple Silicon `.dmg`, `.zip`, `.zip.blockmap`,

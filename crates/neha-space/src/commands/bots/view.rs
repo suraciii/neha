@@ -41,43 +41,44 @@ pub(super) fn viewed_bot(
     primary: Option<Id>,
     usage: BotUsage,
     owner_memory_counts: &HashMap<Id, u32>,
-) -> Result<Value, ApiError> {
-    let mut value = serde_json::to_value(bot).map_err(json_error)?;
+) -> Result<BotListEntry, ApiError> {
+    let mut view = bot.clone();
     // Existing projection rows are not rebuilt when this rule lands. Hide any
     // departed named Users in both the owner's and a shared reader's view.
-    value["access"] = serde_json::to_value(
-        bot.access
-            .clone()
-            .normalized(|user| state.users.contains_key(&user)),
-    )
-    .map_err(json_error)?;
-    value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
-    value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
-    value["primary"] = json!(viewer == bot.owner && primary == Some(bot.id));
+    view.access = view
+        .access
+        .normalized(|user| state.users.contains_key(&user));
+    view.usage = usage;
+    let viewer_chat = state.chat_with(bot.id, viewer).map(|chat| chat.id);
+    let primary = Some(viewer == bot.owner && primary == Some(bot.id));
     if viewer != bot.owner {
-        value["full_access"] = json!(false);
-        value["grants"] = json!([]);
-        value["read_grants"] = json!([]);
-        value["computer_access"] = json!({});
-        value["granted_computers"] = json!([]);
-        if let Some(object) = value.as_object_mut() {
-            // The folder name belongs to the owner's Computer Workspace; a
-            // shared reader sees the same shape as a Bot recorded before names
-            // were locked.
-            object.remove("working_dir");
-            // Owner-only guidance: another reader learns neither how many
-            // memories the owner keeps nor which Model the Bot uses.
-            object.remove("owner_memory_count");
-            object.remove("uses_personal_model");
-        }
+        view.full_access = false;
+        view.grants = Vec::new();
+        view.read_grants = Vec::new();
+        view.computer_access = HashMap::new();
+        view.granted_computers = Vec::new();
+        // The folder name belongs to the owner's Computer Workspace; a shared
+        // reader sees the same shape as a Bot recorded before names were
+        // locked. Owner-only guidance stays the owner's: another reader
+        // learns neither how many memories the owner keeps nor which Model
+        // the Bot uses.
+        view.working_dir = None;
+        view.owner_memory_count = None;
+        view.uses_personal_model = None;
     } else {
-        value["granted_computers"] = json!(state.granted_computers(bot.id));
-        value["owner_memory_count"] = json!(owner_memory_counts.get(&bot.id).copied().unwrap_or(0));
-        value["uses_personal_model"] = json!(state.bot_uses_personal_model(bot));
-        hide_unreadable_workspace_dir(state, bot.computer, &mut value);
+        view.granted_computers = state.granted_computers(bot.id);
+        view.owner_memory_count = Some(owner_memory_counts.get(&bot.id).copied().unwrap_or(0));
+        view.uses_personal_model = Some(state.bot_uses_personal_model(bot));
+        if !workspace_folder_visible(state, bot.computer) {
+            view.working_dir = None;
+        }
     }
 
-    Ok(value)
+    Ok(BotListEntry {
+        bot: view,
+        viewer_chat,
+        primary,
+    })
 }
 
 /// Whether a Bot's locked folder name matches the folder its Computer serves.
@@ -132,16 +133,6 @@ pub(super) fn bot_workspace_dir_candidates(name: &str, bot: Id) -> Vec<String> {
     lowered
 }
 
-/// Removes `workspace_dir` from a Bot view when its Computer cannot serve
-/// that folder.
-fn hide_unreadable_workspace_dir(state: &State, computer: Id, value: &mut Value) {
-    if !workspace_folder_visible(state, computer)
-        && let Some(object) = value.as_object_mut()
-    {
-        object.remove("working_dir");
-    }
-}
-
 /// Lists the Bots the account may use, in projection order.
 pub(crate) async fn bot_list(
     context: &BotsEnv<'_>,
@@ -170,9 +161,9 @@ pub(crate) async fn bot_list(
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read(context.core.state, |state| {
+    read_json(context.core.state, |state| {
         let primary = state.primary_bot(account.id);
-        let bots: Vec<Value> = state
+        state
             .bots
             .values()
             .filter(|bot| bot.access.allows(bot.owner, account.id))
@@ -186,8 +177,7 @@ pub(crate) async fn bot_list(
                     &owner_memory_counts,
                 )
             })
-            .collect::<Result<_, ApiError>>()?;
-        Ok(Value::Array(bots))
+            .collect::<Result<Vec<BotListEntry>, ApiError>>()
     })
 }
 
@@ -205,7 +195,7 @@ pub(crate) async fn bot_show(
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read(context.core.state, |state| {
+    read_json(context.core.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
@@ -213,16 +203,11 @@ pub(crate) async fn bot_show(
             .computers
             .get(&bot.computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        let chat = state
-            .chat_with(bot.id, account.id)
-            .map(|chat| {
-                let mut chat = chat.clone();
-                chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
-                chat
-            })
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(json_error)?;
+        let chat = state.chat_with(bot.id, account.id).map(|chat| {
+            let mut chat = chat.clone();
+            chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
+            chat
+        });
         let primary = state.primary_bot(account.id);
         let mut computer = viewed_computer_for(
             computer,
@@ -235,17 +220,10 @@ pub(crate) async fn bot_show(
             account.id,
         );
         crate::computer::roster::fill_computer_roster(state, &mut computer, account.id);
-        Ok(json!({
-            "bot": viewed_bot(
-                state,
-                bot,
-                account.id,
-                primary,
-                usage,
-                &owner_memory_counts,
-            )?,
-            "computer": computer,
-            "chat": chat,
-        }))
+        Ok(BotShowResult {
+            bot: viewed_bot(state, bot, account.id, primary, usage, &owner_memory_counts)?,
+            computer,
+            chat,
+        })
     })
 }

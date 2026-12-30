@@ -2858,9 +2858,12 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(record.clone())
-            .await
-            .unwrap();
+        let projected = crate::store::ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         // Simulate the previous release's reader gate before appending so its
         // writer persists the legacy markers the upgraded Space must retain.
         sqlx::query(
@@ -3008,9 +3011,12 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(record.clone())
-            .await
-            .unwrap();
+        let projected = crate::store::ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         neha_record::entities::verify_hot_state_parity(
             &projected.shared_state().read().unwrap(),
             &expected,

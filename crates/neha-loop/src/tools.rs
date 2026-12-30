@@ -353,7 +353,17 @@ pub fn is_builtin(name: &str) -> bool {
 /// field before execution, and the recording layer sanitizes the raw value.
 #[must_use]
 pub fn takes_summary(tool: &str) -> bool {
-    matches!(tool, SHELL | SCREEN_ACT | RUN_SKILL_SCRIPT | TASK_COMPLETE)
+    matches!(
+        tool,
+        SHELL
+            | SCREEN_ACT
+            | RUN_SKILL_SCRIPT
+            | TASK_COMPLETE
+            | APP_WINDOWS
+            | APP_OBSERVE
+            | APP_ACT
+            | BROWSER_ACT
+    )
 }
 
 /// Returns whether a tool is a Record tool the loop answers itself.
@@ -533,7 +543,7 @@ pub fn specs() -> Vec<ToolSpec> {
 /// It carries a short intent phrase shown live on the User's progress bar and
 /// approval cards; [`parse`] accepts and drops it so it never enters an
 /// execution call.
-fn summary_schema() -> serde_json::Value {
+pub(super) fn summary_schema() -> serde_json::Value {
     json!({
         "type": "string",
         "minLength": 1,

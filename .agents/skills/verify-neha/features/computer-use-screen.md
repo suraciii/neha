@@ -76,7 +76,7 @@ Run these before claiming the feature is healthy; they are deterministic and do 
 cargo nextest run --locked --all-features -p neha-space server::screen_local
 cargo nextest run --locked --all-features -p neha-space server::vault
 cargo nextest run --locked --all-features -p neha-computer local::mcp
-cargo nextest run --locked --all-features -p neha-computer browser
+cargo nextest run --locked --all-features -p neha-computer-daemon browser
 cargo nextest run --locked --all-features -p neha-space auto_review
 cargo nextest run --locked --all-features -p neha-record state::tests::runs
 pnpm --dir ui exec vitest run src/app/App.computers.test.tsx

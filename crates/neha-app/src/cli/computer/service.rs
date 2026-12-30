@@ -451,7 +451,7 @@ mod linux {
     ) -> Result<PathBuf> {
         match scope {
             Scope::User => {
-                let directory = neha_computer::daemon::config_directory_from(
+                let directory = neha_computer_daemon::daemon::config_directory_from(
                     environment.neha_computer_home.clone(),
                     environment.xdg_config_home.clone(),
                     environment.home.clone(),

@@ -58,7 +58,7 @@ By default, closing the Neha window hides it to the macOS Dock/menu bar or the W
 Neha Desktop includes an optional floating Bot, a global **Quick Ask** bar, and **Point and Chat** screen selection on macOS and Windows. Enable **Desktop companion & Point and Chat** under **Settings → Preferences → Experimental features** on the computer you want to use it on.
 
 - **Quick Ask**: Click the floating Bot or press the global shortcut (`Option+Space` on macOS, `Ctrl+Alt+Q` on Windows) to ask any Bot from another app without switching windows. Every message and reply lives in that Bot's real Chat.
-- **Voice from Quick Ask**: When real-time voice conversation is enabled, the Voice button in Quick Ask starts a live conversation without showing the main window. The bar keeps a compact call strip with the Bot, its phase, **Mute**/**Unmute**, and **Hang up**. The Space view stays alive with audio and a sleep blocker while the call is active, so the call continues while Neha is in the background; ending it returns the bar to the start button. Hanging up releases the call without stopping the Bot's work or answering a waiting card. Linux and the web app keep the Voice Dock in the Chat instead.
+- **Voice from Quick Ask**: When real-time voice conversation is enabled, the Voice button in Quick Ask starts a live conversation without showing the main window. The bar keeps a compact call strip with the Bot, the Space that owns the call, its phase, **Mute**/**Unmute**, and **Hang up**. The Space view stays alive with audio and a sleep blocker while the call is active, so the call continues while Neha is in the background; ending it returns the bar to the start button. Hanging up releases the call without stopping the Bot's work or answering a waiting card. Only one call runs at a time across Spaces: the bar and the tray keep the active call visible and hang-up-able after you switch Spaces, and starting a call in another Space first ends the one already running. Linux and the web app keep the Voice Dock in the Chat instead.
 - **Point and Chat**: Click the pointer button in Quick Ask, or choose **Point and Chat…** from the floating Bot, menu bar, or tray menu. Hover to snap a page or app block (scroll to widen or narrow the block), drag to crop any region, or hold `Shift` while clicking or dragging to attach up to four regions at once. Password inputs are skipped automatically.
 - **Pin on top**: Click the pin button and drag the top bar to keep Quick Ask alongside a browser, document, or grading sheet while you work. While pinned, the global shortcut toggles Point and Chat directly without hiding the bar, and previous replies stay one click away.
 - **macOS permissions**: Point and Chat uses **Screen Recording** to capture cropped regions and **Accessibility** to snap blocks directly. If macOS asks for permission, open System Settings from the banner in Quick Ask and restart Neha if a new grant does not take effect immediately.
@@ -76,12 +76,12 @@ See [Reach a Local Space from a phone or another computer](remote-access.md) for
 
 ## Updates and release channels
 
-Packaged builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically and notify you in the menu and the **Spaces** footer.
+Packaged Release builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically, and packaged Nightly builds check the official Nightly feed. Release builds check shortly after launch and then every 12 hours; Nightly builds check shortly after launch and then every 6 hours. A newer version downloads differentially in the background, and the menu and the **Spaces** footer show progress and when it is ready.
 
 - Before installing an update, Neha stops your Local Space and Local Computer cleanly and backs up the local databases automatically.
 - If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.
-- Choose **Restart to Update** when you are ready; closing the window never triggers an unexpected install.
-- Use the **Receive Beta previews** toggle in the **Spaces** footer to opt in to or out of Beta releases. Turning Beta off never downgrades an installed app; it simply waits for the next Stable release.
+- Choose **Restart to Update** when you are ready; closing the window or quitting never installs an update automatically.
+- Nightly builds update only to newer Nightly builds and never switch back to Release automatically. Unsigned macOS Nightly builds do not update automatically. To move from Nightly back to Release, see [Release channels](install.md#release-channels).
 
 ## If your Local Space will not open after an update
 

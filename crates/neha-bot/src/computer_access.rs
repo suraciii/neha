@@ -492,7 +492,10 @@ pub fn run_allows_app_control(state: &State, run: &RunView) -> bool {
 /// The eligible granted Local Computers that currently offer application-control
 /// tools (`app_windows`, `app_observe`, `app_act`) to this Run.
 ///
-/// Subagents and unattended Runs never receive interactive desktop tools.
+/// Subagents and unattended Runs never receive interactive desktop tools. A
+/// Local Computer with a driver offers them even while an operating-system
+/// permission is still missing, so the Model can reach the in-conversation
+/// permission guide instead of never seeing the tools.
 #[must_use]
 pub fn eligible_granted_app_computers(
     state: &State,
@@ -518,7 +521,9 @@ pub fn eligible_granted_app_computers(
 /// or on an eligible granted Local Computer.
 ///
 /// This is the single authority read by `screens_offered` (tool offering) and
-/// `screen_tools_visible` (`neha:doc` `computer-use` guide visibility).
+/// `screen_tools_visible` (`neha:doc` `computer-use` guide visibility). Tool
+/// availability follows the driver; a missing operating-system permission is
+/// handled by the planner's `ComputerPermission` guide card.
 #[must_use]
 pub fn run_offers_app_tools(
     state: &State,

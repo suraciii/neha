@@ -35,9 +35,10 @@ use crate::commands::{
     BotsEnv, Outcome, append, append_with_secrets, checked_grant, computer_users,
     discard_hosted_workspace, effective_space_default_model_id, existing_outcome, fresh_hosted,
     hosted_workspace, json_error, load_deployment_catalog, local_computer, normalized_grants_for,
-    offer_computer, read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    offer_computer, read_json, recorded_outcome, replay_owned, stop_end_events, store_error,
     viewed_computer, viewed_computer_for,
 };
+use neha_space_api::responses::{BotListEntry, BotShowResult};
 
 mod create;
 mod delete;
@@ -230,7 +231,7 @@ fn resolve_selectable_model(
                 "the Bot's Model is disabled; choose another Model",
             ));
         }
-        if !model.tools {
+        if model.is_voice_only() || !model.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
             ));
@@ -244,7 +245,7 @@ fn resolve_selectable_model(
             .find(|model| model.id == selected)
             .cloned()
     }) {
-        if !model.tools {
+        if model.is_voice_only() || !model.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
             ));

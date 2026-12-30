@@ -29,7 +29,8 @@ export function groupViewItems(input: {
         ...(dot
           ? {
               dot,
-              dotLabel: dot === "waiting" ? t("chat.waiting.short") : t("group.threads.newReplies"),
+              dotLabel:
+                dot === "waiting" ? t("group.directory.waiting") : t("group.threads.newReplies"),
             }
           : {}),
       };

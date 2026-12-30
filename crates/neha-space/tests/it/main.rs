@@ -10,7 +10,6 @@ mod postgres_cluster;
 mod prompt_compaction;
 mod search;
 mod server;
-mod state_public;
 mod support;
 mod transfer_import;
 mod workers;

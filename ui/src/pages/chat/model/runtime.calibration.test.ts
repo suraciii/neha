@@ -1526,7 +1526,7 @@ describe("calibration", () => {
               run: "br1",
               id: "ab1",
               created_at: "2026-01-01T00:00:05.000Z",
-              waiting_on: "u2",
+              waiting_on: "u1",
               summary: "deploy board",
               approval: {
                 approval: "ab1",
@@ -1536,9 +1536,10 @@ describe("calibration", () => {
                 summary: "deploy board",
                 reason: "rule",
                 cautions: [],
-                waiting_on: "u2",
+                waiting_on: "u1",
                 decided: null,
                 can_answer: true,
+                direct: true,
               },
             },
           ],
@@ -1757,8 +1758,8 @@ function chatTakeoverItem(): AttentionItem {
   };
 }
 
-/// Another member's bounded Group Approval: not this User's to read in full,
-/// but the Space says this User may answer it.
+/// This User's direct (L1) bounded Group Approval: the Space lists it in
+/// attention_list because it waits directly on this reader.
 function boundedGroupApprovalItem(): AttentionItem {
   return {
     kind: "approval",
@@ -1768,7 +1769,7 @@ function boundedGroupApprovalItem(): AttentionItem {
     run: "gr1",
     id: "a4",
     created_at: "2026-01-01T00:00:05.000Z",
-    waiting_on: "u2",
+    waiting_on: "u1",
     summary: "run pwd",
     approval: {
       approval: "a4",
@@ -1778,9 +1779,10 @@ function boundedGroupApprovalItem(): AttentionItem {
       summary: "run pwd",
       reason: "rule",
       cautions: [],
-      waiting_on: "u2",
+      waiting_on: "u1",
       decided: null,
       can_answer: true,
+      direct: true,
     },
   } as unknown as AttentionItem;
 }

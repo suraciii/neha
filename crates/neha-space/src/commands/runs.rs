@@ -17,9 +17,7 @@ mod summary;
 
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
-pub(crate) use self::execution::offered_tools;
-pub(crate) use self::execution::{finish_quiet_run, finish_run};
-pub(crate) use self::mcp::discover_tools;
+pub(crate) use self::execution::{finish_quiet_run, finish_run, offered_tools};
 #[cfg(test)]
 pub(crate) use self::mcp::{
     append_recorded_space_management, discover_computer_mcp, run_may_manage_space,
@@ -283,7 +281,8 @@ pub(crate) async fn run_stop(
             )
             .await
             .map_err(store_error)?;
-            let mut drafts = stop_end_events(context.core, active).await?;
+            let mut drafts =
+                crate::commands::cleanup::stop_end_events(context.core, active).await?;
             {
                 let state = context
                     .core
@@ -641,38 +640,6 @@ async fn stop_target(
     Err(ApiError::not_found("no such run"))
 }
 
-/// The events that end a Run the acting User stops.
-///
-/// Every action the Run started and never finished gets an `ActionFinished`
-/// first, with status `unknown`: a stop can land while an action runs, and
-/// the record must not leave a started action without a recorded end. The
-/// cancelled `RunFinished` follows them.
-///
-/// The caller holds the Bot's gate from this read through the append that
-/// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) async fn stop_end_events(
-    context: &crate::commands::Core<'_>,
-    run: &neha_record::state::RunView,
-) -> Result<Vec<EventDraft>, ApiError> {
-    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
-        &context.store.reader(),
-        context.state,
-        &[run.id],
-    )
-    .await
-    .map_err(store_error)?
-    .remove(&run.id);
-    let drafts = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        neha_bot::run::drafts::stop_run_drafts_with(&state, run, pending_approval.as_ref())
-    };
-
-    Ok(drafts)
-}
-
 /// The live Subagent Runs one stopped Run owns, oldest first.
 ///
 /// A Subagent Run names the Run that spawned it in `subagent_parent`; a
@@ -873,10 +840,18 @@ pub(crate) async fn run_show(
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such run"))?;
         let process_labels = summary::ProcessLabels::from_actions(&selected.actions);
+        let home = selected
+            .computer
+            .or_else(|| state.bots.get(&selected.bot).map(|bot| bot.computer));
+        let app = summary::AppSummaryContext {
+            links: context.computers.links,
+            bot: selected.bot,
+            home,
+        };
         let charms = selected
             .actions
             .iter()
-            .map(|action| summary::for_action(&state, action, &process_labels))
+            .map(|action| summary::for_action(&state, action, &process_labels, Some(&app)))
             .collect::<Vec<_>>();
         (selected, charms)
     };

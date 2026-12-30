@@ -1163,7 +1163,7 @@ mod container_shell_tests {
 }
 
 /// The probe reports only the tools a Hosted Worker image really provides.
-#[cfg(all(test, unix, feature = "daemon"))]
+#[cfg(all(test, unix))]
 mod worker_tool_probe_tests {
     use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt as _;

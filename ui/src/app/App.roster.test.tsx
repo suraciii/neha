@@ -706,7 +706,7 @@ describe("App roster", () => {
     waitingIn("h1", "r1", "shell", "printf hi > a.txt");
     const view = await openChat();
     // The Chat on screen waits, and its header still says so.
-    await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
+    await waitFor(() => expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy());
 
     const scrolled: string[] = [];
     const hadScroll = Element.prototype.scrollIntoView;
@@ -715,7 +715,7 @@ describe("App roster", () => {
     };
     try {
       // The pill is the way to the card that asks.
-      fireEvent.click(element(view, ".chat__attention"));
+      fireEvent.click(view.getByRole("button", { name: "Approval needed" }));
       await waitFor(() => expect(scrolled).toEqual(["a-r1"]));
     } finally {
       Element.prototype.scrollIntoView = hadScroll;

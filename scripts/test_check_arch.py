@@ -79,6 +79,11 @@ def clean_repo(root: Path) -> None:
         "crates/neha-host/src/control_plane/tests.rs",
         "use crate::runtime::DeploymentRuntime;\n",
     )
+    for relative in check_arch.NEHA_APP_REQUEST_FILES:
+        write(root, relative, "pub fn ok() {}\n")
+    write(root, "crates/neha-computer-daemon/src/daemon/mod.rs", "pub fn ok() {}\n")
+    write(root, "apps/desktop/src/main.js", "// clean\n")
+    write(root, "apps/android/android/app/src/main/java/ai/neha/android/Ok.java", "class Ok {}\n")
 
 
 def write_allowlisted_domain_tokens(root: Path) -> None:
@@ -483,27 +488,51 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
         write(
             root,
             "crates/neha-host/src/control_plane/routes.rs",
-            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/mod.rs",
-            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/auth.rs",
-            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/tests.rs",
-            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); let _ = cp.store.identities; }\n",
         )
         write(
             root,
             "crates/neha-deployment/src/runtime/mod.rs",
             "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n"
             "#[cfg(test)]\nmod tests {\n"
             "    fn fixture(cp: &ControlPlane) { let _ = cp.store(); }\n"
             "}\n",
@@ -511,7 +540,7 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
         write(
             root,
             "crates/neha-deployment/src/tests/probe.rs",
-            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); let _ = cp.store.identities; }\n",
         )
         problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
@@ -519,23 +548,18 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
             "control_plane/mod.rs:1: ControlPlane::store must stay "
             '#[cfg(any(test, feature = "test-support"))]' in joined
         ), joined
-        assert (
-            "control_plane/routes.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert (
-            "control_plane/routes/mod.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert (
-            "control_plane/routes/auth.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert (
-            "neha-deployment/src/runtime/mod.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert "neha-deployment/src/runtime/mod.rs:4" not in joined, joined
+        for path in (
+            "control_plane/routes.rs",
+            "control_plane/routes/mod.rs",
+            "control_plane/routes/auth.rs",
+            "neha-deployment/src/runtime/mod.rs",
+        ):
+            for line in (1, 2, 5):
+                assert (
+                    f"{path}:{line}: production code must not reach the raw Host store"
+                    in joined
+                ), joined
+        assert "neha-deployment/src/runtime/mod.rs:10" not in joined, joined
         assert "neha-deployment/src/tests/probe.rs" not in joined, joined
         assert "control_plane/routes/tests.rs" not in joined, joined
 
@@ -552,7 +576,7 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
         problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "ControlPlane::store must stay" not in joined, joined
-        assert "production code must not call `.store()`" not in joined, joined
+        assert "production code must not reach the raw Host store" not in joined, joined
 
 
 def test_board_vault_upward_edges() -> None:
@@ -2091,6 +2115,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
         ("tokio::process", 'let _ = tokio::process::Command::new("x");'),
         ("SystemTime::now", "let _ = std::time::SystemTime::now();"),
         ("Instant::now", "let _ = std::time::Instant::now();"),
+        ("Timestamp::now", "let _ = neha::time::Timestamp::now();"),
     )
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2099,6 +2124,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
             root,
             "crates/neha/src/lib.rs",
             "mod production;\nmod conditional;\nmod grouped;\nmod inline_only;\n"
+            "mod time;\n"
             "#[cfg(test)]\nmod helper;\n",
         )
         production_body = "".join(
@@ -2112,11 +2138,15 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
             "pub fn production() {\n"
             f"{production_body}"
             "}\n"
-            "pub fn sanctioned_clock() -> neha::time::Timestamp {\n"
-            "    neha::time::Timestamp::now()\n"
-            "}\n"
             "#[cfg(feature = \"test-support\")]\n"
             'fn support() { let _ = std::env::var_os("X"); }\n',
+        )
+        # The single definition file of the clock seam is the only exemption
+        # for `Timestamp::now`; another file in the same crate is still flagged.
+        write(
+            root,
+            "crates/neha/src/time.rs",
+            "pub fn now() -> neha::time::Timestamp { neha::time::Timestamp::now() }\n",
         )
         write(
             root,
@@ -2151,8 +2181,8 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
 
         problems = run_checks(root, domain_io_allowlist=frozenset())
         joined = "\n".join(problems)
-        assert len(problems) == 11, problems
-        assert joined.count("crates/neha/src/production.rs:") == 8, joined
+        assert len(problems) == 12, problems
+        assert joined.count("crates/neha/src/production.rs:") == 9, joined
         assert joined.count("crates/neha/src/conditional.rs:") == 1, joined
         assert joined.count("crates/neha/src/grouped.rs:") == 2, joined
         for token, _ in token_snippets:
@@ -2162,6 +2192,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
             "crates/neha/src/tests/fixture.rs",
             "crates/neha/src/production_tests.rs",
             "crates/neha/src/inline_only.rs",
+            "crates/neha/src/time.rs",
         ):
             assert ignored not in joined, joined
 
@@ -2653,6 +2684,7 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
                 "/api/screens/{bot}", get(screen))
         ''')
         write(root, "ui/src/test/fixture.ts", 'const fake = "/api/me";')
+        write(root, "ui/src/test/fixture.test.ts", 'const fake = "/api/me";')
         write(root, "ui/src/generated/endpoints.ts", 'const me = "/api/me";')
         write(
             root,
@@ -2663,7 +2695,9 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
             'const ws = `wss://${host}/api/screens/${bot}`;\n'
             'const base_url = `${base}/api/me`;\n'
             'const absolute = "https://neha.example/api/me";\n'
-            "// `/api/commented`\n",
+            "// `/api/commented`\n"
+            "const node = <div>text</div>; // `/api/commented-jsx`\n"
+            "const split = `${host\n}/api/split`;\n",
         )
         write(
             root,
@@ -2681,15 +2715,105 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
             "crates/neha-app/src/cli/deployment_doctor.rs",
             'pub fn hint() -> String { format!("/api/host/config returned HTTP 500") }\n',
         )
+        for relative in check_arch.NEHA_APP_REQUEST_FILES:
+            if relative != "crates/neha-app/src/host.rs":
+                write(root, relative, "pub fn ok() {}\n")
+        write(root, "crates/neha-computer-daemon/src/daemon/mod.rs", "pub fn ok() {}\n")
+        write(root, "apps/desktop/src/generated/endpoints.js", 'const x = "/api/host/config";\n')
+        write(
+            root,
+            "apps/desktop/src/client.js",
+            '// "/api/host/commented"\n'
+            'const bad = "/api/host/config";\n'
+            'const tpl = `${origin}/api/space/bootstrap`;\n',
+        )
+        write(
+            root,
+            "apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java",
+            'class Endpoints { static final String CONFIG = "/api/host/config"; }\n',
+        )
+        write(
+            root,
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java",
+            '/** Calls {@code GET /api/host/config}. */\n'
+            'class Client {\n'
+            '    String a = "/api/host/config";\n'
+            '    // String ok = "/api/host/commented";\n'
+            '    String b = "https://neha.example/api/space/bootstrap";\n'
+            '    String c = String.format("%s/api/host/spaces", origin);\n'
+            '}\n',
+        )
         errors = check_arch.check_endpoint_paths(root)
-        assert len(errors) == 7, errors
+        assert len(errors) == 14, errors
         assert errors[0].startswith(f"{router}:5:"), errors
         assert errors[1].startswith("ui/src/client.tsx:2:"), errors
         assert errors[2].startswith("ui/src/client.tsx:4:"), errors
         assert errors[3].startswith("ui/src/client.tsx:5:"), errors
         assert errors[4].startswith("ui/src/client.tsx:6:"), errors
-        assert errors[5].startswith("crates/neha-app/src/host.rs:1:"), errors
-        assert errors[6].startswith("crates/neha-app/src/host.rs:7:"), errors
+        assert errors[5].startswith("ui/src/client.tsx:9:"), errors
+        assert errors[6].startswith("ui/src/test/fixture.ts:1:"), errors
+        assert errors[7].startswith("apps/desktop/src/client.js:2:"), errors
+        assert errors[8].startswith("apps/desktop/src/client.js:3:"), errors
+        assert errors[9].startswith(
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java:3:"
+        ), errors
+        assert errors[10].startswith(
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java:5:"
+        ), errors
+        assert errors[11].startswith(
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java:6:"
+        ), errors
+        assert errors[12].startswith("crates/neha-app/src/host.rs:1:"), errors
+        assert errors[13].startswith("crates/neha-app/src/host.rs:7:"), errors
+
+
+def test_endpoint_paths_scan_the_computer_daemon_and_require_listed_files() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        write(
+            root,
+            "crates/neha-computer-daemon/src/daemon/bot.rs",
+            'pub fn a(base: &str) -> String { format!("{base}/api/bot/tasks") }\n'
+            '// "/api/bot/commented"\n'
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            '    const PATH: &str = "/api/bot/tasks";\n'
+            "}\n",
+        )
+        write(
+            root,
+            "crates/neha-computer-daemon/src/daemon/channel.rs",
+            "pub fn ok() {}\n",
+        )
+        errors = check_arch.check_endpoint_paths(root)
+        assert any(
+            error.startswith("crates/neha-computer-daemon/src/daemon/bot.rs:1:")
+            for error in errors
+        ), errors
+        assert not any("daemon/bot.rs:3" in error or "daemon/bot.rs:6" in error for error in errors), errors
+        missing = [
+            error
+            for error in errors
+            if "NEHA_APP_REQUEST_FILES lists a missing request-building file" in error
+        ]
+        assert len(missing) == len(check_arch.NEHA_APP_REQUEST_FILES), errors
+        assert any("apps/desktop/src: missing Desktop source directory" in error for error in errors), errors
+        assert any(
+            "apps/android/android/app/src/main/java: missing Android source directory" in error
+            for error in errors
+        ), errors
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        for path in (root / "crates/neha-computer-daemon/src/daemon").rglob("*"):
+            path.unlink()
+        (root / "crates/neha-computer-daemon/src/daemon").rmdir()
+        errors = check_arch.check_endpoint_paths(root)
+        assert any(
+            "crates/neha-computer-daemon/src/daemon: missing Computer daemon directory" in error
+            for error in errors
+        ), errors
 
 
 def test_command_domain_fence_allowlist_only_shrinks() -> None:
@@ -2712,7 +2836,7 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
         ), problems[0]
         assert run_checks(root, command_domain_allowlist=frozenset({("board", "computers")})) == []
         # Keep shrinking the remaining orchestration edges.
-        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 8
+        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 6
         assert check_arch.COMMAND_DOMAIN_MODULES['space_info'] == 'accounts'
         for source, target in check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST:
             assert source in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)
@@ -2728,7 +2852,8 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             check_arch.COMMAND_SHARED_MODULES
         )
         assert {"dispatch", "management", "plane", "webhook"} <= check_arch.COMMAND_SHARED_MODULES
-        assert len(check_arch.COMMAND_SHARED_MODULES) == 20
+        assert "mcp_url_plugin" in check_arch.COMMAND_SHARED_MODULES
+        assert len(check_arch.COMMAND_SHARED_MODULES) == 21
 
 
 def test_command_domain_fence_requires_explicit_classification() -> None:

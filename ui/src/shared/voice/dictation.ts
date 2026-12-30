@@ -8,6 +8,7 @@ import {
   setDictationVoiceChoice,
 } from "@/shared/dictation";
 import { ApiError, api, type VoiceModelOption } from "@/shared/http";
+import { claimAudioChannel } from "./coordinator";
 import {
   createStreamingDictation,
   type StreamingDictationOutcome,
@@ -75,6 +76,9 @@ interface PendingTake {
   mimeType: string;
   provider?: string;
   model?: string;
+  streamingOnly?: boolean;
+  httpFallbackProvider?: string;
+  httpFallbackModel?: string;
 }
 
 // The generation guard every async step checks before it writes state or
@@ -150,9 +154,23 @@ export function createDictation(options: DictationOptions): DictationController 
       activeDictations.delete(activeToken);
     }
   };
+  let releaseAudioChannel: (() => void) | null = null;
+  const releaseDictationChannel = () => {
+    releaseAudioChannel?.();
+    releaseAudioChannel = null;
+  };
+  const claimDictationChannel = () => {
+    releaseDictationChannel();
+    releaseAudioChannel = claimAudioChannel("dictation", () => {
+      // Read-aloud, a file player, or a live call took the audio channel:
+      // discard this dictation instead of recording or transcribing alongside.
+      void cancel();
+    });
+  };
   const setPhase = (next: DictationPhase) => {
     currentPhase = next;
     setPhaseSignal(next);
+    if (next === "idle" || next === "failed") releaseDictationChannel();
     syncActive();
   };
   const setPending = (next: PendingTake | null) => {
@@ -169,6 +187,16 @@ export function createDictation(options: DictationOptions): DictationController 
   let pendingStop = false;
   let selectedProvider: string | undefined;
   let selectedModel: string | undefined;
+  let selectedStreamingOnly = false;
+  let httpFallbackProvider: string | undefined;
+  let httpFallbackModel: string | undefined;
+  const clearSelectedModels = () => {
+    selectedProvider = undefined;
+    selectedModel = undefined;
+    selectedStreamingOnly = false;
+    httpFallbackProvider = undefined;
+    httpFallbackModel = undefined;
+  };
   // Primed inside the tap's gesture stack before the first await, then handed
   // to the recorder (which closes it) or closed here when recording never
   // starts. It is never left suspended or dangling.
@@ -199,8 +227,7 @@ export function createDictation(options: DictationOptions): DictationController 
 
   const completeWithText = (text: string, rawText: string, polished: boolean) => {
     setPending(null);
-    selectedProvider = undefined;
-    selectedModel = undefined;
+    clearSelectedModels();
     setFailure(null);
     setLocked(false);
     setElapsedMs(0);
@@ -211,9 +238,13 @@ export function createDictation(options: DictationOptions): DictationController 
     options.onInsert(text, { rawText, polished });
   };
 
-  const failEmpty = () => {
+  const failEmpty = (canRetry = true) => {
+    if (!canRetry) {
+      setPending(null);
+      clearSelectedModels();
+    }
     setPhase("failed");
-    setFailure({ kind: "empty", retryable: true });
+    setFailure({ kind: "empty", retryable: canRetry });
     setLocked(false);
     setPartialSignal("");
     notify("notice");
@@ -271,8 +302,7 @@ export function createDictation(options: DictationOptions): DictationController 
       const next = classifyRequestError(error);
       if (!next.retryable) {
         setPending(null);
-        selectedProvider = undefined;
-        selectedModel = undefined;
+        clearSelectedModels();
       }
       setPhase("failed");
       setFailure(next);
@@ -332,14 +362,18 @@ export function createDictation(options: DictationOptions): DictationController 
     return { kind: "upstream", retryable: true };
   }
 
-  function failStreaming(error: Extract<StreamingDictationOutcome, { kind: "error" }>) {
+  function failStreaming(
+    error: Extract<StreamingDictationOutcome, { kind: "error" }>,
+    canRetryHttp: boolean,
+  ) {
     // Keep the recorded Blob only when a manual POST Retry can plausibly
-    // succeed; authorization/validation failures would be rejected again.
-    const next = classifyStreamingError(error.code);
+    // succeed; authorization/validation failures or streaming-only Models
+    // without an HTTP fallback cannot be retried via POST.
+    const classified = classifyStreamingError(error.code);
+    const next: DictationFailure = canRetryHttp ? classified : { ...classified, retryable: false };
     if (!next.retryable) {
       setPending(null);
-      selectedProvider = undefined;
-      selectedModel = undefined;
+      clearSelectedModels();
     }
     setPhase("failed");
     setFailure(next);
@@ -363,26 +397,52 @@ export function createDictation(options: DictationOptions): DictationController 
     }
     if (!isCurrent(activeGeneration)) return;
     setPartialSignal("");
+    const canRetryHttp = !record.streamingOnly || Boolean(record.httpFallbackProvider);
     if (outcome?.kind === "final") {
       if (outcome.text.trim() === "") {
-        failEmpty();
+        failEmpty(canRetryHttp);
         return;
       }
       completeWithText(outcome.text, outcome.rawText || outcome.text, outcome.polished);
       return;
     }
     if (outcome?.kind === "empty") {
-      failEmpty();
+      failEmpty(canRetryHttp);
       return;
     }
     if (outcome?.kind === "error" && !outcome.recoverable) {
-      failStreaming(outcome);
+      failStreaming(outcome, canRetryHttp);
       return;
     }
     if (outcome?.kind === "cancelled") return;
     // A recoverable error, a closed/unavailable socket, or no streaming
-    // attempt at all keeps the recorded Blob and uses the existing POST path.
-    await runTranscription(record, activeGeneration);
+    // attempt at all keeps the recorded Blob and uses the existing POST path
+    // ONLY when an HTTP-capable transcription Model exists. Streaming-only
+    // Models (e.g. Deepgram Nova/Flux) are rejected by `/api/voice/transcribe`.
+    if (!canRetryHttp) {
+      setPending(null);
+      clearSelectedModels();
+      setPhase("failed");
+      setFailure(
+        outcome?.kind === "error"
+          ? { ...classifyStreamingError(outcome.code), retryable: false }
+          : { kind: "upstream", retryable: false },
+      );
+      setLocked(false);
+      setLevel(0);
+      notify("notice");
+      return;
+    }
+    const httpRecord: PendingTake = record.streamingOnly
+      ? {
+          ...record,
+          provider: record.httpFallbackProvider,
+          model: record.httpFallbackModel,
+          streamingOnly: false,
+        }
+      : record;
+    setPending(httpRecord);
+    await runTranscription(httpRecord, activeGeneration);
   }
 
   async function start(): Promise<void> {
@@ -407,6 +467,9 @@ export function createDictation(options: DictationOptions): DictationController 
       return;
     }
 
+    // Claiming the channel silences read-aloud and file audio before the
+    // microphone opens; another channel claiming later cancels this visit.
+    claimDictationChannel();
     // Priming happens synchronously in the gesture stack, before the config
     // read or any permission prompt can let the autoplay gesture expire.
     primedAudioContext = openDictationAudioContext();
@@ -451,6 +514,14 @@ export function createDictation(options: DictationOptions): DictationController 
 
     selectedProvider = choice.provider_id;
     selectedModel = choice.model_id;
+    selectedStreamingOnly = Boolean(choice.streaming_only);
+    const httpFallback = selectedStreamingOnly
+      ? config.auto && !config.auto.streaming_only
+        ? config.auto
+        : (config.models.find((model) => !model.streaming_only) ?? null)
+      : null;
+    httpFallbackProvider = httpFallback?.provider_id;
+    httpFallbackModel = httpFallback?.model_id;
     const primed = primedAudioContext;
     primedAudioContext = null;
     let activeRecorder: DictationRecorder;
@@ -465,11 +536,38 @@ export function createDictation(options: DictationOptions): DictationController 
           if (!isCurrent(activeGeneration) || phase() !== "recording") return;
           streaming?.sendPcm(pcm);
         },
+        onInterrupted: (failure) => {
+          if (!isCurrent(activeGeneration) || recorder !== activeRecorder) return;
+          if (phase() !== "recording") return;
+          if (failure === null) {
+            // The microphone track ended (for example it was unplugged):
+            // finish the take through the normal stop path so usable speech
+            // still transcribes and a silent take gets its calm notice.
+            void stop();
+            return;
+          }
+          void (async () => {
+            if (recorder === activeRecorder) recorder = null;
+            clearElapsedTimer();
+            stopStreaming(false);
+            clearSelectedModels();
+            setPartialSignal("");
+            setLevel(0);
+            setLocked(false);
+            setPhase("failed");
+            setFailure({ kind: "recording", retryable: true });
+            notify("notice");
+            try {
+              await activeRecorder.cancel();
+            } catch {
+              // Releasing an interrupted recorder is best effort.
+            }
+          })();
+        },
       });
     } catch {
       closeDictationAudioContext(primed);
-      selectedProvider = undefined;
-      selectedModel = undefined;
+      clearSelectedModels();
       setPhase("idle");
       setLocked(false);
       setFailure({ kind: "recording", retryable: true });
@@ -486,8 +584,7 @@ export function createDictation(options: DictationOptions): DictationController 
         return;
       }
       void activeRecorder.cancel();
-      selectedProvider = undefined;
-      selectedModel = undefined;
+      clearSelectedModels();
       const kind = recorderFailureKind(error);
       setPhase("idle");
       setLevel(0);
@@ -539,8 +636,7 @@ export function createDictation(options: DictationOptions): DictationController 
       if (!isCurrent(activeGeneration)) return;
       setPhase("idle");
       setLevel(0);
-      selectedProvider = undefined;
-      selectedModel = undefined;
+      clearSelectedModels();
       setFailure({ kind: "recording", retryable: true });
       notify("notice");
       return;
@@ -555,8 +651,7 @@ export function createDictation(options: DictationOptions): DictationController 
     if (take.silent) {
       // A silent take never becomes a request and never keeps a Blob to retry.
       stopStreaming(false);
-      selectedProvider = undefined;
-      selectedModel = undefined;
+      clearSelectedModels();
       setPending(null);
       setPartialSignal("");
       setPhase("idle");
@@ -570,6 +665,9 @@ export function createDictation(options: DictationOptions): DictationController 
       mimeType: take.mimeType,
       ...(selectedProvider === undefined ? {} : { provider: selectedProvider }),
       ...(selectedModel === undefined ? {} : { model: selectedModel }),
+      ...(selectedStreamingOnly ? { streamingOnly: true } : {}),
+      ...(httpFallbackProvider === undefined ? {} : { httpFallbackProvider }),
+      ...(httpFallbackModel === undefined ? {} : { httpFallbackModel }),
     };
     setPending(record);
     await finishTranscription(record, activeGeneration);
@@ -579,6 +677,26 @@ export function createDictation(options: DictationOptions): DictationController 
     if (disposed) return;
     const record = pending();
     if (record === null || phase() !== "failed") return;
+    if (record.streamingOnly) {
+      if (!record.httpFallbackProvider) {
+        setPending(null);
+        clearSelectedModels();
+        setFailure({ kind: "upstream", retryable: false });
+        notify("notice");
+        return;
+      }
+      const fallbackRecord: PendingTake = {
+        ...record,
+        provider: record.httpFallbackProvider,
+        model: record.httpFallbackModel,
+        streamingOnly: false,
+      };
+      setPending(fallbackRecord);
+      stopStreaming(true);
+      setPartialSignal("");
+      await runTranscription(fallbackRecord, generation);
+      return;
+    }
     stopStreaming(true);
     setPartialSignal("");
     await runTranscription(record, generation);
@@ -597,8 +715,7 @@ export function createDictation(options: DictationOptions): DictationController 
     releasePrimedAudioContext();
     const activeRecorder = recorder;
     recorder = null;
-    selectedProvider = undefined;
-    selectedModel = undefined;
+    clearSelectedModels();
     setPending(null);
     setFailure(null);
     setLevel(0);
@@ -620,8 +737,7 @@ export function createDictation(options: DictationOptions): DictationController 
     stopStreaming(true);
     setPartialSignal("");
     setPending(null);
-    selectedProvider = undefined;
-    selectedModel = undefined;
+    clearSelectedModels();
     if (phase() === "failed" || phase() === "idle") setPhase("idle");
     setFailure(null);
     setLevel(0);
@@ -658,6 +774,7 @@ export function createDictation(options: DictationOptions): DictationController 
     if (disposed) return;
     disposed = true;
     activeDictations.delete(activeToken);
+    releaseDictationChannel();
     generation += 1;
     clearElapsedTimer();
     pendingStop = false;
@@ -668,8 +785,7 @@ export function createDictation(options: DictationOptions): DictationController 
     releasePrimedAudioContext();
     const activeRecorder = recorder;
     recorder = null;
-    selectedProvider = undefined;
-    selectedModel = undefined;
+    clearSelectedModels();
     // The owning component is unmounting, so no reactive write runs inside its
     // cleanup scope; every async result is dropped by the disposed guard.
     if (activeRecorder) {

@@ -307,7 +307,8 @@
     flex: none;
   }
 
-  .voice-dock__screen-done {
+  .voice-dock__screen-done,
+  .voice-dock__stop {
     flex: none;
   }
 
@@ -348,6 +349,11 @@
     .voice-dock__talk {
       grid-column: 1 / 3;
       padding-inline: var(--sp-1);
+    }
+
+    .voice-dock__row:has(.voice-dock__talk) .voice-dock__stop {
+      grid-column: 1 / -1;
+      justify-self: end;
     }
 
     .voice-dock__mode .icon,

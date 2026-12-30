@@ -23,6 +23,7 @@ use super::{
     BoardEnv, CommandEnvelope, Outcome, append, json_error, read, read_json, recorded_outcome,
     replay_owned, store_error,
 };
+use crate::commands::authority::group_read;
 
 mod boards;
 mod bot_ops;
@@ -51,9 +52,7 @@ pub(crate) use self::schedule::{
     queue_draft_alignment_run, schedule_container, schedule_for_bot, schedule_freed_bots,
     schedule_ready_containers,
 };
-pub(crate) use self::tasks::{
-    TaskCreateOptions, require_unified_group_task_writable, task_create, task_create_from_bot,
-};
+pub(crate) use self::tasks::{TaskCreateOptions, task_create, task_create_from_bot};
 pub(super) use self::tasks::{
     task_cancel, task_complete, task_list, task_promote, task_reopen, task_set_state, task_show,
     task_update,
@@ -66,18 +65,6 @@ pub(crate) use self::delivery::claim_cascade_drafts_except;
 pub(crate) use self::delivery::claim_unreadable;
 use self::schedule::{schedule_container_locked, schedule_ready};
 use self::tasks::{TaskWriter, load_task, validate_task_assignee_reason};
-
-pub(crate) fn group_read(
-    state: &neha_record::state::State,
-    group: Id,
-    account: Id,
-) -> Result<(), ApiError> {
-    if state.is_threaded_container(group) && state.reads_container(group, account) {
-        Ok(())
-    } else {
-        Err(ApiError::not_found("no such Group or Board"))
-    }
-}
 
 fn group_post(state: &neha_record::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     group_read(state, group, account)?;

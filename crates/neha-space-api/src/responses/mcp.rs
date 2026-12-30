@@ -207,7 +207,7 @@ pub enum McpAppCallResult {
         /// Always `auth_required`.
         status: McpAppAuthStatus,
         /// The server.
-        server: Id,
+        server: String,
     },
 }
 
@@ -277,7 +277,7 @@ pub enum McpAppResourceResult {
         /// Always `auth_required`.
         status: McpAppAuthStatus,
         /// The server.
-        server: Id,
+        server: String,
     },
 }
 

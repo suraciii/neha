@@ -94,7 +94,7 @@ async fn a_non_owner_run_hides_the_local_workspace_and_the_owners_directory() {
             let cards = approvals_in(&mut local.socket, Some(group)).await;
             if let Some(card) = cards
                 .into_iter()
-                .find(|card| card["waiting_on"] == json!(eve) && card["bot"] == json!(local.bot))
+                .find(|card| card["acting"] == json!(eve) && card["bot"] == json!(local.bot))
             {
                 found = Some(card);
                 break;
@@ -443,6 +443,146 @@ async fn a_restart_answers_an_interrupted_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn recovered_empty_reply_error_matches_message_text() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": "/tmp/workspace"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "hello", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "usage": {"uncached_input": 5, "cache_read": 0, "cache_write": 0, "output": 2, "reasoning": 0},
+                "tool_calls": 0,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [],
+                "usage": null,
+            }),
+        )
+        .acting(user),
+    ];
+    store
+        .append(AppendRequest::new(command, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
+
+    let running = crate::start(home, 0).await.unwrap();
+    let mut recovered = None;
+    for _ in 0..500 {
+        recovered = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap();
+        if recovered.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let recovered = recovered.expect("the recovered Run reaches a terminal row");
+    let messages = running
+        .test_fields()
+        .store
+        .reader()
+        .messages_after(recovered.chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    let reply = messages
+        .iter()
+        .find(|m| Some(m.id) == recovered.reply)
+        .expect("the recovered failure posts a reply");
+    assert_eq!(
+        reply.text, "The Model returned an empty reply.",
+        "the recovered Message carries the unified sentence"
+    );
+    assert_eq!(
+        recovered.error.as_deref(),
+        Some("The Model returned an empty reply."),
+        "the RunFinished error matches the recovered Message text"
+    );
+    assert_eq!(
+        recovered.error_code.as_deref(),
+        Some("empty_reply"),
+        "the recovered failure names its stable class"
+    );
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restart_notifies_about_the_run_it_fails() {
     use neha::record::{Author, EventDraft, EventKind};
 
@@ -551,7 +691,9 @@ async fn a_restart_notifies_about_the_run_it_fails() {
     store.close().await.unwrap();
     rebuild_projections_offline(&home).await;
 
-    let running = crate::start(home, 0).await.unwrap();
+    let running = crate::support::start_with_loopback_push(home, 0)
+        .await
+        .unwrap();
     neha_space::test_support::server::register_test_session(
         &running,
         registered,
@@ -565,28 +707,6 @@ async fn a_restart_notifies_about_the_run_it_fails() {
         .unwrap();
     assert!(request.contains("authorization: vapid t="), "{request}");
     assert!(request.contains("content-encoding: aes128gcm"), "{request}");
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // Each step reads a different directory: the Run has no step cap, and a Run
-    // that instead repeated one identical call would rightly be stopped by the
-    // repeated-success guard before reaching the ninth.
-    let mut script: Vec<ScriptedReply> = (0..9)
-        .map(|index| tool("list_files", json!({"path": format!("dir-{index}")})))
-        .collect();
-    script.push(text("I answered after nine steps."));
-    let (base, provider_task) = scripted_provider(script).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-
-    let answered = send(&mut socket, chat, "keep listing files").await;
-    assert_eq!(answered["status"], "succeeded");
-    assert_eq!(answered["text"], "I answered after nine steps.");
-    socket.close(None).await.unwrap();
-    provider_task.abort();
     running.shutdown().await;
 }
 

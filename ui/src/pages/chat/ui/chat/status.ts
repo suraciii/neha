@@ -1,31 +1,42 @@
 import { createMemo } from "solid-js";
-import type { GroupApproval } from "@/shared/api";
+import type {
+  Account,
+  Approval,
+  Bot,
+  Chat,
+  ChatStatus,
+  Group,
+  GroupApproval,
+  QuestionView,
+  RunProgress,
+  RunWait,
+  VaultRequest,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "@/shared/lib/chat";
 import { isRequestAnswered } from "../../model/credentials";
 import type { ChatIdentity } from "./identity";
-import type { ChatViewProps } from "./props";
 
-type ChatStatusProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "group"
-  | "bot"
-  | "chat"
-  | "groupApprovals"
-  | "approvals"
-  | "credentials"
-  | "questions"
-  | "status"
-  | "queue"
-  | "waiting"
-  | "waitingRun"
-  | "groupWaitingOn"
->;
+// The status projection's flat live source: the Conversation's records, run
+// state, and the Group-level wait it belongs to.
+export interface ChatStatusProps {
+  account: Account;
+  group?: Group | null;
+  bot: Bot | null;
+  chat?: Chat | null;
+  groupApprovals?: GroupApproval[];
+  approvals: Approval[];
+  credentials: VaultRequest[];
+  questions: Record<string, QuestionView>;
+  status: ChatStatus;
+  queue: RunProgress | null;
+  waiting: RunWait | null;
+  waitingRun: string | null;
+}
 
 // The one status projection the header, stream, and composer read. Keeping the
 // precedence here prevents three surfaces from naming the same wait differently.
-export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity) {
+export function createChatStatus(props: ChatStatusProps, _identity: ChatIdentity) {
   const approvalCards = (): GroupApproval[] =>
     props.group ? (props.groupApprovals ?? []) : props.approvals;
   const waiting = createMemo(() =>
@@ -70,15 +81,9 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   const waitingLabel = () =>
     questionWaiting()
       ? t("chat.waiting.question")
-      : props.group
-        ? props.groupWaitingOn === props.account.id
-          ? t("group.waiting.you")
-          : props.groupWaitingOn
-            ? t("group.waiting.other", { name: identity.userNameOf(props.groupWaitingOn) })
-            : t("group.waiting.another")
-        : !approvalWaiting() && credentialWaiting()
-          ? t("chat.waiting.credential")
-          : t("chat.waiting");
+      : !approvalWaiting() && credentialWaiting()
+        ? t("chat.waiting.credential")
+        : t("chat.waiting");
 
   // What the wait is for: an Approval names no screen wait, so only a Run
   // waiting for its screen carries one.
@@ -104,7 +109,12 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     const wait = props.waiting;
     if (!run || !wait || wait.reason !== "control_request" || wait.answer === "not_now")
       return null;
-    return { run, text: wait.text ?? null, accepted: wait.answer === "take_control" };
+    return {
+      run,
+      request: wait.request ?? null,
+      text: wait.text ?? null,
+      accepted: wait.answer === "take_control",
+    };
   };
 
   // The one notice the composer still needs: a wait changes what sending does,

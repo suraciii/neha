@@ -512,6 +512,79 @@ pub(crate) fn run_failed(locale: ChannelLocale, error: &str) -> String {
     }
 }
 
+/// The longest failure excerpt a channel message carries.
+pub(crate) const ERROR_TEXT_LIMIT: usize = 500;
+
+/// Renders a finished-Run failure as a natural sentence in the channel's
+/// locale. Known failure classes map to fixed localized copy; an unknown class
+/// falls back to the truncated raw error text.
+pub(crate) fn localized_run_failure(
+    locale: ChannelLocale,
+    error_code: Option<&str>,
+    raw_error: &str,
+) -> String {
+    let known = match error_code {
+        Some("truncated") => Some((
+            "这次内容太长，没能一次写完。回复「继续」让我接着写，或者先说想看哪一部分。",
+            "This reply was too long to finish in one go. Reply \"continue\" to pick up where I stopped, or let me know which part to start with.",
+        )),
+        Some("empty_reply") => Some((
+            "这次没有生成回复，请重试，或换个说法试试。",
+            "I couldn't generate a reply this time. Try again, or rephrase what you need.",
+        )),
+        Some("rate_limited") => Some((
+            "模型服务暂时繁忙，请稍后重试。",
+            "The model service is temporarily busy. Please try again shortly.",
+        )),
+        Some("provider_unavailable") => Some((
+            "模型服务暂时不可用，请稍后重试。",
+            "The model service is temporarily unavailable. Please try again shortly.",
+        )),
+        Some("stream_ended") => Some((
+            "回复在完成前中断了，请重试。",
+            "The reply stopped before it finished. Please try again.",
+        )),
+        Some("filtered") => Some((
+            "这次内容被模型服务拦截了，请换个说法再试。",
+            "The model service filtered this reply. Try rephrasing it.",
+        )),
+        Some("context_too_long") => Some((
+            "这次对话内容太长了，请先说重点或开启新一轮。",
+            "This conversation is too long for the model. Try starting with the key point.",
+        )),
+        Some("auth_failed") => Some((
+            "模型凭证未通过验证，请检查设置。",
+            "The model credential was rejected. Check your settings.",
+        )),
+        Some("request_rejected") => Some((
+            "模型服务拒绝了这次请求，请稍后重试。",
+            "The model service rejected this request. Please try again.",
+        )),
+        Some("budget_exceeded") => Some((
+            "这次任务达到了用量上限。",
+            "This run reached its usage limit.",
+        )),
+        Some("quota_exceeded") => Some((
+            "额度已用完，请稍后再试。",
+            "Your quota is used up. Please try again later.",
+        )),
+        _ => None,
+    };
+    if let Some((zh, en)) = known {
+        let body = match locale {
+            ChannelLocale::Zh => zh,
+            ChannelLocale::En => en,
+        };
+        return run_failed(locale, body);
+    }
+    let fallback = raw_error.trim();
+    if fallback.is_empty() {
+        return run_failed(locale, unknown_reason(locale));
+    }
+    let clipped: String = fallback.chars().take(ERROR_TEXT_LIMIT).collect();
+    run_failed(locale, &clipped)
+}
+
 pub(crate) fn run_completed_fallback(locale: ChannelLocale) -> &'static str {
     match locale {
         ChannelLocale::Zh => "任务已完成。",

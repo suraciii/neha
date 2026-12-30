@@ -318,6 +318,94 @@ async fn bot_update_refuses_a_disabled_provider_or_model() {
     );
 }
 
+#[tokio::test]
+async fn bot_create_and_update_refuse_a_voice_only_model() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let provider = Id::new();
+    let chat = Id::new();
+    let voice = Id::new();
+    space
+        .record(
+            Id::new(),
+            "voice-only-bot-model",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ProviderAdded,
+                    Author::User(owner),
+                    json!({
+                        "provider": provider,
+                        "protocol": "chat_completions",
+                        "base_url": "http://127.0.0.1:9/v1",
+                        "models": [
+                            {
+                                "id": chat,
+                                "name": "chat",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "tools": true,
+                                "thinking_levels": [],
+                            },
+                            {
+                                "id": voice,
+                                "name": "gpt-realtime",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "tools": true,
+                                "thinking_levels": [],
+                            },
+                        ],
+                        "default_model": chat,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let account = Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    // A realtime Model is projected without tools and cannot be selected.
+    let created = create_bot(&space, &account, Some(chat), "create:chat")
+        .await
+        .unwrap();
+    let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+    for (model, fingerprint) in [(voice, "create:voice"), (voice, "update:voice")] {
+        let result = if fingerprint.starts_with("create") {
+            create_bot(&space, &account, Some(model), fingerprint).await
+        } else {
+            bot_update(
+                &space.context().bots_env(),
+                &account,
+                Id::new(),
+                fingerprint.to_owned(),
+                model_update(bot, model),
+            )
+            .await
+        };
+        let error = result
+            .err()
+            .expect("a voice-only Model cannot be a Bot Model");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("cannot call tools"),
+            "a voice-only Model cannot call tools: {error}"
+        );
+    }
+}
+
 /// A Space where one owner has two Bots, so it has a Primary Bot and
 /// another.
 async fn space_with_two_owned_bots() -> (DisabledSelections, Id, Id) {
@@ -1941,6 +2029,82 @@ async fn a_deleted_bots_folder_stays_taken_for_a_new_bot() {
 }
 
 #[tokio::test]
+async fn a_bot_list_keeps_the_null_viewer_chat_and_empty_granted_computers() {
+    let (space, account, computer, _, _) = primary_space(true).await;
+    let computer = computer.expect("the existing Space Computer");
+    let context = space.context();
+    ensure_primary_bot(&context.workspace_env(), &account)
+        .await
+        .unwrap()
+        .expect("the primary Bot");
+    let created = create_named_bot(&space, &account, computer, "Scout", "null-viewer-chat").await;
+    let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+    let member = Id::new();
+    space
+        .record(
+            Id::new(),
+            "add-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member),
+                json!({"display_name": "Bo", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    bot_sharing(
+        &space.context().bots_env(),
+        &account,
+        Id::new(),
+        "share-null-viewer-chat".to_owned(),
+        BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        },
+    )
+    .await
+    .unwrap();
+    let member_account = Account {
+        id: member,
+        display_name: "Bo".to_owned(),
+        is_admin: false,
+        role: neha::role::Role::Member,
+    };
+    let listed = bot_list(&space.context().bots_env(), &member_account)
+        .await
+        .unwrap();
+    let entry = listed
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(bot))
+        .expect("the member lists the shared Bot");
+    assert!(
+        entry.get("viewer_chat").is_some(),
+        "a list keeps the null viewer_chat: {entry}"
+    );
+    assert!(entry["viewer_chat"].is_null(), "{entry}");
+    assert_eq!(entry["granted_computers"], json!([]), "{entry}");
+
+    let owned = bot_list(&space.context().bots_env(), &account)
+        .await
+        .unwrap();
+    let owned_entry = owned
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(bot))
+        .expect("the owner lists the Bot");
+    assert_eq!(
+        owned_entry["granted_computers"],
+        json!([]),
+        "an owner with no Computer grants still reads an empty array: {owned_entry}"
+    );
+}
+
+#[tokio::test]
 async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
     let (space, account, computer, _, _) = primary_space(true).await;
     let computer = computer.expect("the existing Space Computer");
@@ -1957,7 +2121,7 @@ async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
         &HashMap::new(),
     )
     .unwrap();
-    assert_eq!(owner_view["working_dir"], json!("Scout"));
+    assert_eq!(owner_view.bot.working_dir.as_deref(), Some("Scout"));
     let other = Id::new();
     let shared_view = viewed_bot(
         &state,
@@ -1969,13 +2133,13 @@ async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
     )
     .unwrap();
     assert!(
-        shared_view.get("working_dir").is_none(),
-        "another reader never sees the folder: {shared_view}"
+        shared_view.bot.working_dir.is_none(),
+        "another reader never sees the folder: {shared_view:?}"
     );
-    assert_eq!(owner_view["owner_memory_count"], json!(0));
-    assert_eq!(owner_view["uses_personal_model"], json!(false));
-    assert!(shared_view.get("owner_memory_count").is_none());
-    assert!(shared_view.get("uses_personal_model").is_none());
+    assert_eq!(owner_view.bot.owner_memory_count, Some(0));
+    assert_eq!(owner_view.bot.uses_personal_model, Some(false));
+    assert!(shared_view.bot.owner_memory_count.is_none());
+    assert!(shared_view.bot.uses_personal_model.is_none());
 }
 #[tokio::test]
 async fn an_ssh_computer_never_shows_a_local_locked_folder() {
@@ -2611,8 +2775,8 @@ async fn owner_bot_view_counts_owner_memories_and_reports_personal_model() {
             &counts,
         )
         .unwrap();
-        assert!(other_view.get("owner_memory_count").is_none());
-        assert!(other_view.get("uses_personal_model").is_none());
+        assert!(other_view.bot.owner_memory_count.is_none());
+        assert!(other_view.bot.uses_personal_model.is_none());
     }
 }
 

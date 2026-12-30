@@ -10,11 +10,16 @@ const {
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,
   INSTALL_WATCHDOG_MS,
+  NIGHTLY_CHECK_INTERVAL_MS,
+  NIGHTLY_CHANNEL_URL,
+  NIGHTLY_COMMITS_URL,
   STATUS,
+  buildSupport,
   compareVersions,
   createDesktopUpdater,
   createUpdater,
   isNewerVersion,
+  parseNightlyVersion,
 } = require("../src/updater");
 
 function fakeClock() {
@@ -1451,7 +1456,9 @@ test("a Space-triggered update reads the Space's proxy feed with its ticket and 
   assert.deepEqual(fake.calls, ["check", "download"]);
   assert.equal(feeds.length, 2);
   assert.equal(feeds[0].provider, "generic");
-  assert.equal(feeds[0].url, "https://space.example/api/computer/update/desktop");
+  // electron-updater treats the feed URL as a base directory; the trailing
+  // slash is the endpoint builder's `{filename}` boundary.
+  assert.equal(feeds[0].url, "https://space.example/api/computer/update/desktop/");
   assert.equal(feeds[0].requestHeaders.authorization, "Bearer ticket-1");
   assert.equal(feeds[1].provider, "github", "the packaged app's own feed goes back");
   assert.equal(fake.api.requestHeaders, null);
@@ -1554,7 +1561,7 @@ test("a Space-triggered update reads the Space's proxy feed with its ticket and 
     expected_sha256: loopbackDigest,
   });
   assert.equal(local.ok, true);
-  assert.equal(loopbackFeeds[0].url, "http://127.0.0.1:7337/api/computer/update/desktop");
+  assert.equal(loopbackFeeds[0].url, "http://127.0.0.1:7337/api/computer/update/desktop/");
 });
 
 test("a Space package with the wrong digest never becomes Ready or reaches quitAndInstall", async (t) => {
@@ -1868,4 +1875,457 @@ test("a Space feed 404 is never misreported as up-to-date and an expired Space B
     false,
     "expired Space feed must not be reused after clearing pendingSpaceFeed",
   );
+});
+
+test("parseNightlyVersion accepts only strict Nightly desktop versions", () => {
+  assert.deepEqual(parseNightlyVersion("0.0.1-ci.gabcdef0"), { run: 1, sha: "abcdef0" });
+  assert.deepEqual(parseNightlyVersion("0.0.65535-ci.g0123456789ab"), {
+    run: 65535,
+    sha: "0123456789ab",
+  });
+  for (const invalid of [
+    "v0.0.1-ci.gabcdef0",
+    "0.0.0-ci.gabcdef0",
+    "0.0.01-ci.gabcdef0",
+    "0.0.1-ci.gabcdef",
+    "0.0.1-ci.gabcdef0123456",
+    "0.0.1-ci.gABCDEF0",
+    "0.0.1-nightly.gabcdef0",
+    "2026.12.3",
+    "0.0.1-ci.gabcdef0\n",
+    "0.0.1-ci.gabcdef0 ",
+    "",
+    null,
+    undefined,
+    1,
+  ]) {
+    assert.equal(parseNightlyVersion(invalid), null, JSON.stringify(invalid));
+  }
+});
+
+test("buildSupport enables Nightly only for a packaged generic https app-update.yml", (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  const file = path.join(resources, "app-update.yml");
+  const app = { isPackaged: true, getVersion: () => "0.0.41-ci.gaaaaaaa" };
+  const options = { resourcesPath: resources };
+
+  assert.deepEqual(buildSupport(app, {}, null, options), {
+    supported: false,
+    reason: "nightly",
+  });
+
+  fs.writeFileSync(
+    file,
+    "provider: generic\nurl: https://updates.example/nightly\nupdaterCacheDirName: neha-updater\n",
+  );
+  assert.deepEqual(buildSupport(app, {}, null, options), {
+    supported: true,
+    reason: null,
+    track: "nightly",
+  });
+
+  fs.writeFileSync(file, 'provider: "generic"\nurl: "https://updates.example/nightly"\n');
+  assert.deepEqual(buildSupport(app, {}, null, options), {
+    supported: true,
+    reason: null,
+    track: "nightly",
+  });
+
+  for (const [label, content] of [
+    ["github provider", "provider: github\nowner: suraciii\nrepo: neha\n"],
+    ["missing url", "provider: generic\n"],
+    ["http url", "provider: generic\nurl: http://updates.example/nightly\n"],
+    ["query", "provider: generic\nurl: https://updates.example/nightly?token=1\n"],
+    ["fragment", "provider: generic\nurl: https://updates.example/nightly#frag\n"],
+    ["credentials", "provider: generic\nurl: https://user:pass@updates.example/nightly\n"],
+    ["malformed", "provider: generic\nurl https://updates.example/nightly\n"],
+  ]) {
+    fs.writeFileSync(file, content);
+    assert.deepEqual(
+      buildSupport(app, {}, null, options),
+      { supported: false, reason: "nightly" },
+      label,
+    );
+  }
+
+  fs.rmSync(file);
+  assert.deepEqual(buildSupport(app, {}, null, options), {
+    supported: false,
+    reason: "nightly",
+  });
+  fs.mkdirSync(file);
+  assert.deepEqual(buildSupport(app, {}, null, options), {
+    supported: false,
+    reason: "nightly",
+  });
+  fs.rmSync(file, { recursive: true });
+
+  assert.deepEqual(
+    buildSupport({ isPackaged: false, getVersion: () => "0.0.41-ci.gaaaaaaa" }, {}, null, options),
+    { supported: false, reason: "development" },
+  );
+  assert.deepEqual(
+    buildSupport({ isPackaged: true, getVersion: () => "2026.12.3" }, {}, null, options),
+    {
+      supported: true,
+      reason: null,
+    },
+  );
+});
+
+test("a packaged Nightly build checks every 6 hours and updates only to a higher Nightly run", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  const { updater, fake } = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+  });
+  assert.equal(NIGHTLY_CHECK_INTERVAL_MS, 6 * 60 * 60 * 1000);
+  assert.equal(CHECK_INTERVAL_MS, 12 * 60 * 60 * 1000);
+  assert.equal(updater.getState().track, "nightly");
+  assert.equal(updater.getState().nightlyRun, 41);
+  assert.equal(updater.getState().releaseUrl, NIGHTLY_COMMITS_URL);
+
+  updater.start();
+  assert.deepEqual(h.clock.pending(), [FIRST_CHECK_MS]);
+  assert.equal(fake.api.autoDownload, true);
+  assert.equal(fake.api.autoInstallOnAppQuit, false);
+  h.clock.advance(FIRST_CHECK_MS);
+  await flush();
+  assert.deepEqual(fake.calls, ["check", "download"]);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "0.0.42-ci.gbbbbbbb");
+  assert.equal(updater.getState().nightlyRun, 42);
+  assert.equal(updater.getState().releaseUrl, NIGHTLY_COMMITS_URL);
+  assert.deepEqual(h.clock.pending(), [NIGHTLY_CHECK_INTERVAL_MS]);
+
+  await updater.openReleaseNotes();
+  assert.deepEqual(h.events.at(-1), ["openExternal", NIGHTLY_COMMITS_URL]);
+});
+
+test("a ready Nightly update installs only on restart through the existing transaction", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
+  const { updater, fake } = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+  });
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(fake.api.autoInstallOnAppQuit, false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+    "becoming ready never starts the installer",
+  );
+
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, true);
+  assert.deepEqual(h.events, ["cleanup"]);
+  assert.equal(
+    fs.existsSync(path.join(h.userData, "space-db-backup", "spaces", "space-1", "neha.sqlite3")),
+    true,
+  );
+  assert.deepEqual(fake.calls.at(-1), ["quitAndInstall", true, true]);
+});
+
+test("Nightly ignores same-run, older, CalVer, and malformed remote versions", async (t) => {
+  for (const remote of [
+    "0.0.41-ci.gaaaaaaa",
+    "0.0.41-ci.gbbbbbbb",
+    "0.0.40-ci.gaaaaaaa",
+    "2026.12.3",
+    "2027.1.0",
+    "0.0.42-nightly.gbbbbbbb",
+    "not-a-version",
+  ]) {
+    const h = harness(t, {
+      currentVersion: "0.0.41-ci.gaaaaaaa",
+      appVersion: "0.0.41-ci.gaaaaaaa",
+    });
+    const resources = path.join(h.root, "resources");
+    fs.mkdirSync(resources);
+    fs.writeFileSync(
+      path.join(resources, "app-update.yml"),
+      "provider: generic\nurl: https://updates.example/nightly\n",
+    );
+    const { updater, fake } = h.make(remote, { deps: { resourcesPath: resources } });
+    const answer = await updater.check({ manual: true });
+    assert.equal(answer.ok, true, remote);
+    assert.equal(updater.getState().status, STATUS.UP_TO_DATE, remote);
+    assert.equal(updater.getState().availableVersion, null, remote);
+    assert.deepEqual(fake.calls, ["check"], remote);
+    assert.equal((await updater.install({ confirmed: true })).ok, false, remote);
+  }
+});
+
+test("a Nightly build keeps background autoDownload even with a persisted Beta preference", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  fs.writeFileSync(
+    path.join(h.userData, "desktop-update.json"),
+    JSON.stringify({ version: 1, dismissedVersion: null, receiveBeta: true }),
+  );
+  const { updater, fake } = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+  });
+  assert.equal(fake.api.autoDownload, true);
+  assert.equal(fake.api.allowPrerelease, false);
+  await updater.check({ manual: false });
+  assert.deepEqual(fake.calls, ["check", "download"]);
+  assert.equal(updater.getState().status, STATUS.READY);
+});
+
+test("Nightly dismissal persists and a newer Nightly run clears it", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  const first = h.make("0.0.42-ci.gbbbbbbb", { deps: { resourcesPath: resources } });
+  await first.updater.check({ manual: true });
+  assert.equal(first.updater.dismiss().ok, true);
+  assert.equal(first.updater.getState().dismissedVersion, "0.0.42-ci.gbbbbbbb");
+
+  const restarted = h.make("0.0.42-ci.gbbbbbbb", { deps: { resourcesPath: resources } });
+  assert.equal(restarted.updater.getState().dismissedVersion, "0.0.42-ci.gbbbbbbb");
+  await restarted.updater.check({ manual: true });
+  assert.equal(restarted.updater.getState().dismissedVersion, "0.0.42-ci.gbbbbbbb");
+
+  const newer = h.make("0.0.43-ci.gccccccc", { deps: { resourcesPath: resources } });
+  await newer.updater.check({ manual: true });
+  assert.equal(newer.updater.getState().dismissedVersion, null);
+});
+
+test("a Nightly build ignores every Space-triggered update without changing state or feed", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  const fake = fakeUpdater("0.0.42-ci.gbbbbbbb");
+  /** @type {any[]} */
+  const feeds = [];
+  fake.api.setFeedURL = (options) => feeds.push(options);
+  fake.api.requestHeaders = null;
+  const { updater } = h.make("0.0.42-ci.gbbbbbbb", {
+    fake,
+    deps: { resourcesPath: resources },
+  });
+  await updater.check({ manual: true });
+  const readyState = updater.getState();
+  const requests = [
+    {
+      request_id: "space-1",
+      target_version: "2026.12.4",
+      space_url: "https://space.example",
+      desktop_feed_ticket: "ticket-secret",
+      expected_sha256: "ab".repeat(32),
+    },
+    null,
+    {
+      space_url: "http://127.0.0.1:7337",
+      desktop_feed_ticket: "ticket-secret",
+      expected_sha256: "cd".repeat(32),
+    },
+  ];
+  for (const request of requests) {
+    const result = await updater.applySpaceUpdate(request);
+    assert.equal(result.ok, true);
+    assert.equal(result.ignored, true);
+    assert.equal(result.reason, "nightly");
+  }
+  assert.deepEqual(updater.getState(), readyState);
+  assert.deepEqual(fake.calls, ["check", "download"]);
+  assert.deepEqual(feeds, []);
+  assert.equal(fake.api.requestHeaders, null);
+  assert.equal(h.logs.join("\n").includes("ticket-secret"), false);
+});
+
+test("an unsigned Nightly build fails closed and links to the release-channels docs", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const { updater, fake } = h.make("0.0.42-ci.gbbbbbbb");
+  updater.start();
+  assert.deepEqual(h.clock.pending(), []);
+  assert.equal(updater.getState().supported, false);
+  assert.equal(updater.getState().reason, "nightly");
+  assert.equal(updater.getState().track, "nightly");
+  const answer = await updater.check({ manual: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "nightly");
+  assert.match(answer.message, /unsigned nightly/i);
+  assert.deepEqual(fake.calls, []);
+  await updater.openReleaseNotes();
+  assert.deepEqual(h.events.at(-1), ["openExternal", NIGHTLY_CHANNEL_URL]);
+});
+
+test("an unpackaged Nightly-version run stays a development build", async (t) => {
+  const h = harness(t, {
+    packaged: false,
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const { updater } = h.make("0.0.42-ci.gbbbbbbb");
+  assert.equal(updater.getState().supported, false);
+  assert.equal(updater.getState().reason, "development");
+  assert.equal(updater.getState().track, "release");
+  await updater.openReleaseNotes();
+  assert.deepEqual(h.events.at(-1), ["openExternal", "https://github.com/suraciii/neha/releases"]);
+});
+
+test("buildSupport rejects non-CI versions on the nightly channel even with a generic feed", (t) => {
+  const h = harness(t);
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  for (const version of ["0.0.0-ci.local", "0.2.0"]) {
+    assert.deepEqual(
+      buildSupport(
+        { isPackaged: true, getVersion: () => version },
+        { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" },
+        null,
+        { resourcesPath: resources },
+      ),
+      { supported: false, reason: "nightly" },
+      version,
+    );
+  }
+});
+
+test("ERR_UPDATER_CHANNEL_FILE_NOT_FOUND is no update on official feeds but fails on Space feeds", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  const missingChannelError = Object.assign(new Error("Cannot find latest.yml"), {
+    code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+  });
+  const { updater } = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+    updaterOptions: { checkError: missingChannelError },
+  });
+  assert.equal((await updater.check({ manual: true })).ok, true);
+  assert.equal(updater.getState().status, STATUS.UP_TO_DATE);
+
+  const silent = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+    updaterOptions: { checkError: missingChannelError },
+  });
+  assert.equal((await silent.updater.check({ manual: false })).ok, true);
+  assert.equal(silent.updater.getState().status, STATUS.IDLE);
+
+  const space = harness(t);
+  const spaceFake = fakeUpdater("0.2.1", { checkError: missingChannelError });
+  spaceFake.api.setFeedURL = () => {};
+  const { updater: spaceUpdater } = space.make("0.2.1", { fake: spaceFake });
+  const spaceResult = await spaceUpdater.applySpaceUpdate({
+    request_id: "space-missing-channel",
+    target_version: "2027.1.1",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "ticket-missing",
+    expected_sha256: "cd".repeat(32),
+  });
+  assert.equal(spaceResult.ok, false);
+  assert.equal(spaceUpdater.getState().status, STATUS.ERROR);
+});
+
+test("setReceiveBeta during an in-flight check keeps autoDownload disabled until check settles", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  let releaseCheck;
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
+  let autoDownloadAtUpdateAvailable = null;
+  const fake = fakeUpdater("0.0.41-ci.gbbbbbbb");
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    fake.api.emit("checking-for-update");
+    await gate;
+    autoDownloadAtUpdateAvailable = fake.api.autoDownload;
+    const info = { version: "0.0.41-ci.gbbbbbbb" };
+    fake.api.emit("update-available", info);
+    return { updateInfo: info };
+  };
+  const { updater } = h.make("0.0.41-ci.gbbbbbbb", { fake, deps: { resourcesPath: resources } });
+
+  const pending = updater.check({ manual: true });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.CHECKING);
+  assert.equal(fake.api.autoDownload, false);
+
+  updater.setReceiveBeta(true);
+  assert.equal(
+    fake.api.autoDownload,
+    false,
+    "setReceiveBeta must not re-enable autoDownload while checkForUpdates is in flight",
+  );
+
+  releaseCheck();
+  const result = await pending;
+  assert.equal(result.ok, true);
+  assert.equal(autoDownloadAtUpdateAvailable, false);
+  assert.equal(updater.getState().status, STATUS.UP_TO_DATE);
+  assert.deepEqual(fake.calls, ["check"]);
+  assert.equal(fake.api.autoDownload, true, "finally restores autoDownload after check settles");
 });

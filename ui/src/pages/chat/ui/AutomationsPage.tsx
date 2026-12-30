@@ -585,8 +585,9 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       if (known) known.push(row);
       else byBot.set(row.bot, [row]);
     }
-    return [...byBot.entries()].map(([bot, works]) => ({
-      bot: props.bots.find((known) => known.id === bot),
+    return [...byBot.entries()].map(([id, works]) => ({
+      id,
+      bot: props.bots.find((known) => known.id === id),
       works: works.sort((left, right) => compareSeq(left.seq, right.seq)),
     }));
   });
@@ -608,7 +609,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   };
   const filteredGroups = () => {
     const filter = activeFilter();
-    return filter === null ? groups() : groups().filter((group) => group.bot?.id === filter);
+    return filter === null ? groups() : groups().filter((group) => group.id === filter);
   };
 
   const [notifyHintDismissed, setNotifyHintDismissed] = createSignal(
@@ -962,10 +963,10 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                 </For>
               </fieldset>
             </Show>
-            <For each={filteredGroups()}>
+            <For each={filteredGroups()} keyed={(group) => group.id}>
               {(group) => (
                 <section class="automations-page__group">
-                  <Show when={group.bot}>
+                  <Show when={group().bot}>
                     {(bot) => (
                       <div class="automations-page__bot-row">
                         <h2 class="automations-page__bot">
@@ -983,40 +984,45 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                     )}
                   </Show>
                   <ul class="automations-page__list">
-                    <For each={group.works}>
+                    <For each={group().works} keyed={(work) => work.work}>
                       {(work) => (
                         <AutomationRow
-                          work={work}
-                          bot={group.bot}
+                          work={work()}
+                          bot={group().bot}
                           commands={props.commands}
                           spacePaused={spacePaused()}
                           soloLocal={props.soloLocal === true}
                           busy={busy() !== null}
                           pendingPaused={
-                            pendingPause()?.work === work.work ? pendingPause()?.paused : undefined
+                            pendingPause()?.work === work().work
+                              ? pendingPause()?.paused
+                              : undefined
                           }
-                          armedDelete={armedDelete() === work.work}
-                          expanded={expanded()[work.work] === true}
-                          history={histories()[work.work]}
-                          historyError={historyErrors()[work.work] ?? null}
+                          armedDelete={armedDelete() === work().work}
+                          expanded={expanded()[work().work] === true}
+                          history={histories()[work().work]}
+                          historyError={historyErrors()[work().work] ?? null}
                           webhookEnabled={props.webhookEnabled === true}
-                          webhookSetupOpen={expandedWebhook() === work.work}
-                          webhookSecretConfigured={webhookSecretConfigured(work)}
+                          webhookSetupOpen={expandedWebhook() === work().work}
+                          webhookSecretConfigured={webhookSecretConfigured(work())}
                           webhookReachability={props.webhookReachability ?? "local_only"}
                           webhookBaseOrigin={props.webhookBaseOrigin ?? null}
                           onPause={(target, paused) => void setPaused(target, paused)}
                           onRun={(target) => void runNow(target)}
                           onOpenBot={props.onOpenBot}
-                          onChangeInChat={() => group.bot && composeEdit(group.bot, work)}
-                          onToggleHistory={() => toggleHistory(work.work)}
-                          onRetryHistory={() => void loadHistory(work.work)}
-                          onArmDelete={() => setArmedDelete(work.work)}
+                          onChangeInChat={() => {
+                            const bot = group().bot;
+                            if (bot) composeEdit(bot, work());
+                          }}
+                          onToggleHistory={() => toggleHistory(work().work)}
+                          onRetryHistory={() => void loadHistory(work().work)}
+                          onArmDelete={() => setArmedDelete(work().work)}
                           onCancelDelete={() => setArmedDelete(null)}
-                          onDelete={() => remove(work)}
-                          onToggleWebhookSetup={() => toggleWebhookSetup(work.work)}
+                          onDelete={() => remove(work())}
+                          onToggleWebhookSetup={() => toggleWebhookSetup(work().work)}
                           onCloseWebhookSetup={closeWebhookSetup}
                           onWebhookSecretConfigured={(mode) =>
-                            markWebhookSecretConfigured(work.work, mode)
+                            markWebhookSecretConfigured(work().work, mode)
                           }
                           onWebhookWorkChanged={applyWebhookWork}
                           onOpenRemoteAccess={props.onOpenRemoteAccess}

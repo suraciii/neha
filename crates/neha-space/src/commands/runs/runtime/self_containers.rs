@@ -62,28 +62,6 @@ pub(crate) fn self_containers_tools_open(
     self_containers_gate_refusal(&state, bot, acting, chat, Some(run)).is_none()
 }
 
-/// Derives a safe display title for a `task_ref` Card when no explicit Task
-/// title was supplied (never returning control chars or bare `@mention` text).
-pub(crate) fn fallback_task_card_title(title: Option<&str>, text: &str) -> String {
-    if let Some(explicit) = title.map(str::trim).filter(|value| !value.is_empty()) {
-        return explicit.to_owned();
-    }
-    text.lines()
-        .filter_map(|line| {
-            let cleaned: String = line
-                .trim()
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(neha::record::MAX_TASK_TITLE_CHARS)
-                .collect();
-            let cleaned = cleaned.trim();
-            (!cleaned.is_empty() && neha::record::validate_task_title(Some(cleaned), false).is_ok())
-                .then(|| cleaned.to_owned())
-        })
-        .next()
-        .unwrap_or_else(|| "Task".to_owned())
-}
-
 /// Posts an idempotent clickable `task_ref` Card into a 1:1 Chat pointing to
 /// a newly created Task and its Thread.
 #[allow(clippy::too_many_arguments)]

@@ -90,8 +90,9 @@ software, plus any named) and bind via `space_create_bot(..., plugins, skills)`
 or `space_update_bot(..., enable_plugins, disable_plugins, enable_skills,
 disable_skills)`. If local files/apps/repos are needed, check
 `space_list_computers` and offer `present_action` (`section: "computers", add:
-true`) when no Local Computer is paired. Coding Bots delegate code workflow to
-the coding Skill and a coding agent.
+true`) when no Local Computer is paired. Write Coding Bot instructions as a
+coordinator: delegate software work to the coding Skill and a coding agent, not
+direct code work.
 
 ## Hand a step back with `present_action`
 

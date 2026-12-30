@@ -15,9 +15,11 @@ import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
   hasStrongReuseMatch,
   isCardExpired,
+  isSecretField,
   vaultDefaults,
   vaultEntryPreview,
   vaultPublicValues,
+  vaultRequestSchema,
   vaultRequestTarget,
   vaultReuseCandidates,
   vaultSecretValues,
@@ -88,6 +90,7 @@ export interface CredentialDialogProps {
 }
 
 type CredentialMode = "new" | "existing";
+type CredentialFieldState = "secretOnly" | "mixed" | "publicOnly";
 
 function isRequestWaiting(request: VaultRequest): boolean {
   return (
@@ -102,7 +105,7 @@ function isRequestWaiting(request: VaultRequest): boolean {
 // either inside a standalone CredentialCard or once at the timeline level so
 // stream updates never unmount an open form mid-typing.
 export function CredentialDialog(props: CredentialDialogProps) {
-  const schema = () => props.request.schema ?? null;
+  const schema = createMemo(() => vaultRequestSchema(props.request));
   const structured = () => schema() !== null;
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const waiting = () => isRequestWaiting(props.request);
@@ -118,7 +121,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
     untrack(() => (strongMatch() ? "existing" : "new")),
   );
   const [values, setValues] = createSignal<Record<string, unknown>>(
-    untrack(() => vaultDefaults(props.request.schema, props.request.defaults)),
+    untrack(() => vaultDefaults(schema(), props.request.defaults)),
   );
   const [secrets, setSecrets] = createSignal<Record<string, string>>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});
@@ -137,6 +140,39 @@ export function CredentialDialog(props: CredentialDialogProps) {
   // A replacing request updates one entry the User already holds: the entry's
   // current Bots keep their access and the requesting Bot joins them.
   const replacing = () => !ephemeralOnly() && props.request.replace != null;
+  // The card's bottom copy tells the truth about what saving means for this
+  // form: all secret fields, a mix of secret and readable fields, or readable
+  // details alone. A legacy single value is always a secret.
+  const fieldState = (): CredentialFieldState => {
+    const current = schema();
+    if (!current) return "secretOnly";
+    const hasSecret = current.fields.some(isSecretField);
+    const hasPublic = current.fields.some((field) => !isSecretField(field));
+    if (!hasSecret) return "publicOnly";
+    return hasPublic ? "mixed" : "secretOnly";
+  };
+  const saveLabel = () =>
+    fieldState() === "secretOnly" ? t("chat.credential.save") : t("chat.credential.saveReadable");
+  const warningText = () => {
+    switch (fieldState()) {
+      case "secretOnly":
+        return t("chat.credential.warning", { name: props.botName });
+      case "mixed":
+        return t("chat.credential.warning.mixed", { name: props.botName });
+      case "publicOnly":
+        return t("chat.credential.warning.public", { name: props.botName });
+    }
+  };
+  const ephemeralText = () => {
+    switch (fieldState()) {
+      case "secretOnly":
+        return t("chat.credential.ephemeral");
+      case "mixed":
+        return t("chat.credential.ephemeral.mixed", { name: props.botName });
+      case "publicOnly":
+        return t("chat.credential.ephemeral.public", { name: props.botName });
+    }
+  };
   const replacedEntry = () =>
     (props.entries ?? []).find((entry) => entry.entry === props.request.replace) ?? null;
   const replacedLabel = () => replacedEntry()?.label ?? props.request.label;
@@ -455,11 +491,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
         <Show
           when={!replacing() && !ephemeralOnly()}
           fallback={
-            <p class="credential__warning">
-              {ephemeralOnly()
-                ? t("chat.credential.ephemeral")
-                : t("chat.credential.warning", { name: props.botName })}
-            </p>
+            <p class="credential__warning">{ephemeralOnly() ? ephemeralText() : warningText()}</p>
           }
         >
           <div class="credential__save">
@@ -470,12 +502,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
               ariaDescribedBy={saveHintId}
               onChange={(checked) => setSaveToVault(checked)}
             >
-              <span>{t("chat.credential.save")}</span>
+              <span>{saveLabel()}</span>
             </Checkbox>
             <p class="credential__warning credential__save-hint" id={saveHintId}>
-              {saveToVault()
-                ? t("chat.credential.warning", { name: props.botName })
-                : t("chat.credential.ephemeral")}
+              {saveToVault() ? warningText() : ephemeralText()}
             </p>
           </div>
         </Show>
@@ -625,6 +655,7 @@ export default function CredentialCard(props: CredentialCardProps) {
         class="approval credential"
         aria-live="polite"
         data-request={props.request.request}
+        data-wait-card={props.request.request}
         tabindex={-1}
       >
         <div class="credential__row">

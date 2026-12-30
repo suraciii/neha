@@ -13,6 +13,30 @@ use serde_json::Value;
 /// The largest summary the record keeps whole.
 pub const MAX_SUMMARY_BYTES: usize = 4096;
 
+/// The application name budget on one approval card, in UTF-8 bytes.
+const APP_NAME_BYTES: usize = 80;
+/// The window title budget on one approval card, in UTF-8 bytes.
+const APP_WINDOW_BYTES: usize = 120;
+/// The `app_windows` query budget on one approval card, in UTF-8 bytes.
+const APP_QUERY_BYTES: usize = 80;
+
+/// The resolved application context of one approval card.
+///
+/// The planner resolves a real application and window from the live handle
+/// metadata and passes it here, so the card names what the User recognizes
+/// instead of internal handles. A system-permission guide card passes its own
+/// complete sentence instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppApprovalContext {
+    /// The real target an app observation or action names.
+    Target(neha::computer::ResolvedAppTarget),
+    /// The complete sentence a system-permission guide card shows.
+    Permission {
+        /// The sentence the User reads.
+        sentence: String,
+    },
+}
+
 /// Byte budgets for one `browser_act` action on an approval card.
 ///
 /// Every step stays listed, so each field is budgeted in UTF-8 bytes rather
@@ -152,6 +176,39 @@ pub fn approval_summary(
     cwd: Option<&str>,
     style: PathStyle,
 ) -> String {
+    approval_summary_with(tool, arguments, cwd, style, None)
+}
+
+/// A text a User reads on the approval card, with any resolved application
+/// context.
+///
+/// App tools name their real application, window, and background or foreground
+/// action instead of an internal handle; a permission guide card shows its
+/// complete sentence without a tool prefix or working directory. Every other
+/// call keeps [`approval_summary`]'s shape.
+pub fn approval_summary_with(
+    tool: &str,
+    arguments: &Value,
+    cwd: Option<&str>,
+    style: PathStyle,
+    context: Option<&AppApprovalContext>,
+) -> String {
+    if let Some(AppApprovalContext::Permission { sentence }) = context {
+        return clip_summary(&sanitize_text(sentence));
+    }
+    let app_target = match context {
+        Some(AppApprovalContext::Target(target)) => Some(target),
+        _ => None,
+    };
+    let app_summary = match tool {
+        neha::tool::APP_ACT => Some(app_act_approval_summary(arguments, app_target)),
+        neha::tool::APP_OBSERVE => Some(app_observe_approval_summary(arguments, app_target)),
+        neha::tool::APP_WINDOWS => Some(app_windows_approval_summary(arguments)),
+        _ => None,
+    };
+    if let Some(summary) = app_summary {
+        return clip_summary(&sanitize_text(&summary));
+    }
     let detail = match tool {
         neha::tool::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(arguments);
@@ -197,29 +254,6 @@ pub fn approval_summary(
                     (!secrets.is_empty()).then(|| secrets.join(", "))
                 })
         }
-        neha::tool::APP_ACT => {
-            let secrets: Vec<String> = arguments
-                .get("actions")
-                .and_then(Value::as_array)
-                .map(|actions| {
-                    actions
-                        .iter()
-                        .filter(|action| {
-                            action.get("kind").and_then(Value::as_str) == Some("type_secret")
-                        })
-                        .filter_map(|action| {
-                            let entry = action.get("entry").and_then(Value::as_str)?;
-                            let field = action.get("field").and_then(Value::as_str);
-                            Some(match field {
-                                Some(field) => format!("type secret \"{entry}\" ({field})"),
-                                None => format!("type secret \"{entry}\""),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (!secrets.is_empty()).then(|| secrets.join(", "))
-        }
         neha::tool::BROWSER_NAVIGATE => arguments
             .get("url")
             .and_then(Value::as_str)
@@ -259,7 +293,11 @@ pub fn approval_summary(
                 Some(field) => format!("type secret \"{entry}\" ({field})"),
                 None => format!("type secret \"{entry}\""),
             };
-            Some(if target.is_empty() {
+            // A legacy record may carry an internal element or window handle
+            // (`@snap-1:e1`, `@obs-1:e4`, `window ...`, `w-...`) as its target.
+            // The card keeps the blind-fill marker and never shows that handle.
+            let trimmed = target.trim();
+            Some(if trimmed.is_empty() || is_internal_app_target(trimmed) {
                 secret
             } else {
                 format!("{secret} into {target}")
@@ -286,6 +324,182 @@ pub fn approval_summary(
     }
 
     clip_summary(&text)
+}
+
+/// Whether a legacy app target names an internal element or window handle.
+fn is_internal_app_target(target: &str) -> bool {
+    target.starts_with('@') || target.starts_with("window ") || target.starts_with("w-")
+}
+
+/// The display name of one resolved app target, bounded for the card.
+fn app_target_label(target: &neha::computer::ResolvedAppTarget) -> Option<String> {
+    let app = target.app_name.trim();
+    if app.is_empty() {
+        return None;
+    }
+    let app = clip_bytes(&sanitize_text(app), APP_NAME_BYTES);
+    match target
+        .window_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        Some(title) => Some(format!(
+            "{app} · {}",
+            clip_bytes(&sanitize_text(title), APP_WINDOW_BYTES)
+        )),
+        None => Some(app),
+    }
+}
+
+/// The Vault blind-fill marker one `type_secret` action shows.
+///
+/// The entry name is allowed on the card; the value never is.
+fn app_secret_marker(action: &Value) -> Option<String> {
+    let entry = action.get("entry").and_then(Value::as_str)?;
+    let entry = sanitize_text(entry);
+    let field = action.get("field").and_then(Value::as_str);
+    Some(match field {
+        Some(field) => format!("type secret \"{entry}\" ({})", sanitize_text(field)),
+        None => format!("type secret \"{entry}\""),
+    })
+}
+
+/// Every Vault blind-fill marker in one `app_act` batch.
+fn app_secret_markers(arguments: &Value) -> Vec<String> {
+    arguments
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|actions| {
+            actions
+                .iter()
+                .filter(|action| action.get("kind").and_then(Value::as_str) == Some("type_secret"))
+                .filter_map(app_secret_marker)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Maps one `app_act` action kind to its readable verb.
+fn app_action_kind(kind: &str) -> &str {
+    match kind {
+        "double_click" => "double click",
+        "right_click" => "right click",
+        "type_secret" => "type secret",
+        "set_value" => "set value",
+        "select_text" => "select text",
+        "perform_action" => "perform action",
+        other => other,
+    }
+}
+
+/// The action chain of an `app_act` batch that resolved no application.
+///
+/// Coordinates, typed text, element targets, and internal handles never enter
+/// the chain. Every Vault blind fill stays visible even past the three-step
+/// window, so an approval never hides one behind the ellipsis.
+fn app_act_chain(arguments: &Value) -> Option<String> {
+    let actions = arguments.get("actions")?.as_array()?;
+    if actions.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut hidden_markers: Vec<String> = Vec::new();
+    for (index, action) in actions.iter().enumerate() {
+        let kind = action
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if index < 3 {
+            if kind.is_empty() {
+                continue;
+            }
+            if kind == "type_secret" {
+                parts.push(app_secret_marker(action).unwrap_or_else(|| "type secret".to_owned()));
+            } else {
+                parts.push(app_action_kind(kind).to_owned());
+            }
+        } else if kind == "type_secret" {
+            hidden_markers
+                .push(app_secret_marker(action).unwrap_or_else(|| "type secret".to_owned()));
+        } else if kind == "activate" && !hidden_markers.iter().any(|marker| marker == "activate") {
+            // A foreground switch past the three-step window must stay visible
+            // on the card just like a hidden Vault blind fill.
+            hidden_markers.push("activate".to_owned());
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    if actions
+        .get(3)
+        .and_then(|action| action.get("kind"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| !kind.trim().is_empty())
+    {
+        parts.push("…".to_owned());
+    }
+    let mut chain = parts.join(" → ");
+    if !hidden_markers.is_empty() {
+        chain.push_str(&format!(" · {}", hidden_markers.join(", ")));
+    }
+    Some(chain)
+}
+
+/// The card text for one `app_act` batch.
+fn app_act_approval_summary(
+    arguments: &Value,
+    target: Option<&neha::computer::ResolvedAppTarget>,
+) -> String {
+    if let Some(target) = target
+        && let Some(label) = app_target_label(target)
+    {
+        let tag = if target.has_activate {
+            "（将切换窗口到前台）"
+        } else {
+            "（后台操作）"
+        };
+        let mut text = format!("{label}{tag}");
+        let secrets = app_secret_markers(arguments);
+        if !secrets.is_empty() {
+            text.push_str(&format!(" · {}", secrets.join(", ")));
+        }
+        return text;
+    }
+    app_act_chain(arguments).unwrap_or_else(|| format!("{} on this Computer", neha::tool::APP_ACT))
+}
+
+/// The card text for one `app_observe` call.
+fn app_observe_approval_summary(
+    arguments: &Value,
+    target: Option<&neha::computer::ResolvedAppTarget>,
+) -> String {
+    let Some(label) = target.and_then(app_target_label) else {
+        return "Observe app".to_owned();
+    };
+    let tag = if arguments.get("screenshot").and_then(Value::as_bool) == Some(true) {
+        "（附带截图）"
+    } else {
+        "（后台查看）"
+    };
+    format!("{label}{tag}")
+}
+
+/// The card text for one `app_windows` call.
+fn app_windows_approval_summary(arguments: &Value) -> String {
+    let query = arguments
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|query| !query.is_empty());
+    match query {
+        Some(query) => format!(
+            "List app windows · {}",
+            clip_bytes(&sanitize_text(query), APP_QUERY_BYTES)
+        ),
+        None => "List app windows".to_owned(),
+    }
 }
 
 /// The input path a document call names, as the Computer will resolve it.
@@ -493,6 +707,15 @@ pub fn hidden_approval_summary(tool: &str, arguments: &Value, style: PathStyle) 
     if tool.trim().is_empty() {
         return "an action on this Computer".to_owned();
     }
+    // App tools may name an owner-local application or window; a reader who
+    // may not see the owner's Local directory sees only a safe generic label.
+    if neha::tool::is_app_tool(tool) {
+        return match tool {
+            neha::tool::APP_WINDOWS => "List app windows".to_owned(),
+            neha::tool::APP_OBSERVE => "Observe app".to_owned(),
+            _ => "App action on this Computer".to_owned(),
+        };
+    }
     approval_summary(tool, arguments, None, style)
 }
 
@@ -620,7 +843,7 @@ mod tests {
         );
     }
     #[test]
-    fn an_app_act_batch_summary_names_its_blind_fills_and_nothing_else() {
+    fn an_app_act_summary_without_a_target_names_its_action_chain_and_blind_fills() {
         let arguments = json!({
             "app": "app-1",
             "actions": [
@@ -630,7 +853,73 @@ mod tests {
         });
         assert_eq!(
             approval_summary("app_act", &arguments, None, PathStyle::Posix),
-            r#"app_act: type secret "bank" (password)"#
+            r#"click → type secret "bank" (password)"#
+        );
+        assert_eq!(
+            approval_summary_with("app_act", &arguments, None, PathStyle::Posix, None),
+            approval_summary("app_act", &arguments, None, PathStyle::Posix),
+            "the old entry point delegates with no app context"
+        );
+        // No working directory, coordinate, element target, or internal handle
+        // enters an app card.
+        let summary = approval_summary(
+            "app_act",
+            &arguments,
+            Some("/home/ada/private"),
+            PathStyle::Posix,
+        );
+        assert_eq!(summary, r#"click → type secret "bank" (password)"#);
+        for leaked in ["app-1", "@obs-1", "password\"", "/home/ada"] {
+            assert!(!summary.contains(leaked), "{leaked} leaked into {summary}");
+        }
+        // A blind fill past the three-step chain stays visible.
+        let long = json!({
+            "actions": [
+                {"kind": "click"},
+                {"kind": "type"},
+                {"kind": "key", "key": "s"},
+                {"kind": "type_secret", "entry": "bank", "field": "password"}
+            ]
+        });
+        assert_eq!(
+            approval_summary("app_act", &long, None, PathStyle::Posix),
+            r#"click → type → key → … · type secret "bank" (password)"#
+        );
+        // A foreground switch past the three-step window stays visible too.
+        let foreground = json!({
+            "actions": [
+                {"kind": "click"},
+                {"kind": "type"},
+                {"kind": "key", "key": "s"},
+                {"kind": "activate"}
+            ]
+        });
+        assert_eq!(
+            approval_summary("app_act", &foreground, None, PathStyle::Posix),
+            "click → type → key → … · activate"
+        );
+        let mixed = json!({
+            "actions": [
+                {"kind": "click"},
+                {"kind": "type"},
+                {"kind": "key", "key": "s"},
+                {"kind": "activate"},
+                {"kind": "type_secret", "entry": "bank", "field": "password"}
+            ]
+        });
+        assert_eq!(
+            approval_summary("app_act", &mixed, None, PathStyle::Posix),
+            r#"click → type → key → … · activate, type secret "bank" (password)"#
+        );
+        // An empty batch falls back to the generic sentence the UI localizes.
+        assert_eq!(
+            approval_summary(
+                "app_act",
+                &json!({"actions": []}),
+                Some("/home/ada/private"),
+                PathStyle::Posix
+            ),
+            "app_act on this Computer"
         );
         assert_eq!(
             hidden_approval_summary(
@@ -638,8 +927,258 @@ mod tests {
                 &json!({"actions": [{"kind": "click", "target": "@obs-1:e4"}]}),
                 PathStyle::Posix
             ),
-            "app_act on this Computer"
+            "App action on this Computer"
         );
+    }
+
+    fn app_target(
+        app_name: &str,
+        window_title: Option<&str>,
+        has_activate: bool,
+    ) -> AppApprovalContext {
+        AppApprovalContext::Target(neha::computer::ResolvedAppTarget {
+            canonical_app_id: format!("name:{}", app_name.to_lowercase()),
+            app_name: app_name.to_owned(),
+            window_title: window_title.map(str::to_owned),
+            has_activate,
+        })
+    }
+
+    #[test]
+    fn an_app_act_with_a_target_names_the_application_window_and_background_action() {
+        let target = app_target("Google Chrome", Some("天眼日志"), false);
+        let arguments = json!({
+            "app": "app-1",
+            "actions": [{"kind": "click", "target": "@obs-1:e4"}]
+        });
+        let summary = approval_summary_with(
+            "app_act",
+            &arguments,
+            Some("/home/ada/private"),
+            PathStyle::Posix,
+            Some(&target),
+        );
+        assert_eq!(summary, "Google Chrome · 天眼日志（后台操作）");
+        for leaked in ["app-1", "@obs-1", "/home/ada", "app_act"] {
+            assert!(!summary.contains(leaked), "{leaked} leaked into {summary}");
+        }
+
+        let foreground = app_target("Google Chrome", Some("天眼日志"), true);
+        assert_eq!(
+            approval_summary_with(
+                "app_act",
+                &arguments,
+                None,
+                PathStyle::Posix,
+                Some(&foreground)
+            ),
+            "Google Chrome · 天眼日志（将切换窗口到前台）"
+        );
+
+        let no_window = app_target("Google Chrome", None, false);
+        assert_eq!(
+            approval_summary_with(
+                "app_act",
+                &arguments,
+                None,
+                PathStyle::Posix,
+                Some(&no_window)
+            ),
+            "Google Chrome（后台操作）"
+        );
+    }
+
+    #[test]
+    fn an_app_act_with_a_target_keeps_its_vault_blind_fill_marker() {
+        let target = app_target("Google Chrome", Some("天眼日志"), false);
+        let arguments = json!({
+            "app": "app-1",
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e4"},
+                {"kind": "type_secret", "target": "@obs-1:e5", "entry": "bank", "field": "password"}
+            ]
+        });
+        let summary =
+            approval_summary_with("app_act", &arguments, None, PathStyle::Posix, Some(&target));
+        assert_eq!(
+            summary,
+            r#"Google Chrome · 天眼日志（后台操作） · type secret "bank" (password)"#
+        );
+        assert_eq!(summary.matches("bank").count(), 1, "{summary}");
+        assert!(!summary.contains("hunter2"), "{summary}");
+    }
+
+    #[test]
+    fn an_app_observe_summary_names_its_target_or_a_generic_observation() {
+        let target = app_target("Google Chrome", Some("天眼日志"), false);
+        assert_eq!(
+            approval_summary_with(
+                "app_observe",
+                &json!({"app": "app-1", "window": "w1"}),
+                Some("/home/ada/private"),
+                PathStyle::Posix,
+                Some(&target),
+            ),
+            "Google Chrome · 天眼日志（后台查看）"
+        );
+        assert_eq!(
+            approval_summary_with(
+                "app_observe",
+                &json!({"app": "app-1", "screenshot": true}),
+                None,
+                PathStyle::Posix,
+                Some(&target),
+            ),
+            "Google Chrome · 天眼日志（附带截图）"
+        );
+        // No resolved target names no handle and no window.
+        let arguments = json!({"app": "app-1", "window": "w1"});
+        assert_eq!(
+            approval_summary_with(
+                "app_observe",
+                &arguments,
+                Some("/home/ada/private"),
+                PathStyle::Posix,
+                None,
+            ),
+            "Observe app"
+        );
+        assert_eq!(
+            approval_summary_with(
+                "app_observe",
+                &json!({"screenshot": true}),
+                None,
+                PathStyle::Posix,
+                None,
+            ),
+            "Observe app"
+        );
+    }
+
+    #[test]
+    fn an_app_windows_summary_names_its_optional_query() {
+        assert_eq!(
+            approval_summary("app_windows", &json!({}), None, PathStyle::Posix),
+            "List app windows"
+        );
+        assert_eq!(
+            approval_summary(
+                "app_windows",
+                &json!({"query": "chrome"}),
+                Some("/home/ada/private"),
+                PathStyle::Posix
+            ),
+            "List app windows · chrome"
+        );
+        assert_eq!(
+            approval_summary(
+                "app_windows",
+                &json!({"query": "   "}),
+                None,
+                PathStyle::Posix
+            ),
+            "List app windows"
+        );
+    }
+
+    #[test]
+    fn a_legacy_app_type_secret_omits_internal_target_handles() {
+        for target in ["@snap-1:e1", "@obs-1:e4", "window w-7", "w-7"] {
+            let arguments = json!({
+                "target": target,
+                "entry": "bank",
+                "field": "password"
+            });
+            assert_eq!(
+                approval_summary("app_type_secret", &arguments, None, PathStyle::Posix),
+                r#"app_type_secret: type secret "bank" (password)"#,
+                "{target}"
+            );
+        }
+        // A display-safe target keeps its mention.
+        assert_eq!(
+            approval_summary(
+                "app_type_secret",
+                &json!({
+                    "target": "WeChat login",
+                    "entry": "bank",
+                    "field": "password"
+                }),
+                None,
+                PathStyle::Posix
+            ),
+            r#"app_type_secret: type secret "bank" (password) into WeChat login"#
+        );
+    }
+
+    #[test]
+    fn a_permission_card_summary_is_its_complete_sentence() {
+        let sentence =
+            "要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。".to_owned();
+        let context = AppApprovalContext::Permission {
+            sentence: sentence.clone(),
+        };
+        for tool in [neha::tool::APP_ACT, neha::tool::SHELL] {
+            let summary = approval_summary_with(
+                tool,
+                &json!({"command": "x"}),
+                Some("/home/ada/private"),
+                PathStyle::Posix,
+                Some(&context),
+            );
+            assert_eq!(summary, sentence);
+            assert!(!summary.contains("app_act:"), "{summary}");
+            assert!(!summary.contains("/home/ada"), "{summary}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_app_summary_never_names_the_application_window_or_directory() {
+        let arguments = json!({
+            "app": "app-1",
+            "window": "w1",
+            "query": "chrome",
+            "actions": [{"kind": "type_secret", "entry": "bank", "field": "password"}]
+        });
+        assert_eq!(
+            hidden_approval_summary("app_act", &arguments, PathStyle::Posix),
+            "App action on this Computer"
+        );
+        assert_eq!(
+            hidden_approval_summary("app_observe", &arguments, PathStyle::Posix),
+            "Observe app"
+        );
+        assert_eq!(
+            hidden_approval_summary("app_windows", &arguments, PathStyle::Posix),
+            "List app windows"
+        );
+        for tool in ["app_act", "app_observe", "app_windows", "app_type_secret"] {
+            let hidden = hidden_approval_summary(tool, &arguments, PathStyle::Posix);
+            for leaked in ["app-1", "w1", "bank", "password", "chrome", "/home/ada"] {
+                assert!(!hidden.contains(leaked), "{leaked} leaked into {hidden}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_target_summary_escapes_controls_and_keeps_the_card_bounded() {
+        let target = AppApprovalContext::Target(neha::computer::ResolvedAppTarget {
+            canonical_app_id: "name:app".to_owned(),
+            app_name: format!("App\n{}", "a".repeat(500)),
+            window_title: Some(format!("Title\r{}", "b".repeat(500))),
+            has_activate: false,
+        });
+        let summary = approval_summary_with(
+            "app_act",
+            &json!({"actions": [{"kind": "click"}]}),
+            None,
+            PathStyle::Posix,
+            Some(&target),
+        );
+        assert!(!summary.contains('\n'), "{summary}");
+        assert!(!summary.contains('\r'), "{summary}");
+        assert!(summary.len() < MAX_SUMMARY_BYTES, "{}", summary.len());
+        assert!(summary.contains('…'), "{summary}");
     }
 
     #[test]

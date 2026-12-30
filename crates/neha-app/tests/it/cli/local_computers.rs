@@ -1022,8 +1022,8 @@ mod slow_driver_disconnect {
 
     use futures_util::{SinkExt as _, StreamExt as _};
     use neha_computer::channel::AccessFrame;
-    use neha_computer::screen_driver::ScreenCommand;
     use neha_computer::{DeviceFrame, HostFrame, WireAction};
+    use neha_computer_daemon::screen_driver::ScreenCommand;
     use sha2::{Digest, Sha256};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::WebSocketStream;

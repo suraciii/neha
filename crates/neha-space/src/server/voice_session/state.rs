@@ -13,6 +13,19 @@ const ECHO_RATIO: f64 = 0.6;
 /// A spoken sentence is a possible echo for this long after it was announced.
 const ECHO_WINDOW: Duration = Duration::from_secs(10);
 
+/// The most recent spoken sentences compared together as one window, so an
+/// echo that spans the boundary of two consecutive sentences is still caught.
+const ECHO_PAIR_SENTENCES: usize = 2;
+
+/// The shortest normalized transcript that may be dropped by a bigram overlap
+/// alone. A shorter fragment or a single English word can share a bigram with
+/// a much longer spoken sentence by chance.
+const ECHO_MIN_CHARS: usize = 4;
+
+/// The fewest English words a transcript needs before a bigram overlap may
+/// drop it. Short phrases are only dropped when they repeat a whole sentence.
+const ECHO_MIN_ENGLISH_WORDS: usize = 2;
+
 /// How many recently spoken sentences are remembered; older lines cannot
 /// still be echoing through the room.
 const ECHO_MAX_SENTENCES: usize = 3;
@@ -80,17 +93,70 @@ impl EchoGuard {
 
     /// Whether the heard text echoes one of the recently spoken sentences.
     ///
-    /// Each sentence is compared on its own: joining them would let two
-    /// unrelated lines overlap enough to swallow a new, short request.
+    /// Each sentence is compared on its own first, then the two most recent
+    /// sentences are compared joined: an echo that crosses the boundary
+    /// between them must still be dropped. The minimum-length gate keeps a
+    /// short new request from being swallowed by a single shared bigram.
     pub(super) fn is_echo(&self, heard: &str, at: Instant) -> bool {
         if self.aec_active {
             return false;
         }
-        self.sentences.iter().any(|sentence| {
-            at.saturating_duration_since(sentence.at) <= ECHO_WINDOW
-                && is_playback_echo(&sentence.text, heard)
-        })
+        let recent: Vec<&SpokenSentence> = self
+            .sentences
+            .iter()
+            .filter(|sentence| at.saturating_duration_since(sentence.at) <= ECHO_WINDOW)
+            .collect();
+        if recent
+            .iter()
+            .any(|sentence| is_playback_echo(&sentence.text, heard))
+        {
+            return true;
+        }
+        if recent.len() >= ECHO_PAIR_SENTENCES {
+            let pair = &recent[recent.len() - ECHO_PAIR_SENTENCES..];
+            let joined = pair
+                .iter()
+                .map(|sentence| sentence.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if is_playback_echo(&joined, heard) {
+                return true;
+            }
+        }
+        false
     }
+}
+
+/// Whether playback-echo filtering applies to this conversation.
+///
+/// Push-to-talk skips it: the listener deliberately holds the microphone for
+/// words they chose to say. A sole `Question` waiting for a spoken answer
+/// skips it too, because repeating the card's words is an answer, not echo.
+pub(super) fn echo_filtering_applies(mode: &str, only_question: bool) -> bool {
+    mode != "push_to_talk" && !only_question
+}
+
+/// Whether the heard text is long enough to be dropped by a bigram overlap.
+fn meets_echo_minimum(heard: &str, normalized: &str) -> bool {
+    if normalized.chars().count() < ECHO_MIN_CHARS {
+        return false;
+    }
+    if normalized
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric())
+    {
+        let words = heard
+            .split_whitespace()
+            .filter(|word| {
+                word.chars()
+                    .any(|character| character.is_ascii_alphanumeric())
+            })
+            .count();
+        if words < ECHO_MIN_ENGLISH_WORDS {
+            return false;
+        }
+    }
+    true
 }
 
 /// Letters and digits only, in every script: case, spacing, and punctuation
@@ -136,16 +202,59 @@ fn playback_echo_ratio(source: &str, incoming: &str) -> f64 {
 
 /// One heard string against one spoken sentence, with both guards: enough
 /// shared bigrams and a length that still fits a partial repeat.
+///
+/// A whole-sentence repeat is always an echo, even when the sentence is short
+/// enough that the minimum-length gate would otherwise protect it.
 fn is_playback_echo(played: &str, heard: &str) -> bool {
     let source = normalize_echo_text(played);
     let incoming = normalize_echo_text(heard);
     if source.is_empty() || incoming.is_empty() {
         return false;
     }
+    if incoming == source {
+        return true;
+    }
+    if !meets_echo_minimum(heard, &incoming) {
+        return false;
+    }
     if incoming.chars().count() as f64 > source.chars().count() as f64 * ECHO_LENGTH_FACTOR {
         return false;
     }
     playback_echo_ratio(&source, &incoming) >= ECHO_RATIO
+}
+
+/// Joins finalized transcript segments into one continuous text.
+///
+/// Latin segments need a space between words; CJK segments concatenate
+/// without one. The Provider's own boundary spacing is trimmed.
+pub(super) fn join_transcript_segments(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let (Some(previous), Some(next)) = (out.chars().last(), part.chars().next())
+            && needs_transcript_space(previous, next)
+        {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Whether two transcript boundary characters need a separating space.
+fn needs_transcript_space(previous: char, next: char) -> bool {
+    !(is_cjk(previous) && is_cjk(next)) && !previous.is_whitespace() && !next.is_whitespace()
+}
+
+/// Whether a character belongs to a script written without word spaces.
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff
+    )
 }
 
 /// What the loop reads from the tasks it started.
@@ -206,6 +315,19 @@ pub(super) struct Utterance {
     pub(super) final_ms: Option<u64>,
     /// The quota held while the audio is transcribed.
     pub(super) reservation: Option<ReservationGuard>,
+    /// Finalized transcript segments that arrived while the utterance still
+    /// recorded; the final text is their join with the closing segment.
+    pub(super) segments: Vec<String>,
+    /// When a continuous speech stopped without a Final, the short window
+    /// before its utterance is released.
+    pub(super) tail_deadline: Option<Instant>,
+    /// Whether the tail window released this continuous utterance and a late,
+    /// valid Final may still dispatch it (a short-pause continuation).
+    pub(super) continuation_open: bool,
+    /// Ledger and quota bookkeeping for the persistent continuous stream.
+    /// Unlike the utterance fields, [`Self::reset`] keeps it: the Provider
+    /// bills the streamed audio by the minute across utterances.
+    pub(super) stream: SttStream,
 }
 
 impl Utterance {
@@ -216,12 +338,39 @@ impl Utterance {
             final_text: None,
             final_ms: None,
             reservation: None,
+            segments: Vec::new(),
+            tail_deadline: None,
+            continuation_open: false,
+            stream: SttStream::default(),
         }
     }
 
     /// The audio length so far, in milliseconds.
     pub(super) fn milliseconds(&self) -> u64 {
         (self.pcm.len() / PCM16_BYTES_PER_MS) as u64
+    }
+
+    /// Appends one finalized segment and returns the joined text so far.
+    pub(super) fn push_final_segment(&mut self, text: &str) -> String {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            self.segments.push(trimmed.to_owned());
+        }
+        self.text_with(None)
+    }
+
+    /// The joined finalized segments plus an optional closing segment.
+    pub(super) fn text_with(&self, last: Option<&str>) -> String {
+        let mut parts = self.segments.clone();
+        if let Some(last) = last.map(str::trim).filter(|text| !text.is_empty()) {
+            parts.push(last.to_owned());
+        }
+        join_transcript_segments(&parts)
+    }
+
+    /// Whether any finalized segment already arrived for this utterance.
+    pub(super) fn has_final_segments(&self) -> bool {
+        !self.segments.is_empty()
     }
 
     /// Forgets the audio and its reservation.
@@ -231,6 +380,42 @@ impl Utterance {
         self.final_text = None;
         self.final_ms = None;
         self.reservation = None;
+        self.segments.clear();
+        self.tail_deadline = None;
+        self.continuation_open = false;
+    }
+}
+
+/// The ledger and quota hold of one persistent continuous transcription
+/// stream. The Provider bills the streamed audio by the minute, so audio sent
+/// between utterances — silence and failed items included — counts too.
+#[derive(Default)]
+pub(super) struct SttStream {
+    /// PCM16 bytes sent to the open upstream session.
+    pub(super) audio_bytes: u64,
+    /// Audio milliseconds already written to the ledger for this stream.
+    pub(super) billed_ms: u64,
+    /// The quota hold covering the stream's unbilled audio.
+    pub(super) reservation: Option<ReservationGuard>,
+    /// When the next periodic quota renewal runs.
+    pub(super) renew_at: Option<Instant>,
+}
+
+impl SttStream {
+    /// The audio duration sent so far, in milliseconds.
+    pub(super) fn sent_ms(&self) -> u64 {
+        self.audio_bytes / PCM16_BYTES_PER_MS as u64
+    }
+
+    /// Audio duration sent to the Provider that no ledger row covers yet.
+    pub(super) fn unbilled_ms(&self) -> u64 {
+        self.sent_ms().saturating_sub(self.billed_ms)
+    }
+
+    /// The audio duration one periodic quota renewal needs to hold: unbilled
+    /// audio already sent plus the upcoming lookahead window.
+    pub(super) fn renewal_estimate_ms(&self, lookahead_ms: u64) -> u64 {
+        self.unbilled_ms().saturating_add(lookahead_ms)
     }
 }
 
@@ -368,6 +553,16 @@ impl WaitSet {
         } else {
             None
         }
+    }
+
+    /// Whether the only wait is a Question the listener may answer by voice.
+    pub(super) fn only_question(&self) -> bool {
+        self.entries.len() == 1
+            && self
+                .entries
+                .values()
+                .next()
+                .is_some_and(|entry| matches!(entry.waiting, Waiting::Question { .. }))
     }
 }
 
@@ -686,8 +881,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        DroppedSentence, EchoGuard, Head, Speech, WaitSet, Waiting, matching_option,
-        voice_decision, wav,
+        DroppedSentence, EchoGuard, Head, Speech, SttStream, Utterance, WaitSet, Waiting,
+        echo_filtering_applies, join_transcript_segments, matching_option, voice_decision, wav,
     };
     use crate::server::voice_session::{
         MAX_QUEUED_AUDIO_BYTES, PCM16_BYTES_PER_MS, TRUNCATION_NOTICE_RESERVE_BYTES,
@@ -1056,12 +1251,12 @@ mod tests {
     fn the_echo_ratio_has_a_clear_threshold() {
         let mut guard = EchoGuard::new();
         let at = Instant::now();
-        guard.remember("abcdefgh", at);
-        // "abcdxy" shares ab, bc, cd out of 5 bigrams: exactly 0.6.
-        assert!(guard.is_echo("abcdxy", at), "the threshold is inclusive");
-        // "abcxyz" shares ab, bc out of 5 bigrams: 0.4.
+        guard.remember("abcd efgh", at);
+        // "abcd xy" shares ab, bc, cd out of 5 bigrams: exactly 0.6.
+        assert!(guard.is_echo("abcd xy", at), "the threshold is inclusive");
+        // "abc xyz" shares ab, bc out of 5 bigrams: 0.4.
         assert!(
-            !guard.is_echo("abcxyz", at),
+            !guard.is_echo("abc xyz", at),
             "a paraphrase below the threshold is a new request"
         );
     }
@@ -1070,14 +1265,197 @@ mod tests {
     fn a_longer_heard_text_is_not_an_echo_even_when_every_bigram_matches() {
         let mut guard = EchoGuard::new();
         let at = Instant::now();
-        guard.remember("abcabcabcabc", at);
+        guard.remember("abcabc abcabc", at);
         // 14 normalized characters: within 12 * 1.2.
-        assert!(guard.is_echo("abcabcabcabcab", at));
+        assert!(guard.is_echo("abcabc abcabcab", at));
         // 15 normalized characters: longer than 12 * 1.2.
         assert!(
-            !guard.is_echo("abcabcabcabcabc", at),
+            !guard.is_echo("abcabc abcabcabc", at),
             "a real follow-up is longer than the line it repeats"
         );
+    }
+
+    #[test]
+    fn a_short_fragment_or_single_word_is_not_dropped_by_one_shared_bigram() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("The weather is sunny today.", at);
+        // "to" is a single bigram shared with "today".
+        assert!(
+            !guard.is_echo("to", at),
+            "a two-letter word is a new request, not echo"
+        );
+        // "today" matches a whole bigram run but is one English word.
+        assert!(
+            !guard.is_echo("today", at),
+            "a single English word is not echo by itself"
+        );
+        // Repeating the whole sentence is an echo even when it is short.
+        guard.remember("No.", at);
+        assert!(
+            guard.is_echo("no", at),
+            "a whole short sentence repeated back is still echo"
+        );
+        // Two English words that match the sentence are echo.
+        assert!(
+            guard.is_echo("the weather", at + Duration::from_millis(1)),
+            "two words may match once the length gate passes"
+        );
+    }
+
+    #[test]
+    fn a_short_chinese_fragment_is_not_dropped_unless_it_repeats_the_sentence() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("今天天气真的很不错。", at);
+        assert!(
+            !guard.is_echo("好", at),
+            "one Chinese character is not echo"
+        );
+        assert!(
+            !guard.is_echo("天气", at),
+            "a short Chinese fragment is not dropped by one shared bigram"
+        );
+        assert!(
+            guard.is_echo("真的不错", at),
+            "a long enough Chinese echo still matches"
+        );
+        guard.remember("好的。", at);
+        assert!(
+            guard.is_echo("好的", at),
+            "a whole short Chinese sentence repeated back is echo"
+        );
+    }
+
+    #[test]
+    fn an_echo_spanning_two_recent_sentences_is_dropped() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("The weather is sunny today.", at);
+        guard.remember("Please bring an umbrella.", at + Duration::from_secs(1));
+        let cross = "the weather is sunny today please bring an umbrella";
+        assert!(
+            guard.is_echo("the weather is sunny today", at + Duration::from_secs(2)),
+            "one sentence alone matches"
+        );
+        // Neither sentence alone is long enough for the combined transcript,
+        // but their joined window is.
+        assert!(
+            guard.is_echo(cross, at + Duration::from_secs(2)),
+            "an echo crossing the boundary of two sentences is caught"
+        );
+        // A short new request within the same window is still not an echo.
+        assert!(
+            !guard.is_echo("bring the cups", at + Duration::from_secs(2)),
+            "a short request is not swallowed by the joined window"
+        );
+
+        let mut guard = EchoGuard::new();
+        guard.remember("今天天气真的很不错。", at);
+        guard.remember("记得带伞出门。", at + Duration::from_secs(1));
+        assert!(
+            guard.is_echo(
+                "今天天气真的很不错记得带伞出门",
+                at + Duration::from_secs(2)
+            ),
+            "Chinese sentences joined into one cross-sentence echo match"
+        );
+        assert!(
+            !guard.is_echo("带伞", at + Duration::from_secs(2)),
+            "a short Chinese request is not swallowed by the joined window"
+        );
+    }
+
+    #[test]
+    fn echo_filtering_is_skipped_for_push_to_talk_and_a_sole_question() {
+        assert!(echo_filtering_applies("hands_free", false));
+        assert!(
+            !echo_filtering_applies("push_to_talk", false),
+            "push-to-talk never drops a transcript as echo"
+        );
+        assert!(
+            !echo_filtering_applies("hands_free", true),
+            "a sole Question may be answered with the Bot's own words"
+        );
+        assert!(
+            echo_filtering_applies("hands_free", false),
+            "a screen-owned wait still filters echo"
+        );
+
+        let mut waits = WaitSet::default();
+        assert!(!waits.only_question());
+        waits.insert(
+            Waiting::Question {
+                run: Id::new(),
+                question: Id::new(),
+                options: vec!["Yes".to_owned()],
+                multi: false,
+            },
+            "which one".to_owned(),
+        );
+        assert!(waits.only_question());
+        waits.insert(Waiting::Approval { run: Id::new() }, "ask".to_owned());
+        assert!(
+            !waits.only_question(),
+            "a Question beside another wait is not a sole Question"
+        );
+    }
+
+    #[test]
+    fn finalized_transcript_segments_join_without_losing_spacing() {
+        let parts: Vec<String> = vec!["hello".to_owned(), "world".to_owned()];
+        assert_eq!(join_transcript_segments(&parts), "hello world");
+        let parts: Vec<String> = vec!["你好".to_owned(), "世界".to_owned()];
+        assert_eq!(join_transcript_segments(&parts), "你好世界");
+        let parts: Vec<String> = vec!["  ".to_owned(), "ready".to_owned()];
+        assert_eq!(join_transcript_segments(&parts), "ready");
+        assert_eq!(join_transcript_segments(&[]), "");
+    }
+
+    #[test]
+    fn an_utterance_joins_early_final_segments_with_the_last_one() {
+        let mut utterance = Utterance::new();
+        assert_eq!(utterance.push_final_segment("first part"), "first part");
+        assert_eq!(
+            utterance.push_final_segment(" second part "),
+            "first part second part"
+        );
+        assert_eq!(
+            utterance.text_with(Some("tail")),
+            "first part second part tail"
+        );
+        assert!(utterance.has_final_segments());
+        utterance.reset();
+        assert!(!utterance.has_final_segments());
+        assert_eq!(utterance.text_with(Some("tail")), "tail");
+    }
+
+    #[test]
+    fn a_stream_settles_only_audio_no_ledger_row_covers() {
+        let mut stream = SttStream::default();
+        assert_eq!(stream.sent_ms(), 0);
+        assert_eq!(stream.unbilled_ms(), 0);
+        assert_eq!(stream.renewal_estimate_ms(60_000), 60_000);
+        stream.audio_bytes = 90_000 * PCM16_BYTES_PER_MS as u64;
+        stream.billed_ms = 60_000;
+        assert_eq!(stream.sent_ms(), 90_000);
+        assert_eq!(
+            stream.unbilled_ms(),
+            30_000,
+            "the stream reports only audio not already billed"
+        );
+        assert_eq!(
+            stream.renewal_estimate_ms(60_000),
+            90_000,
+            "renewal holds only unbilled audio plus lookahead, not already-billed audio"
+        );
+        stream.billed_ms = 120_000;
+        assert_eq!(
+            stream.unbilled_ms(),
+            0,
+            "provider durations above the sent audio never bill negative"
+        );
+        assert_eq!(stream.renewal_estimate_ms(60_000), 60_000);
     }
 
     #[test]

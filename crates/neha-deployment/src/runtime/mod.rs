@@ -173,18 +173,20 @@ pub struct DeploymentRuntime {
     pub(crate) gateway_url: std::sync::OnceLock<String>,
     /// Cached root-domain (Host) router.
     ///
-    /// The router's handlers hold `Arc<Self>`, so the cache is a self-cycle:
-    /// every teardown and every test that takes unique access must clear it
-    /// through [`Self::clear_host_router`] or the runtime never drops and
-    /// `Arc::get_mut` keeps failing. A request never rebuilds the cached
-    /// router after shutdown starts, and handlers read live runtime and
-    /// Control Plane state instead of snapshots taken while building routes.
+    /// Its handlers hold only a `Weak` to this runtime (plus the Control
+    /// Plane), so the cache is not a self-cycle: the runtime drops normally
+    /// and tests keep unique access without clearing it. Handlers read live
+    /// runtime and Control Plane state instead of snapshots taken while
+    /// building routes.
     pub(crate) host_router: std::sync::RwLock<Option<Router>>,
     /// Per-deployment channel manager and endpoint configuration.
     pub(crate) channel_config: crate::channel::ChannelRuntimeConfig,
     /// Test-only pauses and holds scoped to this runtime.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) barriers: Arc<DeploymentTestBarriers>,
+    /// Opens local SQLite Host and Space databases with fast test durability.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fast_sqlite_for_test: bool,
 }
 
 /// The historical name of the Deployment runtime.
@@ -206,6 +208,9 @@ struct RuntimeTimers {
     cluster_round_interval: Duration,
     /// Argon2id cost parameters for Control Plane password hashing.
     password_hash_params: neha_host::password::PasswordHashParams,
+    /// Opens local SQLite Host and Space databases with fast test durability.
+    #[cfg(any(test, feature = "test-support"))]
+    fast_sqlite_for_test: bool,
 }
 
 impl RuntimeTimers {
@@ -218,6 +223,8 @@ impl RuntimeTimers {
         member_provision_rewake: Duration::from_secs(1),
         cluster_round_interval: Duration::from_secs(1),
         password_hash_params: neha_host::password::PasswordHashParams::PRODUCTION,
+        #[cfg(any(test, feature = "test-support"))]
+        fast_sqlite_for_test: false,
     };
 
     /// Short budgets for integration fixtures so no test waits out a
@@ -237,6 +244,8 @@ impl RuntimeTimers {
         member_provision_rewake: Duration::from_millis(50),
         cluster_round_interval: Duration::from_millis(25),
         password_hash_params: neha_host::password::PasswordHashParams::FAST_FOR_TEST,
+        #[cfg(any(test, feature = "test-support"))]
+        fast_sqlite_for_test: true,
     };
 }
 
@@ -250,7 +259,13 @@ pub(crate) fn with_runtime_mut<R>(
     hosting: &mut Arc<DeploymentRuntime>,
     f: impl FnOnce(&mut DeploymentRuntime) -> R,
 ) -> R {
-    hosting.clear_host_router();
+    // The cached router holds a `Weak` to this runtime, which blocks
+    // `Arc::get_mut`; drop the cache to take unique access.
+    hosting
+        .host_router
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
     let had_seam = hosting
         .cp
         .space_control
@@ -271,7 +286,13 @@ pub(crate) fn with_control_plane_mut<R>(
     hosting: &mut Arc<DeploymentRuntime>,
     f: impl FnOnce(&mut ControlPlane) -> R,
 ) -> R {
-    hosting.clear_host_router();
+    // The cached router holds a `Weak` to this runtime, which blocks
+    // `Arc::get_mut`; drop the cache to take unique access.
+    hosting
+        .host_router
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
     let had_seam = hosting
         .cp
         .space_control
@@ -1469,9 +1490,6 @@ impl RunningHosting {
         // the first database await can delay the marker. The listener keeps
         // serving the Spaces still held below until they are released.
         self.hosting.cp.begin_shutdown();
-        // The cached router holds `Arc<Self>`; drop it so the runtime can be
-        // released after the listener and Spaces finish draining.
-        self.hosting.clear_host_router();
         if let Some(direct) = self.direct.take() {
             direct.shutdown().await;
         }
@@ -1605,9 +1623,6 @@ impl RunningHosting {
             task.abort();
             let _ = task.await;
         }
-        // A request that raced the first clear may have rebuilt the cache
-        // before shutdown became visible; break the cycle again at the end.
-        self.hosting.clear_host_router();
         self.hosting.abort_all_background_wakes().await;
         self.hosting.cp.close().await;
     }
@@ -1616,7 +1631,6 @@ impl RunningHosting {
 impl Drop for RunningHosting {
     fn drop(&mut self) {
         self.hosting.cp.begin_shutdown();
-        self.hosting.clear_host_router();
         let _ = self.channel_stop.send(true);
         self.stop_listener();
         if let Some(task) = self.task.take() {
@@ -1657,19 +1671,6 @@ impl std::fmt::Debug for RunningHosting {
 }
 
 impl DeploymentRuntime {
-    /// Drops the cached root-domain router.
-    ///
-    /// The router's handlers hold `Arc<Self>`, so keeping the cache alive
-    /// across teardown would leak the runtime; tests also need the cache gone
-    /// before they take unique access through `Arc::get_mut`.
-    pub(crate) fn clear_host_router(&self) {
-        let mut slot = self
-            .host_router
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        slot.take();
-    }
-
     /// Marks an unrecoverable internal failure so `/healthz` fails and the
     /// process supervisor restarts this deployment.
     pub(crate) fn mark_internal_fatal(&self, event: &'static str) {
@@ -1931,6 +1932,8 @@ impl DeploymentRuntime {
             channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: timers.fast_sqlite_for_test,
         });
         hosting.install_space_control();
         hosting
@@ -2429,7 +2432,13 @@ impl DeploymentRuntime {
         if hosts_spaces {
             Self::check_deployment_storage(&storage).await?;
         }
-        let backend = crate::runtime::cluster::open_backend(
+        let crate::runtime::cluster::OpenedBackend {
+            store,
+            space_backend,
+            auth_state,
+            placement,
+            cluster_pool,
+        } = crate::runtime::cluster::open_backend(
             &database_plan,
             deployment,
             role,
@@ -2437,10 +2446,12 @@ impl DeploymentRuntime {
             &pool_config,
             hosts_spaces,
             addr,
+            #[cfg(any(test, feature = "test-support"))]
+            timers.fast_sqlite_for_test,
         )
         .await?;
         let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
-        backend.store.set_subject_key(key);
+        store.set_subject_key(key);
         let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
@@ -2452,26 +2463,24 @@ impl DeploymentRuntime {
         if let Some(url) = plan_gateway_url {
             let _ = gateway_url.set(url);
         }
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&backend.auth_state), "host");
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
-            security::passkeys(origin, Arc::clone(&backend.auth_state), "host-external")
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
         });
-        let authenticators = neha_host::authenticator::Challenges::with_backend(
-            Arc::clone(&backend.auth_state),
-            "host",
-        );
+        let authenticators =
+            neha_host::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security.clone();
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage,
                 config,
-                host_schema_version: backend.store.schema_version(),
-                store: backend.store,
-                space_backend: backend.space_backend,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend,
                 key,
                 plugin_seed,
-                auth_state: backend.auth_state,
+                auth_state,
                 reads_shared_direct_invitations: deployment.is_cluster() && role == Role::Space,
                 auth,
                 external: external_sign_in,
@@ -2494,7 +2503,7 @@ impl DeploymentRuntime {
                 billing_support_url,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads,
-                cluster_pool: backend.cluster_pool,
+                cluster_pool,
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -2504,7 +2513,7 @@ impl DeploymentRuntime {
                 ),
             })),
             feature_flags,
-            placement: backend.placement,
+            placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             default_local_space_name,
@@ -2549,6 +2558,8 @@ impl DeploymentRuntime {
             channel_config,
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: timers.fast_sqlite_for_test,
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await
@@ -3121,6 +3132,8 @@ impl DeploymentRuntime {
             channel_config,
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: timers.fast_sqlite_for_test,
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await

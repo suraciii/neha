@@ -531,7 +531,7 @@ impl Hosting {
     /// `NEHA_LOCAL_COMPUTE_POOLS` is still never disclosed for a Space this
     /// process must refuse with a bare 421. A stateless `Role::Host` names an
     /// Owner Pod only when its pool is in its local list.
-    fn owner_pool_is_addressable(&self, owner_pool: Option<&str>) -> bool {
+    pub(super) fn owner_pool_is_addressable(&self, owner_pool: Option<&str>) -> bool {
         let Some(pool) = owner_pool else {
             return false;
         };
@@ -1314,6 +1314,57 @@ mod queue_tests {
         push_control(&mut queue, entry(protected.clone(), now + 1), now);
         assert_eq!(queue.len(), MAX_CONTROL_RETRIES);
         assert!(!queue.iter().any(|pending| pending.request == protected));
+    }
+
+    #[tokio::test]
+    async fn non_cluster_account_freeze_without_a_runtime_is_a_noop() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = neha_host::HostStore::open_fast_for_test(directory.path())
+            .await
+            .unwrap();
+        let account = store
+            .create_account(
+                "freeze-local@example.com",
+                "Frozen",
+                "unused-password-hash",
+                false,
+                1,
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .set_account_status(account.id, "disabled")
+                .await
+                .unwrap()
+        );
+        let mut hosting = Hosting::for_test(
+            neha_host::Config {
+                root: directory.path().to_path_buf(),
+                storage: neha_space::config::Storage::Local,
+                domain: "neha.test".to_owned(),
+                origin: "https://neha.test".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+            cp.proxy = neha_net::proxy::ProxyConfig::local_for_test();
+        });
+        assert_eq!(
+            hosting
+                .deliver_control(ControlRequest::AccountFreeze {
+                    space_id: Id::new(),
+                    account_id: account.id,
+                })
+                .await
+                .unwrap(),
+            ControlDelivery::Completed
+        );
     }
 }
 

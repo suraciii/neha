@@ -218,13 +218,12 @@ async fn cleanup_webhook_after_update_locked(
     let transition_keeps = !webhook::update_invalidates_webhook(previous, next);
     let credential_matches = match next {
         AutomationTrigger::Webhook(webhook_trigger) => {
-            match crate::webhook::load_credential(context.secrets.provider_keys, work).await {
-                Ok(Some(credential)) => {
-                    credential.credential_auth_mode() == webhook_trigger.auth_mode
-                }
-                Ok(None) => true,
-                Err(_) => false,
-            }
+            webhook::credential_matches_auth_mode(
+                context.secrets.provider_keys,
+                work,
+                webhook_trigger.auth_mode,
+            )
+            .await
         }
         _ => false,
     };
@@ -263,22 +262,14 @@ async fn cleanup_bot_after_update_locked(
     }
     let transition_keeps = !webhook::update_invalidates_webhook(previous, next);
     let credential_matches = match next {
-        AutomationTrigger::Webhook(webhook_trigger) => match log
-            .plane
-            .secrets
-            .get_named_secret(&crate::webhook::credential_name(work))
+        AutomationTrigger::Webhook(webhook_trigger) => {
+            webhook::bot_credential_matches_auth_mode(
+                log.plane.secrets.as_ref(),
+                work,
+                webhook_trigger.auth_mode,
+            )
             .await
-        {
-            Ok(Some(text)) => {
-                serde_json::from_str::<crate::webhook::StoredWebhookCredential>(&text)
-                    .map(|credential| {
-                        credential.credential_auth_mode() == webhook_trigger.auth_mode
-                    })
-                    .unwrap_or(false)
-            }
-            Ok(None) => true,
-            Err(_) => false,
-        },
+        }
         _ => false,
     };
     if !transition_keeps || !credential_matches {
@@ -688,6 +679,11 @@ async fn deliver_locally(
     .await
     .map_err(Refusal::into_api_error)?;
     let result = webhook::command_result(account.id, work, &admission);
+    let queued = if admission.wake_bot {
+        vec![view.bot]
+    } else {
+        Vec::new()
+    };
     if admission.status == DeliveryStatus::Accepted {
         // The firing append recorded the same result under this command; a
         // retry reads it back through `replay_owned`.
@@ -702,7 +698,7 @@ async fn deliver_locally(
         return Ok(Outcome {
             committed: None,
             result: recorded,
-            queued: vec![view.bot],
+            queued,
             events: Vec::new(),
         });
     }
@@ -717,7 +713,7 @@ async fn deliver_locally(
     Ok(Outcome {
         committed: None,
         result,
-        queued: Vec::new(),
+        queued,
         events: Vec::new(),
     })
 }

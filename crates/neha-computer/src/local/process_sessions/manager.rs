@@ -13,6 +13,8 @@ use std::time::Duration;
 use neha::coding_conversation::detect_coding_agent_command;
 use tokio::sync::Notify;
 
+use crate::local::coding_transcript::TranscriptActivityRegistry;
+
 use super::*;
 
 /// One supervising task, and whether the session it watches outlives its Run.
@@ -215,6 +217,9 @@ pub struct ProcessManager {
     /// Set by [`shutdown`](Self::shutdown): no start may commit after the
     /// manager that would answer for it has ended.
     closed: Arc<AtomicBool>,
+    /// Active transcript-producing sessions for concurrent fresh-session
+    /// safety, shared with each session's tracker.
+    transcript_activities: Arc<TranscriptActivityRegistry>,
 }
 
 impl Default for ProcessManager {
@@ -247,6 +252,7 @@ impl ProcessManager {
             closed: Arc::new(AtomicBool::new(false)),
             supervisors: Mutex::new(Vec::new()),
             unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            transcript_activities: TranscriptActivityRegistry::new(),
         }
     }
 
@@ -484,6 +490,15 @@ impl ProcessManager {
                     .to_owned(),
             );
         }
+        let transcript = runtime
+            .prepare_transcript(
+                request.command,
+                request.cwd,
+                request.env,
+                Arc::clone(&self.transcript_activities),
+                &ticket.id,
+            )
+            .await;
         let spawned = runtime
             .spawn_session(
                 request.command,
@@ -534,11 +549,28 @@ impl ProcessManager {
                 0,
             )
         });
+        let spill_target = spill_guard(request.env, request.secret_files)
+            .map(|guard| SpillTarget::for_runtime(runtime, guard));
+        let spill_stem = spill_target
+            .as_ref()
+            .map(|_| format!("proc-{}", neha::id::Id::new()));
+        let stdout_ring = Ring::with_spill(
+            spill_target
+                .clone()
+                .zip(spill_stem.as_deref())
+                .map(|(target, stem)| OutputSpill::new(target, stem, "stdout")),
+        );
+        let stderr_ring = Ring::with_spill(
+            spill_target
+                .zip(spill_stem.as_deref())
+                .map(|(target, stem)| OutputSpill::new(target, stem, "stderr")),
+        );
         let session = Arc::new(Session {
             id: ticket.id.clone(),
             bot: request.bot.to_owned(),
             run: request.run.to_owned(),
             agent: detect_coding_agent_command(request.command),
+            transcript,
             command: request.command.to_owned(),
             stdin_head: Mutex::new(StdinHead::default()),
             pty,
@@ -560,7 +592,6 @@ impl ProcessManager {
             exit_pending: AtomicBool::new(false),
             discarded: AtomicBool::new(false),
             read_lock: tokio::sync::Mutex::new(()),
-            #[cfg(feature = "daemon")]
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(unix)]
             pid: spawned.pid,
@@ -585,6 +616,8 @@ impl ProcessManager {
             kill_sent: Mutex::new(None),
             sweep_skipped: AtomicBool::new(false),
             state: Mutex::new(SessionState {
+                stdout: stdout_ring,
+                stderr: stderr_ring,
                 terminal,
                 ..SessionState::default()
             }),
@@ -882,8 +915,8 @@ impl ProcessManager {
     }
 
     /// How many starts still owe their answer, for the tests.
-    #[cfg(test)]
-    pub(crate) fn starts_in_flight(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn starts_in_flight(&self) -> usize {
         let registry = self
             .registry
             .lock()
@@ -900,14 +933,11 @@ impl ProcessManager {
     /// Reads one session's output, waiting up to `wait` (capped at [`MAX_WAIT`])
     /// for new output or, when `wait_for_exit` is true, for the process to exit.
     ///
-    /// `view` selects the raw streams or the rendered terminal. A screen read
-    /// touches no cursor: it answers what the terminal shows now and leaves the
-    /// stream boundary exactly where it was. A read may also arm or spend a
-    /// one-shot watch in the same call.
-    ///
-    /// A conversation view is refused here: it is a snapshot of the whole
-    /// retained stream, not a cursor page, so it is asked for with
-    /// [`peek`](Self::peek) instead.
+    /// `view` selects the raw streams, the rendered terminal, or the coding
+    /// agent's natural-language conversation. A screen or conversation read
+    /// touches no cursor: it answers the snapshot now and leaves the stream
+    /// boundary exactly where it was. A read may also arm or spend a one-shot
+    /// watch in the same call.
     #[allow(clippy::too_many_arguments)]
     pub async fn read<'a>(
         &self,
@@ -920,22 +950,27 @@ impl ProcessManager {
         watch: Option<WatchUpdate>,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner.into(), session)?;
-        if view == ProcessReadView::Conversation {
-            return Err(
-                "a conversation read is a snapshot and does not wait; use a peek".to_owned(),
-            );
-        }
         // Every validation and the whole wait come before the watch change: a
         // read the session refuses must leave the armed watch exactly as it
         // found it, so a retry does not spend a wake the caller never got.
         if !view.is_stream() {
             if wait_for_exit {
-                return Err(
-                    "a screen read shows the screen now and does not wait for exit; read the stream to wait"
-                        .to_owned(),
-                );
+                return Err(match view {
+                    ProcessReadView::Conversation => {
+                        "a conversation read is a snapshot and does not wait for exit; read the stream to wait"
+                            .to_owned()
+                    }
+                    ProcessReadView::Screen | ProcessReadView::Stream => {
+                        "a screen read shows the screen now and does not wait for exit; read the stream to wait"
+                            .to_owned()
+                    }
+                });
             }
-            let mut reply = session.screen_reply()?;
+            let mut reply = match view {
+                ProcessReadView::Screen => session.screen_reply()?,
+                ProcessReadView::Conversation => session.conversation_reply().await?,
+                ProcessReadView::Stream => unreachable!("a stream view waits above"),
+            };
             // A read that reaches a session which just ended still answers
             // what it read; only the watch it asked to arm is refused, and
             // the reply carries the exit that explains why.
@@ -981,7 +1016,7 @@ impl ProcessManager {
         match view {
             ProcessReadView::Stream => session.peek_reply(),
             ProcessReadView::Screen => session.screen_reply(),
-            ProcessReadView::Conversation => session.conversation_reply(),
+            ProcessReadView::Conversation => session.conversation_reply().await,
         }
     }
 
@@ -998,7 +1033,7 @@ impl ProcessManager {
         session: &str,
     ) -> Result<Option<CodingConversationTurn>, String> {
         let session = self.session(owner.into(), session)?;
-        session.conversation_turn()
+        session.conversation_turn().await
     }
 
     /// Writes text, or delivers one signal, into one session.
@@ -1571,8 +1606,7 @@ impl ProcessManager {
     /// while waiting for output or exit; triggering `session.kill()` up front wakes
     /// that read as soon as the process exits so `ProcessStop` does not stall
     /// behind a long wait while still preserving commit/enqueue order.
-    #[cfg(feature = "daemon")]
-    pub(crate) fn request_stop<'a>(&self, owner: impl Into<SessionOwner<'a>>, session: &str) {
+    pub fn request_stop<'a>(&self, owner: impl Into<SessionOwner<'a>>, session: &str) {
         if let Ok(session) = self.session(owner.into(), session) {
             session.kill();
         }
@@ -1584,8 +1618,7 @@ impl ProcessManager {
     /// then queues the reply. Holding this guard across both keeps the queue
     /// order equal to the commit order, so a stale reply can never overwrite
     /// the Space's newer boundary.
-    #[cfg(feature = "daemon")]
-    pub(crate) async fn answer_guard<'a>(
+    pub async fn answer_guard<'a>(
         &self,
         owner: impl Into<SessionOwner<'a>>,
         session: &str,

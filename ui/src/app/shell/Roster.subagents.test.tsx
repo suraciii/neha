@@ -1,11 +1,11 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Chat, Group } from "@/shared/api";
+import type { AttentionEntry, Chat, Group } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { accountOf, botOf, chatOf } from "@/test/builders";
 import { GroupRow } from "./Groups";
-import Roster from "./Roster";
+import Roster from "./Roster.testkit";
 
 const account = accountOf();
 const bot = botOf({ picture: null });
@@ -70,7 +70,7 @@ function groupRow(overrides: Partial<Parameters<typeof GroupRow>[0]> = {}) {
       active={false}
       status="idle"
       unread={false}
-      waitingOn={undefined}
+      waiting={null}
       onOpen={() => {}}
       {...overrides}
     />
@@ -95,8 +95,35 @@ describe("roster Subagent status", () => {
       ...chat,
       background: [{ subagent: "s1", title: "Research", status: "waiting", run: "sub1" }],
     } as Chat;
+    const entry: AttentionEntry = {
+      kind: "approval",
+      approval: {
+        approval: "a1",
+        run: "sub1",
+        bot: "b1",
+        chat: "h1",
+        action: "act",
+        step: 1,
+        tool: "shell",
+        summary: "run",
+        reason: "rule",
+        rule: null,
+        decided: null,
+      },
+      conversation: waitingChat,
+      bot: "b1",
+      botName: "Scout",
+      detail: "",
+      waitingOn: "u1",
+    };
     const view = render(() => (
-      <Roster {...base} chats={[waitingChat]} statuses={{ h1: "working" }} unread={{ h1: true }} />
+      <Roster
+        {...base}
+        chats={[waitingChat]}
+        statuses={{ h1: "working" }}
+        unread={{ h1: true }}
+        attention={[entry]}
+      />
     ));
     const row = view.container.querySelector(".roster__row");
     expect(row?.querySelector(".roster__state--waiting")?.textContent).toBe("Waiting on you");
@@ -112,7 +139,7 @@ describe("roster Subagent status", () => {
     expect(row?.textContent).not.toContain("Unread activity");
   });
 
-  it("uses the same precedence and plural count for Groups", () => {
+  it("uses the same precedence and plural count for Groups only when L1 waits", () => {
     const idle = render(groupRow);
     expect(idle.container.querySelector(".roster__preview")?.textContent).toBe("1 Subagent");
     idle.unmount();
@@ -125,12 +152,29 @@ describe("roster Subagent status", () => {
       ],
     } as Group;
     const waiting = render(() =>
-      groupRow({ group: waitingGroup, status: "working", unread: true }),
+      groupRow({
+        group: waitingGroup,
+        status: "working",
+        unread: true,
+        waiting: {
+          count: 2,
+          primaryKind: "approval",
+          targetEntry: {} as AttentionEntry,
+          entries: [],
+        },
+      }),
     );
     expect(waiting.container.querySelector(".roster__state--waiting")?.textContent).toBe(
-      "Waiting for another member",
+      "2 waiting for you",
     );
     expect(waiting.container.textContent).not.toContain("2 Subagents");
+    waiting.unmount();
+
+    const withoutL1 = render(() =>
+      groupRow({ group: waitingGroup, status: "waiting", unread: true }),
+    );
+    expect(withoutL1.container.textContent).not.toContain("waiting for you");
+    expect(withoutL1.container.textContent).toContain("2 Subagents");
   });
 });
 

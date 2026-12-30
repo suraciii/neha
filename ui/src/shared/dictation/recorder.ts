@@ -87,6 +87,9 @@ export interface DictationRecorderOptions {
   // Receives 16 kHz mono Int16LE PCM chunks once local speech is confirmed;
   // a quiet take never reaches this callback.
   onPcm?: (pcm: ArrayBuffer) => void;
+  // Called once while recording when the microphone track ends (null, so the
+  // captured take can still be finished) or MediaRecorder reports an error.
+  onInterrupted?: (failure: DictationRecorderError | null) => void;
   // An AudioContext the caller already created and resumed inside the tap's
   // gesture stack. The recorder takes ownership and closes it on release.
   audioContext?: AudioContext;
@@ -265,6 +268,53 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
   let startedAt = 0;
   let lastSampleAt = 0;
   let settleStopped: (() => void) | null = null;
+  let interruptedError: DictationRecorderError | null = null;
+  let trackEndedReported = false;
+  let removeTrackListeners: Array<() => void> = [];
+
+  const clearTrackListeners = () => {
+    for (const remove of removeTrackListeners) {
+      try {
+        remove();
+      } catch {
+        // A track that is already gone needs no second removal.
+      }
+    }
+    removeTrackListeners = [];
+  };
+
+  const reportInterrupted = (failure: DictationRecorderError | null) => {
+    if (cancelled) return;
+    if (state === "stopping") {
+      if (failure !== null) {
+        if (interruptedError === null) interruptedError = failure;
+        settleStopped?.();
+      }
+      return;
+    }
+    if (state !== "recording") return;
+    if (failure === null) {
+      if (trackEndedReported) return;
+      trackEndedReported = true;
+    } else {
+      if (interruptedError !== null) return;
+      interruptedError = failure;
+    }
+    if (options.onInterrupted) {
+      options.onInterrupted(failure);
+      return;
+    }
+    if (failure === null) {
+      // Without a controller callback, end the MediaRecorder gracefully so a
+      // later stop() can still return the captured take.
+      clearSampling();
+      try {
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+      } catch {
+        // A recorder that already stopped keeps its captured chunks.
+      }
+    }
+  };
 
   const clearSampling = () => {
     if (sampleTimer !== null) {
@@ -275,10 +325,12 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
 
   const release = async (): Promise<void> => {
     clearSampling();
+    clearTrackListeners();
     if (recorder) {
       try {
         recorder.ondataavailable = null;
         recorder.onstop = null;
+        recorder.onerror = null;
       } catch {
         // An already released recorder keeps no handler.
       }
@@ -544,6 +596,16 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
         throw new DictationRecorderError("recording", "the recording was cancelled");
       }
       stream = mediaStream;
+      const onTrackEnded = () => reportInterrupted(null);
+      for (const track of mediaStream.getTracks()) {
+        if (typeof track.addEventListener !== "function") continue;
+        try {
+          track.addEventListener("ended", onTrackEnded);
+          removeTrackListeners.push(() => track.removeEventListener?.("ended", onTrackEnded));
+        } catch {
+          // A track without listener support still records normally.
+        }
+      }
       const RecorderImpl =
         options.MediaRecorder ?? (typeof MediaRecorder !== "undefined" ? MediaRecorder : undefined);
       if (!RecorderImpl) {
@@ -564,6 +626,10 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
       active.ondataavailable = (event: BlobEvent) => {
         if (event.data && event.data.size > 0) chunks.push(event.data);
       };
+      active.onerror = () =>
+        reportInterrupted(
+          new DictationRecorderError("recording", "the microphone recording was interrupted"),
+        );
       setupAnalyser(stream, audioContext ?? undefined);
       setupPcmCapture(stream, audioContext ?? undefined);
       startedAt = now();
@@ -585,6 +651,13 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
   async function stop(): Promise<DictationTake> {
     if (state !== "recording" || !recorder || !stream) {
       throw new DictationRecorderError("recording", "no recording is running");
+    }
+    if (interruptedError !== null) {
+      await release();
+      state = "stopped";
+      chunks = [];
+      samples = [];
+      throw interruptedError;
     }
     state = "stopping";
     clearSampling();
@@ -613,6 +686,13 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
     if (cancelled) {
       await release();
       throw new DictationRecorderError("recording", "the recording was cancelled");
+    }
+    if (interruptedError !== null) {
+      await release();
+      state = "stopped";
+      chunks = [];
+      samples = [];
+      throw interruptedError;
     }
     const durationMs = Math.max(0, Math.round(now() - startedAt));
     const blob = new Blob(chunks, { type: mimeType });

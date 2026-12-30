@@ -4005,6 +4005,11 @@ async fn app_relay_server() -> (
                                 "mimeType": "text/plain",
                                 "text": format!("the app says {authorization}"),
                             }]}))
+                        } else if uri.ends_with("/plain") {
+                            Some(json!({"contents": [{
+                                "uri": uri,
+                                "text": "plain text",
+                            }]}))
                         } else if uri.ends_with("/mime") {
                             // The credential hidden in the media type.
                             let token = authorization
@@ -4175,6 +4180,107 @@ async fn an_app_only_tool_is_callable_by_the_app_but_not_shown_to_the_model() {
         "a malformed argument never reaches the server"
     );
 
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn app_auth_confirmation_and_resource_answers_validate_through_the_command_surface() {
+    use crate::commands::execute;
+    use crate::identity::Session;
+    use neha::surface::{CommandCall, McpAppResource};
+
+    let session = Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+        channel_kind: None,
+    };
+
+    // A refused credential answers auth_required through the command surface,
+    // for both a tool call and a resource read.
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, server_task) = mcp_status_server(axum::http::StatusCode::UNAUTHORIZED).await;
+    let server = space.connect_server(admin.id, "locked", &url).await;
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let call = execute(
+        &space.context(),
+        &admin,
+        &session,
+        Id::new(),
+        CommandCall::McpAppCall(app_call(message, "search", json!({}), false)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        call.result,
+        json!({"status": "auth_required", "server": "locked"})
+    );
+    let resource = execute(
+        &space.context(),
+        &admin,
+        &session,
+        Id::new(),
+        CommandCall::McpAppResource(McpAppResource {
+            message,
+            uri: "ui://docs/app".to_owned(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        resource.result,
+        json!({"status": "auth_required", "server": "locked"})
+    );
+    server_task.abort();
+
+    // A destructive tool asks for confirmation, and a resource without a media
+    // type keeps omitting `mimeType`, both through the command surface.
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) = app_relay_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let confirmation = execute(
+        &space.context(),
+        &admin,
+        &session,
+        Id::new(),
+        CommandCall::McpAppCall(app_call(message, "wipe", json!({}), false)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        confirmation.result,
+        json!({
+            "status": "confirmation_required",
+            "tool": "wipe",
+            "description": "Delete everything.",
+        })
+    );
+    assert!(calls_named(&log, "wipe").is_empty());
+    let plain = execute(
+        &space.context(),
+        &admin,
+        &session,
+        Id::new(),
+        CommandCall::McpAppResource(McpAppResource {
+            message,
+            uri: "ui://docs/plain".to_owned(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        plain.result,
+        json!({
+            "status": "ok",
+            "result": {"contents": [{"uri": "ui://docs/plain", "text": "plain text"}]},
+        })
+    );
     server_task.abort();
 }
 
@@ -4512,6 +4618,20 @@ async fn an_app_reads_only_a_bounded_ui_resource_of_text() {
             "mimeType": crate::mcp::APP_MIME_TYPE,
             "text": "<html>the app</html>",
         }])
+    );
+    // A resource with no media type omits `mimeType`, as it did before the
+    // answer became a typed value.
+    let plain = read_app_resource(&context, &admin, message, "ui://docs/plain")
+        .await
+        .unwrap();
+    let contents = &plain.result["result"]["contents"][0];
+    assert_eq!(
+        contents,
+        &json!({"uri": "ui://docs/plain", "text": "plain text"})
+    );
+    assert!(
+        contents.get("mimeType").is_none(),
+        "a resource with no media type keeps omitting mimeType: {contents}"
     );
     let leaked = read_app_resource(&context, &admin, message, "ui://docs/leak")
         .await
@@ -11564,7 +11684,7 @@ async fn standard_and_never_ask_send_no_review_request() {
 
 #[tokio::test]
 async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let account = space.plane.acting_account(owner).unwrap();
@@ -11588,7 +11708,7 @@ async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop
 
 #[tokio::test]
 async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
@@ -11617,7 +11737,7 @@ async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() 
 
 #[tokio::test]
 async fn conversation_mcp_url_refuses_a_member_install_before_probe() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (member, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Eve", false, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
@@ -12719,7 +12839,7 @@ async fn present_action_add_url_refuses_private_and_localhost_when_private_endpo
 
 #[tokio::test]
 async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_name() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     // Inject BiDi override characters into the Bot's name in state.

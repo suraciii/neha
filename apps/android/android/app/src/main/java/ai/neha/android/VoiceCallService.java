@@ -21,10 +21,11 @@ import java.util.UUID;
  * <p>The page reports the conversation over the write-only {@code
  * nehaVoiceCall} channel ({@link VoiceCallSignal}); the shell starts this
  * service so the microphone and the Space's socket keep working while the app
- * is in the background. The notification carries one Hang up action that
- * returns to {@link MainActivity} with a token only this process knows
- * ({@link #isHangUp(Intent)}), where the shell stops the service and tells
- * the page to end the conversation. The service holds no conversation content.
+ * is in the background. The notification carries one Hang up action delivered
+ * straight to this service with a token only this process knows ({@link
+ * #isHangUp(Intent)}). The service stops itself and asks the live activity to
+ * tell the page to end the conversation, without launching an activity or
+ * requiring the screen to be unlocked. The service holds no conversation content.
  *
  * <p>The service starts only while the app is in the foreground with the
  * microphone permission granted, as {@link VoiceCallLifecycle} decides. A
@@ -43,8 +44,8 @@ public class VoiceCallService extends Service {
     private static final int HANG_UP_REQUEST_CODE = 0x4e564320;
 
     /**
-     * A secret only this process knows, so another app's explicit intent to
-     * the exported activity cannot forge the Hang up action.
+     * A secret only this process knows, so only the notification's own Hang up
+     * action counts.
      */
     private static final String HANG_UP_TOKEN = UUID.randomUUID().toString();
 
@@ -57,6 +58,13 @@ public class VoiceCallService extends Service {
             return false;
         }
     }
+
+    /** The live activity's side of a notification Hang up; main thread only. */
+    interface HangUpListener {
+        void onHangUp();
+    }
+
+    private static HangUpListener hangUpListener;
 
     /**
      * The start and stop bookkeeping, so that a stop arriving before the
@@ -75,9 +83,9 @@ public class VoiceCallService extends Service {
             }
 
             @Override
-            public void stopSelf() {
+            public void stopSelf(int startId) {
                 VoiceCallService service = instance;
-                if (service != null) service.stopSelf();
+                if (service != null) service.stopSelf(startId);
             }
         }
     );
@@ -104,6 +112,16 @@ public class VoiceCallService extends Service {
         STATE.stop();
     }
 
+    /** Registers the activity that can dispatch the page's stop event. */
+    static void setHangUpListener(HangUpListener listener) {
+        hangUpListener = listener;
+    }
+
+    /** Unregisters an activity without clearing a newer activity's listener. */
+    static void clearHangUpListener(HangUpListener listener) {
+        if (hangUpListener == listener) hangUpListener = null;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -115,7 +133,16 @@ public class VoiceCallService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         // Promote before anything else, so a stop that already arrived is
         // carried out only after startForeground() has run.
-        if (STATE.promoted(startInForeground())) stopSelf();
+        boolean stopAfterPromotion = STATE.promoted(startInForeground(), startId);
+        if (isHangUp(intent)) {
+            // The action starts this service directly. End the keep-alive even
+            // when no activity is alive, then let the live WebView end the call
+            // without bringing MainActivity forward or unlocking the screen.
+            VoiceCallService.stop();
+            HangUpListener listener = hangUpListener;
+            if (listener != null) listener.onHangUp();
+        }
+        if (stopAfterPromotion) stopSelf(startId);
         // The page is gone with the process, so a killed service is not restarted.
         return START_NOT_STICKY;
     }
@@ -188,10 +215,10 @@ public class VoiceCallService extends Service {
             launch,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-        PendingIntent hangUpIntent = PendingIntent.getActivity(
+        PendingIntent hangUpIntent = PendingIntent.getService(
             this,
             HANG_UP_REQUEST_CODE,
-            new Intent(launch).putExtra(EXTRA_HANG_UP, HANG_UP_TOKEN),
+            new Intent(this, VoiceCallService.class).putExtra(EXTRA_HANG_UP, HANG_UP_TOKEN),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         return new NotificationCompat.Builder(this, CHANNEL_ID)
