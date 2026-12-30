@@ -16,7 +16,7 @@ use neha_bot::approval::{
 };
 use neha_record::state::{RunStatus, State, StateAccess};
 
-use crate::commands::runs::offered_tools;
+use crate::commands::mcp_discovery::offered_tools;
 use crate::commands::{
     ApprovalsEnv, CommandEnvelope, Outcome, append, can_use_bot_or_not_found, grants_with_for,
     json_error, read, recorded_outcome, replay_owned, store_error,

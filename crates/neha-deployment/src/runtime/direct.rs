@@ -51,6 +51,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::DeploymentRuntime;
+use super::space_routes::SpaceState;
 
 /// The longest one direct pairing code may live.
 const CODE_TTL_SECS: u64 = 600;
@@ -958,13 +959,17 @@ pub(super) struct DirectPeerAuth {
     pub(super) endpoint: EndpointId,
 }
 
-impl FromRequestParts<Arc<DeploymentRuntime>> for DirectPeerAuth {
+impl FromRequestParts<SpaceState> for DirectPeerAuth {
     type Rejection = HostApiError;
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &Arc<DeploymentRuntime>,
+        state: &SpaceState,
     ) -> Result<Self, Self::Rejection> {
+        let hosting = state
+            .1
+            .upgrade()
+            .ok_or_else(|| HostApiError::service_unavailable("the deployment is shutting down"))?;
         let Some(transport) = parts.extensions.get::<PeerTransport>() else {
             return Err(HostApiError::forbidden(
                 "this route answers only over a direct connection",
@@ -974,7 +979,7 @@ impl FromRequestParts<Arc<DeploymentRuntime>> for DirectPeerAuth {
         let endpoint =
             EndpointId::from_bytes(&endpoint).map_err(|_| HostApiError::forbidden(NOT_PAIRED))?;
         let label = endpoint_label(endpoint);
-        let Some(space) = state.local_space_server().await else {
+        let Some(space) = hosting.local_space_server().await else {
             return Err(HostApiError::forbidden(NOT_PAIRED));
         };
         let peers = space.direct_active_peers().await.map_err(|error| {

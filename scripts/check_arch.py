@@ -383,7 +383,9 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "landing",
     "management",
     "mcp_discovery",
+    "mcp_url_plugin",
     "member_leave",
+    "official_install",
     "plane",
     "public_links",
     "remote_mcp_url",
@@ -397,12 +399,8 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
 # a shared support module or the orchestration root instead. Remove a pair in
 # the PR that removes its last import (stale entries fail).
 COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-    ("approvals", "runs"),
     ("automation", "chats"),
-    ("board", "runs"),
-    ("bots", "plugins"),
     ("chats", "board"),
-    ("plugins", "bots"),
     ("runs", "automation"),
     ("runs", "skill"),
 })
@@ -3047,6 +3045,9 @@ def check_endpoint_paths(root: Path) -> list[str]:
     for relative in NEHA_APP_REQUEST_FILES:
         path = root / relative
         if not path.is_file():
+            problems.append(
+                f"{relative}: NEHA_APP_REQUEST_FILES lists a missing request-building file"
+            )
             continue
         source = strip_comments_and_strings(
             path.read_text(encoding="utf-8"), preserve_strings=True
@@ -3057,6 +3058,19 @@ def check_endpoint_paths(root: Path) -> list[str]:
                 problems.append(
                     f"{relative}:{number}: use host_api or space_api endpoint constants"
                 )
+    daemon = root / "crates/neha-computer-daemon/src/daemon"
+    if daemon.is_dir():
+        for path in sorted(daemon.rglob("*.rs")):
+            relative = path.relative_to(root).as_posix()
+            source = strip_comments_and_strings(
+                path.read_text(encoding="utf-8"), preserve_strings=True
+            )
+            source, _ = strip_cfg_test_items(source)
+            for number, line in enumerate(source.splitlines(), 1):
+                if NEHA_APP_API_PATH_RE.search(line):
+                    problems.append(
+                        f"{relative}:{number}: use neha::with_computer_bot_endpoints! constants"
+                    )
     return problems
 
 

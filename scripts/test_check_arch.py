@@ -79,6 +79,8 @@ def clean_repo(root: Path) -> None:
         "crates/neha-host/src/control_plane/tests.rs",
         "use crate::runtime::DeploymentRuntime;\n",
     )
+    for relative in check_arch.NEHA_APP_REQUEST_FILES:
+        write(root, relative, "pub fn ok() {}\n")
 
 
 def write_allowlisted_domain_tokens(root: Path) -> None:
@@ -2710,6 +2712,9 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
             "crates/neha-app/src/cli/deployment_doctor.rs",
             'pub fn hint() -> String { format!("/api/host/config returned HTTP 500") }\n',
         )
+        for relative in check_arch.NEHA_APP_REQUEST_FILES:
+            if relative != "crates/neha-app/src/host.rs":
+                write(root, relative, "pub fn ok() {}\n")
         errors = check_arch.check_endpoint_paths(root)
         assert len(errors) == 9, errors
         assert errors[0].startswith(f"{router}:5:"), errors
@@ -2721,6 +2726,38 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
         assert errors[6].startswith("ui/src/test/fixture.ts:1:"), errors
         assert errors[7].startswith("crates/neha-app/src/host.rs:1:"), errors
         assert errors[8].startswith("crates/neha-app/src/host.rs:7:"), errors
+
+
+def test_endpoint_paths_scan_the_computer_daemon_and_require_listed_files() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        write(
+            root,
+            "crates/neha-computer-daemon/src/daemon/bot.rs",
+            'pub fn a(base: &str) -> String { format!("{base}/api/bot/tasks") }\n'
+            '// "/api/bot/commented"\n'
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            '    const PATH: &str = "/api/bot/tasks";\n'
+            "}\n",
+        )
+        write(
+            root,
+            "crates/neha-computer-daemon/src/daemon/channel.rs",
+            "pub fn ok() {}\n",
+        )
+        errors = check_arch.check_endpoint_paths(root)
+        assert any(
+            error.startswith("crates/neha-computer-daemon/src/daemon/bot.rs:1:")
+            for error in errors
+        ), errors
+        assert not any("daemon/bot.rs:3" in error or "daemon/bot.rs:6" in error for error in errors), errors
+        missing = [
+            error
+            for error in errors
+            if "NEHA_APP_REQUEST_FILES lists a missing request-building file" in error
+        ]
+        assert len(missing) == len(check_arch.NEHA_APP_REQUEST_FILES), errors
 
 
 def test_command_domain_fence_allowlist_only_shrinks() -> None:
@@ -2743,7 +2780,7 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
         ), problems[0]
         assert run_checks(root, command_domain_allowlist=frozenset({("board", "computers")})) == []
         # Keep shrinking the remaining orchestration edges.
-        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 8
+        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 4
         assert check_arch.COMMAND_DOMAIN_MODULES['space_info'] == 'accounts'
         for source, target in check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST:
             assert source in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)
@@ -2759,7 +2796,8 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             check_arch.COMMAND_SHARED_MODULES
         )
         assert {"dispatch", "management", "plane", "webhook"} <= check_arch.COMMAND_SHARED_MODULES
-        assert len(check_arch.COMMAND_SHARED_MODULES) == 20
+        assert {"mcp_url_plugin", "official_install"} <= check_arch.COMMAND_SHARED_MODULES
+        assert len(check_arch.COMMAND_SHARED_MODULES) == 22
 
 
 def test_command_domain_fence_requires_explicit_classification() -> None:

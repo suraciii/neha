@@ -18,10 +18,10 @@ use neha_loop::tools::{
 use serde_json::{Value, json};
 
 use crate::commands::bot_capabilities::{
-    BotCapabilities, PreparedCapabilities, mcp_connected, prepare_capabilities,
-    replay_capability_action,
+    BotCapabilities, PreparedCapabilities, prepare_capabilities, replay_capability_action,
 };
 use crate::commands::bot_ports::planned_digest;
+use crate::commands::mcp_discovery::mcp_connected;
 use crate::commands::plane::CommandPlane;
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
@@ -35,7 +35,7 @@ use neha_space_api::responses::BoardLibraryResult;
 
 use super::CommandContext;
 use super::board::{BotTaskOrigin, task_create_from_bot};
-use super::plugins::conversation;
+use super::mcp_url_plugin;
 use crate::commands::viewed_computer;
 
 /// Reads the provenance one Bot Run passes to a Task it creates.
@@ -224,7 +224,7 @@ async fn serve(
                     .cloned()
                     .and_then(|raw| serde_json::from_value(raw).ok())
                     .unwrap_or(neha::record::TaskState::Ready);
-                let card_title = super::runs::self_containers::fallback_task_card_title(
+                let card_title = neha::record::fallback_task_card_title(
                     task_args.title.as_deref(),
                     &task_args.text,
                 );
@@ -1542,10 +1542,8 @@ pub(crate) async fn serve_self_container<'a>(
             }
             let assignee = arguments.assignee.or(Some(log.bot));
             let title = arguments.title.clone();
-            let card_title = super::runs::self_containers::fallback_task_card_title(
-                title.as_deref(),
-                &arguments.text,
-            );
+            let card_title =
+                neha::record::fallback_task_card_title(title.as_deref(), &arguments.text);
             let create_cmd =
                 Id::from_deterministic(0, &[b"self-container-task", action.as_uuid().as_bytes()]);
             let fingerprint = format!(
@@ -1773,7 +1771,7 @@ async fn serve_bot_capabilities(
         let pin = view
             .mcp_url_plan
             .ok_or_else(|| ApiError::forbidden("missing approved MCP URL"))?;
-        let url = conversation::PreparedUrlPlugin::new(pin, args, log.bot)?;
+        let url = mcp_url_plugin::PreparedUrlPlugin::new(pin, args, log.bot)?;
         capabilities.enable_plugins.push(url.name().to_owned());
         prepared.mcp_url = Some(Box::new(url));
     }
@@ -1792,7 +1790,7 @@ async fn serve_bot_capabilities(
             if !approved {
                 // No card is only valid for a read-only repeat. Never upgrade
                 // a stale no-op to a write if the binding changed in between.
-                return conversation::already_bound(
+                return mcp_url_plugin::already_bound(
                     &context.plugins_env(),
                     &account,
                     bot,
@@ -2237,10 +2235,8 @@ pub(crate) async fn recover_composite(
             .cloned()
             .and_then(|raw| serde_json::from_value(raw).ok())
             .unwrap_or(neha::record::TaskState::Ready);
-        let card_title = super::runs::self_containers::fallback_task_card_title(
-            task_args.title.as_deref(),
-            &task_args.text,
-        );
+        let card_title =
+            neha::record::fallback_task_card_title(task_args.title.as_deref(), &task_args.text);
         let context = plane.dispatch_context(action);
         if let Ok(card_message) = super::runs::self_containers::post_task_ref_card_raw(
             context.core(),
@@ -2792,7 +2788,8 @@ async fn validate_action_target(
     }
     match target {
         ActionTarget::PluginAddUrl { add_url, name } => {
-            conversation::policy(&plane.dispatch_context(Id::new()).plugins_env(), add_url).await?;
+            mcp_url_plugin::policy(&plane.dispatch_context(Id::new()).plugins_env(), add_url)
+                .await?;
             let tainted = neha_record::state::taint::run_external_tainted_reader(
                 &log.store().reader(),
                 log.state(),

@@ -43,7 +43,8 @@ use neha_record_sql::store::ProjectedStore;
 use neha_record_sql::store::read::HistoryRequest;
 use neha_record_sql::store::read::HistorySnapshot;
 
-use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools_with};
+use super::execution::{FinishInput, finish_quiet_run, finish_run_with};
+use crate::commands::mcp_discovery::offered_tools_with;
 #[cfg(test)]
 use neha_bot::run::redaction::Scrubbed;
 

@@ -499,6 +499,14 @@ impl<T: HostState + ?Sized> HostState for Arc<T> {
     }
 }
 
+/// A router state that carries the Control Plane beside an opaque runtime
+/// handle (the Space-lifecycle router's `Weak` to its runtime).
+impl<T> HostState for (Arc<ControlPlane>, T) {
+    fn control_plane(&self) -> &ControlPlane {
+        &self.0
+    }
+}
+
 impl<S: HostState + Send + Sync> FromRequestParts<S> for HostAuthed {
     type Rejection = HostApiError;
 

@@ -8,7 +8,7 @@ use neha::config::{
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunStatus, SpaceLimitsUpdated};
 use neha::surface::SpaceLimitPatch;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::authority::{members, owns_space, require_still_administers};
 use crate::error::{ApiError, identity_error};
@@ -16,7 +16,7 @@ use crate::identity::Account;
 use neha_record::state::{State, UserView};
 use neha_space_api::responses::{
     SpaceConcurrencyUsage, SpaceLimitEntry, SpaceLimitSource, SpaceLimitsUpdateResult,
-    SpaceLimitsView, SpaceQuotasUpdateResult, SpaceSettings, SpaceUpdateResult,
+    SpaceLimitsView, SpaceQuotasUpdateResult, SpaceSettings, SpaceUpdateResult, UserRoleResult,
 };
 
 use super::{
@@ -24,7 +24,7 @@ use super::{
 };
 
 /// Returns the User list as it will read once `user` takes `role`.
-fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value {
+fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Vec<UserView> {
     let users: Vec<UserView> = members(state)
         .cloned()
         .map(|mut view| {
@@ -35,11 +35,11 @@ fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value 
         })
         .collect();
 
-    json!(users)
+    users
 }
 
 /// Returns the User list as it will read once the Space transfers.
-fn members_after_transfer(state: &State, from: Id, to: Id) -> Value {
+fn members_after_transfer(state: &State, from: Id, to: Id) -> Vec<UserView> {
     let users: Vec<UserView> = members(state)
         .cloned()
         .map(|mut view| {
@@ -52,7 +52,7 @@ fn members_after_transfer(state: &State, from: Id, to: Id) -> Value {
         })
         .collect();
 
-    json!(users)
+    users
 }
 
 /// Synchronously reconciles the directory after a role Event commits. The
@@ -131,10 +131,11 @@ pub(super) async fn user_set_role(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        json!({
-            "user": account.id,
-            "users": members_after_role(&state, target, role),
-        })
+        let result = UserRoleResult {
+            user: account.id,
+            users: members_after_role(&state, target, role),
+        };
+        serde_json::to_value(result).map_err(json_error)?
     };
     let appended = append(
         context.core.store,
@@ -228,10 +229,11 @@ pub(super) async fn user_transfer(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        json!({
-            "user": account.id,
-            "users": members_after_transfer(&state, account.id, user),
-        })
+        let result = UserRoleResult {
+            user: account.id,
+            users: members_after_transfer(&state, account.id, user),
+        };
+        serde_json::to_value(result).map_err(json_error)?
     };
     let appended = append(
         context.core.store,

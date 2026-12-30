@@ -44,8 +44,8 @@ impl DeploymentRuntime {
     ///
     /// The router is built once and cloned per request (an `Arc` clone); its
     /// handlers read live runtime and Control Plane state, so the cache stays
-    /// valid across configuration and Space changes. It holds `Arc<Self>`,
-    /// so teardown clears it through [`DeploymentRuntime::clear_host_router`].
+    /// valid across configuration and Space changes. The router holds only a
+    /// `Weak` to this runtime, so the cache never keeps it alive.
     pub(crate) fn router(self: &Arc<Self>) -> Router {
         let cached = {
             let slot = self
@@ -68,13 +68,8 @@ impl DeploymentRuntime {
             return router.clone();
         }
         let router = space_routes::with_common_layers(
-            routes::router(Arc::clone(&self.cp)).merge(space_routes::router(Arc::clone(self))),
+            routes::router(Arc::clone(&self.cp)).merge(space_routes::router(self)),
         );
-        // A request that raced shutdown must not recreate the cache the
-        // teardown just cleared.
-        if self.cp.is_shutting_down() {
-            return router;
-        }
         slot.replace(router.clone());
         router
     }

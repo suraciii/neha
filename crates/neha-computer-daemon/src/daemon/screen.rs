@@ -34,6 +34,7 @@ use super::channel::{
     within_byte_budget,
 };
 use super::desktop_events::{DesktopControlEvent, ScreenChange, emit as emit_desktop_event};
+use super::endpoints;
 
 mod inject;
 pub(super) use inject::{Injector, ScreenInput, hosted_input, local_input};
@@ -2160,11 +2161,12 @@ fn screen_url(space_url: &str, session: &str, worker: bool) -> Result<String> {
         socket_url(space_url)?
     };
     let base = socket
-        .strip_suffix("/api/computer/socket")
+        .strip_suffix(endpoints::COMPUTER_SOCKET)
         .unwrap_or(&socket)
         .to_owned();
     Ok(format!(
-        "{base}/api/computer/screen?session={}",
+        "{base}{}?session={}",
+        endpoints::COMPUTER_SCREEN,
         urlencode(session)
     ))
 }

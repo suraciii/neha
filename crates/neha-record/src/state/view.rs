@@ -326,6 +326,14 @@ impl ModelView {
     }
 }
 
+/// Keeps a field optional in the client type while it always serializes.
+///
+/// `granted_computers` is optional for readers written before it existed, but
+/// the command surface has always answered `[]` for a Bot with no grants.
+fn never_skip_serializing<T>(_: &T) -> bool {
+    false
+}
+
 /// A Bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -393,7 +401,7 @@ pub struct BotView {
     ///
     /// The projection leaves it empty; a command fills it for the Bot's owner,
     /// because a non-owner must never learn the owner's other machines.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "never_skip_serializing")]
     pub granted_computers: Vec<Id>,
     /// Its thinking level; absent uses the Space's default.
     #[serde(default)]

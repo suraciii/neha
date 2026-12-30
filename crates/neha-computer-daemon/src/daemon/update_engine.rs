@@ -1982,6 +1982,7 @@ fn trusted_space_build_id(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::endpoints;
     use std::collections::BTreeMap;
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
@@ -2117,7 +2118,7 @@ mod tests {
         let mut downloads = BTreeMap::new();
         downloads.insert(
             format!("{TARGET}/cli"),
-            format!("/api/computer/update/artifact/{TARGET}/cli"),
+            endpoints::computer_update_artifact_by_target_by_kind(TARGET, "cli"),
         );
         Release {
             envelope: UpdateManifestResponse {

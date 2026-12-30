@@ -1962,7 +1962,7 @@ async fn shutdown_lock_reclaims_dropped_entries_and_reuses_active_ones() {
 }
 
 #[tokio::test]
-async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuilt() {
+async fn the_host_router_cache_shares_one_router_without_holding_the_runtime_alive() {
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::Request;
@@ -1972,36 +1972,29 @@ async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuil
     let (_directory, mut hosting, _space) = deployment_with_space("router-cache").await;
     let idle = Arc::strong_count(&hosting);
     let first = hosting.router();
-    let cached = Arc::strong_count(&hosting);
-    assert!(
-        cached > idle,
-        "the cached router holds its handler Arcs to the runtime"
-    );
-    let second = hosting.router();
     assert_eq!(
         Arc::strong_count(&hosting),
-        cached,
-        "a cache hit shares the built router instead of building another"
+        idle,
+        "the cached router holds a Weak runtime, never a strong Arc"
+    );
+    let second = hosting.router();
+    assert!(
+        hosting.host_router.read().unwrap().is_some(),
+        "a cache hit reuses the built router"
     );
     drop(first);
     drop(second);
 
-    // Both test helpers take unique access; each clears the cache first so
-    // the router's Arc<Self> cannot make Arc::get_mut fail.
+    // Unique access drops the cached router (its `Weak` blocks `Arc::get_mut`)
+    // and a later request rebuilds it without holding the runtime alive.
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         assert!(runtime.host_router.read().unwrap().is_none());
     });
     assert_eq!(Arc::strong_count(&hosting), idle);
-    let rebuilt = hosting.router();
-    assert!(
-        Arc::strong_count(&hosting) > idle,
-        "a rebuilt router holds its handler Arcs again"
-    );
-    drop(rebuilt);
     crate::runtime::with_control_plane_mut(&mut hosting, |_cp| {});
     assert_eq!(Arc::strong_count(&hosting), idle);
 
-    // The rebuilt router serves the same route as a fresh one.
+    // The cached router serves the same route as a fresh one.
     let mut request = Request::builder()
         .method(axum::http::Method::GET)
         .uri("/healthz")
@@ -2014,15 +2007,20 @@ async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuil
     let response = hosting.router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
-    // Shutdown clears the cache and stops a racing request from repopulating it.
-    hosting.clear_host_router();
-    assert_eq!(Arc::strong_count(&hosting), idle);
-    hosting.cp.begin_shutdown();
-    let _shutdown_router = hosting.router();
-    assert!(
-        hosting.host_router.read().unwrap().is_none(),
-        "a request racing shutdown must not recreate the cached router"
-    );
+    // A request that outlives the runtime answers 503 instead of panicking.
+    let orphaned = hosting.router();
+    drop(hosting);
+    let mut request = Request::builder()
+        .method(axum::http::Method::GET)
+        .uri("/api/host/spaces")
+        .header(HOST, "localhost")
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+    let response = orphaned.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[cfg(feature = "postgres")]
