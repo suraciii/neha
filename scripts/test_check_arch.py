@@ -2774,7 +2774,26 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         write(root, f"{base}/board/tasks.rs", "fn edit(_: &crate::commands::CommandContext<'_>) {}\n")
         problems = run_checks(root)
         assert len(problems) == 2, problems
-        assert all("commands::board must not use `CommandContext`" in p for p in problems)
+        assert all(
+            "commands::board must not use `CommandContext` or `CommandContextBuilder`" in p
+            for p in problems
+        ), problems
+
+        # A domain function cannot receive the builder and call build either.
+        write(
+            root,
+            f"{base}/board.rs",
+            "fn edit(builder: CommandContextBuilder<'_>) {\n"
+            "    let _ = builder.build();\n"
+            "}\n",
+        )
+        write(root, f"{base}/board/tasks.rs", "pub fn ok() {}\n")
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands::board must not use `CommandContext` or `CommandContextBuilder`"
+            in problems[0]
+        ), problems
 
         # The full-context constructors are banned by unique method token,
         # independent of how the receiver is spelled.
@@ -2808,7 +2827,6 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         write(
             root,
             f"{base}/board.rs",
-            "use super::CommandContextBuilder;\n"
             "fn f(result: Result<(), ()>, plane: Result<(), ()>) -> Result<(), ()> {\n"
             '    let _ = result.context("readable context")?;\n'
             '    plane.context("readable context on a Result named plane")?;\n'
@@ -2823,14 +2841,29 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         write(
             root,
             f"{base}/management.rs",
-            "fn f(plane: &CommandPlane) { let _ = plane.dispatch_context(Id::new()); }\n",
+            "use super::CommandContextBuilder;\n"
+            "fn f(plane: &CommandPlane, builder: CommandContextBuilder<'_>) {\n"
+            "    let _ = plane.dispatch_context(Id::new());\n"
+            "    let _ = builder.build();\n"
+            "}\n",
         )
         write(root, f"{base}/dispatch/foo.rs", "use super::CommandContext;\n")
         problems = run_checks(root)
         assert len(problems) == 1, problems
         assert (
-            "commands/dispatch/foo.rs:1: commands::dispatch must not use `CommandContext`"
-            in problems[0]
+            "commands/dispatch/foo.rs:1: commands::dispatch must not use `CommandContext` or "
+            "`CommandContextBuilder`" in problems[0]
+        ), problems
+        write(
+            root,
+            f"{base}/dispatch/foo.rs",
+            "fn f(builder: CommandContextBuilder) { let _ = builder.build(); }\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands/dispatch/foo.rs:1: commands::dispatch must not use `CommandContext` or "
+            "`CommandContextBuilder`" in problems[0]
         ), problems
         write(
             root,
@@ -2847,7 +2880,11 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         write(root, f"{base}/dispatch/mod.rs", "use super::CommandContext;\n")
         assert run_checks(root) == []
 
-        write(root, f"{base}/board.rs", '#[cfg(test)]\nfn test(_: &CommandContext) {}\n')
+        write(
+            root,
+            f"{base}/board.rs",
+            '#[cfg(test)]\nfn test(_: &CommandContext, _: &CommandContextBuilder) {}\n',
+        )
         write(root, f"{base}/board/tasks.rs", "pub fn ok() {}\n")
         assert run_checks(root) == []
 

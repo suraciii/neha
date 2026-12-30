@@ -390,9 +390,11 @@ COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("runs", "skill"),
 })
 
-# The full command context is a dispatch-layer facade, never a domain input.
-# Grab the exact identifier so `CommandContextBuilder` stays untouched.
-COMMAND_CONTEXT_RE = re.compile(r"\bCommandContext\b")
+# The full command context and its builder are dispatch-layer facades, never a
+# domain input. Ban both identifiers: the builder is another path to the same
+# context through `.build()`. `CommandContextBuilder` remains legal in shared
+# orchestration and server code, which the domain fence does not scan.
+COMMAND_CONTEXT_RE = re.compile(r"\bCommandContext(?:Builder)?\b")
 
 # `CommandPlane::dispatch_context` and `dispatch_context_builder` are the only
 # full-context constructors and synthesize the dispatch facade from a
@@ -2746,7 +2748,7 @@ def check_command_domain_fences(
     Every top-level file or directory under `crates/neha-space/src/commands/`
     must be classified by `COMMAND_DOMAIN_MODULES` or `COMMAND_SHARED_MODULES`;
     an unclassified entry and a stale entry both fail. Production domain files
-    must not use `CommandContext` or build one through
+    must not use `CommandContext` / `CommandContextBuilder` or build one through
     `CommandPlane::dispatch_context` / `dispatch_context_builder`,
     and may import another domain only through the shrinking allowlist. The
     orchestration root (`commands.rs`) and `commands/dispatch/mod.rs` hold the
@@ -2823,8 +2825,8 @@ def check_command_domain_fences(
         for match in COMMAND_CONTEXT_RE.finditer(cleaned):
             lineno = cleaned.count("\n", 0, match.start()) + 1
             problems.append(
-                f"{rel}:{lineno}: {subject} must not use `CommandContext`; "
-                "pass the domain environment from dispatch"
+                f"{rel}:{lineno}: {subject} must not use `CommandContext` or "
+                "`CommandContextBuilder`; pass the domain environment from dispatch"
             )
         for match in COMMAND_DISPATCH_CONTEXT_RE.finditer(cleaned):
             lineno = cleaned.count("\n", 0, match.start()) + 1
