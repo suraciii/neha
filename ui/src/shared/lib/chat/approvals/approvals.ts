@@ -1088,6 +1088,15 @@ export function visibleApprovalCautions(
   return result;
 }
 
+/** The host of an HTTP fill approval's pinned origin, escaped for display. */
+export function httpFillHost(origin: string): string {
+  try {
+    return escapeControls(new URL(origin).host);
+  } catch {
+    return escapeControls(origin);
+  }
+}
+
 // Whether an approval fills a saved Vault credential into a screen, app, or
 // browser page.
 export function isVaultFillApproval(

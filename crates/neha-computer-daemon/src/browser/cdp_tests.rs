@@ -840,6 +840,44 @@ async fn approved_http_fill_checks_origin_and_refuses_non_web_pages() {
     assert!(expression.contains(secret), "{expression}");
     assert!(expression.contains(", true)"), "{expression}");
 
+    // An HTTP allowance without a valid pinned `http://` origin is refused
+    // before CDP: the daemon never trusts the Space to pair the fields, and a
+    // bare `http://` origin is not a valid pin.
+    for expected in [
+        None,
+        Some("http://".to_owned()),
+        Some("https://127.0.0.1:8080".to_owned()),
+    ] {
+        let mark = http_mock.mark();
+        let refused = perform(
+            &mut http_session,
+            "bot-1",
+            None,
+            root.path(),
+            &ScreenCommand::BrowserAct {
+                action: BrowserAction::FillSecret {
+                    target: "@e3".to_owned(),
+                    text: secret.to_owned().into(),
+                    allow_http: true,
+                    expected_origin: expected,
+                },
+            },
+        )
+        .await
+        .expect_err("an unpinned HTTP fill is refused");
+        assert!(refused.contains("HTTPS"), "{refused}");
+        assert!(!refused.contains(secret), "{refused}");
+        assert!(
+            http_mock.calls_since(mark).iter().all(|(method, params)| {
+                method != "Runtime.evaluate"
+                    || !params["expression"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("fillSecret"))
+            }),
+            "an unpinned HTTP fill never reaches the page script"
+        );
+    }
+
     // A pinned origin that no longer matches the snapshot is refused before CDP.
     let mark = http_mock.mark();
     let refused = perform(

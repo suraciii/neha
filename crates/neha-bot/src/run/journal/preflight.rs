@@ -1418,7 +1418,8 @@ mod tests {
             )
             .unwrap(),
             AppSecretPreflight {
-                forced_secret_fill: false
+                forced_secret_fill: false,
+                http_fill_origin: None,
             }
         );
     }

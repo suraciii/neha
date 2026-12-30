@@ -200,6 +200,7 @@ fn computer_permission_card(
         review_only: false,
         dispatched,
         outgoing_draft: None,
+        http_fill_origin: None,
         app_context: Some(AppApprovalContext::Permission { sentence }),
     })
 }
@@ -2124,6 +2125,7 @@ mod tests {
                 mcp: None,
                 computer: Some(computer),
                 effective_arguments: None,
+                approved_http_origin: None,
             },
         );
         assert_eq!(card.reason, ApprovalReason::ComputerPermission);

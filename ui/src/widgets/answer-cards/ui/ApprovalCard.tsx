@@ -15,6 +15,7 @@ import {
   clippedText,
   formatApprovalCwd,
   hasReadableApprovalFact,
+  httpFillHost,
   isHighRiskApproval,
   isVaultFillApproval,
   isWaitingApproval,
@@ -208,14 +209,6 @@ function scopeText(scope: ApprovalScope | string): string {
 
 function isComputerUpdateScope(scope: unknown): boolean {
   return typeof scope === "object" && scope !== null && "computer_update" in scope;
-}
-
-function httpFillHost(origin: string): string {
-  try {
-    return escapeControls(new URL(origin).host);
-  } catch {
-    return escapeControls(origin);
-  }
 }
 
 // Whether the card still takes an answer: it waits, and its offer has not
@@ -720,7 +713,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     Boolean(props.approval.subagent_title) ||
     otherCautions().length > 0 ||
     sharesData() ||
-    externalHosts().length > 0;
+    externalHosts().length > 0 ||
+    httpFillWarning() !== null;
 
   const settingsButton = () => (
     <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
@@ -918,7 +912,14 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           disabled={place() >= total()}
           onClick={() => props.onNavigate?.(place())}
         />
-        <Show when={props.allowAllOffered !== false && !pivot() && !computerPermission()}>
+        <Show
+          when={
+            props.allowAllOffered !== false &&
+            !pivot() &&
+            !computerPermission() &&
+            httpFillWarning() === null
+          }
+        >
           <Button
             variant="quiet"
             size="sm"

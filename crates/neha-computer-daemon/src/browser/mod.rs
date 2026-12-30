@@ -1185,7 +1185,23 @@ impl BrowserSession {
             if !valid_http_or_https_origin(&origin, &url) {
                 return Err(Self::script_error("fill_secret", "NOT_HTTPS", Some(target)));
             }
-            if let Some(expected) = expected_origin
+            if !valid_https_origin(&origin, &url) {
+                // An HTTP allowance is only meaningful with a pinned, valid
+                // `http://` origin. Never trust the Space to always pair the
+                // two fields: a missing or malformed origin is refused before
+                // any secret reaches the page.
+                let Some(expected) = expected_origin.filter(|expected| valid_http_origin(expected))
+                else {
+                    return Err(Self::script_error("fill_secret", "NOT_HTTPS", Some(target)));
+                };
+                if origin != expected {
+                    return Err(Self::script_error(
+                        "fill_secret",
+                        "ORIGIN_CHANGED",
+                        Some(target),
+                    ));
+                }
+            } else if let Some(expected) = expected_origin
                 && origin != expected
             {
                 return Err(Self::script_error(
@@ -1776,6 +1792,15 @@ fn valid_http_or_https_origin(origin: &str, url: &str) -> bool {
     https || http
 }
 
+/// Returns whether an expected origin is a usable `http://` origin.
+fn valid_http_origin(origin: &str) -> bool {
+    origin.starts_with("http://")
+        && origin != "http://"
+        && !origin
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
 /// Returns the recoverable stale-snapshot error.
 fn stale_snapshot(target: Option<&str>) -> String {
     match target {
@@ -2027,6 +2052,10 @@ mod tests {
             "http://clinic.example",
             "http://clinic.example/visit"
         ));
+        assert!(valid_http_origin("http://127.0.0.1:8080"));
+        assert!(!valid_http_origin("http://"));
+        assert!(!valid_http_origin("https://bank.example"));
+        assert!(!valid_http_origin("http://bad host"));
         for (origin, url) in [
             ("http://", "http://"),
             ("https://", "https://"),

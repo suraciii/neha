@@ -726,7 +726,8 @@ impl RedactingRuntime<'_> {
         let entry = resolved.entry;
         let value = resolved.value;
         // Defense in depth: a payment card never receives an HTTP allowance,
-        // even if a forged or stale approval carried one.
+        // even if a forged or stale approval carried one. An unreadable state
+        // or missing entry is treated as a card (fail-closed).
         let is_card = self
             .state
             .read()
@@ -736,7 +737,7 @@ impl RedactingRuntime<'_> {
                     .vault_entry(entry)
                     .map(|view| view.template == Some(neha::vault::VaultTemplate::Card))
             })
-            .unwrap_or(false);
+            .unwrap_or(true);
         let (allow_http, expected_origin) = if is_card {
             (false, None)
         } else if let Some(origin) = approved_http_origin {

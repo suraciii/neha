@@ -641,6 +641,27 @@ describe("ApprovalCard", () => {
     expect(http.container.textContent).not.toContain("Always allow");
   });
 
+  it("keeps a settled HTTP fill warning expandable without other details", () => {
+    const settled = card({
+      ...byRule,
+      approval: "a-http-fill-settled",
+      reason: "review",
+      tool: "browser_act",
+      arguments: {
+        actions: [{ kind: "fill_secret", target: "@e2", entry: "bank", field: "password" }],
+      },
+      summary: "",
+      http_fill_origin: "http://127.0.0.1:8080",
+      decided: true,
+    });
+    expect(settled.getByText("Action approved")).toBeTruthy();
+    const warning =
+      "This page (127.0.0.1:8080) uses an unencrypted HTTP connection. Others on the network may see what is filled.";
+    expect(settled.queryByText(warning)).toBeNull();
+    flush(() => fireEvent.click(settled.getByRole("button", { name: "Details" })));
+    expect(settled.getByText(warning)).toBeTruthy();
+  });
+
   it("keeps a long summary unfolded once the preference is on", () => {
     localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "true");
     const summary = `shell: ${"echo hi && ".repeat(40)}done`;
@@ -1731,6 +1752,24 @@ describe("ApprovalCard", () => {
     const lone = card(firstUse);
     expect(lone.container.querySelector(".approval__stack")).toBeNull();
     expect(lone.container.querySelector(".approval__stack-place")).toBeNull();
+  });
+
+  it("never offers Allow all on an HTTP Vault fill card", () => {
+    const browserFill: Approval = {
+      ...byRule,
+      approval: "a-http-fill",
+      reason: "review",
+      tool: "browser_act",
+      arguments: {
+        actions: [{ kind: "fill_secret", target: "@e2", entry: "bank", field: "password" }],
+      },
+      summary: "",
+      http_fill_origin: "http://127.0.0.1:8080",
+    };
+    const onAllowAll = vi.fn();
+    const httpCard = stacked(browserFill, [byRule, browserFill], 1, { onAllowAll });
+    expect(httpCard.queryByRole("button", { name: "Allow all" })).toBeNull();
+    expect(httpCard.queryByText("Always allow")).toBeNull();
   });
 
   it("keeps the card while the answer is on its way", () => {

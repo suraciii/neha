@@ -5478,7 +5478,6 @@ mod approval {
         }
     }
 
-
     /// Records one finished browser observation the Run made on its Home Computer.
     fn record_browser_observation(panel: &Panel, tool: &str, output: &str) {
         let mut state = panel.space.state.write().expect("the Space state");
