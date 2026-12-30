@@ -146,6 +146,9 @@ export function createRunActivity(deps: RunActivityDeps) {
   // including when the snapshot is empty because the Space evicted previews
   // while disconnected.
   const windowPreviewRevisions = new Map<string, number>();
+  // A global live-frame counter keeps revisions monotonic even after a Run is
+  // evicted from the per-Run map and later re-added.
+  let liveWindowPreviewEpoch = 0;
 
   function subagentsOf(run: string): SubagentActivity[] {
     const nodes: SubagentActivity[] = [];
@@ -484,7 +487,8 @@ export function createRunActivity(deps: RunActivityDeps) {
         ? normalizeWindowPreviews([...(windowPreviewsByRun.get(run) ?? []), ...incoming])
         : incoming;
     if (!merge) {
-      windowPreviewRevisions.set(run, (windowPreviewRevisions.get(run) ?? 0) + 1);
+      liveWindowPreviewEpoch += 1;
+      windowPreviewRevisions.set(run, liveWindowPreviewEpoch);
     }
     windowPreviewsByRun.delete(run);
     windowPreviewsByRun.set(run, next);

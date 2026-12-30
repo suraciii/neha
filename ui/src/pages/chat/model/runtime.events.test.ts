@@ -884,7 +884,7 @@ describe("the runtime's run_show restore", () => {
     expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
   });
 
-  it("a run_show snapshot replaces previews that were evicted while disconnected", async () => {
+  it("a run_show snapshot requested after the live frame replaces previews", async () => {
     const chat = {
       id: "h1",
       owner: "u1",

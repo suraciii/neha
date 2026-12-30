@@ -44,7 +44,6 @@ const previews: WindowPreviewView[] = [
 
 const chipPreviews: WindowPreviewView[] = [
   {
-    id: null,
     appName: "Finder",
     windowTitle: "Downloads",
     state: "observing",
@@ -162,4 +161,6 @@ function App() {
   );
 }
 
-render(() => <App />, document.getElementById("root")!);
+const root = document.getElementById("root");
+if (!root) throw new Error("the fixture needs a root element");
+render(() => <App />, root);
