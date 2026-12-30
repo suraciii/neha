@@ -484,19 +484,34 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
             root,
             "crates/neha-host/src/control_plane/routes.rs",
             "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
-            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n",
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/mod.rs",
             "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
-            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n",
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/auth.rs",
             "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
-            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n",
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
@@ -508,6 +523,11 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
             "crates/neha-deployment/src/runtime/mod.rs",
             "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
             "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n"
             "#[cfg(test)]\nmod tests {\n"
             "    fn fixture(cp: &ControlPlane) { let _ = cp.store(); }\n"
             "}\n",
@@ -529,12 +549,12 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
             "control_plane/routes/auth.rs",
             "neha-deployment/src/runtime/mod.rs",
         ):
-            for line in (1, 2):
+            for line in (1, 2, 5):
                 assert (
                     f"{path}:{line}: production code must not reach the raw Host store"
                     in joined
                 ), joined
-        assert "neha-deployment/src/runtime/mod.rs:5" not in joined, joined
+        assert "neha-deployment/src/runtime/mod.rs:10" not in joined, joined
         assert "neha-deployment/src/tests/probe.rs" not in joined, joined
         assert "control_plane/routes/tests.rs" not in joined, joined
 

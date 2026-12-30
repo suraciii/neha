@@ -45,9 +45,6 @@ use super::format::{
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
 
-/// The manifest marker this build writes for an imported Space.
-const HOT_STATE_MANIFEST_VERSION: &str = neha_record::projection::HOT_STATE_MANIFEST_VERSION;
-
 /// The RFC/non-secret fields of one imported table entry.
 #[derive(Clone, Debug)]
 struct TableStats {
@@ -535,7 +532,9 @@ fn manifest_markers(
         ));
     }
     let last = manifest.meta.last_seq;
-    let mut markers = vec![
+    // Validation requires `min_reader_version >= MIN_TRANSFER_READER_VERSION`,
+    // so every imported Space retires the legacy projection markers.
+    let markers = vec![
         ("space_scope", new_space_id.to_string()),
         (
             "min_reader_version",
@@ -543,20 +542,6 @@ fn manifest_markers(
         ),
         ("floor_seq", last.to_string()),
     ];
-    if !neha_record::projection::projection_markers_retired(Some(manifest.meta.min_reader_version))
-    {
-        markers.extend([
-            ("projection_seq", last.to_string()),
-            (
-                "hot_state_manifest_version",
-                HOT_STATE_MANIFEST_VERSION.to_owned(),
-            ),
-            (
-                "max_authority_kind_version",
-                neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
-            ),
-        ]);
-    }
     Ok(markers)
 }
 

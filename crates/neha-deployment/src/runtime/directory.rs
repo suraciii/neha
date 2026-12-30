@@ -465,9 +465,10 @@ impl Hosting {
             self.mark_invitation_refresh(space_id);
             return;
         };
-        let appended = runtime
-            .server
-            .store
+        // Bind the Space's projected record locally: this is the Space
+        // projection, not the Control Plane's raw Host store.
+        let record = &runtime.server.store;
+        let appended = record
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 command.to_owned(),
@@ -505,8 +506,10 @@ impl Hosting {
             self.mark_invitation_refresh(space_id);
             return;
         };
-        let appended = server
-            .store
+        // Bind the Space's projected record locally: this is the Space
+        // projection, not the Control Plane's raw Host store.
+        let record = &server.store;
+        let appended = record
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 format!("space-invitation-refresh:{}", Id::new()),

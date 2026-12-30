@@ -3526,6 +3526,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn injected_clock_sets_the_settle_handoff_wakeup() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL injected-clock settle test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = open_record((*pool).clone(), space).await;
+        let manual = Arc::new(neha_record::clock::ManualClock::default());
+        let due = neha_record::clock::Clock::now(manual.as_ref());
+        let clock: Arc<dyn neha_record::clock::Clock> = manual;
+        let projected = crate::store::ProjectedStore::open_with_clock(record, clock)
+            .await
+            .unwrap();
+        projected.settle_handoff().await.unwrap();
+
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
+        let wake: Option<i64> =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            wake,
+            Some(due.as_microseconds()),
+            "settle_handoff publishes the wakeup at the injected clock instant"
+        );
+    }
+
+    #[tokio::test]
     async fn a_settle_after_the_store_closed_still_writes_the_due_now_wakeup() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(

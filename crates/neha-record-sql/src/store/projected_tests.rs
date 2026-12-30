@@ -36,6 +36,33 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
     (directory, record, projected)
 }
 
+#[tokio::test]
+async fn injected_clock_sets_append_timestamps() {
+    let directory = tempdir().unwrap();
+    let db = sqlite_db_path(directory.path());
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let manual = Arc::new(neha_record::clock::ManualClock::default());
+    let expected = neha_record::clock::Clock::now(manual.as_ref());
+    let clock: Arc<dyn neha_record::clock::Clock> = manual;
+    let projected = record.open_projected_with_clock(clock).await.unwrap();
+    let appended = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "injected-clock-at".to_owned(),
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(Id::new()),
+                json!({"display_name": "Ada", "is_admin": true}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        appended.events[0].at, expected,
+        "an append without an explicit timestamp uses the injected clock"
+    );
+}
+
 /// Rebuilds every canonical projection table from the retained record through
 /// the explicit offline helper, replacing the retired runtime rebuild.
 async fn rebuild_sqlite_offline(record: &Store) {
@@ -4324,19 +4351,60 @@ mod postgres_tests {
             .await
             .unwrap();
 
+        // Make the schema 69 summary rows differ from the ledger and Runs they
+        // were projected from. The reader must return the summary values for
+        // all-time totals and the bounded Runs window for the trailing month,
+        // proving the summary fast path rather than an all-time ledger scan.
+        sqlx::query(
+            "UPDATE bot_usage_totals SET since_started_at = $2, uncached_input_lo = 9 \
+             WHERE bot_id = $1",
+        )
+        .bind(bot.to_string())
+        .bind(at(10).as_microseconds())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE bot_usage_cost_totals SET total_cost_lo = 999, cache_savings_lo = 77 \
+             WHERE bot_id = $1",
+        )
+        .bind(bot.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+
         let now = at(1_000);
         let reader = projected.reader();
         let fast = reader.bot_usage(bot, now).await.unwrap();
-        assert_eq!(fast.total.uncached_input, 5, "the schema 69 totals row");
-        assert_eq!(fast.last_30_days.uncached_input, 5);
-        assert_eq!(fast.since, Some(at(20)));
+        assert_eq!(
+            fast.total.uncached_input, 9,
+            "the all-time total comes from the schema 69 summary row"
+        );
+        assert_eq!(
+            fast.last_30_days.uncached_input, 5,
+            "the trailing month comes from the bounded Runs window"
+        );
+        assert_eq!(
+            fast.since,
+            Some(at(10)),
+            "the summary row carries the start instant"
+        );
         let costs = record
             .bot_usage_costs(owner, Some(bot), now.as_microseconds())
             .await
             .unwrap();
-        assert_eq!(costs[&bot].total_cost_micro_usd, 400);
-        assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
-        assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
+        assert_eq!(
+            costs[&bot].total_cost_micro_usd, 999,
+            "the all-time cost comes from the schema 69 summary row"
+        );
+        assert_eq!(
+            costs[&bot].last_30_days_cost_micro_usd, 400,
+            "the trailing month comes from the ledger rows"
+        );
+        assert_eq!(
+            costs[&bot].cache_savings_micro_usd, 77,
+            "the all-time savings come from the schema 69 summary row"
+        );
 
         pool.close().await;
         admin.close().await;

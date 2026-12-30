@@ -2072,14 +2072,15 @@ def check_control_plane_store_boundary(
             if is_test_path(path, crate_src, test_only):
                 continue
             cleaned, _ = cache.stripped_no_strings(path)
-            for lineno, line in enumerate(cleaned.splitlines(), 1):
-                if CONTROL_PLANE_STORE_CALL_RE.search(line):
-                    rel = path.relative_to(root).as_posix()
-                    problems.append(
-                        f"{rel}:{lineno}: production code must not reach the raw Host store "
-                        "(`.store()` or `.store.`) "
-                        "(use ControlPlane::spaces/sessions/accounts/maintenance)"
-                    )
+            starts = _line_starts(cleaned)
+            for match in CONTROL_PLANE_STORE_CALL_RE.finditer(cleaned):
+                rel = path.relative_to(root).as_posix()
+                lineno = _line_of(starts, match.start())
+                problems.append(
+                    f"{rel}:{lineno}: production code must not reach the raw Host store "
+                    "(`.store()` or `.store.`) "
+                    "(use ControlPlane::spaces/sessions/accounts/maintenance)"
+                )
     return problems
 
 
