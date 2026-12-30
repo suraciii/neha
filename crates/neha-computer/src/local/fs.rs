@@ -2346,6 +2346,217 @@ fn open_target_file(
     }
 }
 
+/// Error returned by [`open_file_below_root`] when opening a regular file
+/// strictly below a trusted root without following symlinks.
+#[derive(Debug)]
+pub(super) enum OpenBelowError {
+    NotFound,
+    Unsafe(&'static str),
+    Io,
+}
+
+/// Opens a regular file strictly below `root` without following any symlink at
+/// `root`, any intermediate directory, or the final file component.
+///
+/// On Unix, every component is walked with `openat` + `O_NOFOLLOW` +
+/// `O_CLOEXEC` (and `O_DIRECTORY` for directories, `O_NONBLOCK` for the final
+/// file), eliminating check-then-open TOCTOU races. When `reject_hard_links` is
+/// true, files with `nlink() > 1` are also refused via `fstat` on the opened
+/// descriptor.
+#[cfg(unix)]
+pub(super) fn open_file_below_root(
+    root: &Path,
+    path: &Path,
+    reject_hard_links: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenBelowError> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::fs::MetadataExt as _;
+
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path escapes its allowed root"))?;
+    let mut parts: Vec<OsString> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_os_string()),
+            _ => {
+                return Err(OpenBelowError::Unsafe(
+                    "transcript path contains an invalid component",
+                ));
+            }
+        }
+    }
+    let Some(name) = parts.pop() else {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    };
+
+    let mut dir = open_directory_path(root).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return OpenBelowError::NotFound;
+        }
+        match error.raw_os_error() {
+            Some(libc::ELOOP) => OpenBelowError::Unsafe("transcript path uses a symlink"),
+            Some(libc::ENOTDIR)
+                if std::fs::symlink_metadata(root)
+                    .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+            {
+                OpenBelowError::Unsafe("transcript path uses a symlink")
+            }
+            Some(libc::ENOTDIR) => OpenBelowError::Unsafe("transcript path is not a directory"),
+            _ => OpenBelowError::Io,
+        }
+    })?;
+
+    for part in &parts {
+        dir = open_directory_at(&dir, part).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return OpenBelowError::NotFound;
+            }
+            match error.raw_os_error() {
+                Some(libc::ELOOP) => OpenBelowError::Unsafe("transcript path uses a symlink"),
+                Some(libc::ENOTDIR) if is_symlink_at(&dir, part) => {
+                    OpenBelowError::Unsafe("transcript path uses a symlink")
+                }
+                Some(libc::ENOTDIR) => OpenBelowError::Unsafe("transcript path is not a directory"),
+                _ => OpenBelowError::Io,
+            }
+        })?;
+    }
+
+    let c_leaf = c_name(&name)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path contains an invalid component"))?;
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `dir` is a live directory descriptor and `c_leaf` is
+    // NUL-terminated; a non-negative return is a fresh owned descriptor.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c_leaf.as_ptr(), flags) };
+    if fd < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Err(OpenBelowError::NotFound);
+        }
+        return Err(match error.raw_os_error() {
+            Some(libc::ELOOP) => OpenBelowError::Unsafe("transcript path uses a symlink"),
+            Some(libc::ENXIO | libc::EISDIR) => {
+                OpenBelowError::Unsafe("transcript path is not a regular file")
+            }
+            _ => OpenBelowError::Io,
+        });
+    }
+    // SAFETY: `fd` is a fresh descriptor returned by `openat`.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let metadata = file.metadata().map_err(|_| OpenBelowError::Io)?;
+    if !metadata.is_file() {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    }
+    if reject_hard_links && metadata.nlink() > 1 {
+        return Err(OpenBelowError::Unsafe("transcript path uses a hard link"));
+    }
+    Ok((file, metadata))
+}
+
+/// Non-Unix fallback for [`open_file_below_root`], verifying `root` and every
+/// normal component against symlinks and Windows reparse points before opening.
+#[cfg(not(unix))]
+pub(super) fn open_file_below_root(
+    root: &Path,
+    path: &Path,
+    reject_hard_links: bool,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenBelowError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path escapes its allowed root"))?;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_os_string()),
+            _ => {
+                return Err(OpenBelowError::Unsafe(
+                    "transcript path contains an invalid component",
+                ));
+            }
+        }
+    }
+    let Some(name) = parts.pop() else {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    };
+
+    let root_meta = std::fs::symlink_metadata(root).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            OpenBelowError::NotFound
+        } else {
+            OpenBelowError::Io
+        }
+    })?;
+    if root_meta.file_type().is_symlink() || is_reparse_point(&root_meta) {
+        return Err(OpenBelowError::Unsafe("transcript path uses a symlink"));
+    }
+    if !root_meta.is_dir() {
+        return Err(OpenBelowError::Unsafe("transcript path is not a directory"));
+    }
+
+    let mut current = root.to_path_buf();
+    for part in &parts {
+        current.push(part);
+        let meta = std::fs::symlink_metadata(&current).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                OpenBelowError::NotFound
+            } else {
+                OpenBelowError::Io
+            }
+        })?;
+        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+            return Err(OpenBelowError::Unsafe("transcript path uses a symlink"));
+        }
+        if !meta.is_dir() {
+            return Err(OpenBelowError::Unsafe("transcript path is not a directory"));
+        }
+    }
+
+    current.push(&name);
+    let leaf_meta = std::fs::symlink_metadata(&current).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            OpenBelowError::NotFound
+        } else {
+            OpenBelowError::Io
+        }
+    })?;
+    if leaf_meta.file_type().is_symlink() || is_reparse_point(&leaf_meta) {
+        return Err(OpenBelowError::Unsafe("transcript path uses a symlink"));
+    }
+    if !leaf_meta.is_file() {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    }
+    if reject_hard_links && is_hard_link(&current, &leaf_meta) {
+        return Err(OpenBelowError::Unsafe("transcript path uses a hard link"));
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open(&current)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                OpenBelowError::NotFound
+            } else {
+                OpenBelowError::Io
+            }
+        })?;
+    let metadata = file.metadata().map_err(|_| OpenBelowError::Io)?;
+    if !metadata.is_file() {
+        return Err(OpenBelowError::Unsafe(
+            "transcript path is not a regular file",
+        ));
+    }
+    Ok((file, metadata))
+}
+
 /// An opened `.neha-outputs` spill directory pinned against symlink swaps.
 ///
 /// On Unix, every open, create, stat, and unlink runs relative to the opened

@@ -27,7 +27,7 @@ use crate::action::ActionResult;
 use neha_sandbox::win32::JobObject;
 
 use super::fs::{is_reparse_point, normalize_path, path_within, relative_to};
-use super::output_spill::{SpillTarget, has_vault_credentials};
+use super::output_spill::{SpillGuard, SpillTarget, spill_guard};
 #[cfg(windows)]
 use super::process::ActiveShell;
 use super::process::{InFlight, kill_tree};
@@ -425,7 +425,7 @@ impl LocalRuntime {
         let _ = io.pty;
         Ok(PreparedShell {
             command: process,
-            allow_spill: !has_vault_credentials(io.env, io.secret_files),
+            spill_guard: spill_guard(io.env, io.secret_files),
             _secret_files: secrets,
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
@@ -495,7 +495,9 @@ impl LocalRuntime {
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         let mut process = shell.command;
-        let spill = shell.allow_spill.then(|| SpillTarget::for_runtime(self));
+        let spill = shell
+            .spill_guard
+            .map(|guard| SpillTarget::for_runtime(self, guard));
         let _secret_files = shell._secret_files;
         #[cfg(windows)]
         let _temporary_files = shell._temporary_files;
@@ -657,7 +659,7 @@ impl LocalRuntime {
         )?;
         let PreparedShell {
             command: mut process,
-            allow_spill: _,
+            spill_guard: _,
             _secret_files,
             #[cfg(windows)]
             _temporary_files,
@@ -979,9 +981,9 @@ pub(super) struct SessionGuards {
 /// A built shell command and the private file, if any, that must outlive it.
 struct PreparedShell {
     command: Command,
-    /// Whether oversized output may lazily spill to the Bot's `.neha-outputs/`
-    /// folder (disabled whenever Vault credentials are present).
-    allow_spill: bool,
+    /// Spill guard for oversized output into `.neha-outputs/`, or `None` when
+    /// Vault credentials are present and spilling is disabled.
+    spill_guard: Option<SpillGuard>,
     /// The private files this command's `secret_files` entries name.
     ///
     /// Dropping the guard removes the files, so a shell that finished, failed

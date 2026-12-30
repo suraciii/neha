@@ -25,6 +25,7 @@ use neha::coding_transcript::{
 use neha::time::Timestamp;
 use tokio::io::AsyncReadExt as _;
 
+use super::fs::{OpenBelowError, is_reparse_point, open_file_below_root};
 use super::{LocalRuntime, Mode};
 
 /// The most bytes one incremental transcript read consumes.
@@ -60,6 +61,15 @@ const NEVER_READ: [&str; 7] = [
 /// The effective, host-side HOME and session roots one process sees.
 #[derive(Clone, Debug)]
 pub(crate) struct TranscriptContext {
+    /// Managed workspace root (`Some` in `Mode::Managed`, `None` in `Mode::Machine`).
+    workspace_root: Option<PathBuf>,
+    /// Whether the agent runs in a Hosted bubblewrap sandbox (host `opencode`
+    /// export must never be spawned for a Hosted session).
+    hosted: bool,
+    /// Authoritative search `PATH` for bounded `opencode` export invocations.
+    opencode_path: String,
+    /// Temporary directory passed to isolated `opencode` export invocations.
+    tmpdir: PathBuf,
     home: PathBuf,
     dsh_home: PathBuf,
     codex_home: PathBuf,
@@ -88,6 +98,9 @@ impl TranscriptContext {
     }
 
     fn trust_root(&self, kind: CodingAgentKind) -> Option<&Path> {
+        if let Some(root) = &self.workspace_root {
+            return Some(root.as_path());
+        }
         match kind {
             CodingAgentKind::Dsh => Some(&self.dsh_home),
             CodingAgentKind::Codex => Some(&self.codex_home),
@@ -492,10 +505,13 @@ fn bind_stream_id_blocking(
                 // read from offset 0: that would expose pre-spawn history.
                 return StreamBindOutcome::Rejected;
             }
-            if file_modified_before(&path, started_at) {
+            let Ok((_file, metadata)) = open_verified_session_file(context, kind, &path) else {
                 return StreamBindOutcome::Rejected;
-            }
-            if ensure_safe_session_file(context, kind, &path).is_err() {
+            };
+            if metadata
+                .modified()
+                .is_ok_and(|modified| modified < started_at)
+            {
                 return StreamBindOutcome::Rejected;
             }
             StreamBindOutcome::Bound(Some(path))
@@ -661,7 +677,7 @@ impl LocalRuntime {
                 if kind != CodingAgentKind::Opencode {
                     match locate_transcript_file(kind, &context, id) {
                         LocateOutcome::Found(path) => {
-                            if let Ok(read) = read_plain_metadata(&path) {
+                            if let Ok(read) = read_plain_metadata(&context, kind, &path) {
                                 state.offset = read.len;
                                 state.bound_path = Some(path);
                             } else {
@@ -704,13 +720,14 @@ impl LocalRuntime {
         env: &[(String, String)],
     ) -> Option<TranscriptContext> {
         let requested_cwd = self.resolve_session_cwd(cwd).ok().flatten();
-        let host_cwd =
-            canonical_if_exists(&requested_cwd.unwrap_or_else(|| self.base().to_path_buf()));
+        let raw_cwd = requested_cwd.unwrap_or_else(|| self.base().to_path_buf());
+        let host_cwd = match self.mode {
+            Mode::Managed => raw_cwd,
+            Mode::Machine => canonical_if_real_dir(&raw_cwd),
+        };
         let default_home = if matches!(self.mode, Mode::Machine) {
             super::toolchain_path::machine_home().unwrap_or_else(|| self.root.clone())
-        } else if self.container {
-            self.cwd.clone().unwrap_or_else(|| self.root.clone())
-        } else if self.hosted.is_some() {
+        } else if self.container || self.hosted.is_some() {
             self.cwd
                 .clone()
                 .filter(|cwd| path_within(cwd, &self.root))
@@ -719,32 +736,46 @@ impl LocalRuntime {
             self.root.clone()
         };
         let home = match env_last(env, "HOME") {
-            Some(value) => self.map_agent_path(kind, value, &host_cwd)?,
-            None => default_home.clone(),
+            Some(value) => {
+                let mapped = self.map_agent_path(kind, value, &host_cwd)?;
+                match self.mode {
+                    Mode::Managed => mapped,
+                    Mode::Machine => canonical_if_real_dir(&mapped),
+                }
+            }
+            None => match self.mode {
+                Mode::Managed => default_home,
+                Mode::Machine => canonical_if_real_dir(&default_home),
+            },
         };
-        let home = canonical_if_exists(&home);
         let dsh_home = if let Some(value) = env_last(env, "DSH_HOME") {
-            self.map_agent_path(kind, value, &host_cwd)?
+            let mapped = self.map_agent_path(kind, value, &host_cwd)?;
+            match self.mode {
+                Mode::Managed => mapped,
+                Mode::Machine => canonical_if_real_dir(&mapped),
+            }
         } else if matches!(self.mode, Mode::Machine) {
-            std::env::var_os("DSH_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".dsh"))
+            match std::env::var_os("DSH_HOME").filter(|value| !value.is_empty()) {
+                Some(value) => canonical_if_real_dir(&PathBuf::from(value)),
+                None => home.join(".dsh"),
+            }
         } else {
             home.join(".dsh")
         };
         let codex_home = if let Some(value) = env_last(env, "CODEX_HOME") {
-            self.map_agent_path(kind, value, &host_cwd)?
+            let mapped = self.map_agent_path(kind, value, &host_cwd)?;
+            match self.mode {
+                Mode::Managed => mapped,
+                Mode::Machine => canonical_if_real_dir(&mapped),
+            }
         } else if matches!(self.mode, Mode::Machine) {
-            std::env::var_os("CODEX_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"))
+            match std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty()) {
+                Some(value) => canonical_if_real_dir(&PathBuf::from(value)),
+                None => home.join(".codex"),
+            }
         } else {
             home.join(".codex")
         };
-        let dsh_home = canonical_if_exists(&dsh_home);
-        let codex_home = canonical_if_exists(&codex_home);
         let cwd_agent = if self.hosted.is_some() {
             let relative = host_cwd.strip_prefix(&self.root).ok()?;
             let mut path = String::from("/workspace");
@@ -756,15 +787,41 @@ impl LocalRuntime {
         } else {
             normalize_cwd(&host_cwd.to_string_lossy())?
         };
-        Some(TranscriptContext {
+        let workspace_root = matches!(self.mode, Mode::Managed).then(|| self.root.clone());
+        let hosted = self.hosted.is_some();
+        #[cfg(not(windows))]
+        let opencode_path = self.unix_shell_path(&std::env::var_os("PATH").unwrap_or_default());
+        #[cfg(windows)]
+        let opencode_path = self.windows_shell_path(&std::env::var_os("PATH").unwrap_or_default());
+        let tmpdir = match self.mode {
+            Mode::Managed if self.container || hosted => PathBuf::from("/tmp"),
+            Mode::Managed => self.root.join(".tmp"),
+            Mode::Machine => std::env::temp_dir(),
+        };
+        let context = TranscriptContext {
+            workspace_root,
+            hosted,
+            opencode_path,
+            tmpdir,
             home,
             dsh_home,
             codex_home,
             cwd_agent,
-            isolated_env: self.container
-                || self.hosted.is_some()
-                || matches!(self.mode, Mode::Managed),
-        })
+            isolated_env: self.container || hosted || matches!(self.mode, Mode::Managed),
+        };
+        if matches!(self.mode, Mode::Machine) {
+            if let Some(root) = context.trust_root(kind)
+                && self.refuses_machine_path(root)
+            {
+                return None;
+            }
+            if let Some(session_root) = context.session_root(kind)
+                && self.refuses_machine_path(&session_root)
+            {
+                return None;
+            }
+        }
+        Some(context)
     }
 
     fn map_agent_path(
@@ -794,7 +851,16 @@ impl LocalRuntime {
                     .unwrap_or_else(|| PathBuf::from("/workspace"));
                 relative_cwd.join(value)
             };
-            let relative = sandbox_path.strip_prefix("/workspace").ok()?;
+            let mut normalized = PathBuf::new();
+            for component in sandbox_path.components() {
+                match component {
+                    Component::RootDir => normalized.push(Path::new("/")),
+                    Component::CurDir => {}
+                    Component::Normal(part) => normalized.push(part),
+                    Component::ParentDir | Component::Prefix(_) => return None,
+                }
+            }
+            let relative = normalized.strip_prefix("/workspace").ok()?;
             if relative
                 .components()
                 .any(|component| !matches!(component, Component::Normal(_)))
@@ -810,10 +876,7 @@ impl LocalRuntime {
             host_cwd.join(path)
         };
         let resolved = normalize_lexical(&resolved)?;
-        if !self.container
-            && matches!(self.mode, Mode::Managed)
-            && !path_within(&resolved, &self.root)
-        {
+        if matches!(self.mode, Mode::Managed) && !path_within(&resolved, &self.root) {
             return None;
         }
         Some(resolved)
@@ -917,7 +980,17 @@ fn env_last<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-fn canonical_if_exists(path: &Path) -> PathBuf {
+/// Canonicalizes `path` only when its final component is a real directory (not
+/// a symlink or reparse point), preserving macOS `/var -> /private/var`
+/// resolution while keeping symlinked roots uncanonicalized so later `O_NOFOLLOW`
+/// checks refuse them.
+fn canonical_if_real_dir(path: &Path) -> PathBuf {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return path.to_path_buf();
+    };
+    if metadata.file_type().is_symlink() || is_reparse_point(&metadata) || !metadata.is_dir() {
+        return path.to_path_buf();
+    }
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -1021,28 +1094,22 @@ fn classify_entry(path: &Path, files: &mut BTreeSet<PathBuf>) {
     files.insert(path.to_path_buf());
 }
 
-enum AgyTranscriptCandidate {
-    Found(PathBuf),
-    Symlink,
-    Missing,
-}
-
 /// AGY writes a complete transcript beside the truncated one; prefer the
 /// complete file and refuse a symlinked complete file instead of falling back.
-fn agy_transcript_candidate(logs: &Path) -> AgyTranscriptCandidate {
+fn agy_transcript_candidate(logs: &Path) -> Option<PathBuf> {
     for name in ["transcript_full.jsonl", "transcript.jsonl"] {
         let candidate = logs.join(name);
         match std::fs::symlink_metadata(&candidate) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return AgyTranscriptCandidate::Symlink;
+            Ok(metadata) if metadata.file_type().is_symlink() || is_reparse_point(&metadata) => {
+                return None;
             }
             Ok(metadata) if metadata.is_file() => {
-                return AgyTranscriptCandidate::Found(candidate);
+                return Some(candidate);
             }
             _ => {}
         }
     }
-    AgyTranscriptCandidate::Missing
+    None
 }
 
 fn scan_session_files(kind: CodingAgentKind, context: &TranscriptContext) -> SessionFileScan {
@@ -1097,7 +1164,7 @@ fn scan_session_files(kind: CodingAgentKind, context: &TranscriptContext) -> Ses
                         continue;
                     }
                     let logs = entry.path().join(".system_generated").join("logs");
-                    if let AgyTranscriptCandidate::Found(path) = agy_transcript_candidate(&logs) {
+                    if let Some(path) = agy_transcript_candidate(&logs) {
                         classify_entry(&path, &mut files);
                     }
                 }
@@ -1195,7 +1262,10 @@ fn directory_chain_state(root: &Path, target: &Path) -> ChainState {
     let Ok(root_metadata) = std::fs::symlink_metadata(root) else {
         return ChainState::Missing;
     };
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+    if root_metadata.file_type().is_symlink()
+        || is_reparse_point(&root_metadata)
+        || !root_metadata.is_dir()
+    {
         return ChainState::Unsafe;
     }
     let mut current = root.to_path_buf();
@@ -1205,7 +1275,11 @@ fn directory_chain_state(root: &Path, target: &Path) -> ChainState {
         };
         current.push(part);
         match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || is_reparse_point(&metadata)
+                    || !metadata.is_dir() =>
+            {
                 return ChainState::Unsafe;
             }
             Ok(_) => {}
@@ -1275,28 +1349,14 @@ fn probe_candidate(
     kind: CodingAgentKind,
     path: &Path,
 ) -> CandidateOutcome {
-    let Some(trust_root) = context.trust_root(kind) else {
-        return CandidateOutcome::Missing;
-    };
-    let parent = path.parent().unwrap_or(path);
-    match directory_chain_state(trust_root, parent) {
-        ChainState::Safe => {}
-        ChainState::Missing => return CandidateOutcome::Missing,
-        ChainState::Unsafe => {
-            return CandidateOutcome::Unsafe("transcript path uses a symlink".to_owned());
-        }
+    if let Err(reason) = ensure_safe_session_path(context, kind, path) {
+        return CandidateOutcome::Unsafe(reason);
     }
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return CandidateOutcome::Unsafe("transcript path is a symlink".to_owned());
-        }
-        Ok(metadata) if !metadata.is_file() => return CandidateOutcome::Missing,
-        Ok(_) => {}
-        Err(_) => return CandidateOutcome::Missing,
-    }
-    match ensure_safe_session_file(context, kind, path) {
-        Ok(()) => CandidateOutcome::Found(path.to_path_buf()),
-        Err(reason) => CandidateOutcome::Unsafe(reason),
+    match open_verified_file(context, kind, path) {
+        Ok(_) => CandidateOutcome::Found(path.to_path_buf()),
+        Err(OpenBelowError::NotFound) => CandidateOutcome::Missing,
+        Err(OpenBelowError::Unsafe(reason)) => CandidateOutcome::Unsafe(reason.to_owned()),
+        Err(OpenBelowError::Io) => CandidateOutcome::Missing,
     }
 }
 
@@ -1491,34 +1551,20 @@ fn locate_transcript_file(
     }
     match kind {
         CodingAgentKind::Agy => {
-            let Some(trust_root) = context.trust_root(kind) else {
-                return LocateOutcome::Missing;
-            };
             let logs = context
                 .agy_root()
                 .join("brain")
                 .join(id)
                 .join(".system_generated")
                 .join("logs");
-            match directory_chain_state(trust_root, &logs) {
-                ChainState::Safe => {}
-                ChainState::Missing => return LocateOutcome::Missing,
-                ChainState::Unsafe => {
-                    return LocateOutcome::Unsafe("transcript path uses a symlink".to_owned());
+            for name in ["transcript_full.jsonl", "transcript.jsonl"] {
+                match probe_candidate(context, kind, &logs.join(name)) {
+                    CandidateOutcome::Found(path) => return LocateOutcome::Found(path),
+                    CandidateOutcome::Unsafe(reason) => return LocateOutcome::Unsafe(reason),
+                    CandidateOutcome::Missing => {}
                 }
             }
-            match agy_transcript_candidate(&logs) {
-                AgyTranscriptCandidate::Found(path) => {
-                    match ensure_safe_session_file(context, kind, &path) {
-                        Ok(()) => LocateOutcome::Found(path),
-                        Err(reason) => LocateOutcome::Unsafe(reason),
-                    }
-                }
-                AgyTranscriptCandidate::Symlink => {
-                    LocateOutcome::Unsafe("transcript path is a symlink".to_owned())
-                }
-                AgyTranscriptCandidate::Missing => LocateOutcome::Missing,
-            }
+            LocateOutcome::Missing
         }
         CodingAgentKind::Claude => locate_claude_transcript(context, id),
         CodingAgentKind::Codex => locate_codex_transcript(context, id),
@@ -1554,8 +1600,7 @@ fn session_id_from_path(
             let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
             let bytes = stem.as_bytes();
             if bytes.len() >= 36 {
-                let candidate = &stem[stem.len() - 36..];
-                let candidate_bytes = candidate.as_bytes();
+                let candidate_bytes = &bytes[bytes.len() - 36..];
                 let shape_ok = candidate_bytes.iter().enumerate().all(|(index, byte)| {
                     if matches!(index, 8 | 13 | 18 | 23) {
                         *byte == b'-'
@@ -1564,7 +1609,7 @@ fn session_id_from_path(
                     }
                 });
                 if shape_ok {
-                    candidate.to_owned()
+                    std::str::from_utf8(candidate_bytes).ok()?.to_owned()
                 } else {
                     stem.rsplit('-').next()?.to_owned()
                 }
@@ -1592,43 +1637,46 @@ fn session_id_from_path(
     is_safe_session_id(&id).then_some(id)
 }
 
-fn verify_no_symlinks_below(root: &Path, path: &Path) -> Result<(), String> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| "transcript path escapes its allowed root".to_owned())?;
-    let root_metadata =
-        std::fs::symlink_metadata(root).map_err(|_| "the transcript root is missing".to_owned())?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return Err("the transcript root is not a real directory".to_owned());
+fn open_below_error_message(error: OpenBelowError) -> String {
+    match error {
+        OpenBelowError::NotFound => "transcript file is missing".to_owned(),
+        OpenBelowError::Unsafe(reason) => reason.to_owned(),
+        OpenBelowError::Io => "transcript file could not be opened safely".to_owned(),
     }
-    let mut current = root.to_path_buf();
+}
+
+/// Opens a regular file strictly below `context.trust_root(kind)` without
+/// following symlinks (and without hard links in Managed mode), refusing any
+/// credential component in [`NEVER_READ`].
+fn open_verified_file(
+    context: &TranscriptContext,
+    kind: CodingAgentKind,
+    path: &Path,
+) -> Result<(std::fs::File, std::fs::Metadata), OpenBelowError> {
+    let trust_root = context.trust_root(kind).ok_or(OpenBelowError::Unsafe(
+        "this agent has no local transcript path",
+    ))?;
+    let relative = path
+        .strip_prefix(trust_root)
+        .map_err(|_| OpenBelowError::Unsafe("transcript path escapes its allowed root"))?;
     for component in relative.components() {
         let Component::Normal(part) = component else {
-            return Err("transcript path contains an invalid component".to_owned());
+            return Err(OpenBelowError::Unsafe(
+                "transcript path contains an invalid component",
+            ));
         };
         let part_text = part.to_string_lossy();
         if NEVER_READ
             .iter()
             .any(|name| name.eq_ignore_ascii_case(&part_text))
         {
-            return Err("credential path refused".to_owned());
-        }
-        current.push(part);
-        let metadata = std::fs::symlink_metadata(&current)
-            .map_err(|_| "transcript path is missing".to_owned())?;
-        if metadata.file_type().is_symlink() {
-            return Err("transcript path uses a symlink".to_owned());
+            return Err(OpenBelowError::Unsafe("credential path refused"));
         }
     }
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|_| "transcript file is missing".to_owned())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("transcript path is not a regular file".to_owned());
-    }
-    Ok(())
+    open_file_below_root(trust_root, path, context.workspace_root.is_some())
 }
 
-fn ensure_safe_session_file(
+fn ensure_safe_session_path(
     context: &TranscriptContext,
     kind: CodingAgentKind,
     path: &Path,
@@ -1639,10 +1687,6 @@ fn ensure_safe_session_file(
     }) {
         return Err("credential path refused".to_owned());
     }
-    let trust_root = context
-        .trust_root(kind)
-        .ok_or_else(|| "this agent has no local transcript path".to_owned())?;
-    verify_no_symlinks_below(trust_root, path)?;
     let session_root = context
         .session_root(kind)
         .ok_or_else(|| "this agent has no local transcript path".to_owned())?;
@@ -1701,16 +1745,34 @@ fn ensure_safe_session_file(
     Ok(())
 }
 
+fn open_verified_session_file(
+    context: &TranscriptContext,
+    kind: CodingAgentKind,
+    path: &Path,
+) -> Result<(std::fs::File, std::fs::Metadata), String> {
+    ensure_safe_session_path(context, kind, path)?;
+    open_verified_file(context, kind, path).map_err(open_below_error_message)
+}
+
+#[cfg(test)]
+fn ensure_safe_session_file(
+    context: &TranscriptContext,
+    kind: CodingAgentKind,
+    path: &Path,
+) -> Result<(), String> {
+    open_verified_session_file(context, kind, path).map(|_| ())
+}
+
 struct PlainMetadata {
     len: u64,
 }
 
-fn read_plain_metadata(path: &Path) -> Result<PlainMetadata, String> {
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|_| "transcript file is missing".to_owned())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("transcript path is not a regular file".to_owned());
-    }
+fn read_plain_metadata(
+    context: &TranscriptContext,
+    kind: CodingAgentKind,
+    path: &Path,
+) -> Result<PlainMetadata, String> {
+    let (_file, metadata) = open_verified_session_file(context, kind, path)?;
     Ok(PlainMetadata {
         len: metadata.len(),
     })
@@ -1729,39 +1791,19 @@ struct HistoricalRead {
     drop_first_line: bool,
 }
 
-fn open_nofollow(path: &Path) -> Result<std::fs::File, String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    options
-        .open(path)
-        .map_err(|_| "transcript file could not be opened safely".to_owned())
-}
-
-/// Reads at most `limit` bytes starting at `start` without following a
-/// symlink at the final component.
-fn read_verified(path: &Path, start: u64, limit: usize) -> Result<BoundedRead, String> {
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|_| "transcript file is missing".to_owned())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("transcript path is not a regular file".to_owned());
-    }
+/// Reads at most `limit` bytes starting at `start` from an already-verified,
+/// already-opened transcript file descriptor.
+fn read_from_opened_file(
+    mut file: std::fs::File,
+    metadata: &std::fs::Metadata,
+    start: u64,
+    limit: usize,
+) -> Result<BoundedRead, String> {
     let len = metadata.len();
     if start > len {
         return Err("transcript file is shorter than the requested offset".to_owned());
     }
     let mtime = metadata.modified().ok().and_then(system_time_to_timestamp);
-    let mut file = open_nofollow(path)?;
-    let file_metadata = file
-        .metadata()
-        .map_err(|_| "transcript file could not be inspected".to_owned())?;
-    if !file_metadata.is_file() {
-        return Err("transcript path is not a regular file".to_owned());
-    }
     file.seek(SeekFrom::Start(start))
         .map_err(|_| "transcript file could not be read".to_owned())?;
     let available = len - start;
@@ -1784,12 +1826,7 @@ fn read_transcript_bytes(
     offset: u64,
     limit: usize,
 ) -> Result<Option<BoundedRead>, String> {
-    ensure_safe_session_file(context, kind, path)?;
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|_| "transcript file is missing".to_owned())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("transcript path is not a regular file".to_owned());
-    }
+    let (file, metadata) = open_verified_session_file(context, kind, path)?;
     let len = metadata.len();
     if len < offset {
         // Never read bytes before the session watermark when a file shrank.
@@ -1800,7 +1837,7 @@ fn read_transcript_bytes(
     } else {
         offset
     };
-    let mut read = read_verified(path, start, limit)?;
+    let mut read = read_from_opened_file(file, &metadata, start, limit)?;
     read.truncated = start > offset;
     if read.truncated && kind != CodingAgentKind::Dsh {
         // A bounded tail read starts mid-line at most once; drop that line.
@@ -1830,16 +1867,14 @@ fn read_historical_bytes(
     kind: CodingAgentKind,
     path: &Path,
 ) -> Result<HistoricalRead, String> {
-    ensure_safe_session_file(context, kind, path)?;
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|_| "transcript file is missing".to_owned())?;
+    let (file, metadata) = open_verified_session_file(context, kind, path)?;
     if metadata.len() > MAX_HISTORICAL_TRANSCRIPT_FILE_BYTES {
         return Err("the transcript file is too large to read".to_owned());
     }
     let start = metadata
         .len()
         .saturating_sub(MAX_TRANSCRIPT_READ_BYTES as u64);
-    let read = read_verified(path, start, MAX_TRANSCRIPT_READ_BYTES)?;
+    let read = read_from_opened_file(file, &metadata, start, MAX_TRANSCRIPT_READ_BYTES)?;
     let truncated = start > 0;
     let mut bytes = read.bytes;
     let drop_first_line = if truncated {
@@ -1867,19 +1902,6 @@ fn read_historical_bytes(
     })
 }
 
-fn read_small_aux_file(
-    context: &TranscriptContext,
-    kind: CodingAgentKind,
-    path: &Path,
-    offset: u64,
-    limit: usize,
-) -> Option<String> {
-    let trust_root = context.trust_root(kind)?;
-    verify_no_symlinks_below(trust_root, path).ok()?;
-    let read = read_verified(path, offset, limit).ok()?;
-    Some(String::from_utf8_lossy(&read.bytes).into_owned())
-}
-
 fn read_projcache(context: &TranscriptContext, id: &str) -> Option<String> {
     read_projcache_with_modified(context, id).map(|(text, _)| text)
 }
@@ -1892,7 +1914,6 @@ fn read_projcache_with_modified(
         return None;
     }
     let directory = context.dsh_projcache_dir();
-    let trust_root = context.trust_root(CodingAgentKind::Dsh)?;
     let names: Vec<String> = if let Some(stripped) = id.strip_prefix("session-") {
         vec![id.to_owned(), stripped.to_owned()]
     } else {
@@ -1900,17 +1921,12 @@ fn read_projcache_with_modified(
     };
     for name in names {
         let path = directory.join(format!("{name}.json"));
-        if verify_no_symlinks_below(trust_root, &path).is_err() {
-            continue;
-        }
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        let Ok((file, metadata)) = open_verified_file(context, CodingAgentKind::Dsh, &path) else {
             continue;
         };
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            continue;
-        }
         let modified = metadata.modified().ok();
-        let Ok(read) = read_verified(&path, 0, MAX_TRANSCRIPT_PROJCACHE_BYTES) else {
+        let Ok(read) = read_from_opened_file(file, &metadata, 0, MAX_TRANSCRIPT_PROJCACHE_BYTES)
+        else {
             continue;
         };
         return Some((String::from_utf8_lossy(&read.bytes).into_owned(), modified));
@@ -1920,19 +1936,11 @@ fn read_projcache_with_modified(
 
 fn read_agy_history_cwd(context: &TranscriptContext, id: &str) -> Option<String> {
     let path = context.agy_root().join("history.jsonl");
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return None;
-    }
+    let (file, metadata) = open_verified_file(context, CodingAgentKind::Agy, &path).ok()?;
     let len = metadata.len();
     let offset = len.saturating_sub(MAX_TRANSCRIPT_HISTORY_BYTES as u64);
-    let mut text = read_small_aux_file(
-        context,
-        CodingAgentKind::Agy,
-        &path,
-        offset,
-        MAX_TRANSCRIPT_HISTORY_BYTES,
-    )?;
+    let read = read_from_opened_file(file, &metadata, offset, MAX_TRANSCRIPT_HISTORY_BYTES).ok()?;
+    let mut text = String::from_utf8_lossy(&read.bytes).into_owned();
     if offset > 0 {
         let index = text.find('\n')?;
         text.drain(..=index);
@@ -1945,7 +1953,7 @@ fn read_candidate_binding_info(
     context: &TranscriptContext,
     path: &Path,
 ) -> Option<(neha::coding_transcript::TranscriptMetadata, Option<String>)> {
-    ensure_safe_session_file(context, kind, path).ok()?;
+    let (file, file_metadata) = open_verified_session_file(context, kind, path).ok()?;
     let path_id = session_id_from_path(kind, context, path);
     if kind == CodingAgentKind::Dsh {
         let mut metadata = neha::coding_transcript::TranscriptMetadata::default();
@@ -1953,7 +1961,8 @@ fn read_candidate_binding_info(
             read_projcache(context, id)
                 .and_then(|text| neha::coding_transcript::parse_dsh_projcache(&text).cwd)
         });
-        if let Ok(read) = read_verified(path, 0, MAX_TRANSCRIPT_HEAD_BYTES) {
+        if let Ok(read) = read_from_opened_file(file, &file_metadata, 0, MAX_TRANSCRIPT_HEAD_BYTES)
+        {
             let (text, frames, _) =
                 decompress_zstd_frames(&read.bytes, MAX_TRANSCRIPT_DECOMPRESSED_BYTES);
             if frames > 0 {
@@ -1971,7 +1980,7 @@ fn read_candidate_binding_info(
     } else {
         16 * 1024
     };
-    let read = read_verified(path, 0, head_limit).ok()?;
+    let read = read_from_opened_file(file, &file_metadata, 0, head_limit).ok()?;
     let text = String::from_utf8_lossy(&read.bytes);
     let mut metadata = parse_transcript_metadata(kind, &text);
     if kind == CodingAgentKind::Agy
@@ -2057,6 +2066,16 @@ async fn run_opencode_command(
     id: &str,
     context: Option<&TranscriptContext>,
 ) -> Result<String, ()> {
+    if let Some(context) = context {
+        if context.hosted {
+            return Err(());
+        }
+        if let Some(root) = &context.workspace_root
+            && !matches!(directory_chain_state(root, &context.home), ChainState::Safe)
+        {
+            return Err(());
+        }
+    }
     let mut command = tokio::process::Command::new(program);
     command
         .args(["session", "export", "--standalone", "--sanitize", id])
@@ -2065,22 +2084,40 @@ async fn run_opencode_command(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     if let Some(context) = context {
-        command.env("HOME", &context.home);
-        #[cfg(windows)]
-        command.env("USERPROFILE", &context.home);
         if context.isolated_env {
-            for (key, _) in std::env::vars_os() {
-                let key_str = key.to_string_lossy();
-                if key_str.starts_with("NEHA_") || key_str.starts_with("XDG_") {
-                    command.env_remove(key);
+            command.env_clear();
+            #[cfg(windows)]
+            {
+                for key in ["SystemRoot", "SystemDrive", "windir", "COMSPEC", "PATHEXT"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        command.env(key, value);
+                    }
                 }
+                command
+                    .env("PATH", &context.opencode_path)
+                    .env("HOME", &context.home)
+                    .env("USERPROFILE", &context.home)
+                    .env("TMP", &context.tmpdir)
+                    .env("TEMP", &context.tmpdir);
+            }
+            #[cfg(not(windows))]
+            {
+                command
+                    .env("PATH", &context.opencode_path)
+                    .env("HOME", &context.home)
+                    .env("TMPDIR", &context.tmpdir);
             }
         } else {
             for (key, _) in std::env::vars_os() {
-                if key.to_string_lossy().starts_with("NEHA_") {
+                if super::shell::is_neha_env_key(&key) {
                     command.env_remove(key);
                 }
             }
+            command
+                .env("PATH", &context.opencode_path)
+                .env("HOME", &context.home);
+            #[cfg(windows)]
+            command.env("USERPROFILE", &context.home);
         }
     }
     let mut child = command.spawn().map_err(|_| ())?;

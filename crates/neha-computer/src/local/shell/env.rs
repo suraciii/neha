@@ -344,7 +344,7 @@ impl LocalRuntime {
     /// started with a minimal service `PATH`. `cli_dir` stays first and
     /// deduplicated.
     #[cfg(windows)]
-    pub(super) fn windows_shell_path(&self, inherited: &OsStr) -> String {
+    pub(in super::super) fn windows_shell_path(&self, inherited: &OsStr) -> String {
         self.windows_shell_path_for(
             inherited,
             super::super::toolchain_path::machine_home().as_deref(),
@@ -407,7 +407,7 @@ impl LocalRuntime {
     /// when the daemon started under systemd, launchd, or a desktop bundle with
     /// a minimal `PATH`.
     #[cfg(not(windows))]
-    pub(super) fn unix_shell_path(&self, inherited: &OsStr) -> String {
+    pub(in super::super) fn unix_shell_path(&self, inherited: &OsStr) -> String {
         self.unix_shell_path_for(
             inherited,
             super::super::toolchain_path::machine_home().as_deref(),

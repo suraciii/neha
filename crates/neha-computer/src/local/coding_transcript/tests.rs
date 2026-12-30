@@ -717,7 +717,7 @@ fn hosted_worker_and_local_homes_resolve_to_each_sandbox_not_the_daemon_home() {
     let hosted = runtime
         .transcript_context(CodingAgentKind::Agy, None, &[])
         .expect("a hosted context");
-    assert_eq!(hosted.home, canonical_if_exists(&bot_dir));
+    assert_eq!(hosted.home, canonical_if_real_dir(&bot_dir));
     assert_eq!(hosted.cwd_agent, "/workspace/bot-a");
     let with_env = runtime
         .transcript_context(
@@ -730,11 +730,11 @@ fn hosted_worker_and_local_homes_resolve_to_each_sandbox_not_the_daemon_home() {
             ],
         )
         .expect("a hosted context with env");
-    assert_eq!(with_env.home, canonical_if_exists(&root.join("bot-b")));
-    assert_eq!(with_env.dsh_home, canonical_if_exists(&root.join("dsh")));
+    assert_eq!(with_env.home, canonical_if_real_dir(&root.join("bot-b")));
+    assert_eq!(with_env.dsh_home, canonical_if_real_dir(&root.join("dsh")));
     assert_eq!(
         with_env.codex_home,
-        canonical_if_exists(&bot_dir.join(".codex-custom"))
+        canonical_if_real_dir(&bot_dir.join(".codex-custom"))
     );
     assert!(
         runtime
@@ -758,10 +758,10 @@ fn hosted_worker_and_local_homes_resolve_to_each_sandbox_not_the_daemon_home() {
     let context = worker
         .transcript_context(CodingAgentKind::Agy, None, &[])
         .expect("a worker context");
-    assert_eq!(context.home, canonical_if_exists(&worker_bot));
+    assert_eq!(context.home, canonical_if_real_dir(&worker_bot));
     assert_eq!(
         context.cwd_agent,
-        normalize_cwd(&canonical_if_exists(&worker_bot).to_string_lossy()).unwrap()
+        normalize_cwd(&canonical_if_real_dir(&worker_bot).to_string_lossy()).unwrap()
     );
 }
 
@@ -774,11 +774,11 @@ fn local_machine_home_uses_the_os_home_and_command_env_overrides() {
     let os_home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| canonical_if_exists(&folder));
+        .unwrap_or_else(|| canonical_if_real_dir(&folder));
     let context = runtime
         .transcript_context(CodingAgentKind::Agy, None, &[])
         .expect("a machine context");
-    assert_eq!(context.home, canonical_if_exists(&os_home));
+    assert_eq!(context.home, canonical_if_real_dir(&os_home));
 
     let custom_dsh = fixture.path().join("custom-dsh");
     let custom_codex = fixture.path().join("custom-codex");
@@ -800,9 +800,9 @@ fn local_machine_home_uses_the_os_home_and_command_env_overrides() {
             ],
         )
         .expect("a machine context with env overrides");
-    assert_eq!(context.dsh_home, canonical_if_exists(&custom_dsh));
-    assert_eq!(context.codex_home, canonical_if_exists(&custom_codex));
-    assert_eq!(context.home, canonical_if_exists(&os_home));
+    assert_eq!(context.dsh_home, canonical_if_real_dir(&custom_dsh));
+    assert_eq!(context.codex_home, canonical_if_real_dir(&custom_codex));
+    assert_eq!(context.home, canonical_if_real_dir(&os_home));
 }
 
 #[cfg(unix)]
@@ -835,7 +835,7 @@ async fn opencode_cli_export_is_bounded_and_parsed() {
         .await
         .expect("the fake CLI answers");
     let slice = parse_opencode_export(&stdout, None).expect("a known export shape");
-    let expected_home = canonical_if_exists(&context.home).display().to_string();
+    let expected_home = canonical_if_real_dir(&context.home).display().to_string();
     assert_eq!(slice.prompt.as_deref(), Some(expected_home.as_str()));
     assert_eq!(slice.replies, vec!["Fake CLI reply".to_owned()]);
     assert!(
@@ -1394,4 +1394,364 @@ async fn concurrent_observations_are_serialized_and_read_the_same_increment() {
     assert_eq!(first_slice.replies, second_slice.replies);
     assert!(!format!("{first_slice:?}").contains("PRIVATE_OLD"));
     assert!(!format!("{second_slice:?}").contains("PRIVATE_OLD"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinked_codex_dsh_and_intermediate_dirs_are_refused() {
+    let (_directory, runtime) = managed_runtime();
+    let root = runtime.workspace().to_path_buf();
+    let external = tempfile::tempdir().expect("an external directory");
+
+    // 1. Symlinked `.codex` pointing outside the workspace must not be canonicalized
+    //    into a trusted root or scanned/read.
+    let ext_codex = external.path().join("codex-outside");
+    let ext_rollout = ext_codex
+        .join("sessions")
+        .join("2026")
+        .join("12")
+        .join("30")
+        .join("rollout-2026-12-30T12-00-00-codex-sym-1.jsonl");
+    std::fs::create_dir_all(ext_rollout.parent().expect("parent")).expect("dir");
+    std::fs::write(
+        &ext_rollout,
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-sym-1\",\"cwd\":\"/outside\"}}\n",
+    )
+    .expect("rollout");
+    std::os::unix::fs::symlink(&ext_codex, root.join(".codex")).expect("codex symlink");
+
+    let codex_ctx = runtime
+        .transcript_context(CodingAgentKind::Codex, None, &[])
+        .expect("codex context");
+    assert_eq!(codex_ctx.codex_home, root.join(".codex"));
+    assert_eq!(
+        codex_ctx.trust_root(CodingAgentKind::Codex),
+        Some(root.as_path())
+    );
+    let scan = scan_session_files(CodingAgentKind::Codex, &codex_ctx);
+    assert!(!scan.complete);
+    assert!(scan.files.is_empty());
+    let err = read_historical_slice(
+        &runtime,
+        CodingAgentKind::Codex,
+        "codex-sym-1",
+        at("2026-12-30T12:00:00Z"),
+        at("2026-12-30T12:01:00Z"),
+    )
+    .await
+    .expect_err("symlinked .codex must be refused");
+    assert!(err.contains("symlink"), "{err}");
+
+    // 2. Symlinked `.dsh` pointing outside the workspace must be refused.
+    let ext_dsh = external.path().join("dsh-outside");
+    let ext_dsh_file = ext_dsh
+        .join("sessions")
+        .join("proj")
+        .join("dsh-sym-1")
+        .join("session.v4.jsonl.zstd");
+    std::fs::create_dir_all(ext_dsh_file.parent().expect("parent")).expect("dir");
+    std::fs::write(&ext_dsh_file, compress_frame("{\"type\":\"session\"}\n")).expect("dsh file");
+    std::os::unix::fs::symlink(&ext_dsh, root.join(".dsh")).expect("dsh symlink");
+
+    let err = read_historical_slice(
+        &runtime,
+        CodingAgentKind::Dsh,
+        "dsh-sym-1",
+        at("2026-12-30T12:00:00Z"),
+        at("2026-12-30T12:01:00Z"),
+    )
+    .await
+    .expect_err("symlinked .dsh must be refused");
+    assert!(err.contains("symlink"), "{err}");
+
+    // 3. Symlinked intermediate HOME env override inside workspace must stay
+    //    uncanonicalized and be refused on open.
+    let ext_home = external.path().join("home-outside");
+    write_agy_file(
+        &ext_home,
+        "agy-mid-sym",
+        &agy_turn(
+            "2026-12-30T12:00:00Z",
+            "2026-12-30T12:00:05Z",
+            "MID_SYM_PROMPT",
+            "MID_SYM_REPLY",
+        ),
+    );
+    let link_home = root.join("link-home");
+    std::os::unix::fs::symlink(&ext_home, &link_home).expect("intermediate home symlink");
+    let mid_ctx = runtime
+        .transcript_context(
+            CodingAgentKind::Agy,
+            None,
+            &[("HOME".to_owned(), link_home.to_string_lossy().into_owned())],
+        )
+        .expect("context");
+    assert_eq!(mid_ctx.home, link_home);
+    assert!(matches!(
+        locate_transcript_file(CodingAgentKind::Agy, &mid_ctx, "agy-mid-sym"),
+        LocateOutcome::Unsafe(reason) if reason.contains("symlink")
+    ));
+}
+
+#[test]
+fn worker_root_fence_and_hosted_dot_normalization_are_enforced() {
+    let worker_dir = tempfile::tempdir().expect("worker tempdir");
+    let worker_ws = worker_dir.path().join("workspace");
+    let worker_bot = worker_ws.join("bot-w");
+    std::fs::create_dir_all(&worker_bot).expect("worker bot");
+    let worker = LocalRuntime::worker(&worker_ws)
+        .expect("worker runtime")
+        .with_working_dir(&worker_bot.to_string_lossy())
+        .expect("worker cwd");
+
+    for (key, value) in [
+        ("HOME", "/etc"),
+        ("DSH_HOME", "/tmp/outside-dsh"),
+        ("CODEX_HOME", "../../outside-codex"),
+    ] {
+        assert!(
+            worker
+                .transcript_context(
+                    CodingAgentKind::Codex,
+                    None,
+                    &[(key.to_owned(), value.to_owned())],
+                )
+                .is_none(),
+            "Worker must refuse {key}={value} outside workspace root"
+        );
+    }
+
+    let (_dir, mut hosted) = managed_runtime();
+    let root = hosted.workspace().to_path_buf();
+    let bot_dir = root.join("bot-a");
+    std::fs::create_dir_all(&bot_dir).expect("bot dir");
+    hosted = hosted
+        .with_working_dir(&bot_dir.to_string_lossy())
+        .expect("hosted cwd");
+    hosted.hosted = Some(PathBuf::from("/nonexistent/bwrap"));
+
+    let dot_ctx = hosted
+        .transcript_context(
+            CodingAgentKind::Codex,
+            None,
+            &[
+                ("HOME".to_owned(), "/workspace/./bot-a".to_owned()),
+                ("CODEX_HOME".to_owned(), "./.codex-custom".to_owned()),
+            ],
+        )
+        .expect("hosted `.` paths inside /workspace are normalized");
+    assert_eq!(dot_ctx.home, bot_dir);
+    assert_eq!(dot_ctx.codex_home, bot_dir.join(".codex-custom"));
+    assert!(
+        hosted
+            .transcript_context(
+                CodingAgentKind::Codex,
+                None,
+                &[("HOME".to_owned(), "/workspace/../etc".to_owned())],
+            )
+            .is_none(),
+        "hosted `..` path traversal must be refused"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_mode_refuses_hidden_trust_root_only_for_affected_agent_kind() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let bot_folder = fixture.path().join("bot");
+    let hidden = fixture.path().join("neha-config");
+    std::fs::create_dir_all(&hidden).expect("hidden dir");
+    let runtime =
+        LocalRuntime::machine_with_hidden(&bot_folder, vec![hidden.clone()]).expect("machine");
+
+    let env = vec![("DSH_HOME".to_owned(), hidden.to_string_lossy().into_owned())];
+    assert!(
+        runtime
+            .transcript_context(CodingAgentKind::Dsh, None, &env)
+            .is_none(),
+        "DSH_HOME inside a hidden root must be refused for Dsh"
+    );
+    assert!(
+        runtime
+            .transcript_context(CodingAgentKind::Agy, None, &env)
+            .is_some(),
+        "an unrelated hidden DSH_HOME must not break Agy"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hosted_opencode_is_refused_and_isolated_opencode_clears_host_env() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = tempfile::tempdir().expect("fixture");
+    let sentinel = fixture.path().join("spawned.marker");
+    let script = fixture.path().join("opencode-probe");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             touch '{}'\n\
+             printf '{{\"session\":{{\"id\":\"ses_env\",\"cwd\":\"/workspace\"}},\"messages\":[{{\"info\":{{\"role\":\"user\",\"time\":{{\"created\":\"2026-12-30T12:00:00Z\"}}}},\"parts\":[{{\"type\":\"text\",\"text\":\"CARGO=%s|TMP=%s|HOME=%s\"}}]}}]}}' \"${{CARGO_MANIFEST_DIR:-unset}}\" \"${{TMPDIR:-unset}}\" \"$HOME\"\n",
+            sentinel.display()
+        ),
+    )
+    .expect("write probe script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let program = script.to_string_lossy().into_owned();
+
+    // 1. Hosted runtime refuses to spawn any host `opencode` process.
+    let (_hosted_dir, mut hosted) = managed_runtime();
+    hosted.hosted = Some(PathBuf::from("/nonexistent/bwrap"));
+    let hosted_ctx = hosted
+        .transcript_context(CodingAgentKind::Opencode, None, &[])
+        .expect("hosted opencode context");
+    assert!(
+        run_opencode_command(&program, "ses_env", Some(&hosted_ctx))
+            .await
+            .is_err()
+    );
+    assert!(
+        !sentinel.exists(),
+        "Hosted mode must never spawn the host opencode binary"
+    );
+
+    // 2. Managed runtime refuses to spawn if HOME passes through a symlink.
+    let (_managed_dir, managed) = managed_runtime();
+    let outside = tempfile::tempdir().expect("outside");
+    let link_home = managed.workspace().join("sym-home");
+    std::os::unix::fs::symlink(outside.path(), &link_home).expect("symlink home");
+    let sym_ctx = managed
+        .transcript_context(
+            CodingAgentKind::Opencode,
+            None,
+            &[("HOME".to_owned(), link_home.to_string_lossy().into_owned())],
+        )
+        .expect("symlink home context");
+    assert!(
+        run_opencode_command(&program, "ses_env", Some(&sym_ctx))
+            .await
+            .is_err()
+    );
+    assert!(
+        !sentinel.exists(),
+        "symlinked HOME must be refused before spawning opencode"
+    );
+
+    // 3. Managed isolated_env calls env_clear() so ambient host vars (such as
+    //    CARGO_MANIFEST_DIR) never leak into opencode.
+    let managed_ctx = managed
+        .transcript_context(CodingAgentKind::Opencode, None, &[])
+        .expect("managed opencode context");
+    let stdout = run_opencode_command(&program, "ses_env", Some(&managed_ctx))
+        .await
+        .expect("isolated opencode runs");
+    assert!(sentinel.exists());
+    let slice = parse_opencode_export(&stdout, None).expect("export parses");
+    let expected = format!(
+        "CARGO=unset|TMP={}|HOME={}",
+        managed.workspace().join(".tmp").display(),
+        managed.workspace().display()
+    );
+    assert_eq!(slice.prompt.as_deref(), Some(expected.as_str()));
+}
+
+#[cfg(unix)]
+#[test]
+fn open_file_below_root_rejects_symlinks_escapes_and_hard_links() {
+    let dir = tempfile::tempdir().expect("root dir");
+    let outside = tempfile::tempdir().expect("outside dir");
+    let root = std::fs::canonicalize(dir.path()).expect("canonical root");
+    let outside_root = std::fs::canonicalize(outside.path()).expect("canonical outside");
+
+    // Normal file succeeds.
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).expect("sub dir");
+    let file_path = sub.join("ok.jsonl");
+    std::fs::write(&file_path, "hello").expect("write ok");
+    let (_file, meta) =
+        open_file_below_root(&root, &file_path, true).expect("normal file opens cleanly");
+    assert_eq!(meta.len(), 5);
+
+    // Escape outside root is refused.
+    let outside_file = outside_root.join("secret.jsonl");
+    std::fs::write(&outside_file, "secret").expect("write outside");
+    assert!(matches!(
+        open_file_below_root(&root, &outside_file, true),
+        Err(OpenBelowError::Unsafe(_))
+    ));
+
+    // Symlinked root, intermediate dir, and leaf are all refused with "symlink".
+    let sym_root = outside_root.join("sym-root");
+    std::os::unix::fs::symlink(&root, &sym_root).expect("sym root");
+    assert!(matches!(
+        open_file_below_root(&sym_root, &sym_root.join("sub").join("ok.jsonl"), true),
+        Err(OpenBelowError::Unsafe(msg)) if msg.contains("symlink")
+    ));
+
+    let sym_dir = root.join("sym-dir");
+    std::os::unix::fs::symlink(&outside_root, &sym_dir).expect("sym dir");
+    assert!(matches!(
+        open_file_below_root(&root, &sym_dir.join("secret.jsonl"), true),
+        Err(OpenBelowError::Unsafe(msg)) if msg.contains("symlink")
+    ));
+
+    let sym_leaf = sub.join("sym.jsonl");
+    std::os::unix::fs::symlink(&outside_file, &sym_leaf).expect("sym leaf");
+    assert!(matches!(
+        open_file_below_root(&root, &sym_leaf, true),
+        Err(OpenBelowError::Unsafe(msg)) if msg.contains("symlink")
+    ));
+
+    // Hard link is rejected when reject_hard_links = true, allowed when false.
+    let hard_target = root.join("hard-a.jsonl");
+    let hard_alias = sub.join("hard-b.jsonl");
+    std::fs::write(&hard_target, "shared").expect("hard target");
+    std::fs::hard_link(&hard_target, &hard_alias).expect("hard link");
+    assert!(matches!(
+        open_file_below_root(&root, &hard_alias, true),
+        Err(OpenBelowError::Unsafe(msg)) if msg.contains("hard link")
+    ));
+    assert!(open_file_below_root(&root, &hard_alias, false).is_ok());
+
+    // Missing file returns NotFound.
+    assert!(matches!(
+        open_file_below_root(&root, &sub.join("missing.jsonl"), true),
+        Err(OpenBelowError::NotFound)
+    ));
+}
+
+#[test]
+fn codex_session_id_from_path_handles_multibyte_utf8_without_panicking() {
+    let (_directory, runtime) = managed_runtime();
+    let context = runtime
+        .transcript_context(CodingAgentKind::Codex, None, &[])
+        .expect("codex context");
+
+    // 14 three-byte CJK chars (42 bytes) + "-sess1": `bytes.len() - 36` lands
+    // inside a multibyte UTF-8 character and previously panicked.
+    let utf8_path = context
+        .codex_home
+        .join("sessions")
+        .join("2026")
+        .join("12")
+        .join("30")
+        .join("rollout-会话名称会话名称会话名称会话-sess1.jsonl");
+    assert_eq!(
+        session_id_from_path(CodingAgentKind::Codex, &context, &utf8_path).as_deref(),
+        Some("sess1")
+    );
+
+    // Valid UUID suffix after a multibyte prefix still extracts the full UUID.
+    let uuid_path = context
+        .codex_home
+        .join("sessions")
+        .join("2026")
+        .join("12")
+        .join("30")
+        .join("rollout-中文-01234567-89ab-cdef-0123-456789abcdef.jsonl");
+    assert_eq!(
+        session_id_from_path(CodingAgentKind::Codex, &context, &uuid_path).as_deref(),
+        Some("01234567-89ab-cdef-0123-456789abcdef")
+    );
 }
