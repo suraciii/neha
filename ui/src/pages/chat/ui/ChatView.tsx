@@ -939,8 +939,6 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
-  // A Page Card opens the Page's current version. The Card itself names only the
-  // version its Message showed, and never asks for content.
   function chooseGroupView(view: GroupView) {
     if (!ports.team.group()) return;
     if (view === "canvas") {
