@@ -1472,7 +1472,7 @@ export default function BotInfoTab(props: BotInfoTabProps) {
                       onArm={() => setRevokeArmed(true)}
                       onCancel={() => setRevokeArmed(false)}
                       onConfirm={revokeTemplateLink}
-                      fallback={() => infoRoot}
+                      fallback={() => props.home.panelFallback()}
                     />
                   </div>
                   <Show when={revokeError()}>

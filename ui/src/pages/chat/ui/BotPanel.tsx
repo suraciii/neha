@@ -811,6 +811,7 @@ export default function BotPanel(props: BotPanelPorts) {
                     openSection,
                     openShare: () => afterSave(() => setShareOpen(true)),
                     openPicture: () => afterSave(() => setEditingPicture(true)),
+                    panelFallback: () => root,
                     channelRowVisible,
                     channelRowText,
                   }}

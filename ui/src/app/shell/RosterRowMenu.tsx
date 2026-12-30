@@ -70,38 +70,38 @@ export function RosterBotMenu(props: RosterBotMenuProps) {
       class={props.chrome.mobile() ? "roster-sheet" : undefined}
       panelRef={bindPanel}
     >
-      <Show when={props.bot} keyed>
+      <Show when={props.bot}>
         {(bot) => (
           <>
             <Show when={props.chrome.mobile()}>
               <span class="roster-sheet__head" role="presentation">
-                <BotAvatar name={bot.name} size="sm" picture={bot.picture} />
-                <span class="roster-sheet__name">{bot.name}</span>
+                <BotAvatar name={bot().name} size="sm" picture={bot().picture} />
+                <span class="roster-sheet__name">{bot().name}</span>
               </span>
             </Show>
             <MenuItem
               icon="gear"
               label={t(
-                bot.owner === props.chrome.account().id
+                bot().owner === props.chrome.account().id
                   ? "roster.menu.details"
                   : "roster.menu.viewDetails",
               )}
               ariaLabel={t(
-                bot.owner === props.chrome.account().id
+                bot().owner === props.chrome.account().id
                   ? "roster.menu.detailsFor"
                   : "roster.menu.detailsFor",
-                { name: bot.name },
+                { name: bot().name },
               )}
               onSelect={() => {
                 props.onCloseMenu();
-                props.actions.onDetails(bot);
+                props.actions.onDetails(bot());
               }}
             />
             <Show when={chat() !== null && props.actions.onMarkUnread !== undefined}>
               <MenuItem
                 icon="message"
                 label={unread() ? t("roster.menu.markRead") : t("roster.menu.markUnread")}
-                data-unread-action={bot.id}
+                data-unread-action={bot().id}
                 onSelect={() => {
                   const target = chat();
                   if (!target) return;
@@ -113,18 +113,18 @@ export function RosterBotMenu(props: RosterBotMenuProps) {
             <MenuItem
               icon="bell"
               label={
-                props.chrome.notifications.muted({ kind: "bot", bot: bot.id })
-                  ? t("notify.bot.unmute", { name: bot.name })
-                  : t("notify.bot.mute", { name: bot.name })
+                props.chrome.notifications.muted({ kind: "bot", bot: bot().id })
+                  ? t("notify.bot.unmute", { name: bot().name })
+                  : t("notify.bot.mute", { name: bot().name })
               }
-              data-mute-action={bot.id}
+              data-mute-action={bot().id}
               ariaDisabled={props.chrome.notifications.busy({
                 kind: "bot",
-                bot: bot.id,
+                bot: bot().id,
               })}
               onSelect={() => {
-                if (props.chrome.notifications.busy({ kind: "bot", bot: bot.id })) return;
-                void props.onToggleMute(bot);
+                if (props.chrome.notifications.busy({ kind: "bot", bot: bot().id })) return;
+                void props.onToggleMute(bot());
               }}
             />
             <Show when={props.error}>
@@ -132,16 +132,16 @@ export function RosterBotMenu(props: RosterBotMenuProps) {
                 {props.error}
               </p>
             </Show>
-            <Show when={bot.owner === props.chrome.account().id && bot.primary !== true}>
+            <Show when={bot().owner === props.chrome.account().id && bot().primary !== true}>
               <MenuSeparator />
               <MenuItem
                 icon="trash"
                 danger
-                label={t("roster.menu.delete", { name: bot.name })}
-                data-delete-action={bot.id}
+                label={t("roster.menu.delete", { name: bot().name })}
+                data-delete-action={bot().id}
                 onSelect={() => {
                   props.onCloseMenu();
-                  props.actions.onDelete(bot);
+                  props.actions.onDelete(bot());
                 }}
               />
             </Show>
@@ -204,47 +204,47 @@ export function RosterGroupMenu(props: RosterGroupMenuProps) {
       class={props.chrome.mobile() ? "roster-sheet" : undefined}
       panelRef={bindPanel}
     >
-      <Show when={props.group} keyed>
+      <Show when={props.group}>
         {(group) => {
-          const scope = (): NotificationScope => ({ kind: "group", group: group.id });
+          const scope = (): NotificationScope => ({ kind: "group", group: group().id });
           return (
             <>
               <Show when={props.chrome.mobile()}>
                 <span class="roster-sheet__head" role="presentation">
                   <MemberPictures
-                    group={group}
+                    group={group()}
                     bots={props.data.bots()}
                     users={props.data.users() ?? []}
                     size="sm"
                   />
-                  <span class="roster-sheet__name">{group.name}</span>
+                  <span class="roster-sheet__name">{group().name}</span>
                 </span>
               </Show>
-              <Show when={canManageGroup(group, props.chrome.account())}>
+              <Show when={canManageGroup(group(), props.chrome.account())}>
                 <MenuItem
                   icon="gear"
                   label={t("group.settings.open")}
-                  data-group-settings={group.id}
+                  data-group-settings={group().id}
                   onSelect={() => {
                     props.onCloseMenu();
-                    props.actions.onGroupSettings?.(group);
+                    props.actions.onGroupSettings?.(group());
                   }}
                 />
                 <MenuItem
-                  icon={group.archived === true ? "repeat" : "inbox"}
+                  icon={group().archived === true ? "repeat" : "inbox"}
                   label={
-                    group.archived === true
+                    group().archived === true
                       ? t("group.archived.restore")
                       : t("group.archive.action")
                   }
-                  data-group-archive={group.id}
+                  data-group-archive={group().id}
                   ariaDisabled={props.restoring}
                   onSelect={() => {
-                    if (group.archived === true) {
-                      void props.onRestore(group);
+                    if (group().archived === true) {
+                      void props.onRestore(group());
                     } else {
                       props.onCloseMenu();
-                      props.actions.onGroupAction?.(group, "archive");
+                      props.actions.onGroupAction?.(group(), "archive");
                     }
                   }}
                 />
@@ -253,13 +253,16 @@ export function RosterGroupMenu(props: RosterGroupMenuProps) {
                 <MenuItem
                   icon="message"
                   label={
-                    props.data.unread()[group.id] === true
+                    props.data.unread()[group().id] === true
                       ? t("roster.menu.markRead")
                       : t("roster.menu.markUnread")
                   }
-                  data-group-unread={group.id}
+                  data-group-unread={group().id}
                   onSelect={() => {
-                    props.actions.onMarkUnread?.(group.id, props.data.unread()[group.id] !== true);
+                    props.actions.onMarkUnread?.(
+                      group().id,
+                      props.data.unread()[group().id] !== true,
+                    );
                     props.onCloseMenu();
                   }}
                 />
@@ -268,12 +271,12 @@ export function RosterGroupMenu(props: RosterGroupMenuProps) {
                 icon="bell"
                 label={
                   props.chrome.notifications.muted(scope())
-                    ? t("notify.group.unmute", { name: group.name })
-                    : t("notify.group.mute", { name: group.name })
+                    ? t("notify.group.unmute", { name: group().name })
+                    : t("notify.group.mute", { name: group().name })
                 }
-                data-group-mute={group.id}
+                data-group-mute={group().id}
                 ariaDisabled={props.chrome.notifications.busy(scope())}
-                onSelect={() => void props.onToggleMute(group)}
+                onSelect={() => void props.onToggleMute(group())}
               />
               <Show when={props.error}>
                 <p class="field__error" role="alert">
@@ -281,30 +284,30 @@ export function RosterGroupMenu(props: RosterGroupMenuProps) {
                 </p>
               </Show>
               <Show
-                when={group.owner === props.chrome.account().id || group.everyone === undefined}
+                when={group().owner === props.chrome.account().id || group().everyone === undefined}
               >
                 <MenuSeparator />
-                <Show when={group.owner === props.chrome.account().id}>
+                <Show when={group().owner === props.chrome.account().id}>
                   <MenuItem
                     icon="trash"
                     danger
                     label={t("group.delete.action")}
-                    data-group-delete={group.id}
+                    data-group-delete={group().id}
                     onSelect={() => {
                       props.onCloseMenu();
-                      props.actions.onGroupAction?.(group, "delete");
+                      props.actions.onGroupAction?.(group(), "delete");
                     }}
                   />
                 </Show>
-                <Show when={group.owner !== props.chrome.account().id}>
+                <Show when={group().owner !== props.chrome.account().id}>
                   <MenuItem
                     icon="arrow-right"
                     danger
                     label={t("group.leave.action")}
-                    data-group-leave={group.id}
+                    data-group-leave={group().id}
                     onSelect={() => {
                       props.onCloseMenu();
-                      props.actions.onGroupAction?.(group, "leave");
+                      props.actions.onGroupAction?.(group(), "leave");
                     }}
                   />
                 </Show>
@@ -366,23 +369,23 @@ export function RosterBoardMenu(props: RosterBoardMenuProps) {
       class={props.chrome.mobile() ? "roster-sheet" : undefined}
       panelRef={bindPanel}
     >
-      <Show when={props.board} keyed>
+      <Show when={props.board}>
         {(board) => (
           <>
             <Show when={props.chrome.mobile()}>
               <span class="roster-sheet__head" role="presentation">
                 <Icon name="columns" size="sm" />
-                <span class="roster-sheet__name">{board.name}</span>
+                <span class="roster-sheet__name">{board().name}</span>
               </span>
             </Show>
             <For
-              keyed={false}
+              keyed={(item) => item.action}
               each={boardMenuItems({
-                board,
+                board: board(),
                 account: props.chrome.account(),
                 soloLocal: props.data.soloLocal(),
-                muted: props.chrome.notifications.muted({ kind: "board", board: board.board }),
-                muteBusy: props.chrome.notifications.busy({ kind: "board", board: board.board }),
+                muted: props.chrome.notifications.muted({ kind: "board", board: board().board }),
+                muteBusy: props.chrome.notifications.busy({ kind: "board", board: board().board }),
                 actionBusy: props.restoring,
               })}
             >
@@ -397,7 +400,7 @@ export function RosterBoardMenu(props: RosterBoardMenuProps) {
                     danger={item().danger}
                     ariaDisabled={item().disabled}
                     data-board-action={item().action}
-                    onSelect={() => props.onAction(board, item().action)}
+                    onSelect={() => props.onAction(board(), item().action)}
                   />
                 </>
               )}

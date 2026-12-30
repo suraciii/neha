@@ -3,8 +3,8 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Chat, Computer, Group } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import type { Account, BoardView, Chat, Computer, Group } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
@@ -566,6 +566,77 @@ describe("the roster's row action", () => {
     flush(() => fireEvent.pointerDown(trigger));
     flush(() => fireEvent.click(trigger));
     expect(view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeNull();
+  });
+
+  it("keeps focus in an open row menu when a refresh replaces its Bot, Group, or Board", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const board: BoardView = {
+      board: "b1",
+      owner: "u1",
+      name: "Roadmap",
+      claimants: [],
+      tags: [],
+      created: "2026-01-01T00:00:00.000Z",
+      standalone: true,
+      members: [],
+      archived: false,
+    };
+    const [bots, setBots] = createSignal([space.bot]);
+    const [groups, setGroups] = createSignal<Group[]>([group]);
+    const [boards, setBoards] = createSignal<BoardView[]>([board]);
+    const view = render(() => (
+      <Roster {...base} bots={bots()} chats={[space.chat]} groups={groups()} boards={boards()} />
+    ));
+    const scope = within(view.container);
+
+    async function assertSurvivesRefresh(
+      triggerName: string,
+      panelSelector: string,
+      refresh: () => void,
+    ) {
+      flush(() => fireEvent.click(scope.getByRole("button", { name: triggerName })));
+      const menu = await waitFor(() => {
+        const found = view.baseElement.querySelector<HTMLElement>(panelSelector);
+        expect(found).toBeTruthy();
+        return found as HTMLElement;
+      });
+      await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+      const focused = document.activeElement as HTMLElement;
+      flush(refresh);
+      await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+      expect(document.activeElement).toBe(focused);
+
+      // The refreshed menu still walks its items from the keyboard.
+      flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" }));
+      expect(document.activeElement).not.toBe(focused);
+      expect(menu.contains(document.activeElement)).toBe(true);
+      flush(() => expect(closeShortcutLayer()).toBe(true));
+      await waitFor(() => expect(view.baseElement.querySelector(panelSelector)).toBeNull());
+    }
+
+    await assertSurvivesRefresh(
+      t("notify.rowMenu", { name: space.bot.name }),
+      `[data-bot-menu-panel="${space.bot.id}"]`,
+      () => setBots([{ ...space.bot, name: "Scout refreshed" }]),
+    );
+    await assertSurvivesRefresh(
+      t("group.more", { name: group.name }),
+      `[data-group-menu-panel="${group.id}"]`,
+      () => setGroups([{ ...group, name: "Launch refreshed" }]),
+    );
+    await assertSurvivesRefresh(
+      t("boards.more", { name: board.name }),
+      `[data-board-menu-panel="${board.board}"]`,
+      () => setBoards([{ ...board, name: "Roadmap refreshed" }]),
+    );
   });
 
   it("keeps the account menu open when clicking its non-focusable header", () => {

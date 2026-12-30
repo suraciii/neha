@@ -169,6 +169,9 @@ export interface BotInfoHomePort {
   openSection: (next: BotPanelSection) => void;
   openShare: () => void;
   openPicture: () => void;
+  // The focusable panel root to fall back to when an inline action removes its
+  // own trigger (the page section carries tabindex=-1).
+  panelFallback: () => HTMLElement | undefined;
   channelRowVisible: Accessor<boolean>;
   channelRowText: Accessor<string>;
 }

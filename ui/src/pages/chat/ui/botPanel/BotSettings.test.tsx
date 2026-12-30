@@ -1146,6 +1146,31 @@ describe("the Bot settings home", () => {
     expect(view.container.querySelector("[data-bot-share]")).toBeTruthy();
   });
 
+  it("keeps keyboard focus inside the panel after revoking removes its trigger", async () => {
+    const [link, setLink] = createSignal<BotTemplateStatusResult | null>(activeTemplateLink());
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: () => link(),
+      onTemplateLinkChanged: async () => {
+        setLink(revokedTemplateLink());
+      },
+    });
+    const scope = within(view.container);
+    flush(() => fireEvent.click(scope.getByRole("button", { name: "Revoke link" })));
+    flush(() => fireEvent.click(scope.getByRole("button", { name: "Revoke link" })));
+
+    await waitFor(() => {
+      expect(view.container.textContent).toContain("This link no longer works");
+    });
+    await waitFor(() => {
+      const active = document.activeElement;
+      expect(active).not.toBe(document.body);
+      expect(active).toBeInstanceOf(HTMLElement);
+      expect(panel(view).contains(active as Node)).toBe(true);
+    });
+    expect(document.activeElement).toBe(panel(view));
+  });
+
   it("reports a failed revoke on the link row and keeps the link", async () => {
     space.refuse.bot_template_revoke = new Error("refused");
     const onTemplateLinkChanged = vi.fn();
@@ -2900,7 +2925,7 @@ describe("the identity editor and the profile's one-time request", () => {
     expect(handled).toHaveBeenCalledTimes(1);
     identity.unmount();
 
-    const picture = renderPanel({
+    const _picture = renderPanel({
       intent: { bot: space.bot.id, kind: "picture" },
       onIntentHandled: vi.fn(),
     });
@@ -3099,6 +3124,33 @@ describe("a profile request that arrives with the Bot's own read", () => {
     flush(() => fireEvent.keyDown(desc, { key: "Escape" }));
     expect(desc.value).toBe("Fresh notes");
     expect(view.container.querySelector("[data-bot-description-error]")).toBeNull();
+  });
+
+  it("reads changing values through its grouped ports without remounting the panel", () => {
+    const [bot, setBot] = createSignal<Bot>({ ...space.bot, name: "Scout" });
+    const [busy, setBusy] = createSignal(false);
+    const [muted, setMuted] = createSignal(false);
+    const view = renderPanel({ getBot: bot, getBusy: busy, notificationMuted: () => muted() });
+    const root = panel(view);
+    openIdentity(view);
+    expect(field(view, "bot_name").value).toBe("Scout");
+    const scope = within(view.container);
+    const bell = () =>
+      scope.getByRole("switch", {
+        name: t("notify.bot.switch", { name: bot().name }),
+      }) as HTMLInputElement;
+    expect(bell().checked).toBe(true);
+
+    flush(() => setBot({ ...bot(), name: "Scout Updated" }));
+    expect(field(view, "bot_name").value).toBe("Scout Updated");
+    expect(bell().checked).toBe(true);
+
+    flush(() => setBusy(true));
+    expect(field(view, "bot_name").disabled).toBe(true);
+    flush(() => setBusy(false));
+    flush(() => setMuted(true));
+    expect(bell().checked).toBe(false);
+    expect(panel(view)).toBe(root);
   });
 
   it("keeps Share and picture clicks alive while an inline save marks the panel busy", async () => {
