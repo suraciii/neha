@@ -8,6 +8,7 @@ handling Rust comments, strings, char literals, attributes, and #[cfg(...)].
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -583,6 +584,7 @@ def test_tier3_spine_forbidden_edges_and_allowed_downward_edges() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
+        seed_command_modules(root)
         # The downward directions of the spine are allowed:
         # space -> server, space -> commands, and server -> commands.
         write(
@@ -599,13 +601,13 @@ def test_tier3_spine_forbidden_edges_and_allowed_downward_edges() -> None:
         write(root, "crates/neha-space/src/commands.rs", "use super::space;\n")
         write(
             root,
-            "crates/neha-space/src/commands/sub.rs",
-            "use super::other_cmd;\nuse super::super::server;\n",
+            "crates/neha-space/src/commands/board/sub.rs",
+            "use super::other_cmd;\nuse super::super::super::server;\n",
         )
         write(
             root,
-            "crates/neha-space/src/commands/nested/leaf.rs",
-            "use super::super::super::space;\n",
+            "crates/neha-space/src/commands/board/nested/leaf.rs",
+            "use super::super::super::super::space;\n",
         )
         write(root, "crates/neha-space/src/server.rs", "use super::space;\n")
         problems = run_checks(root)
@@ -1455,6 +1457,7 @@ def test_information_schema_guard_ignores_comments_and_test_only_files() -> None
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
+        seed_command_modules(root)
         write(
             root,
             "crates/neha-space/src/ssh.rs",
@@ -1465,11 +1468,11 @@ def test_information_schema_guard_ignores_comments_and_test_only_files() -> None
         write(
             root,
             "crates/neha-space/src/commands.rs",
-            "use crate::vault;\n#[cfg(test)]\nmod probe_tests;\n",
+            "use crate::vault;\n#[cfg(test)]\nmod tests;\n",
         )
         write(
             root,
-            "crates/neha-space/src/commands/probe_tests.rs",
+            "crates/neha-space/src/commands/tests.rs",
             'pub const SQL: &str = "SELECT * FROM information_schema.columns";\n',
         )
         write(
@@ -2528,10 +2531,24 @@ def test_normal_sqlx_boundary_gate() -> None:
 
 
 
+def seed_command_modules(root: Path) -> None:
+    """Writes one placeholder for every classified top-level command module.
+
+    The domain fence fails closed on unclassified and stale entries, so tests
+    that exercise a minimal `commands/` tree start from the complete real
+    classification and then override or delete the modules under test.
+    """
+    for name in sorted(
+        set(check_arch.COMMAND_DOMAIN_MODULES) | set(check_arch.COMMAND_SHARED_MODULES)
+    ):
+        write(root, f"crates/neha-space/src/commands/{name}.rs", "pub fn ok() {}\n")
+
+
 def test_command_domain_fence_rejects_cross_domain_imports() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
+        seed_command_modules(root)
         write(root, "crates/neha-space/src/commands.rs", "mod board;\nmod computers;\n")
         write(root, "crates/neha-space/src/commands/board.rs", "pub fn ok() {}\n")
         write(root, "crates/neha-space/src/commands/computers.rs", "pub fn ok() {}\n")
@@ -2637,17 +2654,49 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
         ''')
         write(root, "ui/src/test/fixture.ts", 'const fake = "/api/me";')
         write(root, "ui/src/generated/endpoints.ts", 'const me = "/api/me";')
-        write(root, "ui/src/client.tsx", 'fetch(spaceEndpoints.me);\nfetch(`/api/screens/${bot}`);')
+        write(
+            root,
+            "ui/src/client.tsx",
+            'fetch(spaceEndpoints.me);\n'
+            'fetch(`/api/screens/${bot}`);\n'
+            'import { type Bot } from "@/shared/api/wire";\n'
+            'const ws = `wss://${host}/api/screens/${bot}`;\n'
+            'const base_url = `${base}/api/me`;\n'
+            'const absolute = "https://neha.example/api/me";\n'
+            "// `/api/commented`\n",
+        )
+        write(
+            root,
+            "crates/neha-app/src/host.rs",
+            'pub fn f(url: &str) { format!("{url}/api/host/me"); }\n'
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            '    const PATH: &str = "/api/host/me";\n'
+            "}\n"
+            '// "/api/host/commented"\n'
+            'pub fn g() { let _ = "/api/host/raw"; }\n',
+        )
+        write(
+            root,
+            "crates/neha-app/src/cli/deployment_doctor.rs",
+            'pub fn hint() -> String { format!("/api/host/config returned HTTP 500") }\n',
+        )
         errors = check_arch.check_endpoint_paths(root)
-        assert len(errors) == 2, errors
+        assert len(errors) == 7, errors
         assert errors[0].startswith(f"{router}:5:"), errors
         assert errors[1].startswith("ui/src/client.tsx:2:"), errors
+        assert errors[2].startswith("ui/src/client.tsx:4:"), errors
+        assert errors[3].startswith("ui/src/client.tsx:5:"), errors
+        assert errors[4].startswith("ui/src/client.tsx:6:"), errors
+        assert errors[5].startswith("crates/neha-app/src/host.rs:1:"), errors
+        assert errors[6].startswith("crates/neha-app/src/host.rs:7:"), errors
 
 
 def test_command_domain_fence_allowlist_only_shrinks() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
+        seed_command_modules(root)
         write(root, "crates/neha-space/src/commands.rs", "mod board;\nmod computers;\n")
         write(root, "crates/neha-space/src/commands/computers.rs", "pub fn ok() {}\n")
         write(
@@ -2675,22 +2724,168 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             "computers", "mcp", "memory", "page", "plugins", "preferences", "providers",
             "runs", "skill", "vault",
         }
+        assert set(check_arch.COMMAND_DOMAIN_MODULES).isdisjoint(
+            check_arch.COMMAND_SHARED_MODULES
+        )
+        assert {"dispatch", "management", "plane", "webhook"} <= check_arch.COMMAND_SHARED_MODULES
+        assert len(check_arch.COMMAND_SHARED_MODULES) == 20
+
+
+def test_command_domain_fence_requires_explicit_classification() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        seed_command_modules(root)
+        assert run_checks(root) == []
+
+        # A new top-level module cannot escape the domain fence silently.
+        write(root, "crates/neha-space/src/commands/new_domain.rs", "pub fn ok() {}\n")
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "crates/neha-space/src/commands/new_domain.rs: unclassified command module; "
+            "add 'new_domain' to COMMAND_DOMAIN_MODULES or COMMAND_SHARED_MODULES"
+        ) in problems[0], problems
+
+        # Directory modules are classified the same way.
+        write(root, "crates/neha-space/src/commands/new_area/mod.rs", "pub fn ok() {}\n")
+        problems = run_checks(root)
+        assert len(problems) == 2, problems
+        assert any("commands/new_area: unclassified command module" in p for p in problems), problems
+
+        # Stale domain and shared entries fail too.
+        (root / "crates/neha-space/src/commands/new_domain.rs").unlink()
+        shutil.rmtree(root / "crates/neha-space/src/commands/new_area")
+        (root / "crates/neha-space/src/commands/vault.rs").unlink()
+        (root / "crates/neha-space/src/commands/plane.rs").unlink()
+        problems = run_checks(root)
+        assert len(problems) == 2, problems
+        assert any("stale COMMAND_DOMAIN_MODULES entry 'vault'" in p for p in problems), problems
+        assert any("stale COMMAND_SHARED_MODULES entry 'plane'" in p for p in problems), problems
 
 
 def test_command_domain_context_fence_rejects_full_context() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
+        seed_command_modules(root)
         base = "crates/neha-space/src/commands"
         write(root, f"{base}/board.rs", "use super::CommandContext as Ctx;\n")
         write(root, f"{base}/board/tasks.rs", "fn edit(_: &crate::commands::CommandContext<'_>) {}\n")
         problems = run_checks(root)
         assert len(problems) == 2, problems
-        assert all("commands::board must not use `CommandContext`" in p for p in problems)
+        assert all(
+            "commands::board must not use `CommandContext` or `CommandContextBuilder`" in p
+            for p in problems
+        ), problems
 
-        write(root, f"{base}/board.rs", "use super::CommandContextBuilder; // CommandContext\n")
-        write(root, f"{base}/board/tasks.rs", '#[cfg(test)]\nfn test(_: &CommandContext) {}\n')
-        write(root, f"{base}/dispatch/board.rs", "use super::CommandContext;\n")
+        # A domain function cannot receive the builder and call build either.
+        write(
+            root,
+            f"{base}/board.rs",
+            "fn edit(builder: CommandContextBuilder<'_>) {\n"
+            "    let _ = builder.build();\n"
+            "}\n",
+        )
+        write(root, f"{base}/board/tasks.rs", "pub fn ok() {}\n")
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands::board must not use `CommandContext` or `CommandContextBuilder`"
+            in problems[0]
+        ), problems
+
+        # The full-context constructors are banned by unique method token,
+        # independent of how the receiver is spelled.
+        write(
+            root,
+            f"{base}/board.rs",
+            "fn f(plane: &CommandPlane, cp: &CommandPlane) {\n"
+            "    let _ = plane.dispatch_context(Id::new());\n"
+            "    let _ = cp.dispatch_context(Id::new());\n"
+            "    let _ = (plane).dispatch_context_builder(Id::new());\n"
+            "    let _ = CommandPlane::dispatch_context_builder(plane, Id::new());\n"
+            "}\n",
+        )
+        write(
+            root,
+            f"{base}/board/tasks.rs",
+            "fn f(plane: &CommandPlane) {\n"
+            "    let _ = <CommandPlane>::dispatch_context(plane, Id::new());\n"
+            "    let _ = CommandPlane::dispatch_context(plane, Id::new());\n"
+            "}\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 6, problems
+        assert all(
+            "must not construct `CommandContext` through `CommandPlane::dispatch_context`" in p
+            for p in problems
+        ), problems
+
+        # Ordinary `anyhow::Context::context("...")` stays legal, including
+        # when the Result variable itself is named `plane`.
+        write(
+            root,
+            f"{base}/board.rs",
+            "fn f(result: Result<(), ()>, plane: Result<(), ()>) -> Result<(), ()> {\n"
+            '    let _ = result.context("readable context")?;\n'
+            '    plane.context("readable context on a Result named plane")?;\n'
+            "    Ok(())\n"
+            "}\n",
+        )
+        write(root, f"{base}/board/tasks.rs", "pub fn ok() {}\n")
+        assert run_checks(root) == []
+
+        # Shared orchestration still builds the full context; dispatch router
+        # files may not, while dispatch/mod.rs stays the facade.
+        write(
+            root,
+            f"{base}/management.rs",
+            "use super::CommandContextBuilder;\n"
+            "fn f(plane: &CommandPlane, builder: CommandContextBuilder<'_>) {\n"
+            "    let _ = plane.dispatch_context(Id::new());\n"
+            "    let _ = builder.build();\n"
+            "}\n",
+        )
+        write(root, f"{base}/dispatch/foo.rs", "use super::CommandContext;\n")
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands/dispatch/foo.rs:1: commands::dispatch must not use `CommandContext` or "
+            "`CommandContextBuilder`" in problems[0]
+        ), problems
+        write(
+            root,
+            f"{base}/dispatch/foo.rs",
+            "fn f(builder: CommandContextBuilder) { let _ = builder.build(); }\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands/dispatch/foo.rs:1: commands::dispatch must not use `CommandContext` or "
+            "`CommandContextBuilder`" in problems[0]
+        ), problems
+        write(
+            root,
+            f"{base}/dispatch/foo.rs",
+            "fn f(cp: &CommandPlane) { let _ = cp.dispatch_context(Id::new()); }\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands/dispatch/foo.rs:1: commands::dispatch must not construct `CommandContext` "
+            "through `CommandPlane::dispatch_context`" in problems[0]
+        ), problems
+        write(root, f"{base}/dispatch/foo.rs", "pub(super) async fn dispatch() {}\n")
+        write(root, f"{base}/dispatch/mod.rs", "use super::CommandContext;\n")
+        assert run_checks(root) == []
+
+        write(
+            root,
+            f"{base}/board.rs",
+            '#[cfg(test)]\nfn test(_: &CommandContext, _: &CommandContextBuilder) {}\n',
+        )
+        write(root, f"{base}/board/tasks.rs", "pub fn ok() {}\n")
         assert run_checks(root) == []
 
 

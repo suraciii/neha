@@ -4,22 +4,19 @@
 //! work into a private Board (owned by the acting User, with this Bot as sole
 //! claimant/member) or a private Group (owned by the acting User, with this
 //! Bot as sole Bot member). The offer check reads Hot state only; execution
-//! re-verifies the gate under the management lock and fails closed.
+//! re-verifies the gate under the management lock and fails closed, then hands
+//! the command assembly to the shared management orchestration.
 
 use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, GroupRole, TASK_CARD_KIND, TaskCardReference, TaskState,
 };
-use neha::surface::GroupCreate;
 use neha_loop::tools::SelfContainerCall;
 use neha_record::state::{State, StateAccess, StateRef};
 use serde_json::{Value, json};
 
 use crate::commands::plane::CommandPlane;
-use crate::commands::{
-    BoardCreateInput, BotTaskOrigin, CommandEnvelope, TaskCreateOptions, append, json_error,
-    store_error,
-};
+use crate::commands::{append, json_error, store_error};
 use crate::error::ApiError;
 use neha_bot::run::RunLog;
 
@@ -299,287 +296,14 @@ pub(crate) async fn execute(
         return Ok(json!({ "groups": listed }));
     }
 
-    let account = plane.acting_account(log.acting)?;
-    let mut context = plane.context(action);
-    // The handler is called under the lock this tool already holds, so the
-    // hold moves into the context instead of a flag claiming it.
-    context.hold_management(management);
-
-    let (result, queued) = match call {
-        SelfContainerCall::CreateBoard(arguments) => {
-            let create_cmd =
-                Id::from_deterministic(0, &[b"self-container-board", action.as_uuid().as_bytes()]);
-            let fingerprint = format!(
-                "self-board:{}:{}:{}",
-                log.bot,
-                arguments.name,
-                arguments.description.as_deref().unwrap_or("")
-            );
-            let mut outcome = crate::commands::board_create(
-                CommandEnvelope {
-                    context: &context.board_env(),
-                    account: &account,
-                    command_id: create_cmd,
-                    fingerprint,
-                },
-                BoardCreateInput {
-                    name: arguments.name,
-                    description: arguments.description,
-                    users: Vec::new(),
-                    bots: vec![log.bot],
-                    claimants: vec![log.bot],
-                    tags: arguments.tags,
-                    public: false,
-                },
-            )
-            .await?;
-
-            let mut queued = outcome.queued;
-            let mut canvas_saved = false;
-            if let Some(content) = arguments.canvas
-                && !content.is_empty()
-                && let Some(board_id) = outcome
-                    .result
-                    .get("board")
-                    .and_then(Value::as_str)
-                    .and_then(|raw| raw.parse::<Id>().ok())
-            {
-                let canvas_cmd = Id::from_deterministic(
-                    0,
-                    &[b"self-container-board-canvas", action.as_uuid().as_bytes()],
-                );
-                let canvas_outcome = match crate::commands::board_canvas_save(
-                    CommandEnvelope {
-                        context: &context.board_env(),
-                        account: &account,
-                        command_id: canvas_cmd,
-                        fingerprint: format!("self-board-canvas:{board_id}:{}", content.len()),
-                    },
-                    board_id,
-                    0,
-                    content,
-                )
-                .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        for bot in queued {
-                            plane.runs.enqueue_deps(log.deps, bot);
-                        }
-                        return Err(error.with_prelude(format!(
-                            "already committed: Board {board_id}; do not repeat it"
-                        )));
-                    }
-                };
-                queued.extend(canvas_outcome.queued);
-                canvas_saved = true;
-            }
-            if let Some(object) = outcome.result.as_object_mut() {
-                object.insert("canvas_saved".to_owned(), json!(canvas_saved));
-            }
-            (outcome.result, queued)
-        }
-        SelfContainerCall::CreateGroup(arguments) => {
-            let create_cmd =
-                Id::from_deterministic(0, &[b"self-container-group", action.as_uuid().as_bytes()]);
-            let fingerprint = format!(
-                "self-group:{}:{}:{}",
-                log.bot,
-                arguments.name,
-                arguments.description.as_deref().unwrap_or("")
-            );
-            let mut outcome = crate::commands::group_create(
-                &context.chats_env(),
-                &account,
-                create_cmd,
-                fingerprint,
-                GroupCreate {
-                    name: arguments.name,
-                    description: arguments.description,
-                    users: Vec::new(),
-                    bots: vec![log.bot],
-                    public: false,
-                },
-            )
-            .await?;
-            let mut queued = outcome.queued;
-            let mut canvas_saved = false;
-            if let Some(content) = arguments.canvas
-                && !content.is_empty()
-                && let Some(group_id) = outcome
-                    .result
-                    .get("group")
-                    .and_then(Value::as_str)
-                    .and_then(|raw| raw.parse::<Id>().ok())
-            {
-                let canvas_cmd = Id::from_deterministic(
-                    0,
-                    &[b"self-container-group-canvas", action.as_uuid().as_bytes()],
-                );
-                let canvas_outcome = match crate::commands::group_canvas_save(
-                    &context.chats_env(),
-                    &account,
-                    canvas_cmd,
-                    format!("self-group-canvas:{group_id}:{}", content.len()),
-                    group_id,
-                    0,
-                    content,
-                )
-                .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        for bot in queued {
-                            plane.runs.enqueue_deps(log.deps, bot);
-                        }
-                        return Err(error.with_prelude(format!(
-                            "already committed: Group {group_id}; do not repeat it"
-                        )));
-                    }
-                };
-                queued.extend(canvas_outcome.queued);
-                canvas_saved = true;
-            }
-            if let Some(object) = outcome.result.as_object_mut() {
-                object.insert("canvas_saved".to_owned(), json!(canvas_saved));
-            }
-            (outcome.result, queued)
-        }
-        SelfContainerCall::CreateTask(arguments) => {
-            // Confirm this Bot and the acting User both hold Post in the target
-            // container and that it is not archived.
-            {
-                let state = plane
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                if !state.is_threaded_container(arguments.group)
-                    || state.container_archived(arguments.group)
-                {
-                    return Err(ApiError::not_found(
-                        "no such active Group or Board (call list_my_groups first)",
-                    ));
-                }
-                if !state
-                    .bot_container_role(arguments.group, log.bot)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-                {
-                    return Err(ApiError::forbidden(
-                        "this Bot does not belong to that Group or Board",
-                    ));
-                }
-                if !state
-                    .container_role(arguments.group, log.acting)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-                {
-                    return Err(ApiError::forbidden(
-                        "the User cannot post in that Group or Board",
-                    ));
-                }
-            }
-            let assignee = arguments.assignee.or(Some(log.bot));
-            let title = arguments.title.clone();
-            let card_title = fallback_task_card_title(title.as_deref(), &arguments.text);
-            let create_cmd =
-                Id::from_deterministic(0, &[b"self-container-task", action.as_uuid().as_bytes()]);
-            let fingerprint = format!(
-                "self-task:{}:{}:{}:{}",
-                log.bot,
-                arguments.group,
-                title.as_deref().unwrap_or(""),
-                arguments.text.len()
-            );
-            let outcome = crate::commands::task_create_from_bot(
-                CommandEnvelope {
-                    context: &context.board_env(),
-                    account: &account,
-                    command_id: create_cmd,
-                    fingerprint,
-                },
-                arguments.group,
-                arguments.text,
-                assignee,
-                arguments.tags,
-                arguments.needs,
-                TaskCreateOptions {
-                    title: title.clone(),
-                    state: arguments.state,
-                    start_run: arguments.start_run,
-                    file_ids: arguments.file_ids,
-                    source_chat: None,
-                },
-                BotTaskOrigin {
-                    bot: log.bot,
-                    origin_message: run_message,
-                    external_taint,
-                    source_chat: Some(log.chat),
-                },
-            )
-            .await?;
-
-            let task_id = outcome
-                .result
-                .get("task")
-                .and_then(Value::as_str)
-                .and_then(|raw| raw.parse::<Id>().ok())
-                .ok_or_else(|| ApiError::internal("task_create result missing task id"))?;
-            let thread_id = outcome
-                .result
-                .get("message")
-                .and_then(Value::as_str)
-                .and_then(|raw| raw.parse::<Id>().ok())
-                .ok_or_else(|| ApiError::internal("task_create result missing thread id"))?;
-            let final_state: TaskState = outcome
-                .result
-                .get("state")
-                .cloned()
-                .and_then(|value| serde_json::from_value(value).ok())
-                .unwrap_or(TaskState::Ready);
-
-            // Post a live clickable Task Reference Card into the 1:1 Chat so
-            // the User can jump straight into the Task's Thread.
-            let card_message = match post_task_ref_card(
-                context.core(),
-                log,
-                b"self-container-task-card",
-                action,
-                task_id,
-                arguments.group,
-                thread_id,
-                card_title,
-                final_state,
-            )
-            .await
-            {
-                Ok(id) => id,
-                Err(error) => {
-                    for bot in outcome.queued {
-                        plane.runs.enqueue_deps(log.deps, bot);
-                    }
-                    return Err(error.with_prelude(format!(
-                        "already committed: Task {task_id} in Group {}; do not repeat it",
-                        arguments.group
-                    )));
-                }
-            };
-
-            let mut result = json!({
-                "task": task_id,
-                "group": arguments.group,
-                "thread": thread_id,
-                "state": final_state,
-                "card_message": card_message,
-            });
-            if let Some(title) = title {
-                result["title"] = json!(title);
-            }
-            (result, outcome.queued)
-        }
-        SelfContainerCall::ListMyGroups => unreachable!("handled above"),
-    };
-
-    for bot in queued {
-        plane.runs.enqueue_deps(log.deps, bot);
-    }
-    Ok(result)
+    crate::commands::management::serve_self_container(
+        plane,
+        log,
+        action,
+        call,
+        run_message,
+        external_taint,
+        management,
+    )
+    .await
 }

@@ -382,7 +382,7 @@ impl TestSpace {
     /// test replaces the handles it differs in before building it.
     pub(crate) fn context_builder(&self) -> CommandContextBuilder<'_> {
         self.plane
-            .context_builder(Id::new())
+            .dispatch_context_builder(Id::new())
             .config(&self.config)
             .deployment_plugins(self.deployment_plugins.as_ref())
             .deployment_flags(self.deployment_flags.as_ref())

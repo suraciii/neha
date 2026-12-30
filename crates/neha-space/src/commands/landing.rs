@@ -214,7 +214,7 @@ pub(crate) async fn apply_invitation_landing(
             Err(error) if error.code() == ErrorCode::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        let context = plane.context(command);
+        let context = plane.dispatch_context(command);
         let result = crate::commands::bots::bot_grant_landing(
             &context.bots_env(),
             &account,
@@ -249,7 +249,7 @@ pub(crate) async fn apply_invitation_landing(
         Err(error) if error.code() == ErrorCode::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let mut context = plane.context(command);
+    let mut context = plane.dispatch_context(command);
     // The handler is called under the lock this landing already holds, so the
     // hold moves into the context instead of a flag claiming it.
     context.hold_management(management);

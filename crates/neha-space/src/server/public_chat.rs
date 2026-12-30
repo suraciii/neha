@@ -1921,7 +1921,7 @@ mod tests {
             .with_secret_writes(vec![key_write]);
         server.plane.store.append(req).await.unwrap();
 
-        let ctx = server.plane.context(Id::new());
+        let ctx = server.plane.dispatch_context(Id::new());
         execute(
             &ctx,
             &owner,
@@ -2149,7 +2149,7 @@ mod tests {
         );
 
         // 5. Revoking immediately returns 404 on both GET and POST.
-        let ctx = server.plane.context(Id::new());
+        let ctx = server.plane.dispatch_context(Id::new());
         execute(
             &ctx,
             &owner,
@@ -2522,7 +2522,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        let ctx = server.plane.context(Id::new());
+        let ctx = server.plane.dispatch_context(Id::new());
         execute(
             &ctx,
             &owner,

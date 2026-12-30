@@ -160,7 +160,7 @@ struct ResolvedUpdate {
 /// Space has no package for the machine's platform, or the package is still
 /// being prepared. An update already in flight is refused rather than queued
 /// twice.
-pub(super) async fn apply_update(
+pub(crate) async fn apply_update(
     context: &ComputersEnv<'_>,
     computer: Id,
 ) -> Result<ComputerView, ApiError> {

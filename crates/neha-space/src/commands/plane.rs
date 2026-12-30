@@ -527,7 +527,7 @@ impl CommandPlane {
     /// before the stop takes the Bots' admits and gates.
     pub(crate) async fn stop_account_runs(&self, account: Id) -> Result<Vec<Id>, ApiError> {
         crate::commands::command_root(async {
-            let context = self.context(Id::new());
+            let context = self.dispatch_context(Id::new());
             crate::commands::member_leave::stop_account_runs(&context, account).await
         })
         .await
@@ -547,13 +547,13 @@ impl CommandPlane {
         super::board::delivery_decision_locked(self, bot, child).await
     }
 
-    /// Builds the context one command uses for a connection.
-    pub(crate) fn context(&self, connection: Id) -> CommandContext<'_> {
-        self.context_builder(connection).build()
+    /// Builds the full dispatch context one command uses for a connection.
+    pub(crate) fn dispatch_context(&self, connection: Id) -> CommandContext<'_> {
+        self.dispatch_context_builder(connection).build()
     }
 
-    /// Starts building the context one command uses for a connection.
-    pub(crate) fn context_builder(&self, connection: Id) -> CommandContextBuilder<'_> {
+    /// Starts building the full dispatch context one command uses for a connection.
+    pub(crate) fn dispatch_context_builder(&self, connection: Id) -> CommandContextBuilder<'_> {
         CommandContext::builder(self, connection)
     }
 
@@ -642,5 +642,16 @@ impl CommandPlane {
             Some(port) => format!("http://{}:{port}", self.browser_host),
             None => format!("http://{}", self.browser_host),
         }
+    }
+
+    /// Dispatches one idle Auto update for a Local Computer.
+    ///
+    /// The scheduler runs outside any client connection, so the shared plane
+    /// builds the command context here instead of the Computer domain doing it.
+    pub(crate) async fn apply_computer_auto_update(&self, computer: Id) -> Result<(), ApiError> {
+        let context = self.dispatch_context(Id::new());
+        crate::commands::computers::apply_update(&context.computers_env(), computer)
+            .await
+            .map(|_| ())
     }
 }

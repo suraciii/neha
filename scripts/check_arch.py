@@ -293,11 +293,10 @@ NEHA_SPACE_FORBIDDEN_T3_EDGES: frozenset[tuple[str, str]] = frozenset(
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
 # The command domains under `crates/neha-space/src/commands/`: every top-level
-# module named here belongs to one domain. A module left out is shared support
-# (`context`, `plane`, `admission`, the `dispatch` router, loops, fixtures,
-# tests) that any domain may import. The domains are the ones
+# module named here belongs to one domain. The domains are the ones
 # `commands/dispatch` routes to, so a new domain module must be added here
-# with its dispatcher.
+# with its dispatcher. Every other top-level file or directory must be listed
+# in `COMMAND_SHARED_MODULES`; unclassified and stale entries both fail.
 COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "accounts": "accounts",
     "space_info": "accounts",
@@ -348,6 +347,34 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "vault": "vault",
 }
 
+# The shared command support modules under `crates/neha-space/src/commands/`:
+# orchestration, policy, Webhook admission, loops, fixtures, tests, and the
+# `dispatch` router. Domains may import these; every top-level module that is
+# not a domain is listed here explicitly so a new file cannot silently escape
+# the domain fence.
+COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
+    "admission",
+    "authority",
+    "bot_ports",
+    "cleanup",
+    "computer_views",
+    "context",
+    "dispatch",
+    "expiry_loop",
+    "file_quota",
+    "fixtures",
+    "landing",
+    "management",
+    "mcp_discovery",
+    "member_leave",
+    "plane",
+    "public_links",
+    "remote_mcp_url",
+    "retention_loop",
+    "tests",
+    "webhook",
+})
+
 # Shrinking ratchet of cross-domain imports between command domains, as
 # `(source domain, imported domain)`. Never add a pair: route the need through
 # a shared support module or the orchestration root instead. Remove a pair in
@@ -363,9 +390,45 @@ COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("runs", "skill"),
 })
 
-# The full command context is a dispatch-layer facade, never a domain input.
-# Grab the exact identifier so `CommandContextBuilder` stays untouched.
-COMMAND_CONTEXT_RE = re.compile(r"\bCommandContext\b")
+# The full command context and its builder are dispatch-layer facades, never a
+# domain input. Ban both identifiers: the builder is another path to the same
+# context through `.build()`. `CommandContextBuilder` remains legal in shared
+# orchestration and server code, which the domain fence does not scan.
+COMMAND_CONTEXT_RE = re.compile(r"\bCommandContext(?:Builder)?\b")
+
+# `CommandPlane::dispatch_context` and `dispatch_context_builder` are the only
+# full-context constructors and synthesize the dispatch facade from a
+# connection id. Domain and dispatch-router production code must not name
+# them; matching the unique method tokens is receiver-independent (aliases,
+# parenthesised expressions, and UFCS included) and leaves ordinary
+# `anyhow::Context::context("...")` on a Result legal.
+COMMAND_DISPATCH_CONTEXT_RE = re.compile(r"\bdispatch_context(?:_builder)?\b")
+
+# Request-building modules in `neha-app` that must route through the shared
+# `host_api` / `space_api` endpoint constants. Diagnostics and other CLI
+# modules may legitimately print `/api/...` hints, so the scan is scoped to
+# the files that build requests.
+NEHA_APP_REQUEST_FILES: tuple[str, ...] = (
+    "crates/neha-app/src/host.rs",
+    "crates/neha-app/src/client.rs",
+    "crates/neha-app/src/client/device_code.rs",
+    "crates/neha-app/src/client/ssh_upgrade.rs",
+    "crates/neha-app/src/cli/update.rs",
+    "crates/neha-app/src/direct.rs",
+)
+
+# A UI API path literal may begin with `/api/` or carry an origin prefix such
+# as `${origin}/api/...` or `wss://${host}/api/...`. Matching those prefix
+# shapes keeps relative module imports such as `@/shared/api/wire` legal.
+UI_API_PATH_RE = re.compile(
+    r"""["'`]/api/|\$\{[^}]*\}/api/|(?:https?|wss?)://[^"'`\s]*/api/"""
+)
+
+# Raw API paths in `neha-app` request builders must use the endpoint
+# constants; match bare, interpolated, and absolute forms.
+NEHA_APP_API_PATH_RE = re.compile(
+    r"""["']/api/|\}/api/|(?:https?|wss?)://[^"'\s]*/api/"""
+)
 
 # Shrinking ratchet of documented migration/diagnostic exceptions to the
 # production `information_schema.` ban. Entries are workspace-relative file
@@ -2680,18 +2743,50 @@ def check_command_domain_fences(
     *,
     _cache: _ScanCache | None = None,
 ) -> list[str]:
-    """Reject the full context and unapproved cross-domain imports.
+    """Reject unclassified modules, the full context, and unapproved imports.
 
-    Scans production files under `crates/neha-space/src/commands/` whose
-    top-level module `COMMAND_DOMAIN_MODULES` places in a domain. The
-    orchestration root (`commands.rs`) and the `dispatch` router are not
-    domain modules. Allowlisted pairs are today's edges; a pair whose last
-    import is gone is stale and fails.
+    Every top-level file or directory under `crates/neha-space/src/commands/`
+    must be classified by `COMMAND_DOMAIN_MODULES` or `COMMAND_SHARED_MODULES`;
+    an unclassified entry and a stale entry both fail. Production domain files
+    must not use `CommandContext` / `CommandContextBuilder` or build one through
+    `CommandPlane::dispatch_context` / `dispatch_context_builder`,
+    and may import another domain only through the shrinking allowlist. The
+    orchestration root (`commands.rs`) and `commands/dispatch/mod.rs` hold the
+    dispatch facade; every other `dispatch/*.rs` router file is held to the
+    context ban.
     """
     problems: list[str] = []
     commands_dir = root / "crates" / "neha-space" / "src" / "commands"
     if not commands_dir.is_dir():
         return problems
+    top_level: set[str] = set()
+    for entry in sorted(commands_dir.iterdir(), key=lambda path: path.name):
+        if entry.name == "mod.rs":
+            continue
+        if entry.is_file() and entry.suffix != ".rs":
+            problems.append(
+                f"crates/neha-space/src/commands/{entry.name}: unclassified entry in commands/; "
+                "remove it or classify a module in COMMAND_DOMAIN_MODULES or "
+                "COMMAND_SHARED_MODULES"
+            )
+            continue
+        name = entry.stem if entry.is_file() else entry.name
+        top_level.add(name)
+        if name not in COMMAND_DOMAIN_MODULES and name not in COMMAND_SHARED_MODULES:
+            problems.append(
+                f"crates/neha-space/src/commands/{entry.name}: unclassified command module; "
+                f"add {name!r} to COMMAND_DOMAIN_MODULES or COMMAND_SHARED_MODULES"
+            )
+    for name in sorted(set(COMMAND_DOMAIN_MODULES) - top_level):
+        problems.append(
+            "scripts/check_arch.py: stale COMMAND_DOMAIN_MODULES entry "
+            f"{name!r} — no commands/{name}.rs or commands/{name}/ exists; delete it"
+        )
+    for name in sorted(COMMAND_SHARED_MODULES - top_level):
+        problems.append(
+            "scripts/check_arch.py: stale COMMAND_SHARED_MODULES entry "
+            f"{name!r} — no commands/{name}.rs or commands/{name}/ exists; delete it"
+        )
     src_dir = commands_dir.parent
     test_only = (
         _cache.test_only_files(src_dir) if _cache is not None else collect_test_only_files(src_dir)
@@ -2703,7 +2798,7 @@ def check_command_domain_fences(
     reported: set[tuple[str, str, int]] = set()
     for path in rs_files:
         rel_in_commands = path.relative_to(commands_dir)
-        if rel_in_commands.parts[0] in ("mod.rs", "dispatch"):
+        if rel_in_commands.as_posix() in ("mod.rs", "dispatch/mod.rs"):
             continue
         if is_test_path(path, src_dir, test_only):
             continue
@@ -2713,7 +2808,8 @@ def check_command_domain_fences(
             else rel_in_commands.parts[0]
         )
         source_domain = COMMAND_DOMAIN_MODULES.get(top)
-        if source_domain is None:
+        is_dispatch_router = top == "dispatch"
+        if source_domain is None and not is_dispatch_router:
             continue
         cleaned, _ = (
             _cache.stripped_no_strings(path)
@@ -2721,12 +2817,25 @@ def check_command_domain_fences(
             else strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
         )
         rel = path.relative_to(root).as_posix()
-        for lineno, line in enumerate(cleaned.splitlines(), 1):
-            if COMMAND_CONTEXT_RE.search(line):
-                problems.append(
-                    f"{rel}:{lineno}: commands::{source_domain} must not use `CommandContext`; "
-                    "pass the domain environment from dispatch"
-                )
+        subject = (
+            f"commands::{source_domain}"
+            if source_domain is not None
+            else "commands::dispatch"
+        )
+        for match in COMMAND_CONTEXT_RE.finditer(cleaned):
+            lineno = cleaned.count("\n", 0, match.start()) + 1
+            problems.append(
+                f"{rel}:{lineno}: {subject} must not use `CommandContext` or "
+                "`CommandContextBuilder`; pass the domain environment from dispatch"
+            )
+        for match in COMMAND_DISPATCH_CONTEXT_RE.finditer(cleaned):
+            lineno = cleaned.count("\n", 0, match.start()) + 1
+            problems.append(
+                f"{rel}:{lineno}: {subject} must not construct `CommandContext` through "
+                "`CommandPlane::dispatch_context`; pass the domain environment from dispatch"
+            )
+        if source_domain is None:
+            continue
         for head, lines in sorted(
             _commands_import_heads(cleaned, _commands_module_depth(rel_in_commands)).items()
         ):
@@ -2755,7 +2864,12 @@ def check_command_domain_fences(
 
 
 def check_endpoint_paths(root: Path) -> list[str]:
-    """Keep public API routes on the same declarations as their clients."""
+    """Keep public API routes on the same declarations as their clients.
+
+    Routers register `ep::` constants; the UI must not hard-code `/api/` paths
+    (including prefixed template or absolute URL forms); and the `neha-app`
+    request builders must not embed raw `/api/` strings.
+    """
     problems: list[str] = []
     for router in (
         "crates/neha-host/src/control_plane/routes/mod.rs",
@@ -2787,8 +2901,21 @@ def check_endpoint_paths(root: Path) -> list[str]:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if line.lstrip().startswith(("//", "/*", "*")):
                 continue
-            if re.search(r'''["'`]/api/''', line):
+            if UI_API_PATH_RE.search(line):
                 problems.append(f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints")
+    for relative in NEHA_APP_REQUEST_FILES:
+        path = root / relative
+        if not path.is_file():
+            continue
+        source = strip_comments_and_strings(
+            path.read_text(encoding="utf-8"), preserve_strings=True
+        )
+        source, _ = strip_cfg_test_items(source)
+        for number, line in enumerate(source.splitlines(), 1):
+            if NEHA_APP_API_PATH_RE.search(line):
+                problems.append(
+                    f"{relative}:{number}: use host_api or space_api endpoint constants"
+                )
     return problems
 
 
