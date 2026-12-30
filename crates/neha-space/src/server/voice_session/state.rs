@@ -411,6 +411,12 @@ impl SttStream {
     pub(super) fn unbilled_ms(&self) -> u64 {
         self.sent_ms().saturating_sub(self.billed_ms)
     }
+
+    /// The audio duration one periodic quota renewal needs to hold: unbilled
+    /// audio already sent plus the upcoming lookahead window.
+    pub(super) fn renewal_estimate_ms(&self, lookahead_ms: u64) -> u64 {
+        self.unbilled_ms().saturating_add(lookahead_ms)
+    }
 }
 
 /// What a followed Run is doing.
@@ -1429,20 +1435,27 @@ mod tests {
         let mut stream = SttStream::default();
         assert_eq!(stream.sent_ms(), 0);
         assert_eq!(stream.unbilled_ms(), 0);
-        stream.audio_bytes = 600 * PCM16_BYTES_PER_MS as u64;
-        stream.billed_ms = 200;
-        assert_eq!(stream.sent_ms(), 600);
+        assert_eq!(stream.renewal_estimate_ms(60_000), 60_000);
+        stream.audio_bytes = 90_000 * PCM16_BYTES_PER_MS as u64;
+        stream.billed_ms = 60_000;
+        assert_eq!(stream.sent_ms(), 90_000);
         assert_eq!(
             stream.unbilled_ms(),
-            400,
+            30_000,
             "the stream reports only audio not already billed"
         );
-        stream.billed_ms = 900;
+        assert_eq!(
+            stream.renewal_estimate_ms(60_000),
+            90_000,
+            "renewal holds only unbilled audio plus lookahead, not already-billed audio"
+        );
+        stream.billed_ms = 120_000;
         assert_eq!(
             stream.unbilled_ms(),
             0,
             "provider durations above the sent audio never bill negative"
         );
+        assert_eq!(stream.renewal_estimate_ms(60_000), 60_000);
     }
 
     #[test]

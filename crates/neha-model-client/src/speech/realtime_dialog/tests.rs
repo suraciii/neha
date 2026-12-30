@@ -544,7 +544,7 @@ async fn openai_realtime_dialog_speaks_the_ga_protocol_and_maps_events() {
         other => panic!("expected a finished input transcript, got {other:?}"),
     }
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_1");
         }
         other => panic!("expected a started response, got {other:?}"),
@@ -1015,7 +1015,7 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
         RealtimeDialogEvent::Ready
     ));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(
                 response_id, "resp_1",
                 "the created response id reaches the caller"
@@ -1064,7 +1064,7 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
         other => panic!("expected a finished response, got {other:?}"),
     }
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(
                 response_id, "resp_2",
                 "the tool result's response reports its own id"
@@ -1256,7 +1256,7 @@ async fn truncate_sends_exact_parameters_and_cancel_reaches_an_active_response()
         RealtimeDialogEvent::Ready
     ));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_1");
         }
         other => panic!("expected a started response, got {other:?}"),
@@ -1369,7 +1369,7 @@ async fn a_truncate_rejection_ends_the_session_with_an_error_and_one_closed() {
         RealtimeDialogEvent::Ready
     ));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_1");
         }
         other => panic!("expected a started response, got {other:?}"),
@@ -1662,7 +1662,7 @@ async fn context_injections_are_system_items_with_optional_voice_and_disabled_to
         .inject_context("record event 2".to_owned(), true)
         .unwrap();
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(
                 response_id, "resp_ctx",
                 "the injected context response reports its real id"
@@ -2075,7 +2075,7 @@ async fn a_late_tool_output_after_barge_sends_no_response() {
         RealtimeDialogEvent::Ready
     ));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_1");
         }
         other => panic!("expected a started response, got {other:?}"),
@@ -2519,7 +2519,7 @@ async fn qwen_omni_realtime_dialog_speaks_the_dashscope_protocol_and_maps_events
         other => panic!("expected a finished input transcript, got {other:?}"),
     }
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_q");
         }
         other => panic!("expected a started response, got {other:?}"),
@@ -2739,7 +2739,7 @@ async fn qwen_omni_tools_are_nested_and_tool_output_requests_a_response() {
         RealtimeDialogEvent::Ready
     ));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_1");
         }
         other => panic!("expected a started response, got {other:?}"),
@@ -2778,7 +2778,7 @@ async fn qwen_omni_tools_are_nested_and_tool_output_requests_a_response() {
         other => panic!("expected the first response to finish, got {other:?}"),
     }
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_2");
         }
         other => panic!("expected the tool response to start, got {other:?}"),
@@ -3083,7 +3083,7 @@ async fn qwen_late_cancel_race_errors_keep_the_session_open() {
         RealtimeDialogEvent::Ready
     ));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_after_cancel_race");
         }
         other => panic!("expected the response after the late cancel error, got {other:?}"),
@@ -3147,7 +3147,7 @@ async fn qwen_omni_context_injections_use_a_plain_response_create() {
         .inject_context("record event".to_owned(), true)
         .unwrap();
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_ctx");
         }
         other => panic!("expected the context response to start, got {other:?}"),
@@ -3521,7 +3521,7 @@ async fn benign_race_error_codes_keep_the_session_open_while_other_errors_remain
     ));
     // Both benign race errors are ignored; the next event is the real response.
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_after_race");
         }
         other => panic!("expected response after benign race errors, got {other:?}"),
@@ -3760,7 +3760,7 @@ async fn qwen_odd_pcm_chunks_keep_whole_samples() {
     assert!(session.send_pcm16(&[2, 3, 4]));
     assert!(session.send_pcm16(&[5, 6]));
     match next_session_event(&mut session).await {
-        RealtimeDialogEvent::ResponseStarted { response_id } => {
+        RealtimeDialogEvent::ResponseStarted { response_id, .. } => {
             assert_eq!(response_id, "resp_odd");
         }
         other => panic!("expected the response after whole-sample appends, got {other:?}"),
@@ -3886,4 +3886,168 @@ fn tool_call_response_id_prefers_the_item_then_the_active_response() {
         RealtimeDialogEvent::ToolCall { response_id, .. } => assert_eq!(response_id, None),
         other => panic!("expected a tool call, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn response_started_tracks_tools_disabled_for_cancelled_in_flight_vs_deferred_injections() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        // 1. Idle injection sends item + response.create(tool_choice: none);
+        //    caller cancels before response.created arrives, yet the Provider
+        //    already started resp_inj (without echoing tool_choice).
+        let item = next_json(&mut socket, &seen).await;
+        assert_eq!(item["type"], "conversation.item.create");
+        let create = next_json(&mut socket, &seen).await;
+        assert_eq!(create["type"], "response.create");
+        assert_eq!(create["response"]["tool_choice"], "none");
+        let cancel = next_json(&mut socket, &seen).await;
+        assert_eq!(cancel["type"], "response.cancel");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_inj", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_inj", "status": "cancelled"},
+            }),
+        )
+        .await;
+
+        // 2. Normal response starts; while it is active an injection is
+        //    deferred, then cancelled before response.done. The deferred
+        //    response.create is dropped and the next user response must have
+        //    tools_disabled = false.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_user_1", "status": "in_progress"},
+            }),
+        )
+        .await;
+        let item2 = next_json(&mut socket, &seen).await;
+        assert_eq!(item2["type"], "conversation.item.create");
+        let cancel2 = next_json(&mut socket, &seen).await;
+        assert_eq!(cancel2["type"], "response.cancel");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_user_1", "status": "cancelled"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_user_2", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_user_2", "status": "completed"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+
+    // Case 1: in-flight injection cancelled before response.created.
+    session
+        .inject_context("announcement".to_owned(), true)
+        .unwrap();
+    session.cancel();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted {
+            response_id,
+            tools_disabled,
+        } => {
+            assert_eq!(response_id, "resp_inj");
+            assert!(
+                tools_disabled,
+                "an already-sent injection response stays marked tools_disabled even after cancel"
+            );
+        }
+        other => panic!("expected resp_inj ResponseStarted, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseFinished { .. }
+    ));
+
+    // Case 2: normal response starts, injection deferred behind it, then cancelled.
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted {
+            response_id,
+            tools_disabled,
+        } => {
+            assert_eq!(response_id, "resp_user_1");
+            assert!(!tools_disabled);
+        }
+        other => panic!("expected resp_user_1 ResponseStarted, got {other:?}"),
+    }
+    session
+        .inject_context("deferred announcement".to_owned(), true)
+        .unwrap();
+    session.cancel();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseFinished { .. }
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted {
+            response_id,
+            tools_disabled,
+        } => {
+            assert_eq!(response_id, "resp_user_2");
+            assert!(
+                !tools_disabled,
+                "a cancelled deferred injection must not taint the next normal response"
+            );
+        }
+        other => panic!("expected resp_user_2 ResponseStarted, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseFinished { .. }
+    ));
+
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    let creates = seen
+        .frames
+        .iter()
+        .filter(|frame| frame["type"] == "response.create")
+        .count();
+    assert_eq!(
+        creates, 1,
+        "only the first injection sent response.create; the cancelled deferred one was dropped"
+    );
+    assert!(seen.closed);
 }

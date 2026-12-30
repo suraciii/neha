@@ -365,9 +365,9 @@ impl SpokenFilter {
         let probe = std::mem::take(&mut self.line_probe);
         self.mode = Mode::Prose;
         for buffered in probe.chars() {
-            self.prose_char(buffered, out);
+            self.push_char(buffered, out);
         }
-        self.prose_char(character, out);
+        self.push_char(character, out);
     }
 
     fn code_line_start_char(&mut self, character: char, out: &mut String) {
@@ -1001,6 +1001,22 @@ mod tests {
             ],
             "split deltas produce the same sentences"
         );
+    }
+
+    #[test]
+    fn replay_probe_stops_speaking_after_a_pipe_in_delimiter_or_fence_info() {
+        for (reply, expected) in [
+            ("- | secret\nVisible.\n", "- \nVisible.\n"),
+            ("- | :\nVisible.\n", "- \nVisible.\n"),
+            ("```a | secret` tail\nVisible.\n", "```a \nVisible.\n"),
+        ] {
+            assert_eq!(feed_whole(reply), expected, "{reply:?}");
+            assert_eq!(
+                feed_by_char(&mut SpokenFilter::new(), reply),
+                expected,
+                "char-by-char split matches whole for {reply:?}"
+            );
+        }
     }
 
     #[test]
