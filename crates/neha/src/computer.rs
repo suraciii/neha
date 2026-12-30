@@ -617,12 +617,21 @@ pub enum BrowserAction {
         /// The path inside the Computer's Workspace.
         path: String,
     },
-    /// Blindly fills a Vault secret into a control on an HTTPS page.
+    /// Blindly fills a Vault secret into a control on an HTTPS page, or on an
+    /// approved non-card `http://` page.
     FillSecret {
         /// The control's `@eN` ref.
         target: String,
         /// The unsealed secret text; never echoed or logged.
         text: SecretText,
+        /// Whether the Space explicitly authorized a non-card fill on a valid
+        /// `http://` page after one-time User confirmation. Defaults to `false`
+        /// so N-1 daemons and every HTTPS fill stay wire-identical and fail-closed.
+        #[serde(default, skip_serializing_if = "is_false")]
+        allow_http: bool,
+        /// Exact page origin pinned by the User's one-time HTTP approval.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_origin: Option<String>,
     },
     /// Switches to another open page tab from the snapshot's tab list.
     SwitchTab {
@@ -668,9 +677,16 @@ impl std::fmt::Debug for BrowserAction {
                 .field("target", target)
                 .field("path", path)
                 .finish(),
-            Self::FillSecret { target, .. } => f
+            Self::FillSecret {
+                target,
+                allow_http,
+                expected_origin,
+                ..
+            } => f
                 .debug_struct("FillSecret")
                 .field("target", target)
+                .field("allow_http", allow_http)
+                .field("expected_origin", expected_origin)
                 .field("text", &"[redacted]")
                 .finish(),
             Self::SwitchTab { index } => f.debug_struct("SwitchTab").field("index", index).finish(),
@@ -1493,6 +1509,10 @@ pub struct ProcessReply {
 
 fn is_zero(value: &usize) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// How long a Computer keeps an exited background session's in-memory output
@@ -3601,6 +3621,8 @@ mod tests {
             action: BrowserAction::FillSecret {
                 target: "@e2".to_owned(),
                 text: secret.clone(),
+                allow_http: false,
+                expected_origin: None,
             },
         };
         let debug = format!("{command:?}");
@@ -3608,10 +3630,65 @@ mod tests {
         let wire = serde_json::to_value(&command).expect("serializes");
         assert_eq!(wire["action"]["text"], "correct-horse");
         assert!(
+            wire["action"].get("allow_http").is_none()
+                && wire["action"].get("expected_origin").is_none(),
+            "an HTTPS fill stays wire-identical to N-1 daemons: {wire}"
+        );
+        assert!(
             serde_json::from_value::<ScreenCommand>(wire)
                 .expect("decodes")
                 .is_input()
         );
+
+        // An N-1 daemon ignores the later fields; a legacy frame decodes
+        // fail-closed with `allow_http = false`.
+        let legacy: ScreenCommand = serde_json::from_value(serde_json::json!({
+            "kind": "browser_act",
+            "action": {"kind": "fill_secret", "target": "@e2", "text": "correct-horse"}
+        }))
+        .expect("legacy frame decodes");
+        let ScreenCommand::BrowserAct {
+            action:
+                BrowserAction::FillSecret {
+                    allow_http,
+                    expected_origin,
+                    ..
+                },
+        } = legacy
+        else {
+            panic!("the legacy frame stayed a browser secret fill");
+        };
+        assert!(!allow_http);
+        assert_eq!(expected_origin, None);
+        let unknown: ScreenCommand = serde_json::from_value(serde_json::json!({
+            "kind": "browser_act",
+            "action": {
+                "kind": "fill_secret",
+                "target": "@e2",
+                "text": "correct-horse",
+                "future_field": true
+            }
+        }))
+        .expect("unknown fields stay ignored across versions");
+        let ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret { allow_http, .. },
+        } = unknown
+        else {
+            panic!("the future frame stayed a browser secret fill");
+        };
+        assert!(!allow_http);
+
+        let approved = BrowserAction::FillSecret {
+            target: "@e2".to_owned(),
+            text: secret.clone(),
+            allow_http: true,
+            expected_origin: Some("http://example.com".to_owned()),
+        };
+        let wire = serde_json::to_value(&approved).expect("serializes");
+        assert_eq!(wire["allow_http"], true);
+        assert_eq!(wire["expected_origin"], "http://example.com");
+        let decoded: BrowserAction = serde_json::from_value(wire).expect("decodes");
+        assert_eq!(decoded, approved);
 
         let clone = secret.clone();
         secret.zeroize();

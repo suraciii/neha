@@ -416,7 +416,13 @@ describe("the fields a screen can blind fill", () => {
       fields: [
         { key: "name", title: "Name", type: "string", format: null },
         { key: "phone", title: "Phone", type: "string", format: null },
-        { key: "id_number", title: "ID number", type: "string", format: null, "x-secret": true },
+        {
+          key: "id_number",
+          title: "ID number",
+          type: "string",
+          format: "plain_secret",
+          "x-secret": true,
+        },
         { key: "notes", title: "Notes", type: "string", format: "multiline" },
         { key: "vip", title: "VIP", type: "boolean", format: null },
         { key: "age", title: "Age", type: "integer", format: null },

@@ -191,6 +191,17 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         action: Id,
         call: SpaceCall,
     ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
+        self.serve_on_approved(computer, None, action, call)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn serve_on_approved(
+        &self,
+        computer: Option<Id>,
+        approved_http_origin: Option<&str>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
         async move {
             let target = computer.unwrap_or(self.computer);
             match call {
@@ -231,7 +242,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
                 SpaceCall::AppAct(batch) => self.app_act(computer, batch).await,
-                SpaceCall::BrowserAct(batch) => self.browser_act(batch).await,
+                SpaceCall::BrowserAct(batch) => self.browser_act(batch, approved_http_origin).await,
                 SpaceCall::AppTypeSecret {
                     target: control,
                     entry,

@@ -68,6 +68,47 @@ async fn save_mcp_history_credential(
     entry
 }
 
+/// Saves one templated Vault entry with one secret value.
+async fn save_template_credential(
+    space: &TestSpace,
+    owner: Id,
+    name: &str,
+    field: &str,
+    value: &str,
+    template: neha::vault::VaultTemplate,
+) -> Id {
+    let schema = match template {
+        neha::vault::VaultTemplate::Login => VaultSchema::login(),
+        neha::vault::VaultTemplate::Card => VaultSchema::card(),
+        other => panic!("unexpected test template {other:?}"),
+    };
+    let plaintext = encode_secret_values(
+        Some(&schema),
+        &BTreeMap::from([(field.to_owned(), value.to_owned())]),
+    )
+    .expect("the schema encodes the secret values");
+    let entry = Id::new();
+    let sealed = Id::new();
+    let saved = VaultSaved {
+        entry,
+        owner,
+        kind: VaultKind::Secret,
+        name: name.to_owned(),
+        label: name.to_owned(),
+        hint: String::new(),
+        bots: VaultBots::All,
+        request: None,
+        replaced: None,
+        sealed: Some(sealed),
+        template: Some(template),
+        schema: None,
+        values: None,
+        ephemeral_run: None,
+    };
+    save_entry(space, owner, entry, sealed, &plaintext, saved, 2).await;
+    entry
+}
+
 fn mcp_test_tool(computer: Id, tool: &str) -> neha_bot::run::ExposedMcpTool {
     neha_bot::run::ExposedMcpTool {
         model_name: String::new(),
@@ -1068,11 +1109,19 @@ async fn browser_act_requires_a_look_and_fills_vault_secrets_without_echoing_the
             neha_computer::channel::WireAction::Screen {
                 command:
                     neha_computer::ScreenCommand::BrowserAct {
-                        action: neha::computer::BrowserAction::FillSecret { target, text },
+                        action:
+                            neha::computer::BrowserAction::FillSecret {
+                                target,
+                                text,
+                                allow_http,
+                                expected_origin,
+                            },
                     },
             } => {
                 assert_eq!(target, "@e2");
                 assert_eq!(text.as_str(), "s3cr3t-value");
+                assert!(!allow_http);
+                assert_eq!(expected_origin, None);
             }
             other => panic!("unexpected action frame: {other:?}"),
         }
@@ -1130,6 +1179,129 @@ async fn browser_act_requires_a_look_and_fills_vault_secrets_without_echoing_the
         "the extra zeroizing owner feeds the scrubber: {}",
         result.output.text
     );
+}
+
+#[tokio::test]
+async fn approved_http_browser_fill_pins_origin_and_never_grants_cards_http() {
+    use neha_computer::ActionStatus;
+    use neha_loop::{BrowserBatch, BrowserStep, SpaceCall};
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    save_template_credential(
+        &space,
+        owner,
+        "site-login",
+        "password",
+        "s3cr3t-value",
+        neha::vault::VaultTemplate::Login,
+    )
+    .await;
+    save_template_credential(
+        &space,
+        owner,
+        "travel-card",
+        "card_number",
+        "4242424242424242",
+        neha::vault::VaultTemplate::Card,
+    )
+    .await;
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let groups = GroupLocks::default();
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+
+    // An answered non-card approval carries the pinned HTTP origin and the
+    // daemon receives `allow_http = true` with that exact `expected_origin`.
+    let filled = neha_loop::run::Runtime::serve_on_approved(
+        &runtime,
+        None,
+        Some("http://127.0.0.1:8080"),
+        Id::new(),
+        SpaceCall::BrowserAct(BrowserBatch {
+            actions: vec![BrowserStep::FillSecret {
+                target: "@e2".to_owned(),
+                entry: "site-login".to_owned(),
+                field: Some("password".to_owned()),
+            }],
+        }),
+    );
+    let (result, ()) = tokio::join!(filled, async {
+        let neha_computer::channel::HostFrame::Action { id, action, .. } =
+            outgoing.recv().await.expect("the fill frame")
+        else {
+            panic!("expected an action frame");
+        };
+        match action {
+            neha_computer::channel::WireAction::Screen {
+                command:
+                    neha_computer::ScreenCommand::BrowserAct {
+                        action:
+                            neha::computer::BrowserAction::FillSecret {
+                                target,
+                                text,
+                                allow_http,
+                                expected_origin,
+                            },
+                    },
+            } => {
+                assert_eq!(target, "@e2");
+                assert_eq!(text.as_str(), "s3cr3t-value");
+                assert!(allow_http);
+                assert_eq!(expected_origin.as_deref(), Some("http://127.0.0.1:8080"));
+            }
+            other => panic!("unexpected action frame: {other:?}"),
+        }
+        link.deliver(id, answer("done"));
+    });
+    let result = result.expect("browser_act serves");
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(!result.output.text.contains("s3cr3t-value"));
+
+    // Defense in depth: a payment card never receives an HTTP allowance even
+    // when an approved HTTP origin reached the runtime.
+    let filled = neha_loop::run::Runtime::serve_on_approved(
+        &runtime,
+        None,
+        Some("http://127.0.0.1:8080"),
+        Id::new(),
+        SpaceCall::BrowserAct(BrowserBatch {
+            actions: vec![BrowserStep::FillSecret {
+                target: "@e2".to_owned(),
+                entry: "travel-card".to_owned(),
+                field: Some("card_number".to_owned()),
+            }],
+        }),
+    );
+    let (result, ()) = tokio::join!(filled, async {
+        let neha_computer::channel::HostFrame::Action { id, action, .. } =
+            outgoing.recv().await.expect("the card frame")
+        else {
+            panic!("expected an action frame");
+        };
+        match action {
+            neha_computer::channel::WireAction::Screen {
+                command:
+                    neha_computer::ScreenCommand::BrowserAct {
+                        action:
+                            neha::computer::BrowserAction::FillSecret {
+                                text,
+                                allow_http,
+                                expected_origin,
+                                ..
+                            },
+                    },
+            } => {
+                assert_eq!(text.as_str(), "4242424242424242");
+                assert!(!allow_http);
+                assert_eq!(expected_origin, None);
+            }
+            other => panic!("unexpected action frame: {other:?}"),
+        }
+        link.deliver(id, answer("done"));
+    });
+    let result = result.expect("browser_act serves");
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(!result.output.text.contains("4242424242424242"));
 }
 
 #[tokio::test]

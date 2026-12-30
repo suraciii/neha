@@ -800,6 +800,51 @@ fn one_time_code_fields_round_trip_and_validate_single_line_secrets() {
     );
 }
 
+#[test]
+fn a_plain_secret_is_a_sealed_string_shown_while_typed() {
+    let schema = VaultSchema::new(
+        vec![
+            VaultFieldSpec::secret_text("id_number", "ID number")
+                .formatted(VaultFieldFormat::PlainSecret),
+        ],
+        vec!["id_number".to_owned()],
+    );
+    assert_eq!(schema.check(), Ok(()));
+    let field = &schema.fields[0];
+    assert_eq!(field.format, Some(VaultFieldFormat::PlainSecret));
+    assert_eq!(VaultFieldFormat::PlainSecret.as_str(), "plain_secret");
+    assert_eq!(
+        "plain_secret".parse::<VaultFieldFormat>(),
+        Ok(VaultFieldFormat::PlainSecret)
+    );
+    assert!(!field.is_file(), "plain_secret stays a single-line secret");
+    let wire = serde_json::to_value(&schema).unwrap();
+    assert_eq!(wire["fields"][0]["format"], json!("plain_secret"));
+    assert_eq!(wire["fields"][0]["x-secret"], json!(true));
+    let decoded: VaultSchema = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded, schema);
+    assert_eq!(
+        schema.check_values(
+            &BTreeMap::new(),
+            &BTreeMap::from([("id_number".to_owned(), "110101199001011234".to_owned())]),
+        ),
+        Ok(())
+    );
+
+    // Only a string secret may carry the format; a public field or another
+    // field type is refused.
+    let public =
+        VaultFieldSpec::text("id_number", "ID number").formatted(VaultFieldFormat::PlainSecret);
+    assert!(
+        VaultSchema::new(vec![public], Vec::new()).check().is_err(),
+        "plain_secret must remain x-secret: true"
+    );
+    let mut integer = VaultFieldSpec::secret_text("id_number", "ID number")
+        .formatted(VaultFieldFormat::PlainSecret);
+    integer.field_type = VaultFieldType::Integer;
+    assert!(VaultSchema::new(vec![integer], Vec::new()).check().is_err());
+}
+
 mod proptests {
     use std::collections::{BTreeMap, HashSet};
 

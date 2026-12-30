@@ -239,8 +239,8 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                                         },
                                         "format": {
                                             "type": "string",
-                                            "enum": ["uri", "email", "multiline", "one_time_code", "card_number"],
-                                            "description": "Field format hint; use `one_time_code` for SMS or email verification codes (OTP)."
+                                            "enum": ["uri", "email", "multiline", "one_time_code", "card_number", "plain_secret"],
+                                            "description": "Field format hint; use `one_time_code` for SMS or email verification codes (OTP) and `plain_secret` for long secret numbers such as government ID or passport numbers that stay visible while typed and are sealed on submit."
                                         },
                                         "x-secret": {
                                             "type": "boolean",

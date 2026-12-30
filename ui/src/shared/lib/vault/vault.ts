@@ -116,6 +116,13 @@ export function isCardNumberField(spec: VaultFieldSpec): boolean {
   return spec.type === "string" && spec.format === "card_number";
 }
 
+/** Whether a field collects a long secret such as a government ID number:
+ * sealed write-only after saving, shown plainly while the User types so the
+ * digits can be checked. */
+export function isPlainSecretField(spec: VaultFieldSpec): boolean {
+  return spec.type === "string" && spec.format === "plain_secret";
+}
+
 /** Public card metadata fields derived by the Space from `card_number`. */
 export const CARD_DERIVED_KEYS = new Set(["brand", "last4"]);
 

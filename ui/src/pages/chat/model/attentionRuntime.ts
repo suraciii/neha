@@ -265,7 +265,8 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
       if (
         approval.reason !== "cross_computer_pivot" &&
         approval.reason !== "computer_permission" &&
-        (approval.outgoing_draft === undefined || approval.outgoing_draft === null)
+        (approval.outgoing_draft === undefined || approval.outgoing_draft === null) &&
+        (approval.http_fill_origin === undefined || approval.http_fill_origin === null)
       ) {
         await decideApproval(approval, true, false);
       }

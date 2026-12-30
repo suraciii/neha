@@ -484,15 +484,22 @@ pub(super) fn vault_prompt(screens: crate::run::ScreenOffer, ssh_home: bool) -> 
     let mut hosted_methods = Vec::new();
     if !ssh_home {
         if screens.hosted_browser {
-            hosted_methods.push(
+            let mut method = String::from(
                 "`browser_act` with a `fill_secret` action naming the `target` control ref \
-                 from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page",
+                 from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page or an \
+                 approved non-card HTTP page (one-time confirmation; payment cards stay HTTPS-only",
             );
+            if screens.hosted_images {
+                method.push_str("; never use `screen_act` `type_secret` to bypass an HTTP refusal");
+            }
+            method.push(')');
+            hosted_methods.push(method);
         }
         if screens.hosted_images {
             hosted_methods.push(
                 "`screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \
-                 \"field\": \"<key>\"}`",
+                 \"field\": \"<key>\"}`"
+                    .to_owned(),
             );
         }
     }
