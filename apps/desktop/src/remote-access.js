@@ -857,8 +857,7 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
         if (refused) ctx.showLocalRecovery();
         else ctx.showLocalStartFailure(error);
       }
-      if (!refused && ctx.activeKey === selection.LOCAL_KEY) {
-        ctx.activeKey = null;
+      if (!refused && ctx.clearActiveSpace(selection.LOCAL_KEY)) {
         await ctx.showLauncher();
       }
     }

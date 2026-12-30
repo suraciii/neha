@@ -463,12 +463,35 @@ function createLocalSpace({ ctx, electron, lib }) {
     startLocalPagePreviews(origin);
   }
 
+  /**
+   * Clears the cached address of a Local Space that is no longer answering.
+   * @param {string | null | undefined} listening
+   */
+  function clearLocalSpaceAddress(listening) {
+    ctx.localUrl = null;
+    ctx.localOrigin = null;
+    ctx.localListening = listening;
+  }
+
+  /** Forgets the address of a Local Space that is no longer answering. */
+  function resetLocalSpaceAddress() {
+    clearLocalSpaceAddress(undefined);
+  }
+
+  /** @param {boolean} needsStart */
+  function setLocalSpaceNeedsStart(needsStart) {
+    ctx.localSpaceNeedsStart = needsStart === true;
+  }
+
+  /** @param {import("./shell-context").LocalSpaceRefusalState | null} state */
+  function setLocalSpaceRecovery(state) {
+    ctx.localSpaceRecovery = state;
+  }
+
   /** Forgets the address of a Local Space that is no longer answering. */
   function forgetLocalSpaceAddress() {
     stopPagePreviews();
-    ctx.localUrl = null;
-    ctx.localOrigin = null;
-    ctx.localListening = undefined;
+    resetLocalSpaceAddress();
     const entry = ctx.spaces.get(selection.LOCAL_KEY);
     if (entry) entry.online = false;
   }
@@ -713,7 +736,7 @@ function createLocalSpace({ ctx, electron, lib }) {
         const code = exitStatus?.code ?? /** @type {{ code?: string }} */ (error)?.code;
         const refusal = parseStartupRefusal(stderrText, exitStatus?.code);
         if (refusal !== null) {
-          ctx.localSpaceRecovery = refusal;
+          setLocalSpaceRecovery(refusal);
           ctx.log("the local Space refused to open its saved data:", refusal.reason);
           ctx.updateSleepPrevention?.();
           const refused = /** @type {Error & { spaceRefused?: boolean, reason?: string }} */ (
@@ -1317,7 +1340,7 @@ function createLocalSpace({ ctx, electron, lib }) {
       ctx.server = undefined;
       ctx.relayReporter?.reset();
       // A user stop (or quit) is not a failed restart waiting to retry.
-      ctx.localSpaceNeedsStart = false;
+      setLocalSpaceNeedsStart(false);
       ctx.updateSleepPrevention?.();
       return Promise.resolve();
     }
@@ -1327,7 +1350,7 @@ function createLocalSpace({ ctx, electron, lib }) {
       // relay state, which the launcher renders as a pending pause.
       if (ctx.server === undefined) ctx.relayReporter?.reset();
       if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
-      ctx.localSpaceNeedsStart = false;
+      setLocalSpaceNeedsStart(false);
       ctx.updateSleepPrevention?.();
     });
     ctx.spaceStopTask = task;
@@ -1447,9 +1470,9 @@ function createLocalSpace({ ctx, electron, lib }) {
     reconcileLocalSpaceEntry();
     ctx.resumeLocalComputer();
     ctx.markLocalServiceStarted();
-    ctx.localSpaceNeedsStart = false;
+    setLocalSpaceNeedsStart(false);
     // The child opened its saved data, so an earlier refusal no longer holds.
-    ctx.localSpaceRecovery = null;
+    setLocalSpaceRecovery(null);
     ctx.updateSleepPrevention?.();
     return ctx.localUrl;
   }
@@ -1516,10 +1539,9 @@ function createLocalSpace({ ctx, electron, lib }) {
       if (aborting()) throw error;
       // The Space is stopped because a restart failed; the next save of any
       // Remote Access state (a new port, or Off) must start it again.
-      ctx.localSpaceNeedsStart = true;
+      setLocalSpaceNeedsStart(true);
       forgetLocalSpaceAddress();
-      if (ctx.activeKey === selection.LOCAL_KEY) {
-        ctx.activeKey = null;
+      if (ctx.clearActiveSpace(selection.LOCAL_KEY)) {
         await ctx.showLauncher();
       }
       throw error;
@@ -1541,19 +1563,16 @@ function createLocalSpace({ ctx, electron, lib }) {
     ctx.invalidateCleanup();
     void ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
     stopPagePreviews();
-    ctx.localUrl = null;
-    ctx.localOrigin = null;
-    ctx.localListening = null;
+    clearLocalSpaceAddress(null);
     // An aborted update leaves the Local Space stopped on purpose; a Remote
     // Access save must not treat that as a failed restart waiting to retry.
-    ctx.localSpaceNeedsStart = false;
+    setLocalSpaceNeedsStart(false);
     const entry = ctx.spaces.get(selection.LOCAL_KEY);
     if (entry) {
       ctx.spaces.delete(selection.LOCAL_KEY);
       entry.view?.webContents.close();
     }
-    if (ctx.activeKey === selection.LOCAL_KEY) {
-      ctx.activeKey = null;
+    if (ctx.clearActiveSpace(selection.LOCAL_KEY)) {
       if (ctx.mainWindow) ctx.showLauncher();
       else ctx.installMenu();
     }
@@ -1604,7 +1623,10 @@ function createLocalSpace({ ctx, electron, lib }) {
     localSpaceTransitionsPending,
     openLocalSpace,
     recoverLocalSpaceAfterAbortedInstall,
+    resetLocalSpaceAddress,
     restartLocalSpace,
+    setLocalSpaceNeedsStart,
+    setLocalSpaceRecovery,
     spaceEnv,
     startSpace,
     stopSpace,

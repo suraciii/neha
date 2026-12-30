@@ -388,7 +388,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     if (validLocale(ctx.model?.locale) !== safe) {
       ctx.writeModel(selection.setLocale(ctx.model, safe));
     }
-    ctx.pickerLocale = safe;
+    ctx.setPickerLocale(safe);
     ctx.applyWindowTitle?.();
     ctx.pushAttention?.();
     // An open launcher or picker row names this computer in the new language.
@@ -594,12 +594,11 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       ctx.log("could not forget the Space the catalog dropped:", errorMessage(error));
       return false;
     }
-    if (ctx.rootReturnKey === key) ctx.rootReturnKey = null;
+    ctx.clearRootReturnKey(key);
     if (entry) {
-      const wasActive = ctx.activeKey === entry.key;
       ctx.spaces.delete(entry.key);
       entry.view?.webContents.close();
-      if (wasActive) ctx.activeKey = null;
+      ctx.clearActiveSpace(entry.key);
     }
 
     return true;
@@ -869,7 +868,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         message: "that Space is not saved here",
       };
     }
-    if (ctx.rootReturnKey === key) ctx.rootReturnKey = null;
+    ctx.clearRootReturnKey(key);
     // Removing a Space stops the Local Computer it started and forgets that one
     // pairing. Every other Space's daemon and pairing stay exactly as they were.
     try {
@@ -963,10 +962,9 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     if (cookieName !== null) await ctx.clearSpaceCookies(origin, cookieName);
     if (hostCookieName !== null) await ctx.clearSpaceCookies(origin, hostCookieName);
     if (entry) {
-      const wasActive = ctx.activeKey === entry.key;
       ctx.spaces.delete(entry.key);
       entry.view?.webContents.close();
-      if (wasActive) ctx.activeKey = null;
+      ctx.clearActiveSpace(entry.key);
     }
     // A direct Space owns its bridge child and private pairing state; removing
     // the row stops both before the saved list forgets the key it used.
@@ -1026,7 +1024,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
 
   async function openSavedSpace() {
     // The one read of the saved list; the menu and the picker read it from here.
-    ctx.model = ctx.healSavedModel(ctx.readModel());
+    loadSavedModel();
     const key = selection.nextAfterRemoval(ctx.model);
     if (key === null) {
       await ctx.showLauncher();
@@ -1045,6 +1043,27 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     }
   }
 
+  /**
+   * Loads the saved Space list into the shell, healing stale entries.
+   */
+  function loadSavedModel() {
+    ctx.model = ctx.healSavedModel(ctx.readModel());
+    return ctx.model;
+  }
+
+  /**
+   * Loads the saved Space list and the operating system language at startup.
+   *
+   * The startup path used to assign `ctx.model` and `ctx.lastSystemLocale`
+   * directly; the saved-state fields belong to this module, so lifecycle calls
+   * this transition instead.
+   */
+  function loadSavedState() {
+    loadSavedModel();
+    ctx.lastSystemLocale = ctx.systemLocale();
+    return ctx.model;
+  }
+
   return {
     addRemoteSpace,
     binaryPath,
@@ -1061,6 +1080,8 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     hostedComputerWorkspace,
     labelFor,
     localComputerWorkspace,
+    loadSavedModel,
+    loadSavedState,
     log,
     logLoadError,
     navigationError,

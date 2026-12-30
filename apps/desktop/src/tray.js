@@ -770,6 +770,12 @@ function createTrayShell({ ctx, electron, lib }) {
     });
   }
 
+  /** Removes the native tray icon and drops the shell's reference to it. */
+  function destroyTray() {
+    ctx.tray?.destroy();
+    ctx.tray = null;
+  }
+
   /** The status-item icon each platform ships. */
   function trayIconPath() {
     const iconDir = ctx.appIdentity?.iconDir ?? "build";
@@ -792,6 +798,7 @@ function createTrayShell({ ctx, electron, lib }) {
     desktopUpdateAvailableMenu,
     desktopUpdateMenuItems,
     downloadUpdateFromMenu,
+    destroyTray,
     installMenu,
     installTray,
     installUpdateFromMenu,

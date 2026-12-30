@@ -1210,8 +1210,7 @@ function createIpc({ ctx, electron, lib }) {
         ctx.logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
         void ctx.stopController(ctx.computerController(selection.LOCAL_KEY), { force: true });
         await ctx.stopSpace();
-        ctx.localUrl = null;
-        ctx.localOrigin = null;
+        ctx.resetLocalSpaceAddress();
         const fromRecovery = isRecoveryPageSender(event);
         if (ctx.localSpaceRecovery?.spaceRefused === true) {
           // A recovery page that is already open owns the refusal and shows
