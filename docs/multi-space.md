@@ -879,9 +879,9 @@ Plugin blobs, and a trailing manifest that records each entry's SHA-256 and
 size. Export validates every referenced blob, and import rejects a truncated,
 tampered, reordered, or path-escaping archive before it is visible. The archive
 records the source Space's reader floor, and export and import both require it
-to be schema 78 or newer: an archive from an older rolling reader is refused
-because current readers no longer maintain that reader's compatibility
-fallbacks.
+to be at the current supported reader floor or newer: an archive from an older
+rolling reader is refused because current readers no longer maintain that
+reader's compatibility fallbacks.
 
 On a Local deployment, export from the desktop app under **Settings → Account & security**,
 titled **Devices & security** in a personal Local Space or **Account & security**
