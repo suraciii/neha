@@ -43,6 +43,14 @@ pub struct VoiceModelOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub api: Option<VoiceSpeechApi>,
+    /// Whether the speech-to-text Model can serve only a streaming session,
+    /// never the HTTP transcription endpoint. Older Spaces omit it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub streaming_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The Models of one speech role, in the order the automatic choice follows.

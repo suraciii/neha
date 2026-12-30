@@ -507,7 +507,7 @@ pub async fn finish_recovered_final(
         },
         message,
         usage,
-        (!succeeded).then(|| "the Model returned an empty reply".to_owned()),
+        (!succeeded).then(|| "The Model returned an empty reply.".to_owned()),
         (!succeeded).then_some(RunFailureCode::EmptyReply),
         Some(taint.tainted),
         Some(taint.external),

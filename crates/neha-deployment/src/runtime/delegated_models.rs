@@ -233,7 +233,7 @@ fn host_model_to_view(
         max_output: model.max_output,
         reads_images: model.reads_images,
         thinks,
-        tools: model.tools && realtime.is_none(),
+        tools: model.tools && realtime.is_none() && speech.is_none(),
         thinking: model.thinking.clone(),
         thinking_levels: legacy_thinking_levels(model.thinking.as_ref()),
         source: Some(neha::surface::ModelSource::Fallback),
@@ -265,6 +265,8 @@ fn host_model_to_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neha::surface::ProviderProtocol;
+    use neha::usage::ModelPricing;
 
     #[test]
     fn deployment_search_uses_the_deterministic_ledger_provider() {
@@ -288,6 +290,57 @@ mod tests {
         );
         assert_eq!(runtime.base_url, "https://api.deepseek.com/v1");
         assert_eq!(runtime.price_per_1k_micro_usd, Some(750_000));
+    }
+
+    #[test]
+    fn delegated_voice_models_lose_tools_in_the_projected_view() {
+        let provider = Id::new();
+        for name in [
+            "whisper-1",
+            "tts-1",
+            "gpt-realtime",
+            "qwen3.5-omni-flash-realtime",
+        ] {
+            let record = HostModelRecord {
+                id: Id::new(),
+                provider_id: provider,
+                name: name.to_owned(),
+                display_name: None,
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                tools: true,
+                thinking: None,
+                pricing: Some(ModelPricing::free()),
+                published: true,
+                created_at: 1,
+                updated_at: 1,
+            };
+            let view = host_model_to_view(&record, false, Some(ProviderProtocol::ChatCompletions));
+            assert!(
+                !view.tools,
+                "{name} must not expose chat tools in the delegated view"
+            );
+            assert!(view.is_voice_only(), "{name} is voice-only");
+        }
+        let chat = HostModelRecord {
+            id: Id::new(),
+            provider_id: provider,
+            name: "custom-chat".to_owned(),
+            display_name: None,
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images: false,
+            tools: true,
+            thinking: None,
+            pricing: Some(ModelPricing::free()),
+            published: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let view = host_model_to_view(&chat, false, Some(ProviderProtocol::ChatCompletions));
+        assert!(view.tools, "a chat Model keeps its tools");
+        assert!(!view.is_voice_only());
     }
 
     #[test]

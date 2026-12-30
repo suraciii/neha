@@ -343,6 +343,7 @@ impl Candidate {
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| self.model.name.clone()),
             api,
+            streaming_only: self.role == SpeechRole::Transcribe && self.live_only_transcription(),
         }
     }
 
@@ -561,7 +562,7 @@ pub(super) async fn config(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
 ) -> Result<Json<VoiceConfig>, ApiError> {
-    let (transcribe, synthesize) = all_candidates(&server, account.id).await?;
+    let (transcribe, synthesize) = dictation_candidates(&server, account.id).await?;
     let transcribe = role_config(transcribe);
     let realtime = realtime_config(&server, &account).await?;
     Ok(Json(VoiceConfig {
@@ -1257,14 +1258,17 @@ pub(super) async fn speech(
 
 /// Who a candidate list serves.
 ///
-/// Dictation and read-aloud call a Model with one plain HTTP request, so they
-/// take only the Models such a request can serve alone. A voice conversation
-/// feeds audio to a realtime session as it arrives, so it also takes the
-/// Models only a realtime session can use, and prefers them.
+/// One plain HTTP request serves transcribe/read-aloud, while dictation and a
+/// voice conversation can also open a streaming STT session. The request
+/// audience therefore excludes streaming-only Models; dictation and
+/// conversation include them and prefer streaming transcription Models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Audience {
-    /// Dictation and read-aloud, one request each.
+    /// Plain HTTP transcription and synthesis, one request each.
     Request,
+    /// The dictation socket, which can use both HTTP-capable and
+    /// streaming-only transcription Models.
+    Dictation,
     /// A realtime voice conversation.
     Conversation,
 }
@@ -1284,6 +1288,15 @@ pub(super) async fn conversation_candidates(
     account: Id,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
     candidates_for(server, account, Audience::Conversation).await
+}
+
+/// Builds the ordered transcription and synthesis candidates for dictation
+/// and the voice configuration summary.
+pub(super) async fn dictation_candidates(
+    server: &SpaceServer,
+    account: Id,
+) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
+    candidates_for(server, account, Audience::Dictation).await
 }
 
 /// Resolves the HTTP transcription Model a conversation falls back to when
@@ -1575,7 +1588,7 @@ pub(super) async fn resolve_dictation_plan(
             ));
         }
     };
-    let (transcribe, _) = conversation_candidates(server, account).await?;
+    let (transcribe, _) = dictation_candidates(server, account).await?;
     let candidate = choose_candidate(transcribe, selection, NO_TRANSCRIPTION_MODEL)?;
     let streaming = candidate.streams_transcription();
     let live_only = candidate.live_only_transcription();
@@ -1773,7 +1786,7 @@ fn serves_audience(model: &ModelView, role: SpeechRole, audience: Audience) -> b
         return false;
     }
     role != SpeechRole::Transcribe
-        || audience == Audience::Conversation
+        || audience != Audience::Request
         || !streaming_only_transcribe(&model.name)
 }
 
@@ -1816,7 +1829,9 @@ fn sort_candidates(candidates: &mut [Candidate], role: SpeechRole, audience: Aud
 fn realtime_rank(candidate: &Candidate, audience: Audience) -> u8 {
     match audience {
         Audience::Request => 0,
-        Audience::Conversation => u8::from(!candidate.streams_transcription()),
+        Audience::Dictation | Audience::Conversation => {
+            u8::from(!candidate.streams_transcription())
+        }
     }
 }
 
@@ -3192,15 +3207,27 @@ fn quoted_context_spans(text: &str) -> Vec<QuotedContextSpan> {
 fn sensitive_text_ranges(text: &str) -> Vec<(usize, usize)> {
     let mut ranges = pem_ranges(text);
     ranges.extend(url_or_email_ranges(text));
+    ranges.extend(unicode_credential_ranges(text));
     for (token_start, token_end, token) in ascii_token_spans(text) {
         if range_overlaps(&ranges, token_start, token_end) {
             continue;
         }
         let key = token.trim_end_matches('.');
+        let key_end = token_start + key.len();
+        // An unprefixed mixed-case+digit random token is secret material too,
+        // unless it is part of a file path (a path segment is context, not a
+        // credential). Known-prefix secrets and key=value assignments keep
+        // their existing rules below.
+        if !key.is_empty()
+            && !is_path_adjacent(text, token_start, key_end)
+            && high_entropy_secret_token(key)
+        {
+            ranges.push((token_start, key_end));
+            continue;
+        }
         if key.is_empty() || !is_sensitive_assignment_key(key) {
             continue;
         }
-        let key_end = token_start + key.len();
         let mut after = skip_context_whitespace(text, key_end);
         // A JSON-style `"password": "value"` has a closing quote between the
         // key token and its separator.
@@ -3237,6 +3264,159 @@ fn sensitive_text_ranges(text: &str) -> Vec<(usize, usize)> {
         }
     }
     ranges
+}
+
+/// Chinese/Unicode credential keywords whose following token/value must not
+/// become a hotword.
+const UNICODE_CREDENTIAL_KEYWORDS: &[&str] = &[
+    "密码",
+    "密钥",
+    "秘钥",
+    "口令",
+    "令牌",
+    "私钥",
+    "验证码",
+    "授权码",
+    "凭据",
+    "凭证",
+    "通行码",
+    "安全码",
+];
+
+/// Whether a token has the shape of an unprefixed high-entropy secret:
+/// at least 12 characters, mixed upper/lowercase and digits, and not a path
+/// or filename.
+fn high_entropy_secret_token(token: &str) -> bool {
+    let token = token.trim_end_matches('.');
+    if token.chars().count() < 12 || token.contains(['/', '\\', '.']) {
+        return false;
+    }
+    let has_upper = token
+        .chars()
+        .any(|character| character.is_ascii_uppercase());
+    let has_lower = token
+        .chars()
+        .any(|character| character.is_ascii_lowercase());
+    let has_digit = token.chars().any(|character| character.is_ascii_digit());
+    has_upper && has_lower && has_digit
+}
+
+/// Whether one token touches a path separator, so it is context rather than a
+/// standalone credential.
+fn is_path_adjacent(text: &str, start: usize, end: usize) -> bool {
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    matches!(before, Some('/') | Some('\\')) || matches!(after, Some('/') | Some('\\'))
+}
+
+/// Finds Chinese/Unicode credential keywords and masks the keyword plus its
+/// following token/value, including quoted or JSON-shaped values.
+fn unicode_credential_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut covered: Vec<(usize, usize)> = Vec::new();
+    for keyword in UNICODE_CREDENTIAL_KEYWORDS {
+        for (start, _) in text.match_indices(keyword) {
+            let key_end = start + keyword.len();
+            if covered
+                .iter()
+                .any(|(range_start, range_end)| start < *range_end && key_end > *range_start)
+            {
+                continue;
+            }
+            let mut value_start = key_end;
+            loop {
+                value_start = skip_context_whitespace(text, value_start);
+                let Some(character) = peek_context_char(text, value_start) else {
+                    break;
+                };
+                if matches!(character, ':' | '=' | '：' | '＝') {
+                    value_start += character.len_utf8();
+                    continue;
+                }
+                if let Some(closer) = credential_quote_closer(character) {
+                    let inner_start = value_start + character.len_utf8();
+                    if let Some(found) = text[inner_start..].find(closer) {
+                        let after_quote = inner_start + found + closer.len_utf8();
+                        let after_space = skip_context_whitespace(text, after_quote);
+                        if let Some(separator @ (':' | '=' | '：' | '＝')) =
+                            peek_context_char(text, after_space)
+                        {
+                            value_start = after_space + separator.len_utf8();
+                            continue;
+                        }
+                    }
+                }
+                if let Some(next) = skip_credential_connectors(text, value_start) {
+                    value_start = next;
+                    continue;
+                }
+                break;
+            }
+            let value_end = unicode_credential_value_end(text, value_start).unwrap_or(key_end);
+            let end = value_end.max(key_end);
+            ranges.push((start, end));
+            covered.push((start, end));
+        }
+    }
+    ranges
+}
+
+fn credential_quote_closer(opener: char) -> Option<char> {
+    match opener {
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        '`' => Some('`'),
+        '“' => Some('”'),
+        '‘' => Some('’'),
+        _ => None,
+    }
+}
+
+fn unicode_credential_value_end(text: &str, position: usize) -> Option<usize> {
+    let position = skip_context_whitespace(text, position);
+    let first = peek_context_char(text, position)?;
+    if let Some(closer) = credential_quote_closer(first) {
+        let inner_start = position + first.len_utf8();
+        if let Some(found) = text[inner_start..].find(closer) {
+            return Some(inner_start + found + closer.len_utf8());
+        }
+        return Some(
+            text[inner_start..]
+                .find('\n')
+                .map_or(text.len(), |newline| inner_start + newline),
+        );
+    }
+    let mut end = position;
+    for (offset, character) in text[position..].char_indices() {
+        if character.is_whitespace()
+            || matches!(
+                character,
+                ',' | ';'
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '、'
+                    | '！'
+                    | '？'
+                    | '!'
+                    | '?'
+                    | '）'
+                    | ')'
+                    | ']'
+                    | '}'
+                    | '>'
+                    | '”'
+                    | '’'
+                    | '"'
+                    | '\''
+                    | '`'
+            )
+        {
+            break;
+        }
+        end = position + offset + character.len_utf8();
+    }
+    (end > position).then_some(end)
 }
 
 /// Line ranges of PEM armor and its base64 body, including BEGIN/END lines.
@@ -3345,6 +3525,11 @@ fn skip_credential_connectors(text: &str, mut position: usize) -> Option<usize> 
     let mut consumed = false;
     for _ in 0..3 {
         position = skip_context_whitespace(text, position);
+        if let Some(next) = skip_unicode_credential_connector(text, position) {
+            consumed = true;
+            position = next;
+            continue;
+        }
         let Some((word, word_end)) = next_context_ascii_word(text, position) else {
             break;
         };
@@ -3356,6 +3541,28 @@ fn skip_credential_connectors(text: &str, mut position: usize) -> Option<usize> 
         }
     }
     consumed.then(|| skip_context_whitespace(text, position))
+}
+
+/// Chinese credential connectors such as "密码是..." or "密钥如下..." that
+/// sit between a key and its value.
+fn skip_unicode_credential_connector(text: &str, position: usize) -> Option<usize> {
+    for connector in [
+        "如下所示",
+        "设置为",
+        "等于为",
+        "如下",
+        "设置",
+        "设为",
+        "等于",
+        "是",
+        "为",
+        "叫",
+    ] {
+        if text[position..].starts_with(connector) {
+            return Some(position + connector.len());
+        }
+    }
+    None
 }
 
 fn next_context_ascii_word(text: &str, start: usize) -> Option<(&str, usize)> {
@@ -3450,11 +3657,23 @@ fn ascii_context_tokens<'a>(text: &'a str, blocked: &[(usize, usize)]) -> Vec<&'
             }
             end = index + character.len_utf8();
         } else if let Some(token_start) = start.take() {
-            collect_ascii_context_token(&text[token_start..end], token_start, blocked, &mut tokens);
+            collect_ascii_context_token(
+                &text[token_start..end],
+                token_start,
+                text,
+                blocked,
+                &mut tokens,
+            );
         }
     }
     if let Some(token_start) = start {
-        collect_ascii_context_token(&text[token_start..end], token_start, blocked, &mut tokens);
+        collect_ascii_context_token(
+            &text[token_start..end],
+            token_start,
+            text,
+            blocked,
+            &mut tokens,
+        );
     }
     tokens
 }
@@ -3464,6 +3683,7 @@ fn ascii_context_tokens<'a>(text: &'a str, blocked: &[(usize, usize)]) -> Vec<&'
 fn collect_ascii_context_token<'a>(
     token: &'a str,
     token_start: usize,
+    context: &str,
     blocked: &[(usize, usize)],
     tokens: &mut Vec<&'a str>,
 ) {
@@ -3477,6 +3697,7 @@ fn collect_ascii_context_token<'a>(
     if range_overlaps(blocked, token_start, token_end) {
         return;
     }
+    let path_context = is_path_adjacent(context, token_start, token_end);
     let chars = token.chars().count();
     if !(3..=32).contains(&chars)
         || !token
@@ -3485,6 +3706,7 @@ fn collect_ascii_context_token<'a>(
         || is_context_stopword(token)
         || is_pure_number(token)
         || sensitive_context_term(token)
+        || (!path_context && high_entropy_secret_token(token))
         || !has_identifier_feature(token)
     {
         return;
@@ -4109,6 +4331,52 @@ first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path
             "normal_identifier",
             "client_id",
             "visible-id",
+        ] {
+            assert!(
+                terms.iter().any(|term| term == expected),
+                "missing {expected}: {terms:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_terms_redact_unicode_credentials_and_unprefixed_random_tokens() {
+        let texts = [
+            "登录密码是 BlueDragon2025，数据库密钥：q8w9e7r6t5y4，访问令牌 = abcDEF123456xyz，授权码为 AUTH-code-9988。",
+            "验证码 123456，私钥“MIIEvQIBADAN” 不要记；口令是hunter2。",
+            "“密码是 hunter2” 与 “密钥: Xq7bT9mP2vL8” 都别当热词；保留 kube-ops、voice.toml 和 ProjectAurora。",
+            "随机串 Xq7bT9mP2vL8 与 A1b2C3d4E5f6G7 要过滤；路径 /tmp/ReportAurora2026 和 deploy/ProjectAurora2026 可保留。",
+        ];
+        let terms = context_terms_from_history(Some(&texts), &[]);
+        let joined = terms.join(" ");
+        for forbidden in [
+            "BlueDragon2025",
+            "q8w9e7r6t5y4",
+            "abcDEF123456xyz",
+            "AUTH-code-9988",
+            "123456",
+            "MIIEvQIBADAN",
+            "hunter2",
+            "Xq7bT9mP2vL8",
+            "A1b2C3d4E5f6G7",
+            "密码",
+            "密钥",
+            "令牌",
+            "验证码",
+            "口令",
+            "私钥",
+        ] {
+            assert!(
+                !joined.contains(forbidden),
+                "Unicode credential or random token leaked ({forbidden}): {terms:?}"
+            );
+        }
+        for expected in [
+            "kube-ops",
+            "voice.toml",
+            "ProjectAurora",
+            "ReportAurora2026",
+            "ProjectAurora2026",
         ] {
             assert!(
                 terms.iter().any(|term| term == expected),

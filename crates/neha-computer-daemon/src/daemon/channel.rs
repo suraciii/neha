@@ -36,6 +36,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use super::SPACE_UNREACHABLE;
 
 use super::config::{normalized_any_space_url, normalized_worker_url};
+use super::desktop_events::{ActionPhase, DesktopControlEvent, emit as emit_desktop_event};
 use super::screen::{
     Activities, ControlState, Controls, Draining, Injector, MachineControls, ScreenInput, Screens,
     apply_control_mode, close_screen, hosted_input, local_input, open_screen, shutdown_screens,
@@ -1208,6 +1209,9 @@ pub(super) async fn connect_and_serve(
             reason = "version_mismatch",
             "this Computer's Neha is too old to work with this Space; update Neha on this computer. Staying connected on the maintenance channel"
         );
+        emit_desktop_event(DesktopControlEvent::UpdateRequired {
+            reason: "version_mismatch".to_owned(),
+        });
         return serve_maintenance(socket, &mut stopped, config, work, space_channel_version).await;
     }
     acknowledged.store(true, Ordering::Relaxed);
@@ -1216,6 +1220,7 @@ pub(super) async fn connect_and_serve(
         tracing::debug!(target: "neha::computer::status", event = "computer.connected",
             space_key = %config.space_key, space_url = %config.space_url,
             computer_id = %config.computer, "Local Computer connected");
+        emit_desktop_event(DesktopControlEvent::Connected);
         if let Some(space_version) = welcome.space_version.as_deref()
             && neha::computer::classify_computer_build(
                 CHANNEL_VERSION,
@@ -1240,6 +1245,7 @@ pub(super) async fn connect_and_serve(
                 space_build_id = welcome.space_build_id.as_deref().unwrap_or(""),
                 "an update is available for this Computer"
             );
+            emit_desktop_event(DesktopControlEvent::UpdateAvailable);
         }
     }
 
@@ -1269,6 +1275,7 @@ pub(super) async fn connect_and_serve(
         tracing::debug!(target: "neha::computer::status", event = "computer.disconnected",
             space_key = %config.space_key, space_url = %config.space_url,
             computer_id = %config.computer, "Local Computer disconnected");
+        emit_desktop_event(DesktopControlEvent::Disconnected);
     }
     result
 }
@@ -3839,6 +3846,7 @@ struct ActionUse {
 
 impl ActionUse {
     fn start(bot: &str) -> Self {
+        let bot_id = bot.to_owned();
         tracing::debug!(
             target: "neha::computer",
             event = "computer.action",
@@ -3846,8 +3854,13 @@ impl ActionUse {
             bot_id = %bot,
             "a Computer action started"
         );
+        emit_desktop_event(DesktopControlEvent::Action {
+            phase: ActionPhase::Started,
+            bot_id: bot_id.clone(),
+            status: None,
+        });
         Self {
-            bot: bot.to_owned(),
+            bot: bot_id,
             finished: false,
         }
     }
@@ -3862,6 +3875,11 @@ impl ActionUse {
             status = ?status,
             "a Computer action finished"
         );
+        emit_desktop_event(DesktopControlEvent::Action {
+            phase: ActionPhase::Finished,
+            bot_id: self.bot.clone(),
+            status,
+        });
     }
 }
 
@@ -3877,6 +3895,11 @@ impl Drop for ActionUse {
             bot_id = %self.bot,
             "a Computer action was cancelled"
         );
+        emit_desktop_event(DesktopControlEvent::Action {
+            phase: ActionPhase::Cancelled,
+            bot_id: self.bot.clone(),
+            status: None,
+        });
     }
 }
 

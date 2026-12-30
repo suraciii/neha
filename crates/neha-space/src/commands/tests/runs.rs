@@ -10900,11 +10900,12 @@ fn every_model_failure_sentence_names_the_class_its_error_code_carries() {
     // The loop records a Model failure as `I could not answer: {detail}`.
     let failures = [
         ModelError::Truncated {
-            usage: Usage::default(),
+            usage: Box::new(Usage::default()),
             reported_cost_micro_usd: None,
             partial_text: None,
             partial_reasoning: None,
             truncated_tool_call: false,
+            truncated_tool_name: None,
         },
         ModelError::Filtered {
             usage: Usage::default(),

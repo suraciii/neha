@@ -2010,55 +2010,82 @@ async fn import_sqlite_archive_reads_compatible_manifest_versions_and_rejects_in
     let tables = render_tables(&fixture);
     let base_manifest = render_manifest(&fixture, &tables, &fixture.blobs);
 
-    // A schema-77 rolling import still signs the frozen marker 32 even when
-    // the archive carries a forward-compatible manifest 33.
-    let mut forward = base_manifest.clone();
-    forward.meta.hot_state_manifest_version = "33".to_owned();
-    forward.meta.min_reader_version = neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION - 1;
+    // A pre-78 rolling archive is refused: current readers no longer carry
+    // the compatibility fallbacks its reader floor promises. The archive
+    // writer refuses to emit this manifest, so write its JSON raw.
+    let mut pre_floor = serde_json::to_value(&base_manifest).unwrap();
+    pre_floor["meta"]["min_reader_version"] =
+        json!(neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION - 1);
+    let archive = write_archive_with_raw_manifest(
+        &tables,
+        &fixture.blobs,
+        &serde_json::to_vec(&pre_floor).unwrap(),
+    )
+    .await;
+    let target = target_path(&dir, "pre-floor");
+    let error = Box::pin(import_sqlite_archive(
+        &target,
+        archive.as_slice(),
+        Id::new(),
+        "host:pre-floor-owner-subject",
+        "Owner",
+    ))
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, TransferError::InvalidArchive(_)),
+        "unexpected error: {error}"
+    );
+    assert!(error.to_string().contains("min_reader_version"), "{error}");
+    assert!(!target.exists(), "a refused import leaves no Space home");
+
+    // The schema 78 reader floor imports, retires the legacy projection
+    // markers, and accepts a forward-compatible manifest version.
+    let mut floor = base_manifest.clone();
+    floor.meta.min_reader_version = neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION;
+    floor.meta.hot_state_manifest_version = "33".to_owned();
     let archive = Box::pin(write_archive(
         &tables,
         EXPORT_TABLES,
         &fixture.blobs,
-        &forward,
+        &floor,
     ))
     .await;
-    let target = target_path(&dir, "forward-manifest");
-    let summary = Box::pin(import_sqlite_archive(
+    let target = target_path(&dir, "reader-floor");
+    Box::pin(import_sqlite_archive(
         &target,
         archive.as_slice(),
         Id::new(),
-        "host:forward-owner-subject",
+        "host:reader-floor-owner-subject",
         "Owner",
     ))
     .await
     .unwrap();
-    assert_eq!(summary.tables, EXPORT_TABLES.len());
     let db_path = target.join("db").join("neha.sqlite3");
     let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
         .await
         .unwrap();
-    let markers: HashMap<String, String> = sqlx::query(
-        "SELECT key, value FROM meta \
+    let marker_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta \
          WHERE key IN ('hot_state_manifest_version', 'projection_seq')",
     )
-    .fetch_all(&mut conn)
+    .fetch_one(&mut conn)
     .await
-    .unwrap()
-    .into_iter()
-    .map(|row| (row.get::<String, _>("key"), row.get::<String, _>("value")))
-    .collect();
+    .unwrap();
+    assert_eq!(
+        marker_count, 0,
+        "schema 78 import retires legacy projection markers"
+    );
+    let min_reader: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        min_reader,
+        neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION.to_string()
+    );
     conn.close().await.unwrap();
-    assert_eq!(
-        markers
-            .get("hot_state_manifest_version")
-            .map(String::as_str),
-        Some("32"),
-        "import keeps writing the frozen manifest"
-    );
-    assert_eq!(
-        markers.get("projection_seq").map(String::as_str),
-        Some("20")
-    );
     cleanup_sqlite_space_dir(&target);
 
     // The schema 79 N-1 reader retires the legacy projection markers, so a

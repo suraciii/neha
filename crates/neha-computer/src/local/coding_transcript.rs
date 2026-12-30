@@ -1437,7 +1437,7 @@ fn locate_dsh_transcript(context: &TranscriptContext, id: &str) -> LocateOutcome
             continue;
         }
         let project = entry.path();
-        for directory in [id.to_owned(), format!("session-{id}")] {
+        for directory in dsh_session_names(id) {
             let candidate = project.join(directory).join("session.v4.jsonl.zstd");
             match probe_candidate(context, CodingAgentKind::Dsh, &candidate) {
                 CandidateOutcome::Missing => {}
@@ -1909,11 +1909,7 @@ fn read_projcache_with_modified(
         return None;
     }
     let directory = context.dsh_projcache_dir();
-    let names: Vec<String> = if let Some(stripped) = id.strip_prefix("session-") {
-        vec![id.to_owned(), stripped.to_owned()]
-    } else {
-        vec![id.to_owned(), format!("session-{id}")]
-    };
+    let names = dsh_session_names(id);
     for name in names {
         let path = directory.join(format!("{name}.json"));
         let Ok((file, metadata)) = open_verified_file(context, CodingAgentKind::Dsh, &path) else {
@@ -1927,6 +1923,18 @@ fn read_projcache_with_modified(
         return Some((String::from_utf8_lossy(&read.bytes).into_owned(), modified));
     }
     None
+}
+
+/// Returns the DSH directory name candidates for one business session id.
+///
+/// DSH directories sometimes carry a `session-` prefix and sometimes do not,
+/// so every lookup tries both the id as given and its normalized counterpart.
+fn dsh_session_names(id: &str) -> Vec<String> {
+    if let Some(stripped) = id.strip_prefix("session-") {
+        vec![id.to_owned(), stripped.to_owned()]
+    } else {
+        vec![id.to_owned(), format!("session-{id}")]
+    }
 }
 
 fn read_agy_history_cwd(context: &TranscriptContext, id: &str) -> Option<String> {

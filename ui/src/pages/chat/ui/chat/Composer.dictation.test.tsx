@@ -14,6 +14,8 @@ import type {
 import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import Composer from "./Composer";
+import { chatPortsFromFlat } from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { createChatStatus } from "./status";
@@ -211,34 +213,45 @@ function mount(
       identity,
       () => {},
     );
+    const flat = {
+      account,
+      get bot() {
+        return bot();
+      },
+      chat: null,
+      group: null as Group | null,
+      models,
+      providers,
+      vendors: [],
+      groups: [],
+      submitting: false,
+      get draft() {
+        return draft();
+      },
+      mobile: false,
+      busy: false,
+      canStop: false,
+      inFlightMode: "steer",
+      error: null,
+      onRefreshConversation: undefined,
+      onBotModel: undefined,
+      onOpenModelsSettings,
+      onOpenPersonalModelsSettings,
+      commands,
+      get retiring() {
+        return retiring();
+      },
+    };
     return (
-      <Composer
-        account={account}
-        bot={bot()}
-        chat={null}
-        group={null as Group | null}
-        models={models}
-        providers={providers}
-        vendors={[]}
-        groups={[]}
-        submitting={false}
-        draft={draft()}
-        mobile={false}
-        busy={false}
-        canStop={false}
-        inFlightMode="steer"
-        error={null}
-        onRefreshConversation={undefined}
-        onBotModel={undefined}
-        allowPersonalProviders={true}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
-        commands={commands}
-        retiring={retiring()}
-        identity={identity}
-        status={status}
-        composer={composer}
-      />
+      <ChatViewProvider value={chatPortsFromFlat(flat)}>
+        <Composer
+          identity={identity}
+          status={status}
+          composer={composer}
+          submitting={false}
+          allowPersonalProviders={true}
+        />
+      </ChatViewProvider>
     );
   });
   composerEl = view.container.querySelector<HTMLTextAreaElement>(".composer__input") ?? undefined;
@@ -617,6 +630,91 @@ describe("the composer's voice dictation", () => {
       expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe("held"),
     );
     expect(recorderMocks.instances[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents browser bookmark repeats after the held shortcut unmounts the textarea", async () => {
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "held", text: "held" });
+    installRecorder();
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    expect(query(screen.container, ".composer__input")).toBeNull();
+
+    const repeats = Array.from({ length: 3 }, () => {
+      const event = new KeyboardEvent("keydown", {
+        key: "d",
+        metaKey: true,
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      flush(() => window.dispatchEvent(event));
+      return event;
+    });
+    expect(repeats.every((event) => event.defaultPrevented)).toBe(true);
+    expect(recorderMocks.instances[0]?.cancel).not.toHaveBeenCalled();
+    expect(recorderMocks.instances[0]?.stop).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.keyUp(window, { key: "d", metaKey: true }));
+    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe("held"),
+    );
+  });
+
+  it("finishes and submits a held recording on blur when valid speech was heard", async () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "live words", text: "Live words." });
+    installRecorder();
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no streaming socket");
+    socket.open();
+    socket.message({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    socket.message({ type: "partial", text: "live words" });
+    await screen.view.findByText("live words");
+
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(recorderMocks.instances[0]?.stop).toHaveBeenCalledTimes(1));
+    expect(recorderMocks.instances[0]?.cancel).not.toHaveBeenCalled();
+    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe(
+        "Live words.",
+      ),
+    );
   });
 
   it("ends Cmd+D hold-to-talk when Meta is released without keyup(d) on macOS", async () => {

@@ -4,7 +4,7 @@
 // stops every other channel first. The registry is deliberately tiny and
 // non-reactive, so tests can drive it without a browser.
 
-export type AudioChannelKind = "read-aloud" | "voice-session" | "file-player";
+export type AudioChannelKind = "read-aloud" | "voice-session" | "file-player" | "dictation";
 
 interface Registration {
   readonly kind: AudioChannelKind;

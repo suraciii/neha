@@ -20,6 +20,7 @@ function fakeSession() {
     setMuted: vi.fn(),
     setInputDevice: vi.fn(),
     hangUp: vi.fn(),
+    stopWork: vi.fn(),
     releaseScreenControl: vi.fn(),
   };
 }
@@ -152,6 +153,24 @@ describe("VoiceDock", () => {
     dock.setPhase("listening");
     expect(state()).toBe("Scout 在听");
     expect(hint()).toBe("说完就会发送");
+  });
+
+  it("offers Stop while the Bot is thinking or working and sends stopWork", () => {
+    const dock = mount({ phase: "thinking" });
+    const stop = dock.view.getByRole("button", { name: "Stop" });
+    fireEvent.click(stop);
+    expect(dock.session.stopWork).toHaveBeenCalledTimes(1);
+    expect(dock.session.hangUp).not.toHaveBeenCalled();
+
+    dock.setPhase("working");
+    fireEvent.click(dock.view.getByRole("button", { name: "Stop" }));
+    expect(dock.session.stopWork).toHaveBeenCalledTimes(2);
+    dock.setPhase("speaking");
+    expect(dock.view.queryByRole("button", { name: "Stop" })).toBeNull();
+    dock.setPhase("listening");
+    expect(dock.view.queryByRole("button", { name: "Stop" })).toBeNull();
+    dock.setPhase("failed");
+    expect(dock.view.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
   it("shows a quiet live voice tag only while the native engine is active", () => {

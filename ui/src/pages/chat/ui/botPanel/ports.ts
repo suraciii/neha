@@ -152,7 +152,6 @@ export type BotPanelSection =
 // the navigation/dialog hooks.
 export interface BotInfoHomePort {
   draft: Accessor<Draft>;
-  patch: (write: Partial<Draft>) => void;
   isOwner: Accessor<boolean>;
   editingBusy: Accessor<boolean>;
   externalBusy: Accessor<boolean>;

@@ -194,12 +194,12 @@ test("updateUnsupportedMessage covers every update channel in both locales", () 
     "en-US": {
       development: "This is a development build. Automatic updates are unavailable.",
       unsupported: "This build does not support automatic updates.",
-      nightly: "This is a test build. Automatic updates are unavailable.",
+      nightly: "Unsigned Nightly builds do not update automatically.",
     },
     "zh-CN": {
       development: "这是开发版，无法使用自动更新。",
       unsupported: "此版本不支持自动更新。",
-      nightly: "这是测试版，无法使用自动更新。",
+      nightly: "当前每日构建未签名，不支持自动更新。",
     },
   };
   for (const locale of ["en-US", "zh-CN"]) {

@@ -1,10 +1,7 @@
 package ai.neha.android;
 
 import android.Manifest;
-import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -14,21 +11,16 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Message;
-import android.provider.MediaStore;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
-import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
-import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -37,16 +29,13 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
-import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.ContextCompat;
-import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -57,22 +46,8 @@ import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /**
  * The activity around the Space's page.
@@ -98,8 +73,6 @@ import org.json.JSONObject;
  */
 public class MainActivity extends BridgeActivity implements DirectSession.View {
 
-    private static final int DOWNLOAD_PERMISSION = 7001;
-    private static final String IMAGE_ALBUM = "Neha";
 
     // Whether the page's history entry is the root screen. This is the other
     // half of a contract with the browser client: ui/src/app/model/route.ts
@@ -139,17 +112,21 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private WebView space;
     private AppUpdater updater;
     private CustomTabsAuth customTabsAuth;
-    private AlertDialog deepLinkDialog;
     private AlertDialog directPairDialog;
     private AlertDialog errorDialog;
     private DirectSession directSession;
     private DirectDownload directDownload;
+    private DeepLinkCoordinator deepLinks;
+    private FileChooserCoordinator fileChooser;
+    private MediaPermissionCoordinator mediaPermissions;
+    private SpaceDownloadCoordinator downloads;
     /** The exact origin currently allowed to use the write-only export channel, or null. */
     private String exportOrigin;
     /** The exact origin currently allowed to use the write-only voice call channel, or null. */
     private String voiceCallOrigin;
     /** The live voice conversation the page reported, and what onPause defers for it. */
     private final VoiceCallLifecycle voiceCall = new VoiceCallLifecycle();
+    private final VoiceCallService.HangUpListener voiceCallHangUpListener = this::hangUpVoiceCall;
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -163,28 +140,6 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private String pendingSpaceUrl;
     private String lastRequested;
     private String lastSpaceUrl;
-    private ValueCallback<Uri[]> pendingFileChooser;
-    private boolean fileChooserMultiple;
-    private boolean pendingFileChooserCapture;
-    private File pendingCaptureFile;
-    private Uri pendingCaptureUri;
-    private ActivityResultLauncher<String[]> fileChooserLauncher;
-    private ActivityResultLauncher<String[]> singleFileChooserLauncher;
-    private ActivityResultLauncher<Uri> takePictureLauncher;
-    private ActivityResultLauncher<String> cameraPermissionLauncher;
-    private ActivityResultLauncher<String[]> mediaPermissionLauncher;
-    private PermissionRequest pendingMediaPermission;
-    private String[] pendingMediaResources;
-    private PermissionRequest awaitingMediaPermission;
-    private String[] awaitingMediaResources;
-    private AlertDialog mediaPermissionDialog;
-
-    private String pendingDownloadUrl;
-    private String pendingDownloadUserAgent;
-    private String pendingDownloadContentDisposition;
-    private String pendingDownloadMimeType;
-    private String pendingExportMessage;
-    private boolean storagePermissionPending;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -196,6 +151,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         registerPlugin(NehaSpacePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        VoiceCallService.setHangUpListener(voiceCallHangUpListener);
+
+        deepLinks = new DeepLinkCoordinator(this);
+        fileChooser = new FileChooserCoordinator(this);
+        mediaPermissions = new MediaPermissionCoordinator(this);
+        downloads = new SpaceDownloadCoordinator(this);
 
         local = getBridge().getWebView();
         configureLocalWebView();
@@ -210,15 +171,19 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         customTabsAuth = new CustomTabsAuth(this);
         applySurfaceTheme();
         if (updater != null) updater.start();
-        fileChooserLauncher = registerForActivityResult(
+        // Every launcher is registered here, before the Activity reaches
+        // STARTED; a launcher created later would throw when a WebView asks.
+        ActivityResultLauncher<String[]> fileChooserLauncher = registerForActivityResult(
             new ActivityResultContracts.OpenMultipleDocuments(),
-            this::deliverFileChooserResult
+            uris -> fileChooser.deliverFileChooserResult(uris)
         );
-        singleFileChooserLauncher = registerForActivityResult(
+        ActivityResultLauncher<String[]> singleFileChooserLauncher = registerForActivityResult(
             new ActivityResultContracts.OpenDocument(),
-            uri -> deliverFileChooserResult(uri == null ? null : Collections.singletonList(uri))
+            uri -> fileChooser.deliverFileChooserResult(
+                uri == null ? null : Collections.singletonList(uri)
+            )
         );
-        takePictureLauncher = registerForActivityResult(
+        ActivityResultLauncher<Uri> takePictureLauncher = registerForActivityResult(
             new ActivityResultContracts.TakePicture() {
                 @Override
                 public Intent createIntent(@NonNull Context context, @NonNull Uri input) {
@@ -230,16 +195,23 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                     return intent;
                 }
             },
-            this::onTakePictureResult
+            success -> fileChooser.onTakePictureResult(success)
         );
-        cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultLauncher<String> cameraPermissionLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(),
-            this::onCameraPermissionResult
+            granted -> fileChooser.onCameraPermissionResult(granted)
         );
-        mediaPermissionLauncher = registerForActivityResult(
+        ActivityResultLauncher<String[]> mediaPermissionLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
-            results -> onMediaSystemPermissionsResult()
+            results -> mediaPermissions.onSystemPermissionsResult()
         );
+        fileChooser.attachLaunchers(
+            fileChooserLauncher,
+            singleFileChooserLauncher,
+            takePictureLauncher,
+            cameraPermissionLauncher
+        );
+        mediaPermissions.attachLauncher(mediaPermissionLauncher);
         watchBack();
 
         if (handleIncomingIntent(getIntent())) {
@@ -305,13 +277,14 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     @Override
     public void onDestroy() {
         openGeneration++;
-        cancelPendingFileChooser();
-        denyAllMediaPermissions();
-        dismissDeepLinkDialog();
+        if (fileChooser != null) fileChooser.cancelPending();
+        if (mediaPermissions != null) mediaPermissions.dismissAll();
+        if (deepLinks != null) deepLinks.dismiss();
         dismissDirectPairDialog();
         dismissErrorDialog();
         removeExportListener();
         removeVoiceCallListener();
+        VoiceCallService.clearHangUpListener(voiceCallHangUpListener);
         VoiceCallService.stop();
         if (directDownload != null) {
             directDownload.shutdown();
@@ -416,7 +389,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         CookieManager.getInstance().setAcceptThirdPartyCookies(space, false);
         space.setWebViewClient(new SpaceWebViewClient(this));
         space.setWebChromeClient(new SpaceWebChromeClient(this));
-        space.setDownloadListener(this::download);
+        space.setDownloadListener(downloads::download);
 
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
@@ -534,7 +507,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         openSpaceDirect(url, discoverBootstrap);
     }
 
-    private void openSpaceDirect(String url, boolean discoverBootstrap) {
+    void openSpaceDirect(String url, boolean discoverBootstrap) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (customTabsAuth != null) customTabsAuth.cancel();
@@ -921,7 +894,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     /** Starts the keep-alive when a live conversation may have it right now; idempotent. */
-    private void reconcileVoiceCallService() {
+    void reconcileVoiceCallService() {
         voiceCall.microphonePermission(
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -963,12 +936,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             showErrorNotice(R.string.download_unsupported);
             return;
         }
-        if (!hasStoragePermission()) {
-            pendingExportMessage = json;
-            requestStoragePermissionIfNeeded();
-            return;
-        }
-        saveExportMessage(json);
+        if (downloads != null) downloads.saveExportMessage(json);
     }
 
     CustomTabsAuth customTabsAuth() {
@@ -978,6 +946,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     /** The session that runs direct Spaces' bridges; null after onDestroy. */
     DirectSession directSession() {
         return directSession;
+    }
+
+    /** The bridge downloader; null after onDestroy. */
+    DirectDownload directDownload() {
+        return directDownload;
     }
 
     /** Starts a Chrome Custom Tabs OIDC sign-in handoff for the given provider. */
@@ -1040,7 +1013,6 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         final String dataString;
         final String mimeType;
         final String sharedText;
-        final boolean voiceCallHangUp;
         try {
             pushOrigin = intent.getStringExtra(PushNotifications.EXTRA_PUSH_ORIGIN);
             pushPath = intent.getStringExtra(PushNotifications.EXTRA_PUSH_PATH);
@@ -1050,18 +1022,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             sharedText = (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType))
                 ? intent.getStringExtra(Intent.EXTRA_TEXT)
                 : null;
-            voiceCallHangUp = VoiceCallService.isHangUp(intent);
         } catch (RuntimeException ignored) {
             // Defend against BadParcelableException or poisoned extras from external intents.
             return false;
-        }
-
-        // 0. The voice call notification's Hang up action, recognised by its
-        //    process-private token. A cold start still opens the saved Space
-        //    below, as any other launch would.
-        if (voiceCallHangUp) {
-            intent.removeExtra(VoiceCallService.EXTRA_HANG_UP);
-            hangUpVoiceCall();
         }
 
         // 1. UnifiedPush notification tap (internal extras; only trusted for saved Spaces).
@@ -1081,270 +1044,16 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
         // 2. neha:// deep links (ACTION_VIEW).
         if (Intent.ACTION_VIEW.equals(action)) {
-            DeepLink link = DeepLink.parseUri(dataString);
-            if (link == null) return false;
-            if (link.kind() == DeepLink.Kind.AUTH_DONE) {
-                if (customTabsAuth != null) customTabsAuth.pokePoll();
-                return true;
-            }
-            if (link.kind() == DeepLink.Kind.JOIN) {
-                confirmAndRedeemJoin(link);
-                return true;
-            }
-            if (link.kind() == DeepLink.Kind.OPEN) {
-                handleDeepLinkOpen(link);
-                return true;
-            }
-            if (link.kind() == DeepLink.Kind.DIRECT) {
-                confirmDirectPair(link.code(), link.origin(), null);
-                return true;
-            }
-            return false;
+            return deepLinks != null && deepLinks.handleViewIntent(dataString);
         }
 
         // 3. Shared HTTPS Space or invitation links, or a connect code
         //    (ACTION_SEND text/plain).
         if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType)) {
-            DeepLink link = DeepLink.parseSharedText(sharedText);
-            if (link == null) return false;
-            if (link.kind() == DeepLink.Kind.DIRECT) {
-                confirmDirectPair(link.code(), link.origin(), null);
-            } else {
-                handleDeepLinkOpen(link);
-            }
-            return true;
+            return deepLinks != null && deepLinks.handleSharedText(sharedText);
         }
 
         return false;
-    }
-
-    private void handleDeepLinkOpen(DeepLink link) {
-        SpaceStore store = new SpaceStore(this);
-        SpaceList list = store.spaces();
-        if (list.savedOrigin(link.origin()) != null) {
-            store.switchTo(link.origin());
-            openSpace(link.url());
-            return;
-        }
-        // Only a Console entry path can name a deployment root. Any other
-        // unknown address keeps the immediate confirmation below instead of
-        // waiting on a probe that would leave the dialog late.
-        if (!SpaceBootstrap.mayNameDeploymentRoot(link.url())) {
-            confirmDeepLinkOpen(link);
-            return;
-        }
-        // A deployment root is the Account's entry point, not a Space: a shared
-        // link to one opens its Console in the root overlay and saves nothing.
-        new Thread(
-            () -> {
-                String rootOrigin = NehaSpacePlugin.fetchDeploymentRoot(link.origin());
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (rootOrigin != null) {
-                        openDeploymentRoot(rootOrigin, link.url());
-                    } else {
-                        confirmDeepLinkOpen(link);
-                    }
-                });
-            },
-            "neha-deeplink-root"
-        ).start();
-    }
-
-    private void confirmDeepLinkOpen(DeepLink link) {
-        SpaceStore store = new SpaceStore(this);
-        SpaceList list = store.spaces();
-        if (list.hasHostnameConflict(link.origin())) {
-            showErrorNotice(R.string.error_hostname_conflict);
-            return;
-        }
-        if (list.origins().size() >= SpaceList.MAX_SPACES) {
-            showErrorNotice(getString(R.string.error_space_limit, SpaceList.MAX_SPACES));
-            return;
-        }
-        dismissDeepLinkDialog();
-        AlertDialog dialog = new AlertDialog.Builder(
-            this,
-            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
-        )
-            .setTitle(R.string.deeplink_open_title)
-            .setMessage(getString(R.string.deeplink_open_message, link.origin()))
-            .setPositiveButton(R.string.deeplink_confirm_open, (ignored, which) -> {
-                SpaceStore confirmStore = new SpaceStore(this);
-                try {
-                    if (!confirmStore.add(link.origin())) {
-                        showErrorNotice(
-                            getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
-                        );
-                        return;
-                    }
-                } catch (IllegalArgumentException conflict) {
-                    showErrorNotice(R.string.error_hostname_conflict);
-                    return;
-                }
-                openSpace(link.url());
-            })
-            .setNegativeButton(R.string.action_cancel, null)
-            .create();
-        deepLinkDialog = dialog;
-        dialog.show();
-    }
-
-    private void confirmAndRedeemJoin(DeepLink link) {
-        dismissDeepLinkDialog();
-        AlertDialog dialog = new AlertDialog.Builder(
-            this,
-            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
-        )
-            .setTitle(R.string.deeplink_join_title)
-            .setMessage(getString(R.string.deeplink_join_message, link.origin()))
-            .setPositiveButton(R.string.deeplink_confirm_join, (ignored, which) -> redeemJoin(link))
-            .setNegativeButton(R.string.action_cancel, null)
-            .create();
-        deepLinkDialog = dialog;
-        dialog.show();
-    }
-
-    private void redeemJoin(DeepLink link) {
-        new Thread(
-            () -> {
-                HttpURLConnection conn = null;
-                String redeemedUrl = null;
-                List<String> hostCookies = Collections.emptyList();
-                try {
-                    byte[] body = DeepLink.buildRedeemRequestBody(link.code())
-                        .getBytes(StandardCharsets.UTF_8);
-                    conn = (HttpURLConnection) new URL(
-                        link.origin() + Endpoints.Host.SPACE_INVITATIONS_DESKTOP_REDEEM
-                    ).openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(8000);
-                    conn.setReadTimeout(8000);
-                    conn.setRequestProperty("Accept", "application/json");
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setDoOutput(true);
-                    conn.setFixedLengthStreamingMode(body.length);
-                    try (OutputStream out = conn.getOutputStream()) {
-                        out.write(body);
-                    }
-                    int status = conn.getResponseCode();
-                    if (status >= 200 && status < 300) {
-                        List<String> setCookies = new ArrayList<>();
-                        Map<String, List<String>> headers = conn.getHeaderFields();
-                        if (headers != null) {
-                            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-                                if (
-                                    entry.getKey() != null
-                                        && entry.getKey().equalsIgnoreCase("Set-Cookie")
-                                        && entry.getValue() != null
-                                ) {
-                                    setCookies.addAll(entry.getValue());
-                                }
-                            }
-                        }
-                        hostCookies = OidcHandoff.extractHostSetCookies(setCookies);
-                        try (InputStream in = conn.getInputStream()) {
-                            ByteArrayOutputStream out = new ByteArrayOutputStream();
-                            byte[] buf = new byte[2048];
-                            int total = 0;
-                            int read;
-                            while ((read = in.read(buf)) != -1) {
-                                total += read;
-                                if (total > 16 * 1024) break;
-                                out.write(buf, 0, read);
-                            }
-                            if (total <= 16 * 1024) {
-                                String responseBody =
-                                    new String(out.toByteArray(), StandardCharsets.UTF_8);
-                                redeemedUrl =
-                                    DeepLink.parseRedeemResponseUrl(link.origin(), responseBody);
-                                if (redeemedUrl == null) {
-                                    String customCandidate =
-                                        DeepLink.parseCustomRedeemResponseUrl(
-                                            link.origin(),
-                                            responseBody
-                                        );
-                                    String customOrigin =
-                                        customCandidate == null
-                                            ? null
-                                            : SpaceAddress.originOf(customCandidate);
-                                    SpaceBootstrap attested =
-                                        customOrigin == null
-                                            ? null
-                                            : NehaSpacePlugin.fetchBootstrap(customOrigin);
-                                    String normalizedLinkRoot =
-                                        SpaceBootstrap.normalizeRootOrigin(link.origin());
-                                    if (
-                                        attested != null
-                                            && attested.isSubdomain()
-                                            && attested.isCustomDomain()
-                                            && normalizedLinkRoot != null
-                                            && normalizedLinkRoot.equals(
-                                                SpaceBootstrap.normalizeRootOrigin(
-                                                    attested.rootOrigin()
-                                                )
-                                            )
-                                    ) {
-                                        redeemedUrl = customCandidate;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (IOException | RuntimeException ignored) {
-                    redeemedUrl = null;
-                } finally {
-                    if (conn != null) conn.disconnect();
-                }
-
-                String finalUrl = redeemedUrl;
-                List<String> finalCookies = hostCookies;
-                if (finalUrl == null) {
-                    showErrorNotice(R.string.deeplink_join_failed);
-                    return;
-                }
-                String targetOrigin = SpaceAddress.originOf(finalUrl);
-                SpaceBootstrap bootstrap = targetOrigin == null
-                    ? null
-                    : NehaSpacePlugin.fetchBootstrap(targetOrigin);
-
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || targetOrigin == null) return;
-                    // Validate and persist the Space BEFORE writing Host cookies
-                    // so a refused space limit or hostname conflict never leaves
-                    // cookies behind in Android's CookieManager.
-                    SpaceStore store = new SpaceStore(this);
-                    try {
-                        if (!store.saveSpaceWithBootstrap(targetOrigin, bootstrap)) {
-                            showErrorNotice(
-                                getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
-                            );
-                            return;
-                        }
-                    } catch (IllegalArgumentException conflict) {
-                        showErrorNotice(R.string.error_hostname_conflict);
-                        return;
-                    }
-
-                    CookieManager cookies = CookieManager.getInstance();
-                    for (String header : finalCookies) {
-                        cookies.setCookie(link.origin(), header);
-                    }
-                    cookies.flush();
-                    NehaSpacePlugin.syncCatalogInBackground(this);
-
-                    openSpaceDirect(finalUrl, false);
-                });
-            },
-            "neha-deeplink-redeem"
-        ).start();
-    }
-
-    private void dismissDeepLinkDialog() {
-        AlertDialog dialog = deepLinkDialog;
-        deepLinkDialog = null;
-        if (dialog != null) dialog.dismiss();
     }
 
     /**
@@ -1786,7 +1495,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         removeExportListener();
         endVoiceCall();
         removeVoiceCallListener();
-        denyAllMediaPermissions();
+        if (mediaPermissions != null) mediaPermissions.dismissAll();
         if (directSession != null) directSession.leave();
         spaceRequested = false;
         pendingSpaceUrl = null;
@@ -1842,7 +1551,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             lastRequested = peerPage;
             lastSpaceUrl = peerPage;
             directSession.notePage(url);
-            UnifiedPushManager.Transport pushTransport = UnifiedPushManager.bridgeTransport(
+            PushHttpClient.Transport pushTransport = PushHttpClient.bridgeTransport(
                 directSession.bridgeForOrigin(origin),
                 directSession.cookieHeaderForOrigin(origin)
             );
@@ -2040,396 +1749,15 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     boolean showFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
-        if (callback == null) return false;
-        cancelPendingFileChooser();
-        if (
-            fileChooserLauncher == null ||
-            singleFileChooserLauncher == null ||
-            takePictureLauncher == null ||
-            cameraPermissionLauncher == null
-        ) {
-            callback.onReceiveValue(null);
-            return true;
-        }
-        pendingFileChooser = callback;
-        fileChooserMultiple =
-            params != null &&
-            params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
-        if (params != null && params.isCaptureEnabled()) {
-            pendingFileChooserCapture = true;
-            pendingCaptureFile = createCaptureFile();
-            pendingCaptureUri = pendingCaptureFile == null ? null : captureUri(pendingCaptureFile);
-            pendingCaptureFile = pendingCaptureUri == null ? null : pendingCaptureFile;
-            if (pendingCaptureUri == null) {
-                failPendingFileChooser(R.string.camera_unavailable);
-                return true;
-            }
-            if (
-                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                try {
-                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
-                } catch (RuntimeException refused) {
-                    failPendingFileChooser(R.string.camera_unavailable);
-                }
-                return true;
-            }
-            launchCapture();
-            return true;
-        }
-        String[] types = parseAcceptedTypes(params == null ? null : params.getAcceptTypes());
-        try {
-            if (fileChooserMultiple) {
-                fileChooserLauncher.launch(types);
-            } else {
-                singleFileChooserLauncher.launch(types);
-            }
-        } catch (RuntimeException refused) {
-            cancelPendingFileChooser();
-        }
-        return true;
-    }
-
-    private void deliverFileChooserResult(List<Uri> uris) {
-        ValueCallback<Uri[]> callback = pendingFileChooser;
-        boolean multiple = fileChooserMultiple;
-        pendingFileChooser = null;
-        fileChooserMultiple = false;
-        pendingFileChooserCapture = false;
-        if (callback == null) return;
-        if (uris == null || uris.isEmpty()) {
-            callback.onReceiveValue(null);
-            return;
-        }
-        List<Uri> chosen = new ArrayList<>(uris);
-        if (!multiple) chosen = chosen.subList(0, 1);
-        callback.onReceiveValue(chosen.toArray(new Uri[0]));
-    }
-
-    private void onTakePictureResult(boolean success) {
-        ValueCallback<Uri[]> callback = pendingFileChooser;
-        Uri capture = pendingCaptureUri;
-        File captureFile = pendingCaptureFile;
-        pendingFileChooser = null;
-        pendingFileChooserCapture = false;
-        pendingCaptureUri = null;
-        pendingCaptureFile = null;
-        boolean hasPhoto =
-            captureFile != null && captureFile.exists() && captureFile.length() > 0;
-        if (callback != null && capture != null && (success || hasPhoto)) {
-            callback.onReceiveValue(new Uri[] { capture });
-            return;
-        }
-        deleteCaptureFile(captureFile);
-        if (callback != null) callback.onReceiveValue(null);
-    }
-
-    private void onCameraPermissionResult(boolean granted) {
-        if (!pendingFileChooserCapture || pendingFileChooser == null) return;
-        if (granted) {
-            launchCapture();
-        } else {
-            failPendingFileChooser(R.string.file_chooser_camera_permission_denied);
-        }
-    }
-
-    private void launchCapture() {
-        Uri capture = pendingCaptureUri;
-        if (capture == null) {
-            failPendingFileChooser(R.string.camera_unavailable);
-            return;
-        }
-        try {
-            takePictureLauncher.launch(capture);
-        } catch (RuntimeException refused) {
-            failPendingFileChooser(R.string.camera_unavailable);
-        }
-    }
-
-    private void failPendingFileChooser(int messageRes) {
-        ValueCallback<Uri[]> callback = pendingFileChooser;
-        File captureFile = pendingCaptureFile;
-        pendingFileChooser = null;
-        fileChooserMultiple = false;
-        pendingFileChooserCapture = false;
-        pendingCaptureFile = null;
-        pendingCaptureUri = null;
-        deleteCaptureFile(captureFile);
-        if (callback != null) callback.onReceiveValue(null);
-        showErrorNotice(messageRes);
-    }
-
-    private void cancelPendingFileChooser() {
-        ValueCallback<Uri[]> callback = pendingFileChooser;
-        File captureFile = pendingCaptureFile;
-        pendingFileChooser = null;
-        fileChooserMultiple = false;
-        pendingFileChooserCapture = false;
-        pendingCaptureFile = null;
-        pendingCaptureUri = null;
-        deleteCaptureFile(captureFile);
-        if (callback != null) callback.onReceiveValue(null);
-    }
-
-    private void deleteCaptureFile(File file) {
-        if (file != null && file.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            file.delete();
-        }
-    }
-
-    private File createCaptureFile() {
-        File directory = new File(getCacheDir(), "captures");
-        if (!directory.exists() && !directory.mkdirs()) return null;
-        File file = new File(directory, "capture-" + System.currentTimeMillis() + ".jpg");
-        try {
-            if (!file.createNewFile()) return null;
-        } catch (IOException refused) {
-            return null;
-        }
-        return file;
-    }
-
-    private Uri captureUri(File file) {
-        try {
-            return FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
-        } catch (IllegalArgumentException refused) {
-            deleteCaptureFile(file);
-            return null;
-        }
-    }
-
-    private String[] parseAcceptedTypes(String[] accepted) {
-        List<String> types = new ArrayList<>();
-        if (accepted != null) {
-            for (String entry : accepted) {
-                if (entry == null) continue;
-                for (String raw : entry.split(",")) {
-                    String token = raw.trim();
-                    if (token.isEmpty()) continue;
-                    String mime;
-                    if (token.contains("/")) {
-                        if (token.startsWith("/") || token.endsWith("/")) {
-                            return new String[] { "*/*" };
-                        }
-                        mime = token.toLowerCase(Locale.ROOT);
-                    } else {
-                        String extension = token.startsWith(".") ? token.substring(1) : token;
-                        if (extension.isEmpty()) return new String[] { "*/*" };
-                        mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
-                            extension.toLowerCase(Locale.ROOT)
-                        );
-                        if (mime == null || mime.isEmpty()) return new String[] { "*/*" };
-                    }
-                    if (!types.contains(mime)) types.add(mime);
-                }
-            }
-        }
-        if (types.isEmpty()) types.add("*/*");
-        return types.toArray(new String[0]);
+        return fileChooser != null && fileChooser.showFileChooser(callback, params);
     }
 
     void requestMediaPermission(PermissionRequest request) {
-        if (request == null) return;
-        runOnUiThread(() -> handleMediaPermissionRequest(request));
-    }
-
-    private void handleMediaPermissionRequest(PermissionRequest request) {
-        if (isFinishing() || isDestroyed()) {
-            denyPermission(request);
-            return;
-        }
-        Uri originUri = request.getOrigin();
-        String origin = originUri == null ? null : originUri.toString();
-        String[] resources = request.getResources();
-        if (!MediaPermissionPolicy.allows(origin, resources, this::isSpaceAddress)) {
-            denyPermission(request);
-            return;
-        }
-        if (awaitingMediaPermission != null) {
-            // Android's system prompt belongs to the earlier request; a new
-            // request must not inherit its result.
-            denyPermission(request);
-            return;
-        }
-        denyPendingMediaPermission();
-        pendingMediaPermission = request;
-        pendingMediaResources = resources;
-        showMediaPermissionDialog(origin, resources);
+        if (mediaPermissions != null) mediaPermissions.request(request);
     }
 
     void cancelMediaPermissionRequest(PermissionRequest request) {
-        runOnUiThread(
-            () -> {
-                if (request == null) return;
-                if (request == pendingMediaPermission) {
-                    denyPendingMediaPermission();
-                } else if (request == awaitingMediaPermission) {
-                    denyAwaitingMediaPermission();
-                }
-            }
-        );
-    }
-
-    private void showMediaPermissionDialog(String origin, String[] resources) {
-        String host = SpaceAddress.labelOf(origin);
-        String directName = directSession.displayName(origin);
-        if (directName != null && !directName.isEmpty()) host = directName;
-        if (host == null || host.isEmpty()) host = origin;
-        AlertDialog.Builder builder = new AlertDialog.Builder(
-            this,
-            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
-        );
-        builder.setTitle(R.string.media_permission_title);
-        builder.setMessage(
-            getString(R.string.media_permission_message, host, mediaAccessLabel(resources))
-        );
-        builder.setPositiveButton(
-            R.string.media_permission_allow,
-            (dialog, which) -> allowPendingMediaPermission()
-        );
-        builder.setNegativeButton(
-            R.string.media_permission_deny,
-            (dialog, which) -> denyPendingMediaPermission()
-        );
-        builder.setOnCancelListener(ignored -> denyPendingMediaPermission());
-        AlertDialog dialog = builder.create();
-        mediaPermissionDialog = dialog;
-        dialog.show();
-    }
-
-    private String mediaAccessLabel(String[] resources) {
-        boolean camera = false;
-        boolean microphone = false;
-        for (String resource : resources) {
-            if (MediaPermissionPolicy.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
-                camera = true;
-            } else if (MediaPermissionPolicy.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-                microphone = true;
-            }
-        }
-        if (camera && microphone) return getString(R.string.media_permission_camera_microphone);
-        if (microphone) return getString(R.string.media_permission_microphone);
-        return getString(R.string.media_permission_camera);
-    }
-
-    private void allowPendingMediaPermission() {
-        PermissionRequest request = pendingMediaPermission;
-        String[] resources = pendingMediaResources;
-        pendingMediaPermission = null;
-        pendingMediaResources = null;
-        dismissMediaPermissionDialog();
-        if (request == null || resources == null) return;
-        List<String> missing = new ArrayList<>();
-        for (String resource : resources) {
-            String permission = mediaPermissionFor(resource);
-            if (permission == null) continue;
-            if (
-                ContextCompat.checkSelfPermission(this, permission) !=
-                PackageManager.PERMISSION_GRANTED &&
-                !missing.contains(permission)
-            ) {
-                missing.add(permission);
-            }
-        }
-        if (missing.isEmpty()) {
-            grantAllowedMediaResources(request, resources);
-            return;
-        }
-        awaitingMediaPermission = request;
-        awaitingMediaResources = resources;
-        if (mediaPermissionLauncher == null) {
-            denyAwaitingMediaPermission();
-            return;
-        }
-        try {
-            mediaPermissionLauncher.launch(missing.toArray(new String[0]));
-        } catch (RuntimeException refused) {
-            denyAwaitingMediaPermission();
-        }
-    }
-
-    private void onMediaSystemPermissionsResult() {
-        PermissionRequest request = awaitingMediaPermission;
-        String[] resources = awaitingMediaResources;
-        awaitingMediaPermission = null;
-        awaitingMediaResources = null;
-        if (request == null || resources == null) return;
-        grantAllowedMediaResources(request, resources);
-    }
-
-    private void grantAllowedMediaResources(PermissionRequest request, String[] resources) {
-        List<String> granted = new ArrayList<>();
-        for (String resource : resources) {
-            String permission = mediaPermissionFor(resource);
-            if (
-                permission != null &&
-                ContextCompat.checkSelfPermission(this, permission) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                granted.add(resource);
-            }
-        }
-        if (granted.isEmpty()) {
-            denyPermission(request);
-            return;
-        }
-        try {
-            request.grant(granted.toArray(new String[0]));
-        } catch (RuntimeException ignored) {
-            // The WebView may have released the request while Android asked.
-        }
-        // A voice conversation that opened before the microphone was allowed
-        // may have its keep-alive now.
-        reconcileVoiceCallService();
-    }
-
-    private static String mediaPermissionFor(String resource) {
-        if (MediaPermissionPolicy.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
-            return Manifest.permission.CAMERA;
-        }
-        if (MediaPermissionPolicy.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-            return Manifest.permission.RECORD_AUDIO;
-        }
-        return null;
-    }
-
-    private void denyPendingMediaPermission() {
-        PermissionRequest request = pendingMediaPermission;
-        pendingMediaPermission = null;
-        pendingMediaResources = null;
-        dismissMediaPermissionDialog();
-        if (request != null) denyPermission(request);
-    }
-
-    private void denyAwaitingMediaPermission() {
-        PermissionRequest request = awaitingMediaPermission;
-        awaitingMediaPermission = null;
-        awaitingMediaResources = null;
-        if (request != null) denyPermission(request);
-    }
-
-    private void denyAllMediaPermissions() {
-        denyAwaitingMediaPermission();
-        denyPendingMediaPermission();
-    }
-
-    private void dismissMediaPermissionDialog() {
-        AlertDialog dialog = mediaPermissionDialog;
-        mediaPermissionDialog = null;
-        if (dialog != null) {
-            dialog.setOnCancelListener(null);
-            dialog.dismiss();
-        }
-    }
-
-    private static void denyPermission(PermissionRequest request) {
-        try {
-            request.deny();
-        } catch (RuntimeException ignored) {
-            // The WebView already released the request.
-        }
+        if (mediaPermissions != null) mediaPermissions.cancel(request);
     }
 
     private void watchBack() {
@@ -2553,413 +1881,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    /**
-     * Downloads stay in Android's DownloadManager, not in the WebView, so the
-     * file lands in Downloads and the notification belongs to the system. The
-     * request carries the Space's cookie because the URL is same-origin with
-     * the page and the endpoint expects the signed-in session. A file from a
-     * direct Space cannot go that way: the system DownloadManager would have
-     * to carry the bridge gate, so the shell streams it itself.
-     */
-    private void download(
-        String url,
-        String userAgent,
-        String contentDisposition,
-        String mimeType,
-        long contentLength
-    ) {
-        if (url == null) return;
-        String scheme = schemeOf(url);
-        if (!scheme.equals("data") && !scheme.equals("http") && !scheme.equals("https")) {
-            showErrorNotice(R.string.download_unsupported);
-            return;
-        }
-        if (!hasStoragePermission()) {
-            pendingDownloadUrl = url;
-            pendingDownloadUserAgent = userAgent;
-            pendingDownloadContentDisposition = contentDisposition;
-            pendingDownloadMimeType = mimeType;
-            requestStoragePermissionIfNeeded();
-            return;
-        }
-        proceedDownload(url, userAgent, contentDisposition, mimeType);
-    }
-
-    private static String schemeOf(String url) {
-        String scheme = Uri.parse(url).getScheme();
-        return scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
-    }
-
-    /** Routes one download to the handler its address allows. */
-    private void proceedDownload(
-        String url,
-        String userAgent,
-        String contentDisposition,
-        String mimeType
-    ) {
-        if (schemeOf(url).equals("data")) {
-            saveDataLink(url, contentDisposition);
-        } else if (BridgeGate.isBridgeOrigin(SpaceAddress.originOf(url))) {
-            // A direct download never falls back to DownloadManager, even if
-            // the bridge stopped while a storage permission prompt was open.
-            startBridgeDownload(url, userAgent, contentDisposition, mimeType);
-        } else {
-            enqueueDownload(url, userAgent, contentDisposition, mimeType);
-        }
-    }
-
-    private boolean hasStoragePermission() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-            || ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void requestStoragePermissionIfNeeded() {
-        if (storagePermissionPending) return;
-        storagePermissionPending = true;
-        requestPermissions(
-            new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE },
-            DOWNLOAD_PERMISSION
-        );
-    }
-
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != DOWNLOAD_PERMISSION) return;
-        storagePermissionPending = false;
-        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        String exportMessage = pendingExportMessage;
-        pendingExportMessage = null;
-        String url = pendingDownloadUrl;
-        String userAgent = pendingDownloadUserAgent;
-        String contentDisposition = pendingDownloadContentDisposition;
-        String mimeType = pendingDownloadMimeType;
-        pendingDownloadUrl = null;
-        pendingDownloadUserAgent = null;
-        pendingDownloadContentDisposition = null;
-        pendingDownloadMimeType = null;
-        if (!granted) {
-            if (exportMessage != null || url != null) {
-                showErrorNotice(R.string.download_storage_permission);
-            }
-            return;
-        }
-        if (exportMessage != null) saveExportMessage(exportMessage);
-        if (url != null) proceedDownload(url, userAgent, contentDisposition, mimeType);
-    }
-
-    /**
-     * Streams a direct Space's file through its bridge into Downloads. The
-     * gate and the session cookies go to the loopback port in the request the
-     * shell writes itself; they are never handed to a system service.
-     */
-    private void startBridgeDownload(
-        String url,
-        String userAgent,
-        String contentDisposition,
-        String mimeType
-    ) {
-        BridgeInfo bridge = directSession.bridgeFor(url);
-        String cookie = directSession.cookieHeaderFor(url);
-        if (bridge == null || cookie == null) {
-            showErrorNotice(R.string.download_unsupported);
-            return;
-        }
-        directDownload.start(
-            bridge,
-            cookie,
-            url,
-            userAgent,
-            contentDisposition,
-            mimeType,
-            new DirectDownload.Listener() {
-                @Override
-                public void onStarted(String fileName) {
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(MainActivity.this, getString(R.string.download_started, fileName), Toast.LENGTH_SHORT).show();
-                    }
-                }
-
-                @Override
-                public void onSaved(String fileName) {
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(MainActivity.this, getString(R.string.download_saved, fileName), Toast.LENGTH_SHORT).show();
-                    }
-                }
-
-                @Override
-                public void onFailed() {
-                    showErrorNotice(R.string.download_failed);
-                }
-            }
-        );
-    }
-
-    private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {
-        if (url == null) return;
-        String name = DownloadName.fromContentDisposition(contentDisposition);
-        if (name == null) name = URLUtil.guessFileName(url, contentDisposition, mimeType);
-        if (name == null || name.isEmpty()) name = "download";
-        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
-
-        try {
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-            request.setMimeType(mimeType);
-            request.setTitle(name);
-            request.setDescription("Neha");
-            if (userAgent != null) request.addRequestHeader("User-Agent", userAgent);
-            String cookie = CookieManager.getInstance().getCookie(url);
-            if (cookie != null) request.addRequestHeader("Cookie", cookie);
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-            DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            manager.enqueue(request);
-            Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show();
-        } catch (RuntimeException refused) {
-            showErrorNotice(R.string.download_unsupported);
-        }
-    }
-
-    /**
-     * Decodes and saves a data: link off the main thread.
-     *
-     * <p>Images keep going to the system gallery under Pictures/Neha so other
-     * apps' image pickers see them. Small non-image links go to Downloads,
-     * like the export channel's files.
-     */
-    private void saveDataLink(String url, String contentDisposition) {
-        new Thread(
-            () -> {
-                String mimeType = ExportDownload.dataUrlMimeType(url);
-                if (mimeType != null && mimeType.startsWith("image/")) {
-                    saveImageDataLink(url, contentDisposition);
-                    return;
-                }
-                ExportDownload.Export export;
-                try {
-                    String headerName = DownloadName.fromContentDisposition(contentDisposition);
-                    export = ExportDownload.decodeDataUrl(
-                        url,
-                        headerName,
-                        System.currentTimeMillis()
-                    );
-                } catch (IllegalArgumentException refused) {
-                    showErrorNotice(R.string.download_unsupported);
-                    return;
-                }
-                saveExportAndNotify(export);
-            },
-            "neha-data-download"
-        ).start();
-    }
-
-    private void saveImageDataLink(String url, String contentDisposition) {
-        DataImageDownload.Image image;
-        try {
-            image = DataImageDownload.decode(url);
-        } catch (IllegalArgumentException refused) {
-            showErrorNotice(R.string.download_unsupported);
-            return;
-        }
-        String named = ExportDownload.dataUrlName(url);
-        if (named == null) named = DownloadName.fromContentDisposition(contentDisposition);
-        String fileName = image.fileNameFor(named, System.currentTimeMillis());
-        try {
-            saveImageToGallery(image, fileName);
-        } catch (IOException | RuntimeException failed) {
-            showErrorNotice(R.string.image_save_failed);
-            return;
-        }
-        runOnUiThread(
-            () -> {
-                if (isFinishing() || isDestroyed()) return;
-                Toast.makeText(
-                    this,
-                    getString(R.string.image_saved, fileName),
-                    Toast.LENGTH_SHORT
-                ).show();
-            }
-        );
-    }
-
-    /**
-     * Decodes the write-only export channel's JSON message off the main
-     * thread. The shell reads only filename, mimeType, and base64; every one
-     * must be a JSON string, and the decoded file must pass the allowlist,
-     * size, and filename rules in {@link ExportDownload}.
-     */
-    private void saveExportMessage(String json) {
-        new Thread(
-            () -> {
-                ExportDownload.Export export;
-                try {
-                    JSONObject message = new JSONObject(json);
-                    String filename = message.getString("filename");
-                    String mimeType = message.getString("mimeType");
-                    String base64 = message.getString("base64");
-                    export = ExportDownload.message(
-                        filename,
-                        mimeType,
-                        base64,
-                        System.currentTimeMillis()
-                    );
-                } catch (JSONException | IllegalArgumentException refused) {
-                    showErrorNotice(R.string.download_unsupported);
-                    return;
-                }
-                saveExportAndNotify(export);
-            },
-            "neha-export-download"
-        ).start();
-    }
-
-    private void saveExportAndNotify(ExportDownload.Export export) {
-        try {
-            saveExport(export);
-        } catch (IOException | RuntimeException failed) {
-            showErrorNotice(R.string.download_failed);
-            return;
-        }
-        runOnUiThread(
-            () -> {
-                if (isFinishing() || isDestroyed()) return;
-                Toast.makeText(
-                    this,
-                    getString(R.string.download_saved, export.fileName),
-                    Toast.LENGTH_SHORT
-                ).show();
-            }
-        );
-    }
-
-    private void saveExport(ExportDownload.Export export) throws IOException {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveExportToMediaStore(export);
-        } else {
-            saveExportToDownloadsDirectory(export);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private void saveExportToMediaStore(ExportDownload.Export export) throws IOException {
-        saveBytesToMediaStore(
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_DOWNLOADS,
-            export.fileName,
-            export.mimeType,
-            export.bytes
-        );
-    }
-
-    @SuppressWarnings("deprecation")
-    private void saveExportToDownloadsDirectory(ExportDownload.Export export) throws IOException {
-        File directory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw new IOException("Could not open the Downloads folder");
-        }
-        File target = DirectDownload.uniqueFile(directory, export.fileName);
-        boolean complete = false;
-        try (FileOutputStream output = new FileOutputStream(target)) {
-            output.write(export.bytes);
-            output.flush();
-            complete = true;
-        } finally {
-            if (!complete && target.exists() && !target.delete()) {
-                target.deleteOnExit();
-            }
-        }
-        MediaScannerConnection.scanFile(
-            getApplicationContext(),
-            new String[] { target.getAbsolutePath() },
-            new String[] { export.mimeType },
-            null
-        );
-    }
-
-    private void saveImageToGallery(DataImageDownload.Image image, String fileName) throws IOException {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveImageToMediaStore(image, fileName);
-        } else {
-            saveImageToPicturesDirectory(image, fileName);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private void saveImageToMediaStore(DataImageDownload.Image image, String fileName) throws IOException {
-        saveBytesToMediaStore(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            Environment.DIRECTORY_PICTURES + "/" + IMAGE_ALBUM,
-            fileName,
-            image.mimeType,
-            image.bytes
-        );
-    }
-
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private void saveBytesToMediaStore(
-        Uri collection,
-        String relativePath,
-        String fileName,
-        String mimeType,
-        byte[] bytes
-    ) throws IOException {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
-        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-        ContentResolver resolver = getContentResolver();
-        Uri item = resolver.insert(collection, values);
-        if (item == null) throw new IOException("MediaStore refused the entry");
-        boolean complete = false;
-        try {
-            try (OutputStream output = resolver.openOutputStream(item)) {
-                if (output == null) throw new IOException("MediaStore refused the stream");
-                output.write(bytes);
-                output.flush();
-            }
-            ContentValues published = new ContentValues();
-            published.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            if (resolver.update(item, published, null, null) <= 0) {
-                throw new IOException("MediaStore refused to publish");
-            }
-            complete = true;
-        } finally {
-            if (!complete) {
-                try {
-                    resolver.delete(item, null, null);
-                } catch (RuntimeException ignored) {
-                    // A failed pending row is removed on a best-effort basis.
-                }
-            }
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private void saveImageToPicturesDirectory(DataImageDownload.Image image, String fileName) throws IOException {
-        File pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-        File album = new File(pictures, IMAGE_ALBUM);
-        if (!album.exists() && !album.mkdirs()) {
-            throw new IOException("Could not create the pictures album");
-        }
-        File target = new File(album, fileName);
-        boolean complete = false;
-        try (FileOutputStream output = new FileOutputStream(target)) {
-            output.write(image.bytes);
-            output.flush();
-            complete = true;
-        } finally {
-            if (!complete && target.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                target.delete();
-            }
-        }
-        MediaScannerConnection.scanFile(
-            getApplicationContext(),
-            new String[] { target.getAbsolutePath() },
-            new String[] { image.mimeType },
-            null
-        );
+        if (downloads != null) downloads.onRequestPermissionsResult(requestCode, grantResults);
     }
 }

@@ -11,6 +11,7 @@ import type {
 } from "@/shared/api";
 import { commandsOf } from "@/test/builders";
 import ChatView from "./ChatView";
+import { chatPortsFromFlat } from "./chat/chatPorts.testkit";
 import GroupThreads from "./GroupThreads";
 
 const account: Account = {
@@ -237,66 +238,67 @@ describe("GroupThreads and ChatView unread perception", () => {
       },
     };
 
-    const view = render(() => (
-      <ChatView
-        conversationId="g1"
-        conversationLoaded={true}
-        account={account}
-        users={users}
-        bots={bots}
-        groups={[group]}
-        commands={commands}
-        pageEvents={0}
-        bot={null}
-        group={group}
-        computer={null}
-        messages={messages}
-        files={{}}
-        approvals={[]}
-        credentials={[]}
-        questions={{}}
-        submitting={false}
-        status="idle"
-        inFlightMode="queue"
-        queue={null}
-        busy={false}
-        canStop={false}
-        stopping={false}
-        onStop={() => {}}
-        activity={null}
-        stopped={null}
-        focus={null}
-        focusMessage={null}
-        onFocused={() => {}}
-        screenOpen={false}
-        onScreenToggle={() => {}}
-        waiting={null}
-        waitingRun={null}
-        claim={false}
-        onClaimed={() => {}}
-        controlRequestPending={false}
-        onControlRequest={() => {}}
-        deciding={null}
-        answering={null}
-        decidingQuestion={null}
-        error={null}
-        draft=""
-        edits={0}
-        onDraft={() => {}}
-        onEdit={() => {}}
-        onSend={async () => "sent"}
-        onDecide={() => {}}
-        onDecideQuestion={() => {}}
-        onSaveCredential={() => {}}
-        onGrantCredential={() => {}}
-        onDeclineCredential={() => {}}
-        onAllowAll={() => {}}
-        onBack={() => {}}
-        onBot={() => {}}
-        unreadThreads={unreadThreads}
-        openReadSeq="8"
-      />
-    ));
+    const view = render(() => {
+      const ports = chatPortsFromFlat({
+        conversationId: "g1",
+        conversationLoaded: true,
+        account: account,
+        users: users,
+        bots: bots,
+        groups: [group],
+        commands: commands,
+        pageEvents: 0,
+        bot: null,
+        group: group,
+        computer: null,
+        messages: messages,
+        files: {},
+        approvals: [],
+        credentials: [],
+        questions: {},
+        submitting: false,
+        status: "idle",
+        inFlightMode: "queue",
+        queue: null,
+        busy: false,
+        canStop: false,
+        stopping: false,
+        onStop: () => {},
+        activity: null,
+        stopped: null,
+        focus: null,
+        focusMessage: null,
+        onFocused: () => {},
+        screenOpen: false,
+        onScreenToggle: () => {},
+        waiting: null,
+        waitingRun: null,
+        claim: false,
+        onClaimed: () => {},
+        controlRequestPending: false,
+        onControlRequest: () => {},
+        deciding: null,
+        answering: null,
+        decidingQuestion: null,
+        error: null,
+        draft: "",
+        edits: 0,
+        onDraft: () => {},
+        onEdit: () => {},
+        onSend: async () => "sent",
+        onDecide: () => {},
+        onDecideQuestion: () => {},
+        onSaveCredential: () => {},
+        onGrantCredential: () => {},
+        onDeclineCredential: () => {},
+        onAllowAll: () => {},
+        onBack: () => {},
+        onBot: () => {},
+        unreadThreads: unreadThreads,
+        openReadSeq: "8",
+      });
+      return <ChatView {...ports} />;
+    });
 
     // Continuity divider sits above the first unread non-self message (m2, seq 12 > 8).
     expect(view.getByText("New since last visit")).toBeTruthy();

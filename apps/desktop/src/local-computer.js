@@ -725,9 +725,6 @@ async function pollRemotePairing(spaceUrl, device, pollSecret, { fetchImpl = fet
   throw new Error("the Space answered an unusable pairing poll");
 }
 
-const STATUS_TARGET = "neha::computer::status";
-// The daemon's action span and its one per-Action record share this target.
-const ACTION_TARGET = "neha::computer";
 /** The connect-failure reason that means the Space refused the pairing token. */
 const CREDENTIAL_REJECTED = "credential";
 // Controller statuses for a Local Computer whose daemon is alive but cannot
@@ -842,148 +839,125 @@ function killDaemonGroups(pid, log, hooks = {}) {
 }
 
 /**
- * Reads only status records from the desktop-managed daemon's JSON stderr.
+ * Parses one line from the Desktop-managed daemon's stdout control pipe.
  *
- * Update records belong to the daemon's own target (`neha::computer`) and
- * arrive as its protocol answer instead of a connected state, so they are
- * recognized without the status target. A version mismatch means this
- * machine's daemon needs updating; a space-outdated answer means the Space is
- * older than the daemon. `computer.update_available` is recognized as a hint
- * for a daemon that stays connected.
+ * The daemon writes one NDJSON `DesktopControlEvent` per line only when this
+ * shell starts it (`NEHA_DESKTOP_MANAGED=1`); its `tracing` output stays on
+ * stderr as diagnostics and is never parsed. Every field the shell acts on is
+ * checked here, so a line that does not name a known event with usable fields
+ * is not an event.
+ *
+ * The Desktop shell and its bundled daemon ship in lockstep, so this protocol
+ * has no version negotiation: the shell does not fall back to the old stderr
+ * tracing records or the old update handoff shape.
+ *
+ * A `desktop_update` event carries the short-lived `desktop_feed_ticket`; the
+ * caller hands its request to the updater and never logs it.
  * @param {string} line
+ * @returns {
+ *   | { type: "connected" }
+ *   | { type: "disconnected" }
+ *   | { type: "screen", change: "opened" | "closed" | "control_changed", viewers: number, controlled: boolean }
+ *   | { type: "action", phase: "started" | "finished" | "cancelled", bot_id: string, status: string | null }
+ *   | { type: "connect_failed", reason: string }
+ *   | { type: "update_required", reason: string }
+ *   | { type: "update_available" }
+ *   | { type: "desktop_update", request: { request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null } }
+ *   | null
+ * }
  */
-function localComputerStatus(line) {
+function parseDesktopControlEvent(line) {
   let record;
   try {
     record = JSON.parse(line);
   } catch {
     return null;
   }
-  if (record?.service !== "neha-computer") return null;
-  if (record.event === "computer.update_required") {
-    return record.reason === "space_outdated" ? SPACE_OUTDATED_STATUS : NEEDS_UPDATE_STATUS;
-  }
-  if (record.event === "computer.update_available") return UPDATE_AVAILABLE_STATUS;
-  if (record.event === "computer.connect.failed") {
-    if (record.reason === "version_mismatch") return NEEDS_UPDATE_STATUS;
-    if (record.reason === "space_outdated") return SPACE_OUTDATED_STATUS;
-    return null;
-  }
-  if (record.target !== STATUS_TARGET) return null;
-  switch (record.event) {
-    case "computer.connected":
-      return "Online";
-    case "computer.disconnected":
-      return "Offline";
-    case "computer.screen.opened":
-    case "computer.screen.closed":
-    case "computer.control.changed":
+  if (!isPlainObject(record)) return null;
+  // Each branch below validates the fields it reads before using them.
+  const fields = /** @type {Record<string, any>} */ (record);
+  if (typeof fields.event !== "string") return null;
+  switch (fields.event) {
+    case "connected":
+      return { type: "connected" };
+    case "disconnected":
+      return { type: "disconnected" };
+    case "screen": {
       if (
-        !Number.isSafeInteger(record.viewers) ||
-        record.viewers < 0 ||
-        typeof record.controlled !== "boolean"
-      )
+        fields.change !== "opened" &&
+        fields.change !== "closed" &&
+        fields.change !== "control_changed"
+      ) {
         return null;
-      if (record.controlled) return "Controlled remotely";
-      return record.viewers > 0 ? "Being watched remotely" : "Online";
+      }
+      if (!Number.isSafeInteger(fields.viewers) || fields.viewers < 0) return null;
+      if (typeof fields.controlled !== "boolean") return null;
+      return {
+        type: "screen",
+        change: fields.change,
+        viewers: fields.viewers,
+        controlled: fields.controlled,
+      };
+    }
+    case "action": {
+      if (
+        fields.phase !== "started" &&
+        fields.phase !== "finished" &&
+        fields.phase !== "cancelled"
+      ) {
+        return null;
+      }
+      if (typeof fields.bot_id !== "string" || fields.bot_id === "") return null;
+      if (
+        fields.status !== undefined &&
+        fields.status !== null &&
+        typeof fields.status !== "string"
+      ) {
+        return null;
+      }
+      return {
+        type: "action",
+        phase: fields.phase,
+        bot_id: fields.bot_id,
+        status: fields.status ?? null,
+      };
+    }
+    case "connect_failed":
+      if (typeof fields.reason !== "string" || fields.reason === "") return null;
+      return { type: "connect_failed", reason: fields.reason };
+    case "update_required":
+      if (typeof fields.reason !== "string" || fields.reason === "") return null;
+      return { type: "update_required", reason: fields.reason };
+    case "update_available":
+      return { type: "update_available" };
+    case "desktop_update": {
+      const request = desktopUpdateRequest(fields);
+      return request === null ? null : { type: "desktop_update", request };
+    }
     default:
       return null;
   }
 }
 
 /**
- * The reason one daemon stderr line reports a failed Space connection, or null.
- *
- * The managed daemon keeps retrying by itself; a `credential` reason means the
- * Space refused the saved pairing token, which only a fresh pairing can repair.
- * The line is read without its target so a daemon that names the record on a
- * neighbouring target is still recognized.
- * @param {string} line
- */
-function localComputerConnectFailure(line) {
-  let record;
-  try {
-    record = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  if (record?.service !== "neha-computer" || record.event !== "computer.connect.failed") {
-    return null;
-  }
-  return typeof record.reason === "string" && record.reason !== "" ? record.reason : null;
-}
-
-/**
- * Whether one daemon stderr line records a finished remote Action.
- *
- * The daemon reports an Action when it finishes, never when it starts; that
- * record is the only action-level signal the desktop-managed daemon emits.
- * The shell uses it as evidence that a Space is working on this computer now.
- * @param {string} line
- */
-function localComputerActionPhase(line) {
-  let record;
-  try {
-    record = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  if (
-    record?.service !== "neha-computer" ||
-    record.target !== ACTION_TARGET ||
-    record.event !== "computer.action" ||
-    typeof record.bot_id !== "string" ||
-    record.bot_id === ""
-  ) {
-    return null;
-  }
-  // A daemon that predates the phase field reported only finished actions.
-  if (record.phase === "started" || record.phase === "cancelled") return record.phase;
-  return "finished";
-}
-
-/** Whether one daemon stderr line records a remote Action.
- * @param {string} line
- */
-function isLocalComputerAction(line) {
-  return localComputerActionPhase(line) !== null;
-}
-
-/** The daemon's event for an update the Desktop shell must install itself. */
-const DESKTOP_UPDATE_EVENT = "computer.update.desktop";
-
-/**
- * The update request a daemon stderr line hands to the Desktop shell, or null.
+ * The update request a `desktop_update` control event hands to the shell.
  *
  * A Desktop-managed daemon never replaces its bundled Computer itself. When
- * the Space asks it to update, it writes one `computer.update.desktop` record
- * on its own target and the shell downloads the app update instead. The record
- * names the request, the Space that asked (so the shell can address the
- * proxy feed), and the short-lived ticket the Space issued for that download.
- * That ticket is the only credential here and is limited to this request's
- * short-lived feed downloads from that Space; the Computer's own token never
- * travels on stderr.
+ * the Space asks it to update, it writes one `desktop_update` event and the
+ * shell downloads the app update instead. The event names the request, the
+ * Space that asked (so the shell can address the proxy feed), and the
+ * short-lived ticket the Space issued for that download. That ticket is the
+ * only credential here and is limited to this request's short-lived feed
+ * downloads from that Space; the Computer's own token never travels on this
+ * pipe.
  *
  * The shape is checked field by field: a record without a usable request id,
  * target version, or same-origin manifest path is not an answer to trust, and
  * the ticket is read only as a non-empty string.
- * @param {string} line
+ * @param {Record<string, unknown>} record
  * @returns {{ request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null } | null}
  */
-function localComputerDesktopUpdate(line) {
-  let record;
-  try {
-    record = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  if (
-    record?.service !== "neha-computer" ||
-    record.target !== ACTION_TARGET ||
-    record.event !== DESKTOP_UPDATE_EVENT
-  ) {
-    return null;
-  }
+function desktopUpdateRequest(record) {
   const { request_id, target_version, manifest_path } = record;
   if (typeof request_id !== "string" || request_id === "") return null;
   if (typeof target_version !== "string" || target_version === "") return null;
@@ -1009,25 +983,72 @@ function localComputerDesktopUpdate(line) {
   };
 }
 
-/** Removes a Desktop feed ticket before any daemon output reaches a log.
+/**
+ * The controller status one control event reports, or null when the event
+ * does not change the connection status.
+ * @param {NonNullable<ReturnType<typeof parseDesktopControlEvent>>} event
+ * @returns {string | null}
+ */
+function desktopControlStatus(event) {
+  switch (event.type) {
+    case "connected":
+      return "Online";
+    case "disconnected":
+      return "Offline";
+    case "screen":
+      if (event.controlled) return "Controlled remotely";
+      return event.viewers > 0 ? "Being watched remotely" : "Online";
+    case "update_required":
+      return event.reason === "space_outdated" ? SPACE_OUTDATED_STATUS : NEEDS_UPDATE_STATUS;
+    case "update_available":
+      return UPDATE_AVAILABLE_STATUS;
+    case "connect_failed":
+      if (event.reason === "version_mismatch") return NEEDS_UPDATE_STATUS;
+      if (event.reason === "space_outdated") return SPACE_OUTDATED_STATUS;
+      return null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A `desktop_feed_ticket` key and its value in text that is not valid JSON
+ * (truncated, prefixed, or a text log line). The value may be a JSON-quoted
+ * string (possibly escaped or truncated), a bare token, or a structured value
+ * that is redacted to the end of the line.
+ */
+const FEED_TICKET_TEXT =
+  /((?:\\?["'])?desktop_feed_ticket(?:\\?["'])?\s*[:=]\s*)(?:\\?"(?:[^"\\]|\\.)*\\?"?|\\?'(?:[^'\\]|\\.)*\\?'?|[[{][^\n]*|(?:[^\s,;&}\]]|\\.)+)/gi;
+
+/**
+ * Redacts a feed ticket from raw text that is not valid JSON.
+ * @param {string} line
+ * @returns {string}
+ */
+function redactFeedTicketText(line) {
+  return line.replace(FEED_TICKET_TEXT, (_match, prefix) => `${prefix}"[redacted]"`);
+}
+
+/**
+ * Removes a Desktop feed ticket before any daemon output reaches a log.
+ *
  * The ticket itself travels only on the daemon's private stdout control pipe;
- * this is defense in depth for older or malformed stderr records.
+ * this is defense in depth for a malformed, truncated, or prefixed record on
+ * either stream. A valid record is rewritten through JSON; every line is also
+ * scrubbed as text so a ticket that is not valid JSON never reaches a log.
  * @param {string} line
  * @returns {string}
  */
 function redactLocalComputerLogLine(line) {
+  let text = line;
   try {
     const record = JSON.parse(line);
-    if (
-      isPlainObject(record) &&
-      Object.hasOwn(record, "desktop_feed_ticket") &&
-      typeof record.desktop_feed_ticket === "string"
-    ) {
+    if (isPlainObject(record) && Object.hasOwn(record, "desktop_feed_ticket")) {
       record.desktop_feed_ticket = "[redacted]";
-      return JSON.stringify(record);
+      text = JSON.stringify(record);
     }
   } catch {}
-  return line;
+  return redactFeedTicketText(text);
 }
 
 /** Close the owned daemon's stdin so it releases held input and joins viewers.
@@ -1105,20 +1126,14 @@ function stopComputerDaemon(
 }
 
 module.exports = {
-  ACTION_TARGET,
   CREDENTIAL_REJECTED,
-  DESKTOP_UPDATE_EVENT,
-  STATUS_TARGET,
   applyPairing,
+  desktopControlStatus,
   detectedMachineName,
   findPairing,
-  isLocalComputerAction,
-  localComputerActionPhase,
-  localComputerConnectFailure,
-  localComputerDesktopUpdate,
   localComputerId,
-  localComputerStatus,
   NEEDS_UPDATE_STATUS,
+  parseDesktopControlEvent,
   SPACE_OUTDATED_STATUS,
   UPDATE_AVAILABLE_STATUS,
   machineName,

@@ -230,7 +230,7 @@ fn resolve_selectable_model(
                 "the Bot's Model is disabled; choose another Model",
             ));
         }
-        if !model.tools {
+        if model.is_voice_only() || !model.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
             ));
@@ -244,7 +244,7 @@ fn resolve_selectable_model(
             .find(|model| model.id == selected)
             .cloned()
     }) {
-        if !model.tools {
+        if model.is_voice_only() || !model.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
             ));

@@ -1226,6 +1226,49 @@ describe("CompanionBar", () => {
     expect(actions).toContainEqual({ type: "openMain" });
   });
 
+  it("shows the owning Space and Bot name for a live call from another Space", async () => {
+    const actions: CompanionAction[] = [];
+    installBridge(
+      sampleState({
+        multiSpace: true,
+        activeSpaceKey: "local",
+        spaces: [
+          { key: "local", label: "This computer", active: true },
+          { key: "space-b", label: "Study", active: false },
+        ],
+        bots: [
+          {
+            id: "b1",
+            name: "Neha",
+            state: "idle",
+            waiting: 0,
+            primary: true,
+            chatId: "c1",
+          },
+        ],
+        voice: {
+          active: true,
+          botId: "b2",
+          botName: "Planner",
+          spaceKey: "space-b",
+          spaceLabel: "Study",
+          phase: "listening",
+          muted: false,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+      actions,
+    );
+    const view = render(() => <CompanionBar />);
+    await waitFor(() => expect(view.getByText("Planner")).toBeTruthy());
+    expect(view.getByText("In Study")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Hang up" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Start voice chat" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Hang up" }));
+    expect(actions).toContainEqual({ type: "stopVoice" });
+  });
+
   it("localizes the live call status and controls", async () => {
     flush(() => setLocale("zh-CN"));
     try {

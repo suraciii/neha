@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, Computer } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import ComputerTab from "./ComputerTab";
 
 // The legacy fenced Local Computer declares its sandbox. A native Local

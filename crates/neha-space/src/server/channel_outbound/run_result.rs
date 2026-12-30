@@ -426,10 +426,12 @@ async fn deliver_finished_result(
             .resolve_locale(&connection, run.locale.as_deref())
             .await;
         let text = if data.status == RunStatus::Failed {
-            copy::run_failed(
-                locale,
-                &truncate_error_for(data.error.as_deref().unwrap_or_default(), locale),
-            )
+            let raw_error = data.error.as_deref().unwrap_or_default();
+            let error_code = data
+                .error_code
+                .as_deref()
+                .or_else(|| neha_record::state::runs::legacy_error_code(raw_error));
+            copy::localized_run_failure(locale, error_code, raw_error)
         } else {
             compose_finished_reply_text_with_widgets(
                 run.reply_text.as_deref(),

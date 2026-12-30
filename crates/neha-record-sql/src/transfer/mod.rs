@@ -8,6 +8,15 @@
 pub mod export;
 pub mod import;
 
+/// The oldest reader floor a Transfer archive may carry.
+///
+/// Current readers no longer maintain the pre-78 compatibility fallbacks, so
+/// an archive whose `min_reader_version` promises an older reader cannot be
+/// imported without losing the facts those fallbacks reconstructed. Export and
+/// import both refuse it.
+pub const MIN_TRANSFER_READER_VERSION: i64 =
+    neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION;
+
 /// The ordered whitelist of business tables carried by an export archive.
 ///
 /// The order is part of the format: `data/<table>.jsonl` entries and the

@@ -68,7 +68,7 @@ public class NehaSpacePlugin extends Plugin {
     private Runnable authEndedListener;
 
     private interface DirectPushTask {
-        void run(UnifiedPushManager.Transport transport) throws Exception;
+        void run(PushHttpClient.Transport transport) throws Exception;
     }
 
     private interface DirectPushCompletion {
@@ -1008,8 +1008,8 @@ public class NehaSpacePlugin extends Plugin {
                 new DirectSession.BridgeCallback() {
                     @Override
                     public void ready(BridgeInfo bridge, String cookieHeader) {
-                        UnifiedPushManager.Transport transport =
-                            UnifiedPushManager.bridgeTransport(bridge, cookieHeader);
+                        PushHttpClient.Transport transport =
+                            PushHttpClient.bridgeTransport(bridge, cookieHeader);
                         new Thread(
                             () -> {
                                 String error = null;

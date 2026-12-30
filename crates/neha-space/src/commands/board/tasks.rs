@@ -274,23 +274,6 @@ pub(crate) struct TaskCreateOptions {
     pub(crate) source_chat: Option<Id>,
 }
 
-/// Refuses schema-73 writes (`TaskState::Draft`, `Task.title`, `GroupArchived`)
-/// while a PostgreSQL rolling upgrade still has N-1 Pods (`min_reader_version < 73`).
-pub(crate) async fn require_unified_group_task_writable(
-    store: &neha_record_sql::store::ProjectedStore,
-) -> Result<(), ApiError> {
-    if !store
-        .unified_group_task_writable()
-        .await
-        .map_err(store_error)?
-    {
-        return Err(ApiError::unavailable(
-            "this Space is mid-upgrade; finish migrate-schema --contract before using Draft Tasks, Task titles, or Group archive",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn normalize_optional_title(title: Option<String>) -> Result<Option<String>, ApiError> {
     let Some(raw) = title else {
         return Ok(None);
@@ -507,9 +490,6 @@ async fn create_task(
             deduped_file_ids.push(file_id);
         }
     }
-    if title.is_some() || initial_state == Some(TaskState::Draft) {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -652,8 +632,6 @@ async fn create_task(
         {
             existing.id
         } else {
-            crate::commands::file_quota::check_file_reader(context.core.store.backend(), file.size)
-                .await?;
             let new_file_id = Id::new();
             cloned_file_events.push(neha::record::FileAdded {
                 file: new_file_id,
@@ -892,9 +870,6 @@ pub(in crate::commands) async fn task_promote(
     } = command;
     let title = normalize_optional_title(title)?;
     let initial_state = check_backlog_state(initial_state)?;
-    if title.is_some() || initial_state == Some(TaskState::Draft) {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -1145,9 +1120,6 @@ pub(in crate::commands) async fn task_update(
         ));
     }
     let title = normalize_optional_title(title)?;
-    if title.is_some() || clear_title {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -1784,9 +1756,6 @@ pub(in crate::commands) async fn task_set_state(
     } = command;
     check_backlog_state(Some(target))?;
     let title = normalize_optional_title(title)?;
-    if target == TaskState::Draft || title.is_some() {
-        require_unified_group_task_writable(context.core.store).await?;
-    }
     if let Some(mut outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {

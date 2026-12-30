@@ -1,11 +1,16 @@
-import type { Message } from "@/shared/api";
+import type { Account, Bot, Chat, Group, Message, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { ChatViewProps } from "./props";
 
-type ChatIdentityProps = Pick<
-  ChatViewProps,
-  "account" | "bot" | "chat" | "group" | "bots" | "users"
->;
+// The names a Chat renders for its members, read from a flat live source so
+// the header, stream, and composer can share one identity projection.
+export interface ChatIdentityProps {
+  account: Account;
+  bot: Bot | null;
+  chat?: Chat | null;
+  group?: Group | null;
+  bots?: Bot[];
+  users: User[];
+}
 
 // The names a Chat renders for its members. A Group Message resolves its author
 // from that Message, including the deleted-name marker, rather than from the

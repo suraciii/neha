@@ -19,6 +19,7 @@ import {
   vaultDefaults,
   vaultEntryPreview,
   vaultPublicValues,
+  vaultRequestSchema,
   vaultRequestTarget,
   vaultReuseCandidates,
   vaultSecretValues,
@@ -104,7 +105,7 @@ function isRequestWaiting(request: VaultRequest): boolean {
 // either inside a standalone CredentialCard or once at the timeline level so
 // stream updates never unmount an open form mid-typing.
 export function CredentialDialog(props: CredentialDialogProps) {
-  const schema = () => props.request.schema ?? null;
+  const schema = createMemo(() => vaultRequestSchema(props.request));
   const structured = () => schema() !== null;
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const waiting = () => isRequestWaiting(props.request);
@@ -120,7 +121,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
     untrack(() => (strongMatch() ? "existing" : "new")),
   );
   const [values, setValues] = createSignal<Record<string, unknown>>(
-    untrack(() => vaultDefaults(props.request.schema, props.request.defaults)),
+    untrack(() => vaultDefaults(schema(), props.request.defaults)),
   );
   const [secrets, setSecrets] = createSignal<Record<string, string>>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});

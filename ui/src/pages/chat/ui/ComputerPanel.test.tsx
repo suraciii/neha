@@ -15,7 +15,7 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel, dayLabel, timeOfDay } from "@/shared/lib/format";
-import { botUsageOf, runListItem } from "@/test/fakeSpace";
+import { botUsageOf, runListItem } from "@/test/builders";
 import type { AutomationState } from "../model/automation";
 import ComputerPanel from "./ComputerPanel";
 import { preloadScreenPanel } from "./preloadScreenPanel";

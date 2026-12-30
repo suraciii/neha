@@ -91,12 +91,6 @@ async fn write_bot_tasks(
             return Err(ApiError::invalid_argument("start_run requires an assignee"));
         }
     }
-    if tasks
-        .iter()
-        .any(|item| item.title.is_some() || item.state == Some(TaskState::Draft))
-    {
-        tasks::require_unified_group_task_writable(store).await?;
-    }
     let gate = runs.gate(bot).await;
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -652,9 +646,6 @@ pub(crate) async fn attach_from_bot(
     let BoardRun { bot, run, acting } = run;
     let title = tasks::normalize_optional_title(title)?;
     let initial_state = tasks::check_backlog_state(initial_state)?.unwrap_or(TaskState::Draft);
-    if title.is_some() || initial_state == TaskState::Draft {
-        tasks::require_unified_group_task_writable(store).await?;
-    }
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
     let (thread_root, run_message, run_chat, external_taint) = {
@@ -855,9 +846,6 @@ pub(crate) async fn set_state_from_bot(
     let BoardRun { bot, run, acting } = run;
     tasks::check_backlog_state(Some(target))?;
     let title = tasks::normalize_optional_title(title)?;
-    if target == TaskState::Draft || title.is_some() {
-        tasks::require_unified_group_task_writable(store).await?;
-    }
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
     let (run_chat, run_thread) = {

@@ -24,7 +24,6 @@ use neha::coding_conversation::{CodingAgentKind, CodingTurnStatus, detect_coding
 use neha::computer::ProcessInfo;
 use neha::computer::{SessionEnded, SessionEvent, SyncedProcessSession};
 use neha::id::Id;
-use neha::time::Timestamp;
 use neha::vault::SecretString;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -227,9 +226,10 @@ fn is_bidi_control(character: char) -> bool {
     )
 }
 
-/// Returns the current Unix time in milliseconds, the record's column unit.
-fn now_millis() -> i64 {
-    Timestamp::now().as_microseconds() / 1_000
+/// Returns the current Unix time in milliseconds, the record's column unit,
+/// read from the Space's injected clock.
+fn now_millis(plane: &PlaneHolder) -> i64 {
+    plane.expiry.clock().now().as_microseconds() / 1_000
 }
 
 /// The injected background exit write failures by session, for tests.
@@ -282,7 +282,7 @@ async fn record_background_exit(
     plane
         .store
         .processes()
-        .mark_background_process_exited(computer, session.to_owned(), exit_code, now_millis())
+        .mark_background_process_exited(computer, session.to_owned(), exit_code, now_millis(plane))
         .await
 }
 
@@ -477,6 +477,10 @@ pub async fn capture_conversation(
     else {
         return;
     };
+    let mut turn = turn;
+    if let Some(kind) = coding_agent_kind(&row) {
+        neha::coding_conversation::sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
+    }
     let Some(snapshot) = captured_snapshot(&turn, Some(&scrubber), true, stopped) else {
         return;
     };
@@ -1111,7 +1115,7 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
                     computer,
                     sync.session.clone(),
                     sync.exit_code,
-                    now_millis(),
+                    now_millis(plane),
                 )
                 .await;
             sessions.background_ended(computer, &sync.session);
@@ -1284,7 +1288,7 @@ pub async fn wake_unregistered_exit(
         let _ = plane
             .store
             .processes()
-            .mark_background_process_exited(computer, session.clone(), None, now_millis())
+            .mark_background_process_exited(computer, session.clone(), None, now_millis(plane))
             .await;
     }
     sessions.background_ended(computer, &session);
@@ -1375,7 +1379,7 @@ pub async fn finish_reconciled_end(
     let _ = plane
         .store
         .processes()
-        .mark_background_process_exited(computer, session.clone(), None, now_millis())
+        .mark_background_process_exited(computer, session.clone(), None, now_millis(plane))
         .await;
     sessions.background_ended(computer, &session);
     let acting_user_id = row.acting_user_id;
@@ -1543,7 +1547,7 @@ pub async fn startup_reconcile(
         .await?;
     let local_hosted = plane.in_process_hosted;
     let sessions = plane.process_sessions();
-    let now = now_millis();
+    let now = now_millis(plane);
     let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
     for summary in summaries {
@@ -1596,7 +1600,7 @@ pub async fn startup_reconcile(
                     row.computer_id,
                     row.session_id.clone(),
                     None,
-                    now_millis(),
+                    now_millis(plane),
                 )
                 .await;
             delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
@@ -1889,7 +1893,7 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
         }
     };
     let sessions = plane.process_sessions();
-    let now = now_millis();
+    let now = now_millis(&plane);
     let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
     let metadata_retention =
@@ -1995,7 +1999,7 @@ async fn stop_and_forget(
                     row.computer_id,
                     row.session_id.clone(),
                     None,
-                    now_millis(),
+                    now_millis(plane),
                 )
                 .await;
             plane

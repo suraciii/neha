@@ -223,6 +223,76 @@ describe("VoiceModelsFold", () => {
     expect(voice).toHaveBeenCalledOnce();
   });
 
+  it("tags streaming-only dictation Models and shows the automatic live voice Model read-only", async () => {
+    const deepgramFlux: VoiceModelOption = {
+      ...openaiTranscribe,
+      provider_id: "p-deepgram",
+      provider_name: "Deepgram",
+      model_id: "m-flux",
+      model: "flux-general-en",
+      display_name: "Deepgram Flux",
+      streaming_only: true,
+    };
+    const liveModel = {
+      provider_id: "p-dashscope",
+      provider_name: "DashScope",
+      provider_scope: "space" as const,
+      model_id: "m-omni",
+      model: "qwen3.5-omni-flash-realtime",
+      display_name: "Qwen3.5 Omni Realtime",
+    };
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(
+      config({
+        auto: deepgramFlux,
+        models: [deepgramFlux, openaiTranscribe],
+        realtime: { available: true, auto: liveModel, models: [liveModel] },
+      }),
+    );
+    const view = renderFold();
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · Deepgram"));
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    expect(Array.from(selectOf("transcribe").options).map((option) => option.textContent)).toEqual([
+      "Auto (recommended)",
+      "Deepgram · Deepgram Flux · Space · Streaming only",
+      "OpenAI · GPT-4o Transcribe · Space",
+    ]);
+    expect(within(dialog()).getAllByText("Streaming only").length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog()).getByText("Live voice")).toBeTruthy();
+    expect(within(dialog()).getByText("Qwen3.5 Omni Realtime")).toBeTruthy();
+    expect(within(dialog()).getByText("DashScope")).toBeTruthy();
+    expect(
+      within(dialog()).getByText("Selected automatically for live voice conversations."),
+    ).toBeTruthy();
+    expect(within(dialog()).queryByRole("combobox", { name: "Live voice" })).toBeNull();
+  });
+
+  it("names a realtime-only live voice setup instead of claiming no voice Provider exists", async () => {
+    const liveModel = {
+      provider_id: "p-dashscope",
+      provider_name: "DashScope",
+      provider_scope: "space" as const,
+      model_id: "m-omni",
+      model: "qwen3.5-omni-flash-realtime",
+      display_name: "Qwen3.5 Omni Realtime",
+    };
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(
+      config({
+        available: false,
+        auto: null,
+        models: [],
+        tts: { available: false, auto: null, models: [] },
+        realtime: { available: true, auto: liveModel, models: [liveModel] },
+      }),
+    );
+    const view = renderFold({ providers: [], models: [] });
+    openDialog(view);
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · DashScope"));
+    expect(within(dialog()).getByText("Live voice")).toBeTruthy();
+    expect(within(dialog()).getByText("Qwen3.5 Omni Realtime")).toBeTruthy();
+    expect(within(dialog()).queryByText("No voice Provider is connected yet.")).toBeNull();
+  });
+
   it("lists Cartesia TTS only under Read aloud and selects it for previews", async () => {
     vi.spyOn(api, "voiceConfig").mockResolvedValue(
       config({

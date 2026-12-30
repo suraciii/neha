@@ -55,6 +55,11 @@ export interface CompanionDictationResult {
 export interface CompanionVoice {
   active: boolean;
   botId: string | null;
+  /** The Bot's name, including when the call belongs to another Space. */
+  botName?: string | null;
+  /** The Space that owns an active call; the Bar may be showing another Space. */
+  spaceKey?: string | null;
+  spaceLabel?: string | null;
   phase: string;
   muted: boolean;
   canVoice: boolean;
@@ -151,6 +156,8 @@ export interface CompanionState {
   barSubmitting?: boolean;
   /** True while the Quick Ask bar is pinned to stay visible across focus changes. */
   barPinned?: boolean;
+  /** Increments when a call starts; the Bar retires in-bar dictation immediately. */
+  barDictationCancelSeq?: number;
   reply: CompanionReply | null;
   /** Up to 3 recent completed turns for the active Bot during a Pinned session. */
   history?: CompanionHistoryTurn[];
@@ -234,6 +241,8 @@ export interface CompanionSnapshotPayload {
   history?: CompanionHistoryTurn[];
   dictation?: CompanionDictationResult | null;
   voice: CompanionVoice | null;
+  /** One-shot start intent from a Space page asking the shell to settle call ownership. */
+  voiceStart?: boolean;
 }
 
 export type CompanionCommand =

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import type { Accessor } from "solid-js";
+import type { Accessor, Setter } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -7,13 +7,11 @@ import {
   For,
   Loading,
   lazy,
-  Match,
   onCleanup,
   Show,
-  Switch,
   untrack,
 } from "solid-js";
-import { BotAvatar, type BotAvatarChatCue, MemberPictures } from "@/entities/bot";
+import type { BotAvatarChatCue } from "@/entities/bot";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   AccountCreditSummary,
@@ -29,197 +27,75 @@ import type {
   RunActivity,
   TaskView,
   ThreadSummary,
-  UnreadThreadSummary,
-  VaultRequest,
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import {
-  cardPlainText,
   createFoldController,
   type FoldController,
   isAudienceApproval,
   type MessageDocumentGroup,
 } from "@/shared/lib/chat";
-import { isSoloOwnerGroup, WAITING_KIND_KEYS } from "@/shared/lib/domain";
-import {
-  budgetFailureCopy,
-  failureCodeOf,
-  failureKey,
-  failureLooksLikeLostComputer,
-  failureLooksLikeQueueExhausted,
-  failureLooksLikeWakeTimeout,
-  isTransientRunFailure,
-  quotaFailureKey,
-  quotaFailureOf,
-} from "@/shared/lib/errors";
-import { channelsEnabled } from "@/shared/lib/flags";
-import { dayLabel, escapeControls, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import {
   type AudioPlaybackController,
   createMediaQuery,
-  isContextMenuKey,
   NARROW_QUERY,
-  shouldYieldToNativeContextMenu,
 } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
-import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
-import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
-import Icon, { type IconName } from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
-import Spinner from "@/shared/ui/Spinner";
-import Tooltip, { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import Icon from "@/shared/ui/Icon";
 import {
   ApprovalCard,
   ControlRequestCard,
-  CredentialCard,
   CredentialDialog,
   GroupApprovalCard,
-  MessageCardRenderer,
-  QuestionCard,
-  type TaskRefCardReference,
 } from "@/widgets/answer-cards";
-import MessageFiles from "@/widgets/message-files";
-import { PageCard } from "@/widgets/page-viewer";
 import { appContextKey } from "../../model/appContext";
 import {
-  BOT_TEMPLATE_CARD_KIND,
   botTemplateCardReference,
   deriveBotTemplateCardState,
   latestDraftTemplateMessageId,
 } from "../../model/botTemplate";
-import { cardFile } from "../../model/cards";
-import { type ChatQuote, readChatQuote } from "../../model/chatQuote";
+import type { ChatQuote } from "../../model/chatQuote";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
-import { parseScreenContextMessage } from "../../model/screenContext";
-import {
-  deriveSkillSaveCards,
-  SKILL_SAVE_CARD_KIND,
-  type SkillSaveCardView,
-} from "../../model/skillSave";
+import { deriveSkillSaveCards, type SkillSaveCardView } from "../../model/skillSave";
 import { type ThreadWaiting, waitingByThread } from "../../model/threadWaiting";
 import ActivityCard from "../ActivityCard";
-import AppCard from "../AppCard";
-import BotTemplateCard from "./BotTemplateCard";
-import CreatedBotCard from "./CreatedBotCard";
+
+import { useChatView } from "./context";
+import MessageCardSlot, { type TimelineCard } from "./MessageCardSlot";
+import MessageRow from "./MessageRow";
+import { TimelineTooltipButton } from "./TimelineBits";
+import TimelineEmptyState from "./TimelineEmptyState";
 
 const ChatModelOnboarding = lazy(() => import("./ChatModelOnboarding"));
 
 import { groupDocumentMessages } from "./fileGroups";
-import GroupMentionText from "./GroupMentionText";
+import type { GroupAvatar } from "./GroupThreadRootBar";
 import type { ChatIdentity } from "./identity";
-import MessageBubbleMenu from "./MessageBubbleMenu";
-import {
-  createMessageActionsController,
-  MessageActions,
-  messageBubbleMenuItems,
-} from "./messageActions";
 import type { ChatViewProps } from "./props";
 import QuoteSelection from "./QuoteSelection";
-import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
-import SkillSaveCard from "./SkillSaveCard";
+import { type ChatRow, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
 import {
   liveSuggestionsFrom,
   STATIC_SUGGESTION_KEYS,
-  suggestionIcon,
   templateSuggestionsFrom,
 } from "./suggestions";
+import { JobStop, WaitJobline, WorkJobline, waitingOnUser } from "./TimelineJoblines";
 import type { MessageTimelineController } from "./useMessageTimeline";
 
 export { MessageActions } from "./messageActions";
 
-type MessageTimelineProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "computer"
-  | "computers"
-  | "localComputerId"
-  | "conversationLoaded"
-  | "hasEarlierMessages"
-  | "loadingEarlierMessages"
-  | "onLoadEarlierMessages"
-  | "groups"
-  | "boards"
-  | "bot"
-  | "skippedTemplatePlugins"
-  | "chat"
-  | "mobile"
-  | "group"
-  | "bots"
-  | "users"
-  | "commands"
-  | "pageEvents"
-  | "files"
-  | "approvalSeqs"
-  | "credentials"
-  | "credentialSeqs"
-  | "vaultEntries"
-  | "questions"
-  | "groupApprovals"
-  | "answerableQuestions"
-  | "messages"
-  | "detachedMessageIds"
-  | "decidingQuestion"
-  | "answering"
-  | "deciding"
-  | "activity"
-  | "activities"
-  | "stopped"
-  | "controlRequestPending"
-  | "retiring"
-  | "onControlRequest"
-  | "onSaveCredential"
-  | "onGrantCredential"
-  | "onDeclineCredential"
-  | "onDecide"
-  | "onDecideQuestion"
-  | "onAllowAll"
-  | "onSend"
-  | "submitting"
-  | "busy"
-  | "draft"
-  | "onCreatedBot"
-  | "onOpenTemplateCard"
-  | "onRefreshConversation"
-  | "publicPagesEnabled"
-  | "templateLinkOf"
-  | "onOpenRun"
-  | "onOpenPlan"
-  | "onOpenPlugins"
-  | "onOpenModelsSettings"
-  | "onOpenBotComputerSettings"
-  | "onOpenComputers"
-  | "onOpenApprovalsSettings"
-  | "featureFlags"
-  | "onOpenChannels"
-  | "vendors"
-  | "providerBusy"
-  | "error"
-  | "readFailed"
-  | "vendorsLoading"
-  | "billingUrl"
-  | "onRetryWorkspace"
-  | "onRecheckWorkspace"
-  | "onConnectVendor"
-  | "onConnectProvider"
-  | "onPreviewProvider"
-  | "onTestProvider"
-  | "conversationId"
-  | "canStop"
-  | "stopping"
-  | "onStop"
-  | "waitingRun"
-  | "attentionEntries"
-> & {
-  identity: ChatIdentity;
-  status: ChatStatusView;
-  timeline: MessageTimelineController;
+// The stream's own derived view state and callbacks. Shared Conversation,
+// workspace, Group, and chrome state comes from the page-private Chat context;
+// the stream receives only what is specific to this mounted stream instance.
+export interface MessageTimelineView {
+  activities?: RunActivity[];
   // The caller derives the empty Chat's onboarding so the header, composer,
   // and this stream read one state.
   emptyOnboarding?: { bot: Bot; readiness: Exclude<BotModelReadiness, "ready"> } | null;
@@ -255,33 +131,18 @@ type MessageTimelineProps = Pick<
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
   canSwitchModel?: boolean;
-  onOpenPage: (page: string) => void;
-  onSuggest?: (text: string) => void;
-  onPrompt?: (text: string) => void;
-  onQuoteSelection?: (quote: ChatQuote) => void;
-  onReply: (message: Message) => void;
   hideReply?: boolean;
-  onOpenThread?: (thread: string, focus?: boolean) => void;
   threadSummaries?: ThreadSummary[];
   tasks?: TaskView[];
   titles?: Record<string, string>;
-  onPromoteTask?: (root: Message) => void;
-  canTrackFromChat?: boolean;
-  onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
-  onTaskChanged?: () => void;
-  threadDrafts?: Record<string, string>;
   activeThread?: string | null;
   // Unread relevant Threads inside this Group, keyed by Thread root id.
-  unreadThreads?: Record<string, UnreadThreadSummary>;
-  // Threads in this Group currently waiting on the signed-in User.
   waitingThreadIds?: ReadonlySet<string>;
   // Snapshot of the read cursor when this Conversation or Thread opened.
   // Renders one "New since last visit" divider directly above the first
   // non-self Message newer than this cursor.
   unreadAfterSeq?: string | null;
-  peopleEvents?: number;
-  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
-  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  canTrackFromChat?: boolean;
   // Optional live Task lookup so embedded `task_ref` Cards update live on Task events.
   liveTaskOf?: (taskId: string) => TaskView | null | undefined;
   /**
@@ -302,10 +163,109 @@ type MessageTimelineProps = Pick<
   waitingByThread?: ReadonlyMap<string, ThreadWaiting>;
   /** Optional one-shot vermilion cue for an eligible empty Primary Bot hero. */
   emptyAvatarCue?: BotAvatarChatCue | null;
-};
+}
 
-type GroupAvatar =
-  { kind: "bot"; name: string; picture?: BotPicture | null } | { kind: "user"; name: string };
+// What this stream instance can do: send through its own path, open a Page or
+// Thread, and edit the Tasks its rows name.
+export interface MessageTimelineActions {
+  onSend: ChatViewProps["session"]["onSend"];
+  onOpenPage: (page: string) => void;
+  onSuggest?: (text: string) => void;
+  onPrompt?: (text: string) => void;
+  onQuoteSelection?: (quote: ChatQuote) => void;
+  onReply: (message: Message) => void;
+  onOpenThread?: (thread: string, focus?: boolean) => void;
+  onPromoteTask?: (root: Message) => void;
+  onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
+  onTaskChanged?: () => void;
+}
+
+// The complete conversation stream's props: its row/scroll controller, the
+// shared identity and status projections, and the stream-specific view and
+// actions. Everything else is read from the Chat context.
+export interface MessageTimelineProps {
+  timeline: MessageTimelineController;
+  identity: ChatIdentity;
+  status: ChatStatusView;
+  view: MessageTimelineView;
+  actions: MessageTimelineActions;
+}
+
+// What one rendered Message row reads from the stream around it. The row
+// component owns its grouping, Card slot, bubble, actions, and Thread root
+// row; the stream keeps the row list, the card placement, the scroll
+// controller, and the shared projections.
+export interface MessageRowStream {
+  chat: ChatViewProps;
+  identity: ChatIdentity;
+  status: ChatStatusView;
+  timeline: MessageTimelineController;
+  visibleRows: Accessor<ChatRow[]>;
+  rowPositions: Accessor<Map<string, number>>;
+  firstUnreadMessageId: Accessor<string | null>;
+  cardsBefore: (position: number) => TimelineCard[];
+  summaries: Accessor<Map<string, ThreadSummary>>;
+  waitingThreadMap: Accessor<ReadonlyMap<string, ThreadWaiting>>;
+  activityIndex: Accessor<Map<string, RunActivity>>;
+  activities: Accessor<RunActivity[]>;
+  heldAnchorId: Accessor<string | null>;
+  anchoredHeld: Accessor<RunActivity | null>;
+  expandedActivityRun: Accessor<string | null>;
+  documentGroups: Accessor<{
+    groups: MessageDocumentGroup[];
+    byMessage: Map<string, MessageDocumentGroup[]>;
+  }>;
+  docContinuation: (messageId: string) => boolean;
+  foldController: () => FoldController;
+  skillSaveCards: Accessor<Map<string, SkillSaveCardView>>;
+  groupStream: Accessor<boolean>;
+  groupPhone: Accessor<boolean>;
+  phoneBubbleSheet: () => boolean;
+  compactActions: Accessor<boolean>;
+  groupAvatar: (
+    author: { kind: "user" | "bot"; id: string } | null | undefined,
+  ) => GroupAvatar | null;
+  groupMentionBots: (message: Message) => { name: string; picture?: BotPicture | null }[];
+  replyLabel: (count: number) => string;
+  templateLinkStateFor: (message: Message) => {
+    owned: boolean;
+    link: BotTemplateStatusResult | undefined;
+  };
+  templateCardState: (
+    message: Message,
+    card: Card,
+  ) => ReturnType<typeof deriveBotTemplateCardState> | { status: "draft"; action: "download" };
+  activityRow: (
+    activity: Accessor<RunActivity>,
+    stopped?: boolean,
+    jobline?: boolean,
+  ) => JSX.Element;
+  canAnswerQuestion: (question: QuestionView) => boolean;
+  canPostCard: () => boolean;
+  canSendCard: () => boolean;
+  sendFromCard: (message: Message, text: string) => ReturnType<MessageTimelineActions["onSend"]>;
+  cardConversation: (message: Message) => string;
+  messageMenuAnchor: (bubble: HTMLElement) => HTMLElement;
+  bubbleMenu: Accessor<{
+    messageId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+    sheet: boolean;
+  } | null>;
+  setBubbleMenu: Setter<{
+    messageId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+    sheet: boolean;
+  } | null>;
+  ephemeralSubmitted: Accessor<Record<string, boolean>>;
+  setOpenCredentialId: Setter<string | null>;
+  setCredentialTrigger: (trigger: HTMLButtonElement | undefined) => void;
+  retryingRun: Accessor<boolean>;
+  setRetryingRun: Setter<boolean>;
+  unavailable: () => boolean;
+  singleChat: () => boolean;
+}
 
 // `useMessageTimeline.onScroll` keeps following while the foot gap is at most
 // 24px. The Group end mark uses that same 24px band: it stays visible until
@@ -317,76 +277,42 @@ const GROUP_FOOT_TOLERANCE = 24;
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
 // activity. It owns no page state; the timeline controller owns the row and
 // scroll bookkeeping shared with the header and composer.
-function TimelineTooltipButton(props: {
-  class: string;
-  label: string;
-  "data-chat-return"?: string;
-  "data-chat-return-state"?: string;
-  onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
-  children: JSX.Element;
-}) {
-  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
-  const tip = useTooltip({
-    content: () => props.label,
-    anchor,
-    describe: () => false,
-    keyboardFocusOnly: true,
-  });
-
-  return (
-    <>
-      <button
-        ref={setAnchor}
-        class={props.class}
-        type="button"
-        data-chat-return={props["data-chat-return"]}
-        data-chat-return-state={props["data-chat-return-state"]}
-        aria-label={props.label}
-        onMouseEnter={tip.onMouseEnter}
-        onMouseLeave={tip.onMouseLeave}
-        onPointerDown={tip.onPointerDown}
-        onFocus={tip.onFocusIn}
-        onBlur={tip.onFocusOut}
-        onClick={props.onClick}
-      >
-        {props.children}
-      </button>
-      <TooltipPopover
-        anchor={anchor()}
-        open={tip.open()}
-        tooltipId={tip.tooltipId}
-        content={props.label}
-        onClose={tip.hide}
-      />
-    </>
-  );
-}
 
 export default function MessageTimeline(props: MessageTimelineProps) {
+  const chat = useChatView();
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
-  const unavailable = () => props.chat?.bot_usable === false;
+  const unavailable = () => chat.team.chat()?.bot_usable === false;
   const canPostCard = () =>
-    !unavailable() && (props.group ? canPostGroup(props.group, props.account) : Boolean(props.bot));
+    !unavailable() &&
+    (chat.team.group()
+      ? canPostGroup(chat.team.group(), chat.workspace.account())
+      : Boolean(chat.team.bot()));
   const canSendCard = () =>
     canPostCard() &&
-    (props.group ||
-      ((props.modelsLoaded ?? true) &&
-        (props.modelReadiness === undefined ||
-          props.modelReadiness === "ready" ||
-          (props.modelReadiness === "model_unavailable" && props.canSwitchModel === true))));
+    (chat.team.group() != null ||
+      ((props.view.modelsLoaded ?? true) &&
+        (props.view.modelReadiness === undefined ||
+          props.view.modelReadiness === "ready" ||
+          (props.view.modelReadiness === "model_unavailable" &&
+            props.view.canSwitchModel === true))));
   function sendFromCard(message: Message, text: string) {
-    return props.onSend(
+    return props.actions.onSend(
       text,
       [],
-      props.group && props.onOpenThread
+      chat.team.group() && props.actions.onOpenThread
         ? { replyTo: message.id, thread: message.thread_id ?? message.id }
         : undefined,
     );
   }
   const sharedBotOwnerName = createMemo(() => {
-    const owner = props.bot?.owner;
-    if (!owner || owner === props.account.id) return "";
-    return props.users.find((known) => known.id === owner)?.display_name?.trim() ?? "";
+    const owner = chat.team.bot()?.owner;
+    if (!owner || owner === chat.workspace.account().id) return "";
+    return (
+      chat.workspace
+        .users()
+        .find((known) => known.id === owner)
+        ?.display_name?.trim() ?? ""
+    );
   });
   const [retryingRun, setRetryingRun] = createSignal(false);
   // The newest draft Bot template Card in the stream is the active one; every
@@ -428,12 +354,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // First non-self Message newer than the visit's initial read cursor, used to
   // place one calm "New since last visit" continuity divider in the stream.
   const firstUnreadMessageId = createMemo<string | null>(() => {
-    const after = props.unreadAfterSeq;
+    const after = props.view.unreadAfterSeq;
     if (!after) return null;
     for (const row of visibleRows()) {
       const msg = row.message;
       if (msg.seq === "optimistic") continue;
-      if (msg.author.kind === "user" && msg.author.id === props.account.id) continue;
+      if (msg.author.kind === "user" && msg.author.id === chat.workspace.account().id) continue;
       if (compareSeq(msg.seq, after) > 0) return msg.id;
     }
     return null;
@@ -445,15 +371,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     owned: boolean;
     link: BotTemplateStatusResult | undefined;
   } {
-    if (props.publicPagesEnabled !== true || message.author.kind !== "bot") {
+    if (chat.workspace.publicPagesEnabled() !== true || message.author.kind !== "bot") {
       return { owned: false, link: undefined };
     }
     const botId = message.author.id;
     const bot =
-      props.bots?.find((known) => known.id === botId) ??
-      (props.bot?.id === botId ? props.bot : undefined);
-    const owned = bot !== undefined && bot.owner === props.account.id && bot.primary !== true;
-    return { owned, link: owned ? props.templateLinkOf?.(botId) : undefined };
+      chat.team.bots()?.find((known) => known.id === botId) ??
+      (chat.team.bot()?.id === botId ? chat.team.bot() : undefined);
+    const owned = bot != null && bot.owner === chat.workspace.account().id && bot.primary !== true;
+    return { owned, link: owned ? chat.workspace.templateLinkOf?.(botId) : undefined };
   }
 
   function templateCardState(message: Message, card: Card) {
@@ -463,7 +389,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return deriveBotTemplateCardState({
       reference,
       latest: latestDraftTemplateMessage() === message.id,
-      publicPagesEnabled: props.publicPagesEnabled === true,
+      publicPagesEnabled: chat.workspace.publicPagesEnabled() === true,
       owned,
       link,
       messageAt: message.at,
@@ -511,7 +437,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     suggestionsRequest += 1;
   });
   createEffect(
-    () => props.draft !== "",
+    () => chat.session.draft() !== "",
     (hasDraft) => {
       if (hasDraft) draftTouched = true;
     },
@@ -520,31 +446,33 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // Model, no Model list, and no command, and they show at once in an empty
   // Chat whose draft is untouched. A Bot without starter prompts keeps the
   // static fallback and the Model's suggestions path.
-  const localSuggestions = () => templateSuggestionsFrom(props.bot?.starter_prompts);
+  const localSuggestions = () => templateSuggestionsFrom(chat.team.bot()?.starter_prompts);
   // The effect's source is one stable primitive string, so a Bot or Chat
   // reference refresh or a WS reconnect with the same answer never re-runs
   // the body: the live suggestions stay put, the draft is untouched, and no
   // second Model call leaves.
   const suggestionKey = () => {
-    const botId = props.bot?.id ?? "";
-    const conversation = props.conversationId ?? "";
+    const botId = chat.team.bot()?.id ?? "";
+    const conversation = chat.session.conversationId() ?? "";
     const language = locale();
     // Reading the hello revision makes the effect re-evaluate once the
     // connection greets; the capability answer then waits for a Space at
     // protocol 40.
-    props.commands.connectionRevision?.();
-    const compatible = props.commands.supportsChatSuggestions?.() ?? true;
-    const modelReady = props.modelReadiness === undefined || props.modelReadiness === "ready";
-    const modelsLoaded = props.modelsLoaded ?? true;
+    chat.workspace.commands.connectionRevision?.();
+    const compatible = chat.workspace.commands.supportsChatSuggestions?.() ?? true;
+    const modelReady =
+      props.view.modelReadiness === undefined || props.view.modelReadiness === "ready";
+    const modelsLoaded = props.view.modelsLoaded ?? true;
     const template = localSuggestions() !== null;
     const blocked =
-      props.group != null ||
+      chat.team.group() != null ||
       unavailable() ||
       !modelReady ||
       !modelsLoaded ||
       !compatible ||
-      untrack(() => !props.onSuggest);
-    const empty = props.conversationLoaded && untrack(() => props.messages.length === 0);
+      untrack(() => !props.actions.onSuggest);
+    const empty =
+      chat.session.conversationLoaded() && untrack(() => chat.session.messages().length === 0);
     return `${botId}|${conversation}|${language}|${blocked ? "1" : "0"}|${empty ? "1" : "0"}|${
       template ? "1" : "0"
     }`;
@@ -564,7 +492,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const template = templateFlag === "1";
     // Reading the draft untracked keeps typing from cancelling or restarting
     // an in-flight request; the response itself decides whether to apply.
-    draftTouched = untrack(() => props.draft !== "");
+    draftTouched = untrack(() => chat.session.draft() !== "");
     const request = ++suggestionsRequest;
     rememberSuggestionFocus();
     setLiveSuggestions(null);
@@ -574,16 +502,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (template) return;
     // An empty Chat that already holds a draft, or a Model list that is not
     // loaded yet, would spend a Model call nobody can see: skip it.
-    if (!botId || !conversation || blocked || !empty || untrack(() => props.draft !== "")) return;
+    if (!botId || !conversation || blocked || !empty || untrack(() => chat.session.draft() !== ""))
+      return;
     const requested = language.startsWith("zh") ? "zh" : "en";
-    void props.commands
+    void chat.workspace.commands
       .command("chat_suggestions", { bot: botId, locale: requested })
       .then((answer) => {
         if (
           request !== suggestionsRequest ||
           draftTouched ||
-          props.draft !== "" ||
-          props.messages.length > 0
+          chat.session.draft() !== "" ||
+          chat.session.messages().length > 0
         ) {
           return;
         }
@@ -605,55 +534,63 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const suggestionsLive = () => localSuggestions() !== null || liveSuggestions() !== null;
   const shownSuggestions = () => localSuggestions() ?? liveSuggestions() ?? staticSuggestions();
   const canControl = () =>
-    computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
+    computerCanControl(
+      chat.session.computer(),
+      chat.team.bot(),
+      chat.workspace.account().id,
+      chat.session.localComputerId(),
+    );
   // The Chat's Home Computer is this machine. The unpaired Local Space record
   // has no shell id yet, so its `space` flag identifies it.
-  const thisComputerId = () =>
-    props.computer?.kind === "local" &&
-    localSpacePage() &&
-    ((props.localComputerId != null && props.computer.id === props.localComputerId) ||
-      props.computer.space === true)
-      ? props.computer.id
-      : null;
-  const thisComputerOffline = () => thisComputerId() !== null && props.computer?.online === false;
+  const thisComputerId = () => {
+    const computer = chat.session.computer();
+    if (
+      computer?.kind !== "local" ||
+      !localSpacePage() ||
+      !(
+        (chat.session.localComputerId() != null &&
+          computer.id === chat.session.localComputerId()) ||
+        computer.space === true
+      )
+    ) {
+      return null;
+    }
+    return computer.id;
+  };
+  const thisComputerOffline = () =>
+    thisComputerId() !== null && chat.session.computer()?.online === false;
   // A private Group whose only human member is the reader shares a Chat's
   // trust: the Bot's owner may make a lasting answer there.
-  const soloGroup = () => props.group != null && isSoloOwnerGroup(props.group, props.account.id);
+  const soloGroup = () => {
+    const group = chat.team.group();
+    return group != null && isSoloOwnerGroup(group, chat.workspace.account().id);
+  };
   // The owner of the target Computer may answer its first-use card with
   // "allow all my Bots", even when the conversation is shared.
   const machineOwnerFirstUse = (card: Approval) =>
     card.reason === "first_use_local" &&
-    (props.computers ?? []).some(
-      (computer) => computer.id === card.computer && computer.owner === props.account.id,
+    (chat.session.computers() ?? []).some(
+      (computer) => computer.id === card.computer && computer.owner === chat.workspace.account().id,
     );
   const summaries = createMemo(
-    () => new Map((props.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
+    () =>
+      new Map((props.view.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
   );
   // Each Group topic whose decision waits on this reader, keyed by root id.
   // ChatView computes one map for the stream and the Threads workbench.
   const waitingThreadMap = createMemo(
     () =>
-      props.waitingByThread ??
+      props.view.waitingByThread ??
       waitingByThread({
-        group: props.group,
-        messages: props.messages,
-        entries: props.attentionEntries ?? [],
+        group: chat.team.group(),
+        messages: chat.session.messages(),
+        entries: chat.workspace.attentionEntries() ?? [],
       }),
   );
-
-  const questionCanAnswer = (question: QuestionView) =>
-    props.group
-      ? (question.can_answer ??
-        (canPostGroup(props.group, props.account) &&
-          (props.answerableQuestions === undefined ||
-            props.answerableQuestions[question.question] !== undefined)))
-      : (question.can_answer ?? question.acting === props.account.id);
-  const questionDirect = (question: QuestionView) =>
-    question.direct ?? question.acting === props.account.id;
   // Only the Group's main Stream carries the outside-avatar reading layout.
   // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
   // its header identity and aligned bubbles.
-  const groupStream = createMemo(() => props.group != null && !props.thread);
+  const groupStream = createMemo(() => chat.team.group() != null && !props.view.thread);
   // The v7 phone composition (<=900px) changes only the Group stream's
   // geometry; the wide desktop layout keeps its author line, outside portraits,
   // hover actions, and thread summary.
@@ -662,17 +599,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // the Group main Stream where a fresh 0-reply topic has no other touch entry
   // point. The native long press still belongs to text selection.
   const phoneBubbleSheet = () =>
-    Boolean(props.group) && (props.thread !== undefined ? props.mobile === true : groupPhone());
+    Boolean(chat.team.group()) &&
+    (props.view.thread !== undefined ? chat.chrome.mobile() === true : groupPhone());
   const replyLabel = (count: number) =>
     count > 0
       ? t(count === 1 ? "group.threads.reply.one" : "group.threads.reply.other", { count })
       : t("group.threads.draft");
   const knownBot = (id: string) =>
-    props.identity.botOf(id) ?? (props.bot?.id === id ? props.bot : null);
+    props.identity.botOf(id) ?? (chat.team.bot()?.id === id ? chat.team.bot() : null);
   const knownUser = (id: string) =>
-    id === props.account.id
-      ? { display_name: props.account.display_name }
-      : (props.users.find((known) => known.id === id) ?? null);
+    id === chat.workspace.account().id
+      ? { display_name: chat.workspace.account().display_name }
+      : (chat.workspace.users().find((known) => known.id === id) ?? null);
   // The real person or Bot behind a Message, when the Space lists it. A
   // deleted or unknown identity keeps no avatar; a Thread summary never
   // invents a participant the Group does not know.
@@ -687,16 +625,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const user = knownUser(author.id);
     return user ? { kind: "user", name: user.display_name } : null;
   };
-  function GroupAvatarFace(avatarProps: { avatar: GroupAvatar }) {
-    return (
-      <Show
-        when={avatarProps.avatar.kind === "bot" ? avatarProps.avatar : null}
-        fallback={<Avatar name={avatarProps.avatar.name} />}
-      >
-        {(bot) => <BotAvatar name={bot().name} picture={bot().picture} size="md" />}
-      </Show>
-    );
-  }
   // Only ids the wire recorded and the Space still resolves name a Bot
   // mention; the renderer matches the exact literal `@name` token.
   const groupMentionBots = (message: Message) =>
@@ -704,47 +632,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       const bot = props.identity.botOf(id);
       return bot ? [{ name: bot.name, picture: bot.picture }] : [];
     });
-
-  function endedApproval(approval: GroupApproval) {
-    const bot = () => props.identity.botOf(approval.bot);
-    const draftEditable = () => {
-      // Read the hello revision so a reconnect re-evaluates the protocol gate.
-      props.commands.connectionRevision?.();
-      return props.commands.supportsOutgoingDraftEdits?.() ?? false;
-    };
-    return (
-      <Show
-        when={isAudienceApproval(approval) ? (approval as ApprovalAudienceView) : null}
-        fallback={
-          <ApprovalCard
-            approval={approval as Approval}
-            computer={props.computer}
-            computers={props.computers}
-            homeComputer={props.bot?.computer ?? null}
-            botName={bot()?.name ?? props.status.botName()}
-            botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
-            group={!soloGroup() && !!props.group}
-            pending={false}
-            readOnly={unavailable()}
-            draftEditable={draftEditable()}
-            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
-            onDecide={props.onDecide}
-          />
-        }
-      >
-        {(card) => (
-          <GroupApprovalCard
-            approval={card()}
-            botName={bot()?.name ?? t("group.member")}
-            botPicture={bot()?.picture ?? undefined}
-            viewer={props.account.id}
-            waitingName={props.identity.userNameOf(card().waiting_on)}
-            draftEditable={draftEditable()}
-          />
-        )}
-      </Show>
-    );
-  }
 
   const [openCredentialId, setOpenCredentialId] = createSignal<string | null>(null);
   const [ephemeralSubmitted, setEphemeralSubmitted] = createSignal<Record<string, boolean>>({});
@@ -759,7 +646,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     sheet: boolean;
   } | null>(null);
   createEffect(
-    () => `${props.conversationId}|${props.retiring === true ? "1" : "0"}`,
+    () => `${chat.session.conversationId()}|${chat.chrome.retiring() === true ? "1" : "0"}`,
     () => {
       setBubbleMenu(null);
     },
@@ -882,51 +769,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   createEffect(
     () => {
       const id = openCredentialId();
-      return id !== null && !props.credentials.some((item) => item.request === id);
+      return id !== null && !chat.session.credentials().some((item) => item.request === id);
     },
     (missing) => {
       if (missing) setOpenCredentialId(null);
     },
   );
-
-  function credentialCard(request: VaultRequest) {
-    // A Group request may come from any member Bot, so the Card names
-    // the Bot the request belongs to rather than the Chat's own.
-    const bot = () => props.identity.botOf(request.bot);
-    return (
-      <CredentialCard
-        request={request}
-        botName={bot()?.name ?? props.identity.botNameOf(request.bot)}
-        botPicture={bot()?.picture}
-        group={!!props.group}
-        entries={props.vaultEntries}
-        pending={props.answering === request.request}
-        readOnly={unavailable() || props.retiring === true}
-        submittedEphemeral={ephemeralSubmitted()[request.request] === true}
-        onOpen={(trigger) => {
-          credentialTrigger = trigger;
-          setOpenCredentialId(request.request);
-        }}
-        onSave={props.onSaveCredential}
-        onGrant={props.onGrantCredential}
-        onDecline={props.onDeclineCredential}
-      />
-    );
-  }
-
-  type TimelineCard = GroupApproval | VaultRequest;
-
-  function isCredentialRequest(item: TimelineCard): item is VaultRequest {
-    return "request" in item;
-  }
-
-  function renderTimelineCard(item: TimelineCard) {
-    return (
-      <Show when={isCredentialRequest(item)} fallback={endedApproval(item as GroupApproval)}>
-        {credentialCard(item as VaultRequest)}
-      </Show>
-    );
-  }
 
   // Answered Approval Cards and Credential Cards keep their chronological
   // place in the conversation. Each one is placed before the first Message
@@ -953,7 +801,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const ordered: { item: TimelineCard; seq: string }[] = [];
 
     const approvalSeqOf = (card: GroupApproval) =>
-      isAudienceApproval(card) ? undefined : (props.approvalSeqs?.[card.approval] ?? card.seq);
+      isAudienceApproval(card)
+        ? undefined
+        : (chat.session.approvalSeqs()?.[card.approval] ?? card.seq);
     for (const card of props.status.ended()) {
       const seq = approvalSeqOf(card);
       if (seq === undefined || seq === "") {
@@ -962,8 +812,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }
       ordered.push({ item: card, seq });
     }
-    for (const card of props.credentials) {
-      const seq = props.credentialSeqs?.[card.request] ?? card.seq;
+    for (const card of chat.session.credentials()) {
+      const seq = chat.session.credentialSeqs()?.[card.request] ?? card.seq;
       if (seq === undefined || seq === "") {
         trailingCredentials.push(card);
         continue;
@@ -999,8 +849,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   function currentApproval(approval: Accessor<GroupApproval>) {
     const bot = () => props.identity.botOf(approval().bot);
     const draftEditable = () => {
-      props.commands.connectionRevision?.();
-      return props.commands.supportsOutgoingDraftEdits?.() ?? false;
+      chat.workspace.commands.connectionRevision?.();
+      return chat.workspace.commands.supportsOutgoingDraftEdits?.() ?? false;
     };
     return (
       <Show
@@ -1008,19 +858,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         fallback={
           <ApprovalCard
             approval={approval() as Approval}
-            computer={props.computer}
-            computers={props.computers}
-            homeComputer={props.bot?.computer ?? null}
+            computer={chat.session.computer()}
+            computers={chat.session.computers()}
+            homeComputer={chat.team.bot()?.computer ?? null}
             botName={bot()?.name ?? props.status.botName()}
-            botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
+            botPicture={bot()?.picture ?? chat.team.bot()?.picture ?? undefined}
             canLasting={
               soloGroup() ||
-              (!props.group && (props.bot === null || props.bot.owner === props.account.id))
+              (!chat.team.group() &&
+                (chat.team.bot() == null || chat.team.bot()?.owner === chat.workspace.account().id))
             }
-            group={!soloGroup() && !!props.group}
+            group={!soloGroup() && !!chat.team.group()}
             machineOwnerFirstUse={machineOwnerFirstUse(approval() as Approval)}
             allowAllOffered={
-              (soloGroup() || !props.group) &&
+              (soloGroup() || !chat.team.group()) &&
               props.status
                 .waiting()
                 .every(
@@ -1029,19 +880,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     !("outgoing_draft" in card && card.outgoing_draft != null),
                 )
             }
-            pending={props.deciding === approval().approval}
+            pending={chat.session.deciding() === approval().approval}
             readOnly={unavailable()}
             draftEditable={draftEditable()}
-            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+            onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
             stack={props.status.waiting()}
             position={props.timeline.position()}
-            onDecide={props.onDecide}
+            onDecide={chat.session.onDecide}
             onNavigate={(step) => props.timeline.show(step)}
             onAllowAll={
-              props.group && !soloGroup()
+              chat.team.group() && !soloGroup()
                 ? undefined
                 : () =>
-                    props.onAllowAll(
+                    chat.session.onAllowAll(
                       props.status
                         .waiting()
                         .filter(
@@ -1059,19 +910,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
-            viewer={props.account.id}
+            viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             position={props.timeline.position()}
             total={props.status.waiting().length}
             onNavigate={(step) => props.timeline.show(step)}
             canAnswer={
               card().can_answer === true &&
-              (card().direct === true || canPostGroup(props.group, props.account))
+              (card().direct === true || canPostGroup(chat.team.group(), chat.workspace.account()))
             }
-            pending={props.deciding === card().approval}
+            pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
             onDecide={(approval, allow, outgoingDraft) =>
-              props.onDecide(approval, allow, false, outgoingDraft)
+              chat.session.onDecide(approval, allow, false, outgoingDraft)
             }
           />
         )}
@@ -1080,8 +931,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
 
   const activities = createMemo(() => {
-    if (props.group) return props.activities ?? [];
-    return props.activity ? [props.activity] : [];
+    if (chat.team.group()) return props.view.activities ?? [];
+    const activity = chat.session.activity();
+    return activity ? [activity] : [];
   });
   // Every row names its Run's activity; one index keeps that lookup O(1)
   // instead of a linear scan of the whole Run list for each rendered Message.
@@ -1099,7 +951,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   let seenUserMessageCount: number | undefined;
 
   createEffect(
-    () => props.conversationId,
+    () => chat.session.conversationId(),
     (conversation) => {
       if (shownConversation !== undefined && conversation !== shownConversation) {
         lastExpandedSnapshot = null;
@@ -1116,8 +968,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   createEffect(
     () => {
       let count = 0;
-      for (const message of props.messages) {
-        if (message.author.kind === "user" && message.author.id === props.account.id) {
+      for (const message of chat.session.messages()) {
+        if (message.author.kind === "user" && message.author.id === chat.workspace.account().id) {
           count += 1;
         }
       }
@@ -1148,7 +1000,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         props.status.questionWaiting() ||
         props.status.credentialWaiting() ||
         props.status.controlRequest() !== null,
-      stoppedRun: props.stopped?.run ?? null,
+      stoppedRun: chat.session.stopped()?.run ?? null,
     }),
     ({ current, index, expanded, failed, waiting, stoppedRun }) => {
       const runs = new Set(current.map((entry) => entry.run));
@@ -1233,7 +1085,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // or a server update keeps the reader's choice and another Chat never
   // inherits it.
   const localFoldController = createFoldController();
-  const foldController = () => props.fold ?? localFoldController;
+  const foldController = () => props.view.fold ?? localFoldController;
 
   // Document groups for the single Chat: consecutive ordinary documents inside
   // one Message, and pure-document Bot Messages from one Run continuing that
@@ -1243,10 +1095,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     groups: MessageDocumentGroup[];
     byMessage: Map<string, MessageDocumentGroup[]>;
   }>(() => {
-    if (props.group) return { groups: [], byMessage: new Map() };
+    if (chat.team.group()) return { groups: [], byMessage: new Map() };
     const rows = props.timeline.rows();
     const messages = rows.map((row) => row.message);
-    const detached = new Set(props.detachedMessageIds ?? []);
+    const detached = new Set(chat.session.detachedMessageIds() ?? []);
     const items = messages.map((message, index) => {
       const before = index > 0 ? messages[index - 1] : undefined;
       const breakBefore =
@@ -1260,7 +1112,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         detached.has(before.id);
       return { message, fileIds: messageFiles(message), breakBefore };
     });
-    return groupDocumentMessages(items, props.files, props.conversationId);
+    return groupDocumentMessages(items, chat.session.files(), chat.session.conversationId());
   });
 
   // When loading an earlier page extends a document group backward, its key
@@ -1269,7 +1121,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // be misread as an automatic opening of the active row.
   createEffect(
     () => {
-      if (props.group) return [];
+      if (chat.team.group()) return [];
       const groups = documentGroups().groups;
       if (groups.length === 0) return [];
       const snapshot = foldController().snapshot();
@@ -1300,7 +1152,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // keeps its article but no longer needs a row box of its own: `display:
   // contents` removes the row gap around the hidden continuation.
   const docContinuation = (messageId: string) =>
-    !props.group &&
+    !chat.team.group() &&
     (documentGroups()
       .byMessage.get(messageId)
       ?.some((group) => group.firstMessageId !== messageId) ??
@@ -1377,19 +1229,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
 
   function activityRow(activity: Accessor<RunActivity>, stopped = false, jobline = false) {
-    const bot = () => (props.group ? props.identity.botOf(activity().bot ?? "") : props.bot);
+    const bot = () =>
+      chat.team.group() ? props.identity.botOf(activity().bot ?? "") : chat.team.bot();
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
     // A truncated reply keeps its generated text as the Run's Bot Message. A
     // Run with no generated text leaves its failure sentence there instead, so
     // that sentence must not count as kept content for the activity card.
     const hasReply = (runId: string) =>
-      props.messages.some(
-        (message) =>
-          message.author.kind === "bot" &&
-          (message.run === runId || message.run_summary?.run === runId) &&
-          message.text !== activity().error,
-      );
+      chat.session
+        .messages()
+        .some(
+          (message) =>
+            message.author.kind === "bot" &&
+            (message.run === runId || message.run_summary?.run === runId) &&
+            message.text !== activity().error,
+        );
     return (
       <ActivityCard
         activity={activity()}
@@ -1405,66 +1260,72 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             setHeldActivity((held) => (held?.run === runId ? null : held));
           }
         }}
-        computers={props.computers}
-        viewerId={props.account.id}
+        computers={chat.session.computers()}
+        viewerId={chat.workspace.account().id}
         botOwner={bot()?.owner}
         botId={bot()?.id ?? null}
-        onOpenBotComputerSettings={props.onOpenBotComputerSettings}
-        onOpenComputers={props.onOpenComputers}
+        onOpenBotComputerSettings={chat.actions.onOpenBotComputerSettings}
+        onOpenComputers={chat.actions.onOpenComputers}
         homeComputer={homeId()}
         homeComputerView={
-          props.group
-            ? (props.computers?.find((known) => known.id === homeId()) ?? null)
-            : props.computer
+          chat.team.group()
+            ? (chat.session.computers()?.find((known) => known.id === homeId()) ?? null)
+            : chat.session.computer()
         }
         thisComputerOffline={thisComputerOffline()}
         thisComputerId={thisComputerId()}
         botName={bot()?.name ?? props.status.botName()}
-        botPicture={bot()?.picture ?? props.bot?.picture}
-        files={props.files}
-        viewerIsAdmin={props.account.role === "owner" || props.account.role === "admin"}
-        billingSupportUrl={props.billingSupportUrl}
+        botPicture={bot()?.picture ?? chat.team.bot()?.picture}
+        files={chat.session.files()}
+        viewerIsAdmin={
+          chat.workspace.account().role === "owner" || chat.workspace.account().role === "admin"
+        }
+        billingSupportUrl={props.view.billingSupportUrl}
         failed={!stopped && props.status.failed()}
         stopped={stopped}
         hasReply={hasReply(run())}
-        showBot={!!props.group}
+        showBot={!!chat.team.group()}
         jobline={jobline}
         voiceJobline={voiceJobline()}
         onOpenSettingsModels={
-          props.onOpenModelsSettings
-            ? () => props.onOpenModelsSettings?.(bot()?.model ?? "__default__")
+          chat.actions.onOpenModelsSettings
+            ? () => chat.actions.onOpenModelsSettings?.(bot()?.model ?? "__default__")
             : undefined
         }
         onContinue={
-          !props.retiring &&
-          !props.group &&
+          !chat.chrome.retiring() &&
+          !chat.team.group() &&
           !unavailable() &&
-          props.bot &&
+          chat.team.bot() &&
           !props.status.questionWaiting() &&
-          (props.modelReadiness === undefined || props.modelReadiness === "ready")
-            ? () => props.onSend(t("chat.activity.continuePrompt"), [])
-            : !props.retiring &&
-                props.group &&
-                !props.onOpenThread &&
-                canPostGroup(props.group, props.account) &&
+          (props.view.modelReadiness === undefined || props.view.modelReadiness === "ready")
+            ? () => props.actions.onSend(t("chat.activity.continuePrompt"), [])
+            : !chat.chrome.retiring() &&
+                chat.team.group() &&
+                !props.actions.onOpenThread &&
+                canPostGroup(chat.team.group(), chat.workspace.account()) &&
                 !props.status.questionWaiting() &&
                 bot()
               ? () => {
                   const target = bot();
                   if (!target) return;
-                  return props.onSend(`@${target.name} ${t("chat.activity.continuePrompt")}`, [], {
-                    mentions: [target.id],
-                  });
+                  return props.actions.onSend(
+                    `@${target.name} ${t("chat.activity.continuePrompt")}`,
+                    [],
+                    {
+                      mentions: [target.id],
+                    },
+                  );
                 }
               : undefined
         }
-        continueDisabled={props.submitting}
+        continueDisabled={chat.session.submitting()}
         onOpenRun={
-          canReadRun(props.messages, props.account.id, run())
-            ? (runId, trigger, focusAction) => props.onOpenRun?.(runId, trigger, focusAction)
+          canReadRun(chat.session.messages(), chat.workspace.account().id, run())
+            ? (runId, trigger, focusAction) => chat.actions.onOpenRun?.(runId, trigger, focusAction)
             : undefined
         }
-        onOpenPlan={jobline && !voiceJobline() ? props.onOpenPlan : undefined}
+        onOpenPlan={jobline && !voiceJobline() ? chat.actions.onOpenPlan() : undefined}
       />
     );
   }
@@ -1477,125 +1338,54 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </For>
   );
 
+  // The Conversation an embedded App Card addresses: its Thread in a Group,
+  // otherwise the mounted Conversation.
+  const cardConversation = (message: Message): string => {
+    const group = chat.team.group();
+    return group && props.actions.onOpenThread
+      ? appContextKey(group.id, message.thread_id ?? message.id)
+      : chat.session.conversationId();
+  };
+
+  // Whether the reader may answer this Question from the row: a Group needs
+  // post authority and an answerable request; a one-to-one Chat names the
+  // reader as the acting member.
+  const canAnswerQuestion = (question: QuestionView): boolean => {
+    const group = chat.team.group();
+    if (!group) {
+      return question.can_answer ?? question.acting === chat.workspace.account().id;
+    }
+    const answerable = chat.session.answerableQuestions();
+    return (
+      question.can_answer ??
+      (canPostGroup(group, chat.workspace.account()) &&
+        (answerable === undefined || answerable[question.question] !== undefined))
+    );
+  };
+
+  // The one-to-one empty Chat's Model onboarding, when the Bot is known and
+  // the reader can act on it.
+  const blockedOnboarding = () => {
+    const bot = chat.team.bot();
+    const readiness = props.view.modelReadiness;
+    if (
+      chat.team.group() ||
+      unavailable() ||
+      !bot ||
+      readiness === undefined ||
+      readiness === "ready" ||
+      (readiness === "model_unavailable" && props.view.canSwitchModel === true)
+    ) {
+      return null;
+    }
+    return { bot, readiness };
+  };
+
   // The single Chat's jobline: the one row above the composer that says what
   // the work is and, when the Run can be stopped, offers Stop. A Group keeps
   // its own header Stop and live strip.
-  const singleChat = () => !props.group;
-  const voiceJobline = () => props.voiceActive === true;
-  const waitingOnUser = () =>
-    props.status.waitingForAnswer() ||
-    props.status.questionWaiting() ||
-    props.status.credentialWaiting() ||
-    props.status.controlRequest() !== null;
-  const waitJobIcon = (): IconName => {
-    const status = props.status;
-    if (status.waitingReason() === "control_request" || status.waitingReason() === "control") {
-      return "monitor";
-    }
-    if (status.questionWaiting()) return "message";
-    if (status.chatApprovalsWaiting().length > 0 || status.approvalWaiting()) return "shield";
-    if (status.credentialWaiting()) return "key";
-    return "clock";
-  };
-  const readableRun = (run: string | null | undefined): run is string =>
-    typeof run === "string" && run !== "" && canReadRun(props.messages, props.account.id, run);
-  const waitJobRun = (): string | null => {
-    const status = props.status;
-    const candidates: (string | null | undefined)[] = [props.waitingRun];
-    const controlRequest = status.controlRequest();
-    if (controlRequest) candidates.push(controlRequest.run);
-    for (const approval of status.chatApprovalsWaiting()) {
-      if ("run" in approval) candidates.push(approval.run);
-    }
-    for (const question of Object.values(props.questions)) {
-      if (
-        question.acting === props.account.id &&
-        !question.decision &&
-        !question.expired &&
-        !question.closed
-      ) {
-        candidates.push(question.run);
-      }
-    }
-    for (const request of props.credentials) {
-      if (!request.saved && !request.declined && request.expired !== true) {
-        candidates.push(request.run);
-      }
-    }
-    return candidates.find(readableRun) ?? null;
-  };
-  // Stop belongs to the one real Run the page can stop: its identity comes from
-  // the existing canStop/stopTarget, and it never answers an Approval or clears
-  // a queued Message. The ordinary running single Chat moves this one control
-  // into the composer; every other state keeps it on the jobline.
-  const JobStop = () => (
-    <Show when={props.canStop && !props.composerStop}>
-      <span class="chat__job-pipe" aria-hidden="true" />
-      <IconButton
-        class="chat__stop chat__job-stop"
-        icon="stop"
-        size="sm"
-        label={
-          props.stopping ? t("chat.stopping") : t("chat.stop.aria", { name: props.status.title() })
-        }
-        title={props.stopping ? t("chat.stopping") : t("chat.stop")}
-        loading={props.stopping}
-        disabled={props.stopping}
-        onClick={() => props.onStop?.()}
-      />
-    </Show>
-  );
-
-  const WaitJobline = () => (
-    <div
-      class={`chat__jobline chat__jobline--wait${voiceJobline() ? " chat__jobline--voice" : ""}`}
-      data-jobline="wait"
-      data-voice={voiceJobline() ? "true" : undefined}
-    >
-      <Show when={waitJobRun()}>
-        {(run) => (
-          <Button
-            variant="ghost"
-            class="activity__head chat__job-head"
-            onClick={(event) => props.onOpenRun?.(run(), event.currentTarget)}
-          >
-            <Icon name={waitJobIcon()} size="sm" />
-            <span class="activity__title">
-              {voiceJobline() ? t("runDetails.viewProcess") : props.status.attention().long}
-            </span>
-            <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
-          </Button>
-        )}
-      </Show>
-      <Show when={waitJobRun() === null && !voiceJobline()}>
-        <div class="activity__head chat__job-head">
-          <Icon name={waitJobIcon()} size="sm" />
-          <span class="activity__title">{props.status.attention().long}</span>
-        </div>
-      </Show>
-      <JobStop />
-    </div>
-  );
-
-  const WorkJobline = () => (
-    <div
-      class={`chat__jobline chat__jobline--work${voiceJobline() ? " chat__jobline--voice" : ""}`}
-      data-jobline="work"
-      data-voice={voiceJobline() ? "true" : undefined}
-    >
-      {/* No activity snapshot has arrived yet: the work has no run card to
-          open, and the newest request may be a queued successor while Stop
-          ends its predecessor, so this row names the work without linking. */}
-      <Show when={!voiceJobline()}>
-        <div class="activity__head chat__job-head">
-          <Spinner size="sm" class="activity__job-spin" />
-          <span class="activity__title">{t("chat.working")}</span>
-        </div>
-      </Show>
-      <JobStop />
-    </div>
-  );
-
+  const singleChat = () => !chat.team.group();
+  const voiceJobline = () => props.view.voiceActive === true;
   // A Group's foot grows when content loads; scroll anchoring and a queued
   // programmatic scroll may move scrollTop without the reader leaving. Only a
   // scroll that really moves above the foot the reader was at pauses
@@ -1655,7 +1445,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   const Stream = () => (
     <div
-      class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}${
+      class={`chat__stream${chat.session.conversationLoaded() ? "" : " chat__stream--loading"}${
         groupStream() ? " chat__stream--group" : ""
       }`}
       ref={(element) => {
@@ -1665,17 +1455,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }}
       onScroll={onStreamScroll}
     >
-      <Show when={singleChat() && props.onQuoteSelection}>
+      <Show when={singleChat() && props.actions.onQuoteSelection}>
         {(take) => (
           <QuoteSelection
             root={() => streamEl}
-            conversationId={props.conversationId}
-            disabled={props.retiring || props.submitting || props.voiceActive}
+            conversationId={chat.session.conversationId()}
+            disabled={chat.chrome.retiring() || chat.session.submitting() || props.view.voiceActive}
             onQuote={take()}
           />
         )}
       </Show>
-      <Show when={!props.conversationLoaded}>
+      <Show when={!chat.session.conversationLoaded()}>
         <div class="chat__loading" role="status">
           {t("chat.loading")}
         </div>
@@ -1683,198 +1473,34 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       <Show
         when={props.timeline.hasContent()}
         fallback={
-          <Show when={!props.hideEmpty} fallback={null}>
-            <Show
-              when={props.emptyOnboarding ?? null}
-              fallback={
-                <div
-                  class={`chat__empty${props.bot && !props.group && !unavailable() ? " chat__empty--bot" : ""}`}
-                >
-                  <Show
-                    when={props.group}
-                    fallback={
-                      <Show when={props.bot || unavailable()}>
-                        <div class="chat__empty-avatar">
-                          <BotAvatar
-                            name={props.status.title()}
-                            size="lg"
-                            picture={props.bot?.picture ?? props.chat?.bot_picture}
-                            chatCue={props.emptyAvatarCue ?? null}
-                          />
-                        </div>
-                      </Show>
-                    }
-                  >
-                    {(group) => (
-                      <div class="chat__empty-avatar">
-                        <MemberPictures
-                          group={group()}
-                          bots={props.bots ?? []}
-                          users={props.users}
-                        />
-                      </div>
-                    )}
-                  </Show>
-                  {/* A Chat whose Bot left the Space keeps its pictures and the
-                    notice under the stream; a "Say hello" prompt would invite a
-                    Message the Chat cannot send. */}
-                  <Show when={!unavailable()}>
-                    <h2>
-                      {props.group
-                        ? t("group.empty.conversation", { name: props.group.name })
-                        : props.conversationLoaded && props.bot
-                          ? t("chat.empty.title", { name: props.status.title() })
-                          : t("chat.opening")}
-                    </h2>
-                    <Show when={props.conversationLoaded && props.bot && !props.group}>
-                      <p class="chat__empty-greeting">{t("chat.empty.greeting")}</p>
-                    </Show>
-                    <Show
-                      when={
-                        props.conversationLoaded &&
-                        props.bot &&
-                        !props.group &&
-                        props.bot.owner !== props.account.id
-                      }
-                    >
-                      <p class="chat__empty-note" data-shared-bot-privacy>
-                        <Icon name="lock" size="sm" />
-                        <span>
-                          {sharedBotOwnerName() !== ""
-                            ? t("chat.empty.sharedBy", { owner: sharedBotOwnerName() })
-                            : t("chat.empty.sharedPrivate")}
-                        </span>
-                      </p>
-                    </Show>
-                    <Show
-                      when={
-                        props.conversationLoaded &&
-                        props.bot &&
-                        !props.group &&
-                        (props.skippedTemplatePlugins?.length ?? 0) > 0
-                      }
-                    >
-                      <p class="chat__empty-note" data-imported-skipped-plugins>
-                        {t("chat.empty.skippedPlugins", {
-                          plugins: (props.skippedTemplatePlugins ?? []).join(", "),
-                        })}
-                      </p>
-                    </Show>
-                    <Show
-                      when={
-                        props.conversationLoaded && props.bot && !props.group && props.justConnected
-                      }
-                    >
-                      <p class="chat__empty-ready" role="status">
-                        {t("chat.onboarding.ready")}
-                      </p>
-                    </Show>
-                  </Show>
-                  <Show
-                    when={
-                      props.onSuggest &&
-                      props.bot &&
-                      !props.group &&
-                      !unavailable() &&
-                      props.conversationLoaded &&
-                      props.draft === ""
-                    }
-                  >
-                    <div
-                      ref={(element) => {
-                        suggestionsBox = element;
-                      }}
-                      class={`chat__suggestions${suggestionsLive() ? " chat__suggestions--live" : ""}`}
-                    >
-                      <For each={shownSuggestions()}>
-                        {(text, index) => (
-                          <button
-                            class="chat__suggestion"
-                            type="button"
-                            onClick={() => props.onSuggest?.(text)}
-                          >
-                            <Icon
-                              name={suggestionIcon(index(), suggestionsLive())}
-                              size="lg"
-                              class="chat__suggestion-icon"
-                            />
-                            <span class="chat__suggestion-text">{text}</span>
-                            <Icon name="arrow-up-right" size="sm" class="chat__suggestion-arrow" />
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                  <Show
-                    when={
-                      props.conversationLoaded &&
-                      props.bot?.primary === true &&
-                      props.messages.length === 0 &&
-                      !props.group &&
-                      channelsEnabled(props.featureFlags ?? {}) &&
-                      props.onOpenChannels !== undefined
-                    }
-                  >
-                    <Button
-                      variant="link"
-                      size="sm"
-                      class="chat__channels-link"
-                      onClick={() => props.onOpenChannels?.()}
-                    >
-                      {t("channels.openChat")}
-                    </Button>
-                  </Show>
-                </div>
-              }
-            >
-              {(blocked) => (
-                <Loading fallback={null}>
-                  <ChatModelOnboarding
-                    bot={blocked().bot}
-                    readiness={blocked().readiness}
-                    account={props.account}
-                    privateOwnBot={props.privateOwnBot === true}
-                    allowPersonalProviders={props.allowPersonalProviders === true}
-                    personalModelDisabled={props.personalModelDisabled === true}
-                    hasMessages={false}
-                    vendors={props.vendors ?? []}
-                    vendorsLoading={props.vendorsLoading}
-                    deploymentCredit={props.deploymentCredit ?? null}
-                    hasDeploymentModels={props.hasDeploymentModels === true}
-                    deploymentModelBlocked={props.deploymentModelBlocked === true}
-                    quotaBannerShown={props.quotaBannerShown === true}
-                    billingUrl={props.billingUrl ?? null}
-                    billingSupportUrl={props.billingSupportUrl ?? null}
-                    providerBusy={props.providerBusy === true}
-                    providerError={props.error}
-                    readFailed={props.readFailed}
-                    onRetryWorkspace={props.onRetryWorkspace}
-                    onRecheckWorkspace={props.onRecheckWorkspace}
-                    onConnectVendor={props.onConnectVendor}
-                    onProvider={props.onConnectProvider}
-                    onPreviewProvider={props.onPreviewProvider}
-                    onTestProvider={props.onTestProvider}
-                    onOpenModelsSettings={props.onOpenModelsSettings}
-                  />
-                </Loading>
-              )}
-            </Show>
+          <Show when={!props.view.hideEmpty} fallback={null}>
+            <TimelineEmptyState
+              view={props.view}
+              status={props.status}
+              onSuggest={props.actions.onSuggest}
+              sharedBotOwnerName={sharedBotOwnerName()}
+              suggestions={shownSuggestions()}
+              suggestionsLive={suggestionsLive()}
+              onSuggestionsBox={(element) => {
+                suggestionsBox = element;
+              }}
+            />
           </Show>
         }
       >
-        <Show when={props.hasEarlierMessages && props.onLoadEarlierMessages}>
+        <Show when={chat.session.hasEarlierMessages() && chat.session.onLoadEarlierMessages()}>
           <div class="chat__load-earlier">
             <Button
               class="chat__load-earlier-btn"
-              disabled={props.loadingEarlierMessages === true}
-              ariaBusy={props.loadingEarlierMessages === true}
+              disabled={chat.session.loadingEarlierMessages() === true}
+              ariaBusy={chat.session.loadingEarlierMessages() === true}
               onClick={async () => {
-                if (!props.onLoadEarlierMessages) return;
+                if (!chat.session.onLoadEarlierMessages()) return;
                 props.timeline.pauseFollowFoot();
                 const el = streamEl;
                 const beforeHeight = el?.scrollHeight ?? 0;
                 const beforeTop = el?.scrollTop ?? 0;
-                const loaded = await props.onLoadEarlierMessages();
+                const loaded = await chat.session.onLoadEarlierMessages()?.();
                 if (loaded !== false && el) {
                   queueMicrotask(() => {
                     const delta = el.scrollHeight - beforeHeight;
@@ -1883,1477 +1509,98 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 }
               }}
             >
-              {props.loadingEarlierMessages ? t("common.working") : t("chat.loadEarlier")}
+              {chat.session.loadingEarlierMessages() ? t("common.working") : t("chat.loadEarlier")}
             </Button>
           </div>
         </Show>
         <For each={visibleRows()}>
-          {(row, index) => {
-            const message = row.message;
-            const position = () => rowPositions().get(message.id) ?? -1;
-            // The row directly above this visible one: a hidden terminal
-            // Skill save row is not drawn, so the day/time grouping and
-            // author run read the stream as the reader sees it. A memo keeps
-            // an appended Message from waking every earlier row's grouping
-            // when the visible array is new but its neighbor is unchanged.
-            const previous = createMemo(() => {
-              const at = index();
-              return at > 0 ? visibleRows()[at - 1]?.message : undefined;
-            });
-            const newDay = () => {
-              const before = previous();
-              return !before || startsDay(before, message);
-            };
-            // A time group opens a span of Messages under one centred time.
-            // The day's first Message opens the day and its first group; a
-            // lull since the last Message opens another, so a long
-            // conversation reads as a few spans, not one endless run.
-            const newGroup = () => {
-              const before = previous();
-              return !before || startsTimeGroup(before, message);
-            };
-            const isBot = () => message.author.kind === "bot";
-            const anchorsHeld = () => heldAnchorId() === message.id;
-            const createdBots = () =>
-              isBot() && props.onCreatedBot ? message.run_summary?.created_bots : undefined;
-            const isRoot = () => !message.thread_id || message.thread_id === message.id;
-            // A Question Card carries the Message's own words, so the stream
-            // draws the Card as that Message instead of repeating the text in a
-            // bubble above it. A record that names no Question still draws its
-            // placeholder, so it keeps the text bubble.
-            const questionCard = () =>
-              message.card?.kind === "question" && Boolean(message.card?.question);
-            // A Skill save Card carries the Message's whole content and its
-            // record text stays empty; it draws no bubble above the Card.
-            const skillSaveCard = () => message.card?.kind === SKILL_SAVE_CARD_KIND;
-            const skillSave = () => skillSaveCards().get(message.id);
-            const runActivity = createMemo(() =>
-              message.run === null ? undefined : activityIndex().get(message.run),
-            );
-            // When the auto-expanded failed ActivityCard for this 1:1 Run sits
-            // directly below a failure-only Bot Message (final row, expanded,
-            // no kept prose, files, cards, or created Bots), avoid repeating
-            // the exact same failure sentence in a gray bubble directly above
-            // it. Group chats keep the bubble because non-acting observers do
-            // not see the card's error details and newer messages can interleave.
-            const failedActivityCarriesError = createMemo(() => {
-              if (props.group || !isBot() || message.run === null) return false;
-              if (position() !== props.timeline.rows().length - 1) return false;
-              if (!props.status.failed()) return false;
-              if (expandedActivityRun() !== message.run) return false;
-              const activity = runActivity();
-              if (!activity?.failed || activity.error === null) return false;
-              if (message.text !== activity.error) return false;
-              if (messageFiles(message).length > 0 || message.card || createdBots()?.length) {
-                return false;
-              }
-              return true;
-            });
-            const hasBubble = () =>
-              !!message.text &&
-              !questionCard() &&
-              !skillSaveCard() &&
-              !failedActivityCarriesError();
-            // A Bot Message that records a failure keeps its raw text in the
-            // record and for copying; the bubble explains it in the reader's
-            // language. A truncated reply keeps its generated prose as the
-            // Message, which reads as prose and is never replaced.
-            // The Run's activity is its own memo: a tool event that changes
-            // another Run leaves this one the same value, so `shownText` does
-            // not recompute (and neither do its failure checks).
-            const shownText = createMemo(() => {
-              if (!isBot() || message.run === null) return message.text;
-              const activity = runActivity();
-              if (activity && !activity.failed) return message.text;
-              // A failed Run can keep the prose its Model generated before
-              // the failure. Only the failure sentence itself is replaced;
-              // kept prose stays the Message it is.
-              if (activity?.failed && activity.error !== null && message.text !== activity.error) {
-                return message.text;
-              }
-              const failure =
-                activity?.failed && activity.error !== null ? activity.error : message.text;
-              // The fixed queue-exhausted sentence has its own reader-facing
-              // copy; the record keeps the English sentence for diagnosis.
-              if (failureLooksLikeQueueExhausted(failure)) {
-                return t("chat.activity.queueExhausted");
-              }
-              if (failureLooksLikeWakeTimeout(failure)) {
-                return t("chat.activity.wakeTimeout");
-              }
-              if (failureLooksLikeLostComputer(failure)) {
-                return t("chat.activity.lostComputer");
-              }
-              const code =
-                activity?.failed && activity.error !== null
-                  ? failureCodeOf(activity.errorCode, activity.error)
-                  : failureCodeOf(undefined, message.text);
-              const quota = quotaFailureOf(
-                activity?.failed ? activity.errorCode : undefined,
-                activity?.failed ? activity.error : message.text,
-              );
-              if (quota !== null) {
-                return t(
-                  quotaFailureKey(
-                    quota,
-                    props.account.role === "owner" || props.account.role === "admin",
-                  ),
-                );
-              }
-              if (code === "budget_exceeded") {
-                const copy = budgetFailureCopy(failure, locale());
-                return t(copy.key, copy.params);
-              }
-              return code === null ? message.text : t(failureKey(code));
-            });
-            // When the latest Bot turn ended from a transient Provider fault
-            // (or an output-limit cut), offer one quiet plain-text recovery
-            // action right below the bubble: Retry when no tool step ran, or
-            // Continue so the Space's interrupted-run handoff carries forward
-            // the completed steps.
-            const transientRetry = createMemo(() => {
-              if (!isBot() || message.run === null) return null;
-              if (failedActivityCarriesError()) return null;
-              if (position() !== props.timeline.rows().length - 1) return null;
-              if (
-                unavailable() ||
-                props.submitting ||
-                props.busy ||
-                props.retiring ||
-                retryingRun()
-              ) {
-                return null;
-              }
-              if (
-                props.status.waitingForAnswer() ||
-                props.status.questionWaiting() ||
-                props.status.approvalWaiting() ||
-                props.status.credentialWaiting() ||
-                props.status.controlRequest() !== null ||
-                props.status.queueLabel() !== null
-              ) {
-                return null;
-              }
-              if (activities().some((entry) => !entry.failed)) return null;
-              if (props.group) {
-                if (props.group.archived === true || !canPostGroup(props.group, props.account)) {
-                  return null;
-                }
-                const botInGroup = props.group.members.some(
-                  (entry) => entry.member.kind === "bot" && entry.member.id === message.author.id,
-                );
-                if (!botInGroup) return null;
-              }
-              const activity = runActivity();
-              if (activity && !activity.failed) return null;
-              const code =
-                activity?.failed && activity.error !== null
-                  ? failureCodeOf(activity.errorCode, activity.error)
-                  : failureCodeOf(undefined, message.text);
-              if (!isTransientRunFailure(code)) return null;
-              const threadTarget = !props.thread
-                ? (message.thread_id ?? message.reply_to ?? message.id)
-                : undefined;
-              const groupRoute = (keepInThread: boolean) =>
-                props.group
-                  ? {
-                      mentions: [message.author.id],
-                      ...(keepInThread && threadTarget !== undefined
-                        ? { replyTo: threadTarget, thread: threadTarget }
-                        : {}),
-                    }
-                  : undefined;
-              const hasPriorWork =
-                (activity?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
-              if (code === "truncated" || hasPriorWork) {
-                const prompt = t("chat.failure.continuePrompt");
-                const botName = props.identity.authorName(message);
-                return {
-                  mode: "continue" as const,
-                  label: t("chat.failure.continue"),
-                  text: props.group ? `@${botName} ${prompt}` : prompt,
-                  route: groupRoute(true),
-                };
-              }
-              const prev = previous();
-              const canRetryPrev =
-                message.automation == null &&
-                !(props.group && !props.thread) &&
-                prev !== undefined &&
-                (message.reply_to == null || message.reply_to === prev.id) &&
-                ((prev.runs?.length ?? 0) === 0 || (prev.runs ?? []).includes(message.run)) &&
-                prev.author.kind === "user" &&
-                prev.author.id === props.account.id &&
-                prev.text.trim().length > 0 &&
-                messageFiles(prev).length === 0;
-              if (canRetryPrev) {
-                return {
-                  mode: "retry" as const,
-                  label: t("chat.failure.retry"),
-                  text: prev.text,
-                  route: groupRoute(message.thread_id != null),
-                };
-              }
-              const prompt = t("chat.failure.continuePrompt");
-              const botName = props.identity.authorName(message);
-              return {
-                mode: "continue" as const,
-                label: t("chat.failure.continue"),
-                text: props.group ? `@${botName} ${prompt}` : prompt,
-                route: groupRoute(true),
-              };
-            });
-            const summary = () => {
-              const entry = message.run_summary;
-              if (!isBot() || !entry?.has_details || !props.onOpenRun) return null;
-              return canReadRun(props.messages, props.account.id, entry.run) ? entry : null;
-            };
-            const rootTask = createMemo(() =>
-              props.group && isRoot()
-                ? props.tasks?.find((task) => task.root_message === message.id)
-                : undefined,
-            );
-            const isOwnUser = () =>
-              message.author.kind === "user" && message.author.id === props.account.id;
-            // Only the User's own User Message from an external chat channel is
-            // marked: a Bot reply and a native client Message carry no origin.
-            const sourceChannel = () =>
-              isOwnUser() && !isBot() ? message.source_channel : undefined;
-            const sourceChannelLabel = () => {
-              const channel = sourceChannel();
-              if (!channel) return undefined;
-              return channel === "weixin"
-                ? t("chat.message.source.weixin")
-                : t("chat.message.source.telegram");
-            };
-            const sourceChannelIcon = () =>
-              sourceChannel() === "weixin" ? "channel-weixin" : "channel-telegram";
-            const source = createMemo(
-              () =>
-                singleChat() &&
-                message.chat === props.conversationId &&
-                message.author.kind === "bot" &&
-                message.author.id === props.chat?.bot &&
-                !message.card &&
-                hasBubble() &&
-                shownText() === message.text,
-            );
-            const quoted = createMemo(() =>
-              singleChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
-            );
-            const screenContext = createMemo(() =>
-              !isBot() && !quoted() ? parseScreenContextMessage(message.text) : null,
-            );
-            const [screenContextOpen, setScreenContextOpen] = createSignal(false);
-            const author = () => props.identity.authorName(message);
-            // One controller per Message owns its copy, read-aloud, Run, and
-            // quote state; the hover controls and the bubble context menu both
-            // read it, so a copy or a reading is never registered twice.
-            let bubbleEl: HTMLDivElement | undefined;
-            const actions = createMessageActionsController({
-              get text() {
-                if (isBot()) return hasBubble() ? message.text : cardPlainText(message.card);
-                if (!hasBubble()) return undefined;
-                const parsed = screenContext();
-                return parsed && parsed.body !== "" ? parsed.body : message.text;
-              },
-              get onQuote() {
-                return source() &&
-                  props.onQuoteSelection &&
-                  !props.submitting &&
-                  !props.retiring &&
-                  !props.voiceActive
-                  ? () =>
-                      props.onQuoteSelection?.({
-                        messageId: message.id,
-                        text: markdownToClipboard(message.text).plain.trim(),
-                      })
-                  : undefined;
-              },
-              get summary() {
-                return summary();
-              },
-              get onOpenRun() {
-                return props.onOpenRun;
-              },
-              get commands() {
-                return props.commands;
-              },
-              get onOpenModelsSettings() {
-                return props.onOpenModelsSettings;
-              },
-              get playback() {
-                return props.playback;
-              },
-              get botId() {
-                return isBot() ? message.author.id : undefined;
-              },
-              get botName() {
-                return author();
-              },
-              get messageId() {
-                return message.id;
-              },
-              get conversationId() {
-                return props.conversationId;
-              },
-              get plainCopy() {
-                return !isBot();
-              },
-            });
-            const bubbleMenuItems = () =>
-              messageBubbleMenuItems(
-                {
-                  grouped: props.group != null,
-                  bot: isBot(),
-                  root: isRoot(),
-                  hasTask: rootTask() !== undefined,
-                  canPost: props.group ? canPostGroup(props.group, props.account) : false,
-                  canTrackFromChat: props.canTrackFromChat === true && !props.group,
-                  hideReply: props.hideReply === true,
-                  author: author(),
-                  reply: () => props.onReply(message),
-                  promote: () => props.onPromoteTask?.(message),
-                  runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
+          {(row, index) => (
+            <MessageRow
+              row={row}
+              index={index}
+              view={props.view}
+              actions={props.actions}
+              stream={{
+                chat,
+                identity: props.identity,
+                status: props.status,
+                timeline: props.timeline,
+                visibleRows,
+                rowPositions,
+                firstUnreadMessageId,
+                cardsBefore,
+                summaries,
+                waitingThreadMap,
+                activityIndex,
+                activities,
+                heldAnchorId,
+                anchoredHeld,
+                expandedActivityRun,
+                documentGroups,
+                docContinuation,
+                foldController,
+                skillSaveCards,
+                groupStream,
+                groupPhone,
+                phoneBubbleSheet,
+                compactActions,
+                groupAvatar,
+                groupMentionBots,
+                replyLabel,
+                templateLinkStateFor,
+                templateCardState,
+                activityRow,
+                canAnswerQuestion,
+                canPostCard,
+                canSendCard,
+                sendFromCard,
+                cardConversation,
+                messageMenuAnchor,
+                bubbleMenu,
+                setBubbleMenu,
+                ephemeralSubmitted,
+                setOpenCredentialId,
+                setCredentialTrigger: (trigger) => {
+                  credentialTrigger = trigger;
                 },
-                actions,
-              );
-            const openBubbleMenu = (
-              bubble: HTMLElement,
-              point: { x: number; y: number } | null,
-              sheet = false,
-            ): boolean => {
-              if (!bubbleMenuable()) return false;
-              const minItems = sheet ? 1 : 2;
-              if (bubbleMenuItems().length < minItems) return false;
-              setBubbleMenu({
-                messageId: message.id,
-                anchor: messageMenuAnchor(bubble),
-                point,
-                sheet,
-              });
-              return true;
-            };
-            // A one-to-one User Message keeps its native menu unless tracking
-            // into a Group is available alongside Copy. Every other bubble is
-            // a right-click target and a keyboard menu target when focused.
-            const bubbleMenuable = () =>
-              isBot() || Boolean(props.group) || props.canTrackFromChat === true;
-            const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
-              if (!bubbleMenuable()) return;
-              if (phoneBubbleSheet()) return;
-              if (shouldYieldToNativeContextMenu(event)) return;
-              // Files and quoted cards embedded in a bubble keep their own
-              // pointer behavior; a right-click on them is not a bubble menu.
-              if (
-                (event.target as Element | null)?.closest(
-                  ".message-files, .chat__sent-quote, .chat__screen-context",
-                )
-              ) {
-                return;
-              }
-              if (
-                !openBubbleMenu(event.currentTarget, {
-                  x: event.clientX,
-                  y: event.clientY,
-                })
-              ) {
-                return;
-              }
-              event.preventDefault();
-            };
-            const onBubbleKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDivElement }) => {
-              if (!bubbleMenuable()) return;
-              if (event.target !== event.currentTarget) return;
-              if (!isContextMenuKey(event)) return;
-              if (!openBubbleMenu(event.currentTarget, null, phoneBubbleSheet())) return;
-              event.preventDefault();
-            };
-            const onBubbleClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
-              if (!phoneBubbleSheet()) return;
-              if (!bubbleMenuable()) return;
-              const target = event.target instanceof Element ? event.target : null;
-              if (
-                target?.closest(
-                  "a[href], button, .message-files, .chat__sent-quote, .chat__screen-context, pre, code",
-                )
-              ) {
-                return;
-              }
-              const selection = window.getSelection?.();
-              if (selection && selection.toString().trim() !== "") return;
-              if (!openBubbleMenu(event.currentTarget, null, true)) return;
-            };
-            const handoffSource = () =>
-              message.handoff
-                ? props.identity.botNameOf(
-                    message.handoff.path[message.handoff.path.length - 2] ?? message.author.id,
-                  )
-                : "";
-            const handoffTarget = () =>
-              message.handoff
-                ? props.identity.botNameOf(
-                    message.handoff.path[message.handoff.path.length - 1] ?? "",
-                  )
-                : "";
-            const handoffPath = () =>
-              message.handoff?.path.map(props.identity.botNameOf).join(" / ") ?? "";
-            // A run of turns by one author keeps one acting mark on the turn
-            // that starts it; the day's first turn starts a run too.
-            const startsRun = () => {
-              const before = previous();
-              return !before || startsAuthorRun(before, message);
-            };
-            // The row is kept attached, in its place, while its app answers
-            // the teardown request; it is only hidden, never moved, because a
-            // moved iframe resets the document the app is running in. A view
-            // the page is retiring hides and closes every app row the same
-            // way: the page keeps the frame alive until the app answers.
-            const hidden = () => props.retiring === true || props.timeline.retiringRow(row);
-            const codingEntry = () => props.codingAction?.(message) ?? null;
-            // Card rows need more space than consecutive text bubbles.
-            const rowClass = () => {
-              const parts = [
-                "chat-row",
-                isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
-              ];
-              if (
-                message.card ||
-                messageFiles(message).length > 0 ||
-                rootTask() ||
-                createdBots()?.length
-              )
-                parts.push("chat-row--card");
-              if (props.group && startsRun()) parts.push("chat-row--author-change");
-              if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
-              if (props.group && props.activeThread === message.id)
-                parts.push("chat-row--thread-active");
-              if (docContinuation(message.id)) parts.push("chat-row--doc-continuation");
-              if (hidden()) parts.push("chat-row--closing");
-              return parts.join(" ");
-            };
-            return (
-              <>
-                <For each={cardsBefore(position())}>{renderTimelineCard}</For>
-                <Show when={firstUnreadMessageId() === message.id}>
-                  <div class="chat__unread-divider" role="note" data-unread-divider="true">
-                    <span>{t("chat.unread.divider")}</span>
-                  </div>
-                </Show>
-                <Show when={anchorsHeld() ? anchoredHeld() : null}>
-                  {(held) => activityRow(held)}
-                </Show>
-                <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
-                  <Show when={newDay()}>
-                    <div class="chat__day">
-                      {groupStream() ? (
-                        <span class="chat__day-label">
-                          <Icon name="calendar" size="sm" class="chat__day-calendar" />
-                          <time datetime={message.at}>{dayLabel(message.at, locale())}</time>
-                        </span>
-                      ) : (
-                        <time datetime={message.at}>
-                          <Show when={previous() || !isToday(new Date(message.at))}>
-                            {dayLabel(message.at, locale())}
-                            {" · "}
-                          </Show>
-                          {timeOfDay(message.at)}
-                        </time>
-                      )}
-                    </div>
-                  </Show>
-                  <Show when={!groupStream() && !newDay() && newGroup()}>
-                    <div class="chat__time">
-                      <time datetime={message.at}>{timeOfDay(message.at)}</time>
-                    </div>
-                  </Show>
-                  <article
-                    class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
-                    data-message={message.id}
-                    tabindex={-1}
-                  >
-                    <span class="sr-only">{author()}</span>
-                    <Show when={props.group}>
-                      <div
-                        class={`chat__author-line${groupStream() && isOwnUser() ? " chat__author-line--own" : ""}`}
-                      >
-                        <Show
-                          when={
-                            isBot() &&
-                            !groupStream() &&
-                            !(props.thread !== undefined && props.mobile === true)
-                          }
-                        >
-                          <BotAvatar
-                            name={author()}
-                            picture={props.identity.botOf(message.author.id)?.picture}
-                            size="sm"
-                          />
-                        </Show>
-                        <Show
-                          when={
-                            (groupStream() && groupPhone() && !isOwnUser()) ||
-                            (props.thread !== undefined && props.mobile === true && !isOwnUser())
-                              ? groupAvatar(message.author)
-                              : null
-                          }
-                        >
-                          {(avatar) => (
-                            <span class="chat__author-line-avatar" aria-hidden="true">
-                              <GroupAvatarFace avatar={avatar()} />
-                            </span>
-                          )}
-                        </Show>
-                        <span class="chat__author" aria-hidden="true">
-                          {author()}
-                        </span>
-                        <Show
-                          when={
-                            (groupStream() && !groupPhone()) ||
-                            (props.thread !== undefined && props.mobile === true)
-                          }
-                        >
-                          <time class="chat__author-time" datetime={message.at}>
-                            {timeOfDay(message.at)}
-                          </time>
-                        </Show>
-
-                        {/* Keep the actions on the inner side of the author, so
-                          revealing them never shifts the author or time. */}
-                        <div class="chat__turn-actions">
-                          <Show when={!props.hideReply}>
-                            <IconButton
-                              class="chat__reply"
-                              icon="message"
-                              size="xs"
-                              label={t("group.reply.to", { name: author() })}
-                              onClick={() => props.onReply(message)}
-                            />
-                          </Show>
-                          <Show
-                            when={
-                              isRoot() &&
-                              rootTask() === undefined &&
-                              canPostGroup(props.group!, props.account)
-                            }
-                          >
-                            <IconButton
-                              icon="kanban"
-                              size="xs"
-                              label={t("task.promote")}
-                              onClick={() => props.onPromoteTask?.(message)}
-                            />
-                          </Show>
-                          {/* A Group message's menu accelerates the visible
-                              actions; a User bubble adds its own copy control
-                              beside reply and promote so no action is
-                              right-click only. */}
-                          <Show when={!isBot() && hasBubble()}>
-                            <IconButton
-                              class="chat__turn-copy"
-                              icon={actions.copyIcon()}
-                              size="xs"
-                              label={actions.copyLabel()}
-                              data-state={actions.copyState()}
-                              onClick={actions.copy}
-                            />
-                          </Show>
-                        </div>
-                        <Show when={!isBot() && hasBubble()}>
-                          <span class="sr-only" role="status" aria-live="polite">
-                            {actions.copyFeedback()?.label ?? ""}
-                          </span>
-                        </Show>
-                      </div>
-                    </Show>
-                    <Show when={props.group ? message.handoff : null}>
-                      {(handoff) => (
-                        <span class="chat__handoff" role="note">
-                          <span class="chat__handoff-main">
-                            <Icon name="arrow-right" size="sm" />
-                            <span>
-                              {t("group.handoff", {
-                                source: handoffSource(),
-                                target: handoffTarget(),
-                                hop: handoff().hop,
-                              })}
-                            </span>
-                          </span>
-                          <span class="chat__handoff-path">
-                            {t("group.handoff.chain", { path: handoffPath() })}
-                          </span>
-                        </span>
-                      )}
-                    </Show>
-                    <div class="chat__body">
-                      <Show when={isBot() ? message.automation : null}>
-                        {(automation) => (
-                          <p class="chat__automation" role="note">
-                            <Icon name="repeat" size="sm" />
-                            <span>{t("chat.automation", { name: automation().name })}</span>
-                          </p>
-                        )}
-                      </Show>
-                      <Show
-                        when={groupStream() && !groupPhone() ? groupAvatar(message.author) : null}
-                      >
-                        {(avatar) => (
-                          <span class="chat__author-avatar" aria-hidden="true">
-                            <GroupAvatarFace avatar={avatar()} />
-                          </span>
-                        )}
-                      </Show>
-                      <Show
-                        when={
-                          !failedActivityCarriesError() &&
-                          (hasBubble() ||
-                            summary() ||
-                            (isBot() && Boolean(cardPlainText(message.card))))
-                        }
-                      >
-                        <div
-                          class={`chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`}
-                        >
-                          <Show when={!props.group && !isBot() && hasBubble()}>
-                            <div class="chat__user-actions" data-state={actions.copyState()}>
-                              <TimelineTooltipButton
-                                class="chat__copy"
-                                label={actions.copyLabel()}
-                                onClick={actions.copy}
-                              >
-                                <Icon name={actions.copyIcon()} size="sm" />
-                              </TimelineTooltipButton>
-                              <span class="sr-only" role="status" aria-live="polite">
-                                {actions.copyFeedback()?.label ?? ""}
-                              </span>
-                            </div>
-                          </Show>
-                          <Show when={hasBubble() && sourceChannel()}>
-                            <Tooltip
-                              content={sourceChannelLabel() ?? ""}
-                              describe={false}
-                              class="chat__source-channel-anchor"
-                            >
-                              <span
-                                class="chat__source-channel"
-                                role="img"
-                                aria-label={sourceChannelLabel()}
-                              >
-                                <Icon name={sourceChannelIcon()} size="sm" />
-                              </span>
-                            </Tooltip>
-                          </Show>
-                          <Show when={hasBubble()}>
-                            {/* biome-ignore lint/a11y/noStaticElementInteractions: the bubble is the right-click target; every action also has a visible button inside the same Message, and the keyboard shortcut only fires when the bubble itself holds focus. */}
-                            <div
-                              ref={(element) => {
-                                bubbleEl = element;
-                              }}
-                              class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
-                              data-quote-source={source() ? message.id : undefined}
-                              tabindex={bubbleMenuable() ? -1 : undefined}
-                              onContextMenu={onBubbleContextMenu}
-                              onKeyDown={onBubbleKeyDown}
-                              onClick={onBubbleClick}
-                            >
-                              <Show when={quoted()}>
-                                {(entry) => (
-                                  <button
-                                    type="button"
-                                    class="chat__sent-quote"
-                                    data-quote-sent
-                                    aria-label={t("chat.quote.open", { text: entry().quote.text })}
-                                    onPointerDown={(event) => {
-                                      if (event.button === 0) event.preventDefault();
-                                    }}
-                                    onClick={() => void props.timeline.locateQuote(entry().quote)}
-                                  >
-                                    <Icon name="quote" size="sm" />
-                                    <span>{entry().quote.text}</span>
-                                  </button>
-                                )}
-                              </Show>
-                              <Show when={screenContext()}>
-                                {(parsed) => {
-                                  const summaryLabel = () =>
-                                    parsed().contexts.length > 1
-                                      ? t("chat.screenContext.count", {
-                                          count: parsed().contexts.length,
-                                        })
-                                      : escapeControls(parsed().contexts[0]?.header ?? "");
-                                  return (
-                                    <div class="chat__screen-context">
-                                      <button
-                                        type="button"
-                                        class="chat__screen-context-toggle"
-                                        aria-expanded={screenContextOpen() ? "true" : "false"}
-                                        onClick={() => setScreenContextOpen((open) => !open)}
-                                      >
-                                        <Icon name="pointer" size="sm" />
-                                        <span>{summaryLabel()}</span>
-                                        <Icon
-                                          name={
-                                            screenContextOpen() ? "chevron-down" : "chevron-right"
-                                          }
-                                          size="sm"
-                                        />
-                                      </button>
-                                      <Show when={screenContextOpen()}>
-                                        <div class="chat__screen-context-list">
-                                          <For each={parsed().contexts}>
-                                            {(ctx) => (
-                                              <div class="chat__screen-context-item">
-                                                <span class="chat__screen-context-header">
-                                                  {escapeControls(ctx.header)}
-                                                </span>
-                                                <Show when={ctx.url}>
-                                                  {(url) => (
-                                                    <span class="chat__screen-context-url">
-                                                      {escapeControls(url())}
-                                                    </span>
-                                                  )}
-                                                </Show>
-                                                <Show when={ctx.textPreview}>
-                                                  {(preview) => (
-                                                    <p class="chat__screen-context-text">
-                                                      {escapeControls(preview())}
-                                                    </p>
-                                                  )}
-                                                </Show>
-                                              </div>
-                                            )}
-                                          </For>
-                                        </div>
-                                      </Show>
-                                    </div>
-                                  );
-                                }}
-                              </Show>
-                              <Show
-                                when={isBot()}
-                                fallback={
-                                  <Show when={screenContext()?.body !== ""}>
-                                    <p class="chat__text">
-                                      <Show
-                                        when={groupStream()}
-                                        fallback={
-                                          screenContext()?.body ?? quoted()?.body ?? message.text
-                                        }
-                                      >
-                                        <GroupMentionText
-                                          text={screenContext()?.body ?? message.text}
-                                          bots={groupMentionBots(message)}
-                                          allBots={message.all_bots === true}
-                                        />
-                                      </Show>
-                                    </p>
-                                  </Show>
-                                }
-                              >
-                                <Markdown text={shownText()} />
-                              </Show>
-                              {/* A Message sent with text and Files is one
-                                  bubble: the Files follow the prose inside it
-                                  instead of reading as a second bubble. */}
-                              <Show when={messageFiles(message).length > 0}>
-                                <MessageFiles
-                                  ids={messageFiles(message)}
-                                  files={props.files}
-                                  enhanced={!props.group}
-                                  messageId={message.id}
-                                  chatId={props.conversationId}
-                                  fold={foldController()}
-                                  documentGroups={documentGroups().byMessage.get(message.id)}
-                                  playback={props.playback}
-                                />
-                              </Show>
-                            </div>
-                          </Show>
-                          <Show when={isBot()}>
-                            <MessageActions controller={actions} compact={compactActions()} />
-                          </Show>
-                        </div>
-                      </Show>
-                      <Show when={transientRetry()}>
-                        {(action) => (
-                          <div class="chat__retry-row">
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              class="chat__retry-action"
-                              disabled={props.submitting || retryingRun()}
-                              onClick={() => {
-                                if (retryingRun()) return;
-                                setRetryingRun(true);
-                                const nextAction = action();
-                                void Promise.resolve(
-                                  props.onSend(nextAction.text, [], nextAction.route),
-                                )
-                                  .then((outcome) => {
-                                    if (
-                                      outcome === "sent" &&
-                                      props.group &&
-                                      !props.thread &&
-                                      nextAction.route?.thread
-                                    ) {
-                                      props.onOpenThread?.(nextAction.route.thread, false);
-                                    }
-                                  })
-                                  .finally(() => setRetryingRun(false));
-                              }}
-                            >
-                              {action().label}
-                            </Button>
-                          </div>
-                        )}
-                      </Show>
-                      <For each={createdBots()}>
-                        {(result) => (
-                          <Show when={props.identity.botOf(result.bot)}>
-                            {(bot) => (
-                              <CreatedBotCard
-                                bot={bot()}
-                                instructionsFailed={
-                                  result.instructions_failed && !bot().instructions
-                                }
-                                onOpen={(destination) => props.onCreatedBot?.(bot(), destination)}
-                              />
-                            )}
-                          </Show>
-                        )}
-                      </For>
-                      <Show when={!hasBubble() && messageFiles(message).length > 0}>
-                        <Show
-                          when={sourceChannel()}
-                          fallback={
-                            <MessageFiles
-                              ids={messageFiles(message)}
-                              files={props.files}
-                              enhanced={!props.group}
-                              messageId={message.id}
-                              chatId={props.conversationId}
-                              fold={foldController()}
-                              documentGroups={documentGroups().byMessage.get(message.id)}
-                              playback={props.playback}
-                            />
-                          }
-                        >
-                          <div class="chat__files-row">
-                            <Tooltip
-                              content={sourceChannelLabel() ?? ""}
-                              describe={false}
-                              class="chat__source-channel-anchor"
-                            >
-                              <span
-                                class="chat__source-channel"
-                                role="img"
-                                aria-label={sourceChannelLabel()}
-                              >
-                                <Icon name={sourceChannelIcon()} size="sm" />
-                              </span>
-                            </Tooltip>
-                            <MessageFiles
-                              ids={messageFiles(message)}
-                              files={props.files}
-                              enhanced={!props.group}
-                              messageId={message.id}
-                              chatId={props.conversationId}
-                              fold={foldController()}
-                              documentGroups={documentGroups().byMessage.get(message.id)}
-                              playback={props.playback}
-                            />
-                          </div>
-                        </Show>
-                      </Show>
-                      {/* A Message shows its Card beside its text; neither is
-                        nested in the other. A Question Card is the exception:
-                        it renders the Message's own words, so no bubble
-                        repeats them. */}
-                      <Show when={message.card}>
-                        {(card) => (
-                          <Switch
-                            fallback={
-                              <MessageCardRenderer
-                                card={card()}
-                                messageId={message.id}
-                                files={props.files}
-                                tasks={props.tasks}
-                                groups={props.groups}
-                                boards={props.boards}
-                                onOpenTaskRef={props.onOpenTaskRef}
-                                onOpenPage={props.onOpenPage}
-                                onOpenAction={props.onOpenAction}
-                                peopleEvents={props.peopleEvents}
-                                liveTaskOf={props.liveTaskOf}
-                                canPromote={canPostCard()}
-                                onSend={
-                                  canSendCard() ? (text) => sendFromCard(message, text) : undefined
-                                }
-                                onPrompt={
-                                  canSendCard() && !(props.group && props.activeThread)
-                                    ? (props.onPrompt ?? props.onSuggest)
-                                    : undefined
-                                }
-                              />
-                            }
-                          >
-                            <Match when={card().kind === "app"}>
-                              <AppCard
-                                card={card()}
-                                file={cardFile(props.files, card().file)}
-                                message={message.id}
-                                conversation={
-                                  props.group && props.onOpenThread
-                                    ? appContextKey(props.group.id, message.thread_id ?? message.id)
-                                    : props.conversationId
-                                }
-                                commands={props.commands}
-                                onSend={(text) => sendFromCard(message, text)}
-                                onOpenPlugins={props.onOpenPlugins}
-                                closing={hidden()}
-                                onClosed={() => props.timeline.removeRow(row)}
-                              />
-                            </Match>
-                            <Match when={card().kind === "page"}>
-                              <PageCard
-                                card={card()}
-                                commands={props.commands}
-                                pageEvents={props.pageEvents}
-                                onOpen={props.onOpenPage}
-                              />
-                            </Match>
-                            <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
-                              <BotTemplateCard
-                                card={card()}
-                                status={templateCardState(message, card()).status}
-                                action={templateCardState(message, card()).action}
-                                templateLink={templateLinkStateFor(message).link}
-                                onViewDetails={(reference) =>
-                                  props.onOpenTemplateCard?.(
-                                    reference,
-                                    message.author.kind === "bot"
-                                      ? message.author.id
-                                      : (props.bot?.id ?? ""),
-                                    templateCardState(message, card()).status,
-                                  )
-                                }
-                              />
-                            </Match>
-                            <Match when={card().kind === SKILL_SAVE_CARD_KIND}>
-                              <SkillSaveCard
-                                card={card()}
-                                view={skillSave()}
-                                commands={props.commands}
-                                onRefreshConversation={props.onRefreshConversation}
-                              />
-                            </Match>
-                            <Match
-                              when={card().kind === "question" ? (card().question ?? null) : null}
-                            >
-                              {(id) => {
-                                const question = () =>
-                                  props.questions[id()] ?? {
-                                    question: id(),
-                                    answer: null,
-                                    message: message.id,
-                                    run: message.run ?? "",
-                                    chat: message.chat,
-                                    bot: message.author.kind === "bot" ? message.author.id : "",
-                                    acting: message.acting ?? "",
-                                    step: 0,
-                                    index: 0,
-                                    call: "",
-                                    input: (card().input ?? {
-                                      text: message.text,
-                                    }) as QuestionView["input"],
-                                    decision: null,
-                                    expired: false,
-                                    expires_at: null,
-                                    closed: false,
-                                    seq: message.seq,
-                                  };
-                                return (
-                                  <QuestionCard
-                                    question={question()}
-                                    text={message.text}
-                                    viewer={props.account.id}
-                                    // A one-to-one Chat decides a plain choice
-                                    // from the row the reader presses. A Group
-                                    // stream keeps Send: its answer speaks for
-                                    // the reader to everyone in the Group.
-                                    direct={!props.group}
-                                    canAnswer={questionCanAnswer(question())}
-                                    waitDirect={
-                                      props.group
-                                        ? questionDirect(question())
-                                        : question().acting === props.account.id
-                                    }
-                                    actingName={props.identity.userNameOf(question().acting)}
-                                    pending={props.decidingQuestion === question().question}
-                                    closed={question().closed === true}
-                                    readOnly={unavailable()}
-                                    onDecide={props.onDecideQuestion}
-                                  />
-                                );
-                              }}
-                            </Match>
-                          </Switch>
-                        )}
-                      </Show>
-                    </div>
-                    <Show
-                      when={
-                        props.group &&
-                        props.thread !== undefined &&
-                        props.mobile === true &&
-                        isOwnUser() &&
-                        hasBubble()
-                      }
-                    >
-                      <time class="thread-self-time" datetime={message.at}>
-                        {timeOfDay(message.at)}
-                      </time>
-                    </Show>
-                    <Show
-                      when={(!props.group || props.thread !== undefined) && codingEntry() !== null}
-                    >
-                      <Show
-                        when={props.thread !== undefined && props.mobile === true}
-                        fallback={
-                          <div class="msg-links msg-links--message">
-                            <Show when={codingEntry()}>
-                              {(action) => (
-                                <button
-                                  class="coding-entry coding-entry--message"
-                                  type="button"
-                                  aria-label={action().ariaLabel}
-                                  onClick={() => action().onSelect()}
-                                >
-                                  <Icon name="coding" size="sm" />
-                                  <span>{t("chat.coding.entry")}</span>
-                                  <Icon name="chevron-right" size="sm" />
-                                </button>
-                              )}
-                            </Show>
-                          </div>
-                        }
-                      >
-                        <Show when={codingEntry()}>
-                          {(action) => (
-                            <button
-                              class={`coding-trace${action().status === "running" ? " coding-trace--running" : " coding-trace--ended"}`}
-                              data-coding-state={action().status ?? "ended"}
-                              type="button"
-                              aria-label={action().ariaLabel}
-                              onClick={() => action().onSelect()}
-                            >
-                              <Show when={action().status === "running"}>
-                                <span class="thread-pulse" aria-hidden="true" />
-                              </Show>
-                              <Icon name="coding" size="sm" />
-                              <span class="coding-trace__title">
-                                {action().title ?? t("chat.coding.entry")}
-                              </span>
-                              <span class="coding-trace__meta">
-                                {[action().toolLabel, action().duration]
-                                  .filter((part) => part)
-                                  .join(" · ")}
-                                <Icon name="chevron-right" size="sm" />
-                              </span>
-                            </button>
-                          )}
-                        </Show>
-                      </Show>
-                    </Show>
-                    <Show when={props.group && props.thread === undefined}>
-                      {(() => {
-                        const summary = () => summaries().get(message.id);
-                        const unread = () => props.unreadThreads?.[message.id];
-                        const draft = () => (props.threadDrafts?.[message.id] ?? "").trim() !== "";
-                        const replyCount = () => summary()?.thread.reply_count ?? 0;
-                        // A settled topic draws its row once it has replies, a
-                        // draft, or unread replies. A running or waiting topic
-                        // draws one while live even if the summary has not landed yet.
-                        const showReplies = () =>
-                          summary() !== undefined &&
-                          (replyCount() > 0 || draft() || unread() !== undefined);
-                        const waiting = () => waitingThreadMap().get(message.id);
-                        const liveCoding = () => props.codingThread?.(message.id) ?? null;
-                        const runningCoding = () => liveCoding()?.running ?? 0;
-                        const isWaiting = () =>
-                          waiting() !== undefined ||
-                          props.waitingThreadIds?.has(message.id) === true;
-                        const isRunning = () =>
-                          !isWaiting() && (summary()?.status === "working" || runningCoding() > 0);
-                        const isFailed = () =>
-                          !isWaiting() &&
-                          !isRunning() &&
-                          (summary()?.status === "failed" || rootTask()?.state === "failed");
-                        const state = (): "settled" | "running" | "waiting" | "failed" =>
-                          isWaiting()
-                            ? "waiting"
-                            : isRunning()
-                              ? "running"
-                              : isFailed()
-                                ? "failed"
-                                : "settled";
-                        const showRow = () =>
-                          showReplies() || isWaiting() || isRunning() || isFailed();
-                        const waitingPrompt = () => {
-                          if (!isWaiting()) return null;
-                          const entry = waiting();
-                          return (
-                            (
-                              entry?.prompt || plainPreview(summary()?.thread.latest?.preview ?? "")
-                            ).trim() ||
-                            (entry
-                              ? t(WAITING_KIND_KEYS[entry.kind])
-                              : t("group.directory.waiting"))
-                          );
-                        };
-                        const rowCountLabel = () => {
-                          if (replyCount() === 0 && !draft() && state() === "running") {
-                            return t("chat.working");
-                          }
-                          if (!summary() && state() === "waiting") {
-                            const kind = waiting()?.kind;
-                            return kind ? t(WAITING_KIND_KEYS[kind]) : t("group.directory.waiting");
-                          }
-                          if (replyCount() === 0 && !draft() && state() === "failed") {
-                            return t("chat.failed");
-                          }
-                          return replyLabel(replyCount());
-                        };
-                        const rowAvatar = (): GroupAvatar | null => {
-                          if (state() === "waiting") {
-                            const bot = waiting()?.bot;
-                            if (bot) {
-                              const avatar = groupAvatar({ kind: "bot", id: bot });
-                              if (avatar) return avatar;
-                            }
-                          }
-                          if (state() === "running") {
-                            const bot = liveCoding()?.bot;
-                            if (bot) {
-                              const avatar = groupAvatar({ kind: "bot", id: bot });
-                              if (avatar) return avatar;
-                            }
-                          }
-                          return groupAvatar(summary()?.thread.latest?.author ?? message.author);
-                        };
-                        const rowTime = () => {
-                          const current = summary();
-                          if (!current) return "";
-                          return timeOfDay(
-                            current.thread.latest?.at ?? current.thread.last_activity,
-                          );
-                        };
-                        const preview = () =>
-                          plainPreview(summary()?.thread.preview ?? message.text);
-                        const rowLabel = () => {
-                          const openRow = t("group.threads.openRow", { preview: preview() });
-                          const prompt = waitingPrompt();
-                          if (prompt !== null) {
-                            return [unread() ? t("group.threads.newReplies") : "", prompt, openRow]
-                              .filter((part) => part !== "")
-                              .join(" · ");
-                          }
-                          const parts: string[] = [];
-                          if (unread()) parts.push(t("group.threads.newReplies"));
-                          if (state() === "failed") parts.push(t("chat.failed"));
-                          const count = rowCountLabel();
-                          if (!parts.includes(count)) parts.push(count);
-                          if (state() === "running") {
-                            if (count !== t("chat.working")) parts.push(t("chat.working"));
-                            if (runningCoding() > 0) {
-                              parts.push(t("chat.coding.count", { count: runningCoding() }));
-                            }
-                          }
-                          parts.push(openRow);
-                          return parts.join(" · ");
-                        };
-                        // A zero-reply working or failed topic already carries
-                        // its state word; do not print it a second time beside
-                        // the state mark.
-                        const rowCountLabelVisible = () => {
-                          const label = rowCountLabel();
-                          if (state() === "failed" && label === t("chat.failed")) return false;
-                          if (state() === "running" && label === t("chat.working")) return false;
-                          return true;
-                        };
-                        return (
-                          <>
-                            <Show when={groupPhone()}>
-                              <Show when={showRow()}>
-                                <div class="msg-links msg-links--root">
-                                  <button
-                                    class={`group-thread-root${unread() ? " is-unread" : ""}`}
-                                    data-thread-state={state()}
-                                    data-thread-unread={unread() ? "true" : undefined}
-                                    type="button"
-                                    aria-label={rowLabel()}
-                                    onClick={() => props.onOpenThread?.(message.id)}
-                                  >
-                                    <Show
-                                      when={state() === "waiting"}
-                                      fallback={
-                                        <>
-                                          <span class="group-thread-root__reply">
-                                            <Show when={rowAvatar()}>
-                                              {(avatar) => (
-                                                <span
-                                                  class="group-thread-root__avatar"
-                                                  aria-hidden="true"
-                                                >
-                                                  <GroupAvatarFace avatar={avatar()} />
-                                                </span>
-                                              )}
-                                            </Show>
-                                            <Show when={unread()}>
-                                              <span
-                                                class="group-thread-root__dot"
-                                                aria-hidden="true"
-                                              />
-                                            </Show>
-                                            <Show when={state() === "failed"}>
-                                              <span
-                                                class="group-thread-root__dot group-thread-root__dot--failed"
-                                                aria-hidden="true"
-                                              />
-                                              <span class="group-thread-root__failed">
-                                                {t("chat.failed")}
-                                              </span>
-                                            </Show>
-                                            <span class="group-thread-root__count">
-                                              {rowCountLabel()}
-                                            </span>
-                                            <Show when={summary()}>
-                                              <span class="group-thread-root__time">
-                                                · {rowTime()}
-                                              </span>
-                                            </Show>
-                                          </span>
-                                          <Show when={state() === "running"}>
-                                            <span class="group-thread-root__live">
-                                              <span class="thread-pulse" aria-hidden="true" />
-                                              <Show when={runningCoding() > 0}>
-                                                <Icon name="coding" size="sm" />
-                                                <span>×{runningCoding()}</span>
-                                              </Show>
-                                            </span>
-                                          </Show>
-                                          <Icon
-                                            name="chevron-right"
-                                            size="sm"
-                                            class="group-thread-root__chev"
-                                          />
-                                        </>
-                                      }
-                                    >
-                                      <span class="group-thread-root__reply">
-                                        <Show when={rowAvatar()}>
-                                          {(avatar) => (
-                                            <span
-                                              class="group-thread-root__avatar"
-                                              aria-hidden="true"
-                                            >
-                                              <GroupAvatarFace avatar={avatar()} />
-                                            </span>
-                                          )}
-                                        </Show>
-                                        <span class="group-thread-root__prompt">
-                                          {waitingPrompt()}
-                                        </span>
-                                      </span>
-                                      <Icon
-                                        name="arrow-right"
-                                        size="sm"
-                                        class="group-thread-root__arrow"
-                                      />
-                                    </Show>
-                                  </button>
-                                </div>
-                              </Show>
-                              <Show when={!showRow()}>
-                                <div class="group-fresh-time">
-                                  <time datetime={message.at}>{timeOfDay(message.at)}</time>
-                                </div>
-                              </Show>
-                            </Show>
-                            <Show when={!groupPhone()}>
-                              <Show when={showRow()}>
-                                <div class="msg-links msg-links--root">
-                                  <button
-                                    class={`group-thread-root${unread() ? " is-unread" : ""}`}
-                                    type="button"
-                                    data-thread-state={state()}
-                                    data-thread-unread={unread() ? "true" : undefined}
-                                    aria-label={rowLabel()}
-                                    onClick={() => props.onOpenThread?.(message.id)}
-                                  >
-                                    <Show
-                                      when={state() === "waiting"}
-                                      fallback={
-                                        <>
-                                          <span class="group-thread-root__reply">
-                                            <Show when={state() === "failed"}>
-                                              <span
-                                                class="group-thread-root__dot group-thread-root__dot--failed"
-                                                aria-hidden="true"
-                                              />
-                                            </Show>
-                                            <Show when={unread() && state() !== "failed"}>
-                                              <span
-                                                class="group-thread-root__dot group-thread-root__dot--unread"
-                                                aria-hidden="true"
-                                              />
-                                            </Show>
-                                            <Show when={rowAvatar()}>
-                                              {(avatar) => (
-                                                <span
-                                                  class="group-thread-root__avatar"
-                                                  aria-hidden="true"
-                                                >
-                                                  <GroupAvatarFace avatar={avatar()} />
-                                                </span>
-                                              )}
-                                            </Show>
-                                            <Show when={state() === "failed"}>
-                                              <span class="group-thread-root__failed">
-                                                {t("chat.failed")}
-                                              </span>
-                                            </Show>
-                                            <Show when={rowCountLabelVisible()}>
-                                              <span class="group-thread-root__count">
-                                                {rowCountLabel()}
-                                              </span>
-                                            </Show>
-                                            <Show when={summary() && state() !== "running"}>
-                                              <span class="group-thread-root__time">
-                                                · {rowTime()}
-                                              </span>
-                                            </Show>
-                                          </span>
-                                          <Show when={state() === "running"}>
-                                            <span class="group-thread-root__live">
-                                              <span class="thread-pulse" aria-hidden="true" />
-                                              <span class="group-thread-root__work">
-                                                {t("chat.working")}
-                                              </span>
-                                              <Show when={runningCoding() > 0}>
-                                                <span class="group-thread-root__qty">
-                                                  <Icon name="coding" size="sm" />
-                                                  <span>×{runningCoding()}</span>
-                                                </span>
-                                              </Show>
-                                            </span>
-                                          </Show>
-                                          <Icon
-                                            name="chevron-right"
-                                            size="sm"
-                                            class="group-thread-root__chev"
-                                          />
-                                        </>
-                                      }
-                                    >
-                                      <span class="group-thread-root__reply">
-                                        <span
-                                          class="group-thread-root__dot group-thread-root__dot--waiting"
-                                          aria-hidden="true"
-                                        />
-                                        <Show when={rowAvatar()}>
-                                          {(avatar) => (
-                                            <span
-                                              class="group-thread-root__avatar"
-                                              aria-hidden="true"
-                                            >
-                                              <GroupAvatarFace avatar={avatar()} />
-                                            </span>
-                                          )}
-                                        </Show>
-                                        <span class="group-thread-root__prompt">
-                                          {waitingPrompt()}
-                                        </span>
-                                      </span>
-                                      <Icon
-                                        name="arrow-right"
-                                        size="sm"
-                                        class="group-thread-root__arrow"
-                                      />
-                                    </Show>
-                                  </button>
-                                </div>
-                              </Show>
-                            </Show>
-                          </>
-                        );
-                      })()}
-                    </Show>
-                    <Show
-                      when={phoneBubbleSheet() && bubbleMenuable() && bubbleMenuItems().length > 0}
-                    >
-                      <IconButton
-                        icon="more"
-                        size="sm"
-                        class="chat__bubble-sheet-trigger"
-                        label={t("chat.message.actions")}
-                        ariaHasPopup="menu"
-                        ariaExpanded={bubbleMenu()?.messageId === message.id}
-                        onClick={(event) => {
-                          if (bubbleMenu()?.messageId === message.id) {
-                            setBubbleMenu(null);
-                            return;
-                          }
-                          openBubbleMenu(event.currentTarget, null, true);
-                        }}
-                      />
-                    </Show>
-                  </article>
-                  <Show when={bubbleMenuable()}>
-                    <MessageBubbleMenu
-                      messageId={message.id}
-                      sheet={bubbleMenu()?.messageId === message.id && bubbleMenu()?.sheet === true}
-                      open={bubbleMenu()?.messageId === message.id}
-                      anchor={
-                        bubbleMenu()?.messageId === message.id ? bubbleMenu()?.anchor : undefined
-                      }
-                      point={
-                        bubbleMenu()?.messageId === message.id
-                          ? (bubbleMenu()?.point ?? null)
-                          : null
-                      }
-                      items={bubbleMenuItems()}
-                      onClose={() => setBubbleMenu(null)}
-                    />
-                  </Show>
-                  {/* The boundary the Chat's compaction left. The stream
-                    still shows every Message above it, and choosing the
-                    mark opens the summary that stands in for that span. */}
-                  <Show when={message.compacted}>
-                    <CompactionMarker summary={message.compacted_summary ?? null} />
-                  </Show>
-                </div>
-              </>
-            );
-          }}
+                retryingRun,
+                setRetryingRun,
+                unavailable,
+                singleChat,
+              }}
+            />
+          )}
         </For>
 
         {/* Cards with no recorded cursor or arriving after the latest Message
             finish the stream in order. */}
-        <For each={cardsTrailing()}>{renderTimelineCard}</For>
+        <For each={cardsTrailing()}>
+          {(item) => (
+            <MessageCardSlot
+              item={item}
+              identity={props.identity}
+              status={props.status}
+              ephemeralSubmitted={ephemeralSubmitted()}
+              onOpenCredential={(request, trigger) => {
+                credentialTrigger = trigger;
+                setOpenCredentialId(request.request);
+              }}
+            />
+          )}
+        </For>
 
         <Show when={props.status.controlRequest()}>
           {(card) => (
             <ControlRequestCard
               botName={props.status.botName()}
-              botPicture={props.bot?.picture ?? undefined}
+              botPicture={chat.team.bot()?.picture ?? undefined}
               waitId={card().request ?? card().run}
               text={card().text}
               accepted={card().accepted}
-              pending={props.controlRequestPending}
+              pending={chat.session.controlRequestPending()}
               canControl={canControl()}
               readOnly={unavailable()}
-              onDecide={(takeControl) => props.onControlRequest(card().run, takeControl)}
+              onDecide={(takeControl) => chat.session.onControlRequest(card().run, takeControl)}
             />
           )}
         </Show>
@@ -3362,57 +1609,46 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             among the others and the way to them. */}
         <Show when={props.timeline.current()}>{currentApproval}</Show>
 
-        <Show when={props.stopped}>{(stopped) => activityRow(stopped, true)}</Show>
+        <Show when={chat.session.stopped()}>{(stopped) => activityRow(stopped, true)}</Show>
         <Show when={props.status.failed()}>
           <CurrentActivity />
         </Show>
 
-        <Show
-          when={
-            !props.group &&
-            !unavailable() &&
-            props.bot &&
-            props.modelReadiness !== undefined &&
-            props.modelReadiness !== "ready" &&
-            !(props.modelReadiness === "model_unavailable" && props.canSwitchModel === true)
-              ? { bot: props.bot, readiness: props.modelReadiness }
-              : null
-          }
-        >
+        <Show when={blockedOnboarding()}>
           {(blocked) => (
             <Loading fallback={null}>
               <ChatModelOnboarding
                 bot={blocked().bot}
                 readiness={blocked().readiness}
-                account={props.account}
-                privateOwnBot={props.privateOwnBot === true}
-                allowPersonalProviders={props.allowPersonalProviders === true}
-                personalModelDisabled={props.personalModelDisabled === true}
+                account={chat.workspace.account()}
+                privateOwnBot={props.view.privateOwnBot === true}
+                allowPersonalProviders={props.view.allowPersonalProviders === true}
+                personalModelDisabled={props.view.personalModelDisabled === true}
                 hasMessages={true}
-                vendors={props.vendors ?? []}
-                vendorsLoading={props.vendorsLoading}
-                deploymentCredit={props.deploymentCredit ?? null}
-                hasDeploymentModels={props.hasDeploymentModels === true}
-                deploymentModelBlocked={props.deploymentModelBlocked === true}
-                quotaBannerShown={props.quotaBannerShown === true}
-                billingUrl={props.billingUrl ?? null}
-                billingSupportUrl={props.billingSupportUrl ?? null}
-                providerBusy={props.providerBusy === true}
-                providerError={props.error}
-                readFailed={props.readFailed}
-                onRetryWorkspace={props.onRetryWorkspace}
-                onRecheckWorkspace={props.onRecheckWorkspace}
-                onConnectVendor={props.onConnectVendor}
-                onProvider={props.onConnectProvider}
-                onPreviewProvider={props.onPreviewProvider}
-                onTestProvider={props.onTestProvider}
-                onOpenModelsSettings={props.onOpenModelsSettings}
+                vendors={chat.workspace.vendors() ?? []}
+                vendorsLoading={chat.workspace.vendorsLoading()}
+                deploymentCredit={props.view.deploymentCredit ?? null}
+                hasDeploymentModels={props.view.hasDeploymentModels === true}
+                deploymentModelBlocked={props.view.deploymentModelBlocked === true}
+                quotaBannerShown={props.view.quotaBannerShown === true}
+                billingUrl={chat.workspace.billingUrl() ?? null}
+                billingSupportUrl={props.view.billingSupportUrl ?? null}
+                providerBusy={chat.workspace.providerBusy() === true}
+                providerError={chat.workspace.error()}
+                readFailed={chat.workspace.readFailed()}
+                onRetryWorkspace={chat.workspace.onRetryWorkspace}
+                onRecheckWorkspace={chat.workspace.onRecheckWorkspace}
+                onConnectVendor={chat.workspace.onConnectVendor}
+                onProvider={chat.workspace.onConnectProvider}
+                onPreviewProvider={chat.workspace.onPreviewProvider}
+                onTestProvider={chat.workspace.onTestProvider}
+                onOpenModelsSettings={chat.actions.onOpenModelsSettings}
               />
             </Loading>
           )}
         </Show>
 
-        <Show when={!props.group && !unavailable() && props.justConnected}>
+        <Show when={!chat.team.group() && !unavailable() && props.view.justConnected}>
           <p class="chat-onboarding__ready-note" role="status">
             {t("chat.onboarding.readyContinue")}
           </p>
@@ -3425,7 +1661,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       <Show when={openCredentialId()} keyed>
         {(requestId) => {
           const currentRequest = () =>
-            props.credentials.find((item) => item.request === requestId) ?? null;
+            chat.session.credentials().find((item) => item.request === requestId) ?? null;
           return (
             <Show when={currentRequest()}>
               {(request) => {
@@ -3435,9 +1671,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     request={request()}
                     botName={bot()?.name ?? props.identity.botNameOf(request().bot)}
                     botPicture={bot()?.picture}
-                    entries={props.vaultEntries}
-                    pending={props.answering === requestId}
-                    readOnly={unavailable() || props.retiring === true}
+                    entries={chat.session.vaultEntries()}
+                    pending={chat.session.answering() === requestId}
+                    readOnly={unavailable() || chat.chrome.retiring() === true}
                     restoreFocus={() => {
                       if (credentialTrigger?.isConnected) return credentialTrigger;
                       return (
@@ -3458,7 +1694,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           [req.request]: true,
                         }));
                       }
-                      props.onSaveCredential(req, submission);
+                      chat.session.onSaveCredential(req, submission);
                     }}
                     onSubmitReset={(id) => {
                       setEphemeralSubmitted((current) => {
@@ -3468,8 +1704,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         return next;
                       });
                     }}
-                    onGrant={props.onGrantCredential}
-                    onDecline={props.onDeclineCredential}
+                    onGrant={chat.session.onGrantCredential}
+                    onDecline={chat.session.onDeclineCredential}
                   />
                 );
               }}
@@ -3499,13 +1735,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A failure or stop belongs with the Messages, not the next draft.
   const singleLive = () =>
     singleChat() &&
-    (waitingOnUser() || liveActivities().length > 0 || (props.conversationLoaded && props.canStop));
+    (waitingOnUser(props.status) ||
+      liveActivities().length > 0 ||
+      (chat.session.conversationLoaded() && chat.session.canStop()));
   // A failed main Run still leaves the stop for its background Subagents
   // reachable; the failure itself stays with the Messages.
   const liveShown = () =>
-    props.conversationLoaded &&
-    (!props.status.failed() || (singleChat() && props.canStop)) &&
-    (props.group ? liveActivities().length > 0 : singleLive());
+    chat.session.conversationLoaded() &&
+    (!props.status.failed() || (singleChat() && chat.session.canStop())) &&
+    (chat.team.group() ? liveActivities().length > 0 : singleLive());
   const returnsShown = () =>
     props.timeline.returnPoint() !== null ||
     props.timeline.showLatest() ||
@@ -3524,7 +1762,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       if (typeof IntersectionObserver !== "function") return null;
       const stream = streamElement();
       const end = streamEnd();
-      return stream && end ? { stream, end, conversation: props.conversationId } : null;
+      return stream && end ? { stream, end, conversation: chat.session.conversationId() } : null;
     },
     (target) => {
       if (target === "clear") {
@@ -3582,7 +1820,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   return (
     <>
       <Stream />
-      <Show when={!props.group && returnsShown()}>
+      <Show when={!chat.team.group() && returnsShown()}>
         <div class="chat__returns">
           <Show
             when={props.timeline.returnPoint() !== null}
@@ -3633,7 +1871,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           </Show>
         </div>
       </Show>
-      <Show when={!props.group}>
+      <Show when={!chat.team.group()}>
         <span class="sr-only" role="status" aria-live="polite">
           {props.timeline.hasNew() ? t("chat.follow.newMessages") : ""}
         </span>
@@ -3649,21 +1887,34 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
           >
             <Show
-              when={waitingOnUser()}
+              when={waitingOnUser(props.status)}
               fallback={
-                <Show when={liveActivities().length > 0} fallback={<WorkJobline />}>
+                <Show
+                  when={liveActivities().length > 0}
+                  fallback={
+                    <WorkJobline
+                      status={props.status}
+                      voiceActive={props.view.voiceActive}
+                      composerStop={props.view.composerStop}
+                    />
+                  }
+                >
                   <For each={liveActivities()} keyed={(entry) => entry.run}>
                     {(entry) => (
                       <div class="chat__jobline chat__jobline--activity">
                         {activityRow(entry, false, true)}
-                        <JobStop />
+                        <JobStop status={props.status} composerStop={props.view.composerStop} />
                       </div>
                     )}
                   </For>
                 </Show>
               }
             >
-              <WaitJobline />
+              <WaitJobline
+                status={props.status}
+                voiceActive={props.view.voiceActive}
+                composerStop={props.view.composerStop}
+              />
             </Show>
           </Show>
         </div>
@@ -3676,32 +1927,3 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 // summary; choosing it opens the summary the Model reads in place of the
 // compacted span. A record that carries no summary keeps the plain mark: there
 // is nothing to disclose, so the mark offers no control.
-function CompactionMarker(props: { summary: string | null }) {
-  const summary = () => props.summary ?? "";
-  const [expanded, setExpanded] = createSignal(false);
-  return (
-    <div class="chat__compaction">
-      <Show
-        when={summary() !== ""}
-        fallback={
-          <p class="chat__compacted chat__compacted--static" role="note">
-            <span>{t("chat.compacted")}</span>
-          </p>
-        }
-      >
-        <button
-          class="chat__compacted"
-          type="button"
-          aria-expanded={expanded() ? "true" : "false"}
-          onClick={() => setExpanded((open) => !open)}
-        >
-          <span>{t("chat.compacted")}</span>
-          <Icon name="chevron-down" size="sm" class="chat__compacted-chev" />
-        </button>
-      </Show>
-      <Show when={expanded() && summary() !== ""}>
-        <p class="chat__compacted-summary">{summary()}</p>
-      </Show>
-    </div>
-  );
-}

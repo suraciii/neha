@@ -739,12 +739,9 @@ export interface ShellLib {
   applyPairing: typeof import("./local-computer").applyPairing;
   findPairing: typeof import("./local-computer").findPairing;
   localComputerId: typeof import("./local-computer").localComputerId;
-  localComputerStatus: typeof import("./local-computer").localComputerStatus;
-  localComputerDesktopUpdate: typeof import("./local-computer").localComputerDesktopUpdate;
+  parseDesktopControlEvent: typeof import("./local-computer").parseDesktopControlEvent;
+  desktopControlStatus: typeof import("./local-computer").desktopControlStatus;
   redactLocalComputerLogLine: typeof import("./local-computer").redactLocalComputerLogLine;
-  isLocalComputerAction: typeof import("./local-computer").isLocalComputerAction;
-  localComputerActionPhase: typeof import("./local-computer").localComputerActionPhase;
-  localComputerConnectFailure: typeof import("./local-computer").localComputerConnectFailure;
   CREDENTIAL_REJECTED: typeof import("./local-computer").CREDENTIAL_REJECTED;
   machineName: typeof import("./local-computer").machineName;
   detectedMachineName: typeof import("./local-computer").detectedMachineName;
@@ -761,8 +758,6 @@ export interface ShellLib {
   startRemotePairing: typeof import("./local-computer").startRemotePairing;
   stopComputerDaemon: typeof import("./local-computer").stopComputerDaemon;
   workspaceSlug: typeof import("./local-computer").workspaceSlug;
-  ACTION_TARGET: typeof import("./local-computer").ACTION_TARGET;
-  STATUS_TARGET: typeof import("./local-computer").STATUS_TARGET;
   ensureAgentDesktop: typeof import("./agent-desktop").ensureAgentDesktop;
   MANIFEST: typeof import("./agent-desktop").MANIFEST;
   ensureOfficeRuntime: typeof import("./office-runtime").ensureOfficeRuntime;

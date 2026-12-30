@@ -1,5 +1,15 @@
 import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
-import type { Message } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Chat,
+  ChatStatus,
+  Group,
+  Message,
+  QuestionView,
+  RunActivity,
+  VaultRequest,
+} from "@/shared/api";
 import {
   createFoldController,
   type FoldController,
@@ -17,7 +27,6 @@ import {
   messagePaperTarget,
   revealDocumentFile,
 } from "./fileGroups";
-import type { ChatViewProps } from "./props";
 import {
   findQuoteRange,
   highlightQuoteRange,
@@ -29,32 +38,32 @@ import { type ChatRow, orderRows } from "./rows";
 import type { ChatStatusView } from "./status";
 import "./quoteLocate.css";
 
-type MessageTimelineProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "activity"
-  | "activities"
-  | "chat"
-  | "conversationId"
-  | "conversationLoaded"
-  | "group"
-  | "messages"
-  | "onReadQuoteSource"
-  | "status"
-  | "focus"
-  | "focusMessage"
-  | "onFocused"
-  | "credentials"
-  | "questions"
-  | "retiring"
-  | "onRetired"
-  | "stopped"
-> & {
-  bot?: ChatViewProps["bot"];
+// The row and scroll controller's flat live source. The view builds it from
+// its ports' accessors; a Group Thread supplies its own Conversation fields.
+export interface MessageTimelineSource {
+  account: Account;
+  activity: RunActivity | null;
+  activities?: RunActivity[];
+  chat?: Chat | null;
+  conversationId: string;
+  conversationLoaded: boolean;
+  group?: Group | null;
+  messages: Message[];
+  status: ChatStatus;
+  focus: string | null;
+  focusMessage: string | null;
+  onFocused: () => void;
+  credentials: VaultRequest[];
+  questions: Record<string, QuestionView>;
+  retiring?: boolean;
+  onRetired?: () => void;
+  stopped: RunActivity | null;
+  bot?: Bot | null;
   // A ThreadView reads one Thread through the same row and scroll controller.
   // Absent in the Group Stream, which keeps roots and a locally pinned link.
   thread?: string | null;
-};
+  onReadQuoteSource?: (message: string) => Promise<void>;
+}
 
 // Where the reader stood before a locate moved the Chat away from their
 // reading position. One point per visit: later locates keep the first, and the
@@ -74,7 +83,7 @@ export type ReadingNoteKey = "chat.locate.missing" | "chat.return.missing" | "ch
 // header can ask this controller to bring the live Card into view, while the
 // composer can release a notification anchor after a send.
 export function createMessageTimeline(
-  props: MessageTimelineProps,
+  props: MessageTimelineSource,
   status: Pick<ChatStatusView, "approvalCards" | "waiting" | "controlRequest">,
   messages: () => Message[] = () => props.messages,
   focusMessage: () => string | null = () => props.focusMessage,

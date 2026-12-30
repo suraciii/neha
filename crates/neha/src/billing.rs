@@ -101,6 +101,7 @@ pub fn estimate_call_reservation_micro_usd(
             output_audio_tokens: output,
             cached_input_tokens: 0,
             image_input_tokens: 0,
+            ..RealtimeUsage::default()
         });
         return reserved.cost_micro_usd.max(1);
     }

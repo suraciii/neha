@@ -2525,6 +2525,77 @@ describe("sharing a Bot", () => {
     expect(shareSheet().querySelector('fieldset[aria-label="Group response mode"]')).toBeNull();
   });
 
+  it("reflects a remote response_mode update received while away on Memory", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    const modes = () =>
+      Array.from(
+        live.view.container
+          .querySelector<HTMLElement>('fieldset[aria-label="Group response mode"]')
+          ?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      );
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    const memoryTab =
+      live.view.container.querySelector<HTMLButtonElement>('[data-bot-tab="memory"]');
+    if (!memoryTab) throw new Error("no memory tab");
+    flush(() => fireEvent.click(memoryTab));
+    await waitFor(() => expect(panel(live.view).getAttribute("data-bot-section")).toBe("memory"));
+
+    // A remote update arrives while BotInfoTab is unmounted.
+    flush(() => live.setBot((known) => ({ ...known, response_mode: "all" })));
+
+    const backBtn = live.view.container.querySelector<HTMLButtonElement>("[data-bot-back]");
+    if (!backBtn) throw new Error("no back button");
+    flush(() => fireEvent.click(backBtn));
+    await waitFor(() => expect(panel(live.view).getAttribute("data-bot-section")).toBe("info"));
+
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("reflects authoritative response_mode after an in-flight write fails while away on Memory", async () => {
+    const [bot] = createSignal<Bot>({ ...space.bot, response_mode: "all" });
+    let finishWrite!: (saved: boolean) => void;
+    const onResponseMode = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishWrite = resolve;
+        }),
+    );
+    const view = renderPanel({ getBot: bot, onResponseMode });
+    const modes = () =>
+      Array.from(
+        view.container
+          .querySelector<HTMLElement>('fieldset[aria-label="Group response mode"]')
+          ?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      );
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true");
+
+    // Start switching to "mentions" optimistically, then leave the home tab
+    // before the write fails.
+    flush(() => fireEvent.click(modes()[0] as HTMLButtonElement));
+    expect(onResponseMode).toHaveBeenCalledWith("mentions");
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    const memoryTab = view.container.querySelector<HTMLButtonElement>('[data-bot-tab="memory"]');
+    if (!memoryTab) throw new Error("no memory tab");
+    flush(() => fireEvent.click(memoryTab));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("memory"));
+
+    finishWrite(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bot().response_mode).toBe("all");
+
+    const backBtn = view.container.querySelector<HTMLButtonElement>("[data-bot-back]");
+    if (!backBtn) throw new Error("no back button");
+    flush(() => fireEvent.click(backBtn));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("offers both panes to a shared Space and only a copy to a personal Local Deployment", async () => {
     const [solo, setSolo] = createSignal(false);
     const live = renderLive({

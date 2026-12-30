@@ -20,6 +20,8 @@ import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { fileOf } from "@/test/builders";
 import { createRunRegistry } from "../model/runRegistry";
+import { type ChatFlatProps, chatPortsFromFlat } from "./chat/chatPorts.testkit";
+import { ChatViewProvider } from "./chat/context";
 import ThreadView from "./ThreadView";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -88,14 +90,14 @@ function threadView(
     account?: Account;
     group?: Group;
     activities?: RunActivity[];
-    groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
-    attentionEntries?: AttentionEntry[];
+    groupApprovals?: ChatFlatProps["groupApprovals"];
+    attentionEntries?: ChatFlatProps["attentionEntries"];
     background?: typeof background;
     credentials?: VaultRequest[];
     processes?: CommandResultMap["background_process_list"]["sessions"];
     questions?: Record<string, QuestionView>;
     messages?: Message[];
-    decideQuestion?: Parameters<typeof ThreadView>[0]["onDecideQuestion"];
+    decideQuestion?: ChatFlatProps["onDecideQuestion"];
     threadDrafts?: Record<string, string>;
     threadDraftEdits?: Record<string, number>;
     onThreadDraft?: (thread: string, text: string) => void;
@@ -103,14 +105,14 @@ function threadView(
     focusRequest?: number;
     wide?: boolean;
     onToggleWide?: () => void;
-    answerableQuestions?: Parameters<typeof ThreadView>[0]["answerableQuestions"];
+    answerableQuestions?: ChatFlatProps["answerableQuestions"];
     decidingQuestion?: string | null;
     error?: string | null;
     compact?: boolean;
     mobile?: boolean;
     files?: Record<string, FileSummary>;
     onRetryQuestions?: () => void;
-    onSend?: Parameters<typeof ThreadView>[0]["onSend"];
+    onSend?: ChatFlatProps["onSend"];
     holdRead?: Promise<void>;
     parentMessages?: Message[];
     onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
@@ -233,24 +235,33 @@ function threadView(
     onBack: () => {},
     onBot: () => {},
   };
+  const flat = {
+    ...base,
+    get groupMessageVersion() {
+      return groupMessageVersion();
+    },
+    get mobile() {
+      return options.mobile;
+    },
+  };
   const Harness = () => (
-    <ThreadView
-      {...base}
-      thread={thread()}
-      groupMessageVersion={groupMessageVersion()}
-      summaries={[summary("t1", threadBackground()), summary("t2", [])]}
-      tasks={options.tasks ?? []}
-      onEditTask={() => {}}
-      onTaskChanged={() => {}}
-      onClose={() => {}}
-      onOpenPage={() => {}}
-      focusRequest={options.focusRequest}
-      locateMessage={options.locateMessage?.()}
-      wide={options.wide}
-      onToggleWide={options.onToggleWide}
-      compact={options.compact}
-      mobile={options.mobile}
-    />
+    <ChatViewProvider value={chatPortsFromFlat(flat)}>
+      <ThreadView
+        group={base.group}
+        thread={thread()}
+        summaries={[summary("t1", threadBackground()), summary("t2", [])]}
+        tasks={options.tasks ?? []}
+        onEditTask={() => {}}
+        onTaskChanged={() => {}}
+        onClose={() => {}}
+        onOpenPage={() => {}}
+        focusRequest={options.focusRequest}
+        locateMessage={options.locateMessage?.()}
+        wide={options.wide}
+        onToggleWide={options.onToggleWide}
+        compact={options.compact}
+      />
+    </ChatViewProvider>
   );
   return {
     ...render(Harness),

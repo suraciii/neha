@@ -29,6 +29,7 @@ use crate::signals;
 pub mod bot;
 pub mod channel;
 mod config;
+mod desktop_events;
 pub mod diag;
 pub mod egress;
 mod lock;
@@ -566,6 +567,9 @@ pub async fn serve_space_with_work(
                         error_kind = "unconfirmed_trees",
                         "managed sessions did not confirm their exit; not reconnecting"
                     );
+                    desktop_events::emit(desktop_events::DesktopControlEvent::ConnectFailed {
+                        reason: "unconfirmed_trees".to_owned(),
+                    });
                     break Err(error);
                 }
                 if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
@@ -580,6 +584,9 @@ pub async fn serve_space_with_work(
                         retry_ms = 0,
                         "the Worker channel panicked; exiting for the Supervisor"
                     );
+                    desktop_events::emit(desktop_events::DesktopControlEvent::ConnectFailed {
+                        reason: "channel_panic".to_owned(),
+                    });
                     break Err(error);
                 }
                 // A Space that rejected this machine's credential with a 401
@@ -603,6 +610,9 @@ pub async fn serve_space_with_work(
                             error_kind = "proxy",
                             "the Space's proxy refused this Computer's channel after its retry window"
                         );
+                        desktop_events::emit(desktop_events::DesktopControlEvent::ConnectFailed {
+                            reason: "proxy".to_owned(),
+                        });
                         break Err(error);
                     }
                 } else {
@@ -618,6 +628,9 @@ pub async fn serve_space_with_work(
                             error_kind = "credential",
                             "the Space refused this Computer's credential and will not be retried"
                         );
+                        desktop_events::emit(desktop_events::DesktopControlEvent::ConnectFailed {
+                            reason: "credential".to_owned(),
+                        });
                         break Err(error);
                     }
                 }
@@ -688,6 +701,9 @@ pub async fn serve_space_with_work(
                     retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
                     "the Space refused this Computer's channel version; retrying at the wide backoff"
                 );
+                desktop_events::emit(desktop_events::DesktopControlEvent::ConnectFailed {
+                    reason: reason.to_owned(),
+                });
             } else if maintenance_ended {
                 // `computer.update_required` already told the owner what the
                 // machine needs; a maintenance channel that ended is retried
@@ -714,6 +730,9 @@ pub async fn serve_space_with_work(
                     retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
                     "the Local Computer lost its channel and will reconnect"
                 );
+                desktop_events::emit(desktop_events::DesktopControlEvent::ConnectFailed {
+                    reason: "unreachable".to_owned(),
+                });
             }
         }
         let delay = base + Duration::from_millis(rand::rng().random_range(0..250));

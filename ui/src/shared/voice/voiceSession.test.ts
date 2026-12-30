@@ -1542,6 +1542,24 @@ describe("voice session capture and playback", () => {
     env.session.pressEnd();
   });
 
+  it("streams native audio only while hands-free or while push-to-talk is held", async () => {
+    const env = setup();
+    await open(env, { engine: "native", dialog_model: "gpt-realtime" });
+    emitCapture(0, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toEqual([pcmFrame(1)]);
+
+    // Switching to push-to-talk stops unsolicited native PCM at once.
+    env.session.setMode("push_to_talk");
+    emitCapture(0, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toEqual([pcmFrame(1)]);
+
+    env.session.pressStart();
+    emitCapture(0, pcmFrame(3));
+    expect(env.transport.binaryFrames()).toEqual([pcmFrame(1), pcmFrame(3)]);
+    env.session.pressEnd();
+    env.session.hangUp();
+  });
+
   it("cancels a silent hold-to-talk release even after a long quiet hold", async () => {
     const env = setup({ mode: "push_to_talk" });
     await open(env, { mode: "push_to_talk" });
@@ -2812,6 +2830,52 @@ describe("native engine negotiation and playback clock", () => {
     env.session.hangUp();
   });
 
+  it("flushes the trailing native playback report before a server-VAD interruption clears playback", async () => {
+    const env = setup();
+    await open(env, {
+      engine: "native",
+      dialog_model: "gpt-realtime",
+      server_vad: true,
+    });
+    const playback = worklet("neha-pcm-player");
+    vi.useFakeTimers();
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 4, text: "A long answer." });
+    env.transport.binary(serverAudio(4, [0x4000]));
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 4, rendered_samples: 2400, sample_rate: 24000 },
+    });
+    // The first report is sent at once; the next progress sits in the throttle.
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 4, rendered_samples: 4800, sample_rate: 24000 },
+    });
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "playback")).toHaveLength(1);
+
+    // The server VAD says the reader started speaking: flush the queued
+    // position before clearing the playback clock.
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "playback",
+      seq: 4,
+      played_ms: 200,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "playback")).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("sends stop_work while connected and stays quiet after hang-up", async () => {
+    const env = setup();
+    await open(env);
+    env.session.stopWork();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop_work" });
+    env.session.hangUp();
+    env.session.stopWork();
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "stop_work")).toHaveLength(
+      1,
+    );
+  });
+
   it("sends BargeInAt with the played position for native interruption and falls back to barge_in for cascade", async () => {
     const env = setup();
     await open(env, { engine: "native" });
@@ -2889,8 +2953,10 @@ describe("native engine negotiation and playback clock", () => {
     expect(env.session.engine()).toBe("cascade");
     expect(env.session.ready()?.engine).toBe("cascade");
     expect(env.session.ready()?.serverVad).toBe(false);
-    expect(env.session.screenControlled()).toBe(false);
-    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+    // The Screen lease survives the engine switch; only the Space's
+    // authoritative ScreenControl frame clears it.
+    expect(env.session.screenControlled()).toBe(true);
+    expect(env.callbacks.onScreenControl).not.toHaveBeenLastCalledWith({
       controlled: false,
       openScreen: false,
     });
@@ -2906,6 +2972,13 @@ describe("native engine negotiation and playback clock", () => {
     expect(env.transport.jsonFrames().filter((frame) => frame.type === "playback")).toHaveLength(
       playbackCount,
     );
+
+    env.transport.message({ type: "screen_control", controlled: false, open_screen: false });
+    expect(env.session.screenControlled()).toBe(false);
+    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+      controlled: false,
+      openScreen: false,
+    });
 
     // VAD is back on the cascade local gate: two loud frames open an utterance
     // with start instead of native's continuous streaming.

@@ -214,6 +214,34 @@ async fn a_length_finish_releases_no_tool_call() {
 }
 
 #[tokio::test]
+async fn openai_chat_truncation_captures_truncated_tool_name() {
+    let server = ScriptedModelServer::start(vec![ScriptedReply::truncated_tool(
+        "write_file",
+        serde_json::json!({"path": "a.txt", "content": "a"}),
+        40,
+        12,
+    )])
+    .await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(request(server.base_url(), "sk-test")).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            partial_text,
+            truncated_tool_call,
+            truncated_tool_name,
+            ..
+        }) => {
+            assert_eq!(partial_text, None);
+            assert!(truncated_tool_call);
+            assert_eq!(truncated_tool_name.as_deref(), Some("write_file"));
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn a_length_finish_keeps_the_streamed_reasoning() {
     let server = ScriptedModelServer::start(vec![ScriptedReply::sse(sse_data_done(&[
         serde_json::json!({"choices": [{"delta": {"reasoning_content": "First "}}]}),

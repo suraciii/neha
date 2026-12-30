@@ -211,20 +211,10 @@ enum Delivery {
 
 /// The resolver's explicit Operator exceptions. Loopback is a test-only fake
 /// device; the benchmark range is the Fake-IP range used by transparent proxies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct AddressPolicy {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct AddressPolicy {
     allow_loopback: bool,
     allow_benchmark: bool,
-}
-
-#[allow(clippy::derivable_impls)]
-impl Default for AddressPolicy {
-    fn default() -> Self {
-        Self {
-            allow_loopback: cfg!(any(test, feature = "test-support")),
-            allow_benchmark: false,
-        }
-    }
 }
 
 impl AddressPolicy {
@@ -232,6 +222,16 @@ impl AddressPolicy {
         Self {
             allow_benchmark: std::env::var("NEHA_PUSH_ALLOW_BENCHMARK_IP").as_deref() == Ok("1"),
             ..Self::default()
+        }
+    }
+
+    /// Admits loopback delivery endpoints, for tests that stand a fake push
+    /// service beside the Space.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) const fn with_loopback() -> Self {
+        Self {
+            allow_loopback: true,
+            allow_benchmark: false,
         }
     }
 
@@ -338,7 +338,10 @@ pub(crate) struct Push {
     /// first internal delivery. It carries no public-only resolver because the
     /// target is the deployment's own private address.
     internal_client: OnceLock<Arc<reqwest::Client>>,
-    address_policy: AddressPolicy,
+    /// The public-address policy delivery and subscription use. A test may
+    /// replace it with [`AddressPolicy::with_loopback`]; production always
+    /// starts from the environment.
+    address_policy: std::sync::RwLock<AddressPolicy>,
     /// Consecutive delivery failures by endpoint. This is deliberately not in
     /// `Store`: a restart forgets cooldowns and never creates a retry queue.
     backoff: Mutex<HashMap<String, Backoff>>,
@@ -410,7 +413,7 @@ impl Push {
             relay_url: Mutex::new(None),
             internal_relay_url: Mutex::new(internal_relay_url_from_env()),
             internal_client: OnceLock::new(),
-            address_policy: AddressPolicy::from_environment(),
+            address_policy: std::sync::RwLock::new(AddressPolicy::from_environment()),
             backoff: Mutex::new(HashMap::new()),
             processed: AtomicU64::new(0),
             #[cfg(feature = "test-support")]
@@ -555,7 +558,26 @@ impl Push {
 
     /// Returns the connection pool, building it on first use.
     fn http(&self) -> &Arc<reqwest::Client> {
-        self.client.get_or_init(|| Arc::new(build_http_client()))
+        self.client
+            .get_or_init(|| Arc::new(build_http_client_with_policy(self.address_policy())))
+    }
+
+    /// Returns the address policy this Space currently enforces.
+    fn address_policy(&self) -> AddressPolicy {
+        *self
+            .address_policy
+            .read()
+            .expect("push address policy lock")
+    }
+
+    /// Replaces the address policy this Space enforces, for tests that stand
+    /// a loopback fake device beside the Space.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_address_policy_for_test(&self, policy: AddressPolicy) {
+        *self
+            .address_policy
+            .write()
+            .expect("push address policy lock") = policy;
     }
 
     /// Sets the public Push Relay base URL this Space advertises through
@@ -618,7 +640,7 @@ impl Push {
         if let Some((target, authority)) = self.internal_relay_target(endpoint) {
             return Ok((self.internal_http(), target, Some(authority)));
         }
-        ensure_public_endpoint(endpoint, self.address_policy).await?;
+        ensure_public_endpoint(endpoint, self.address_policy()).await?;
         Ok((self.http().clone(), endpoint.to_owned(), None))
     }
 
@@ -665,7 +687,7 @@ impl Push {
     ) -> Result<(), SubscribeError> {
         self.ensure_loaded().await;
         self.writable()?;
-        validate_subscription_with_policy(&endpoint, &p256dh, &auth, self.address_policy)?;
+        validate_subscription_with_policy(&endpoint, &p256dh, &auth, self.address_policy())?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
         // A row registered before sessions carried identifiers can never be
@@ -995,16 +1017,25 @@ impl Push {
         else {
             return self.failed(subscription, FailureKind::NoVapidKey);
         };
+        let (client, target, host_override) =
+            match self.delivery_client(&subscription.endpoint).await {
+                Ok(delivery) => delivery,
+                Err(kind) => {
+                    crate::metrics::install().push_delivery("failed");
+                    return self.failed(subscription, kind);
+                }
+            };
         let private = URL_SAFE_NO_PAD.encode(key);
         let info = SubscriptionInfo::new(
             subscription.endpoint.clone(),
             subscription.p256dh.clone(),
             subscription.auth.clone(),
         );
-        // A unit test's fake device is plain HTTP on loopback; the subscription
-        // route and the production resolver refuse that outside tests.
-        let insecure = cfg!(any(test, feature = "test-support"))
-            && subscription.endpoint.starts_with("http://");
+        // A test Space's fake device is plain HTTP on loopback; the
+        // subscription route and the production resolver refuse that unless
+        // the Space's address policy explicitly admits loopback.
+        let insecure =
+            self.address_policy().allow_loopback && subscription.endpoint.starts_with("http://");
         let mut vapid = match VapidSignatureBuilder::from_base64(&private, &info) {
             Ok(vapid) => vapid,
             Err(_) => return self.failed(subscription, FailureKind::Sign),
@@ -1035,14 +1066,6 @@ impl Push {
             .ok()
             .and_then(|url| url.host_str().map(ToOwned::to_owned))
             .unwrap_or_default();
-        let (client, target, host_override) =
-            match self.delivery_client(&subscription.endpoint).await {
-                Ok(delivery) => delivery,
-                Err(kind) => {
-                    crate::metrics::install().push_delivery("failed");
-                    return self.failed(subscription, kind);
-                }
-            };
         let mut outgoing = client.request(method, target);
         for (name, value) in parts.headers.iter() {
             outgoing = outgoing.header(name.as_str(), value.as_bytes());
@@ -1261,8 +1284,13 @@ impl Push {
 }
 
 /// Builds the Web Push pool with its public-address resolver.
+#[cfg(test)]
 pub(crate) fn build_http_client() -> reqwest::Client {
-    let policy = AddressPolicy::from_environment();
+    build_http_client_with_policy(AddressPolicy::from_environment())
+}
+
+/// Builds the Web Push pool under one explicit address policy.
+fn build_http_client_with_policy(policy: AddressPolicy) -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
@@ -2327,9 +2355,9 @@ fn validate_subscription_with_policy(
         .unwrap_or(host);
     let address = bare.parse::<std::net::IpAddr>().ok();
     let loopback = bare == "localhost" || address.is_some_and(|address| address.is_loopback());
-    let testing = cfg!(any(test, feature = "test-support")) && url.scheme() == "http" && loopback;
-    // Push services are HTTPS. Loopback HTTP exists only so a unit test can
-    // stand a delivery endpoint beside the Space.
+    let testing = policy.allow_loopback && url.scheme() == "http" && loopback;
+    // Push services are HTTPS. Loopback HTTP exists only for a test Space
+    // whose address policy explicitly admits a fake device beside it.
     if url.scheme() != "https" && !testing {
         return Err(SubscribeError::Invalid("the endpoint must use HTTPS"));
     }

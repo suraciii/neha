@@ -754,9 +754,19 @@ async fn read_responses_stream(
                 .flatten()
                 .chain(items.iter())
                 .any(|item| item.get("type").and_then(Value::as_str) == Some("function_call"));
+        let truncated_tool_name = output
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .chain(items.iter())
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
+            .find_map(|item| {
+                let name = item.get("name").and_then(Value::as_str)?.trim();
+                (!name.is_empty()).then(|| name.to_owned())
+            });
         return Err(match reason.as_str() {
             "max_output_tokens" => ModelError::Truncated {
-                usage,
+                usage: Box::new(usage),
                 reported_cost_micro_usd,
                 partial_text: super::partial_text(text),
                 partial_reasoning: responses_reasoning(
@@ -766,6 +776,7 @@ async fn read_responses_stream(
                 .and_then(|reasoning| reasoning.text)
                 .or_else(|| super::partial_text(reasoning_summary_delta)),
                 truncated_tool_call,
+                truncated_tool_name,
             },
             "content_filter" => ModelError::Filtered {
                 usage,

@@ -58,6 +58,17 @@ describe("microphone detection", () => {
     ]);
   });
 
+  it("ignores Chromium's default and communications aliases so one physical microphone stays one choice", async () => {
+    const media = fakeMedia(() => [
+      device("audioinput", "Default - MacBook Microphone", "default"),
+      device("audioinput", "Communications - MacBook Microphone", "communications"),
+      device("audioinput", "MacBook Microphone", "mic-built-in"),
+    ]);
+    expect(await listMicrophones({ mediaDevices: media })).toEqual([
+      { deviceId: "mic-built-in", label: "MacBook Microphone" },
+    ]);
+  });
+
   it("keeps a single input as one entry and returns nothing without mediaDevices", async () => {
     const single = fakeMedia(() => [device("audioinput", "Only Mic", "mic-1")]);
     expect(await listMicrophones({ mediaDevices: single })).toEqual([

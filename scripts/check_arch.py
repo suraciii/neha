@@ -31,7 +31,9 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 7. Production code of every `domain` crate never touches filesystem,
    environment, process, async I/O, or direct wall-clock tokens
    (`std::fs`, `std::env`, `std::process`, `tokio::{fs,net,process}`,
-   `SystemTime::now`, `Instant::now`) outside a shrinking allowlist.
+   `SystemTime::now`, `Instant::now`, `Timestamp::now`) outside a shrinking
+   allowlist; the single `Timestamp::now` definition file (the clock seam) is
+   exempt.
 8. Production code reads the `events` table (`FROM events`, `JOIN events`, or
    `events_from`) only in the event-stream, fanout, pruning, metadata, migration,
    and compatibility-fallback modules listed in `EVENT_READ_ALLOWLIST`.
@@ -156,8 +158,17 @@ DOMAIN_IO_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("tokio::process", re.compile(r"\btokio\s*::\s*process\b")),
     ("SystemTime::now", re.compile(r"\bSystemTime\s*::\s*now\b")),
     ("Instant::now", re.compile(r"\bInstant\s*::\s*now\b")),
+    ("Timestamp::now", re.compile(r"\bTimestamp\s*::\s*now\b")),
 )
 DOMAIN_IO_TOKEN_NAMES = frozenset(token for token, _ in DOMAIN_IO_PATTERNS)
+
+# The one definition file of the injected clock seam. `Timestamp::now` owns
+# the single operating-system wall-clock read the whole workspace builds on;
+# every other domain production file must read time through an injected
+# [`Clock`], so this file is the sole exemption for that token.
+DOMAIN_IO_DEFINITION_FILES: dict[str, frozenset[str]] = {
+    "crates/neha/src/time.rs": frozenset({"Timestamp::now"}),
+}
 
 # Shrinking ratchet of existing production environment, filesystem, process,
 # and direct-clock reads inside `domain` crates. Keys are
@@ -477,10 +488,6 @@ EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-record-sql/src/store/postgres.rs",
     "crates/neha-record-sql/src/store/projection_metadata.rs",
     "crates/neha-record-sql/src/store/reads.rs",
-    "crates/neha-record-sql/src/store/reads/automation.rs",
-    "crates/neha-record-sql/src/store/reads/route.rs",
-    "crates/neha-record-sql/src/store/reads/runs.rs",
-    "crates/neha-record-sql/src/store/reads/snapshot.rs",
     "crates/neha-record-sql/src/store/sqlite.rs",
     "crates/neha-record/src/store/mod.rs",
     "crates/neha-record/src/store/reader/mod.rs",
@@ -1237,6 +1244,7 @@ def check_domain_io_fence(
                 continue
             cleaned, _ = cache.stripped_no_strings(path)
             rel = path.relative_to(root).as_posix()
+            exempt_tokens = DOMAIN_IO_DEFINITION_FILES.get(rel, frozenset())
             starts = _line_starts(cleaned)
             hits: dict[str, int] = {}
             for token, pattern in DOMAIN_IO_PATTERNS:
@@ -1253,6 +1261,8 @@ def check_domain_io_fence(
                     if token in DOMAIN_IO_TOKEN_NAMES:
                         hits.setdefault(token, _line_of(starts, use_match.start()))
             for token, lineno in sorted(hits.items(), key=lambda item: item[1]):
+                if token in exempt_tokens:
+                    continue
                 key = (crate, token, rel)
                 if key in allowlist:
                     seen_allowlisted.add(key)
@@ -2022,7 +2032,7 @@ def check_control_plane_isolation(
 CONTROL_PLANE_STORE_ACCESSOR_RE = re.compile(
     r"\bpub(?:\([^)]*\))?\s+fn\s+store\s*\(\s*&self\s*\)"
 )
-CONTROL_PLANE_STORE_CALL_RE = re.compile(r"\.store\(\)")
+CONTROL_PLANE_STORE_CALL_RE = re.compile(r"\.store\s*\(\s*\)|\.store\s*\.[a-z_]")
 
 
 def check_control_plane_store_boundary(
@@ -2033,7 +2043,7 @@ def check_control_plane_store_boundary(
     Production callers reach Host state through `ControlPlane::spaces`,
     `sessions`, `accounts`, and `maintenance`; `ControlPlane::store` is a
     test-only accessor, and the Deployment runtime and Control Plane routes
-    must not call it.
+    must neither call it nor reach through a `.store.` field access.
     """
     problems: list[str] = []
     host_src = root / "crates" / "neha-host" / "src"
@@ -2068,13 +2078,15 @@ def check_control_plane_store_boundary(
             if is_test_path(path, crate_src, test_only):
                 continue
             cleaned, _ = cache.stripped_no_strings(path)
-            for lineno, line in enumerate(cleaned.splitlines(), 1):
-                if CONTROL_PLANE_STORE_CALL_RE.search(line):
-                    rel = path.relative_to(root).as_posix()
-                    problems.append(
-                        f"{rel}:{lineno}: production code must not call `.store()` "
-                        "(use ControlPlane::spaces/sessions/accounts/maintenance)"
-                    )
+            starts = _line_starts(cleaned)
+            for match in CONTROL_PLANE_STORE_CALL_RE.finditer(cleaned):
+                rel = path.relative_to(root).as_posix()
+                lineno = _line_of(starts, match.start())
+                problems.append(
+                    f"{rel}:{lineno}: production code must not reach the raw Host store "
+                    "(`.store()` or `.store.`) "
+                    "(use ControlPlane::spaces/sessions/accounts/maintenance)"
+                )
     return problems
 
 

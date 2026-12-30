@@ -483,27 +483,51 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
         write(
             root,
             "crates/neha-host/src/control_plane/routes.rs",
-            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/mod.rs",
-            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/auth.rs",
-            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n",
         )
         write(
             root,
             "crates/neha-host/src/control_plane/routes/tests.rs",
-            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); let _ = cp.store.identities; }\n",
         )
         write(
             root,
             "crates/neha-deployment/src/runtime/mod.rs",
             "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "pub fn also_bad(cp: &ControlPlane) { let _ = cp.store.identities; }\n"
+            "pub fn multi_line_bad(cp: &ControlPlane) {\n"
+            "    let _ = cp\n"
+            "        .store\n"
+            "        .identities;\n"
+            "}\n"
             "#[cfg(test)]\nmod tests {\n"
             "    fn fixture(cp: &ControlPlane) { let _ = cp.store(); }\n"
             "}\n",
@@ -511,7 +535,7 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
         write(
             root,
             "crates/neha-deployment/src/tests/probe.rs",
-            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); }\n",
+            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); let _ = cp.store.identities; }\n",
         )
         problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
@@ -519,23 +543,18 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
             "control_plane/mod.rs:1: ControlPlane::store must stay "
             '#[cfg(any(test, feature = "test-support"))]' in joined
         ), joined
-        assert (
-            "control_plane/routes.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert (
-            "control_plane/routes/mod.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert (
-            "control_plane/routes/auth.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert (
-            "neha-deployment/src/runtime/mod.rs:1: production code must not call `.store()`"
-            in joined
-        ), joined
-        assert "neha-deployment/src/runtime/mod.rs:4" not in joined, joined
+        for path in (
+            "control_plane/routes.rs",
+            "control_plane/routes/mod.rs",
+            "control_plane/routes/auth.rs",
+            "neha-deployment/src/runtime/mod.rs",
+        ):
+            for line in (1, 2, 5):
+                assert (
+                    f"{path}:{line}: production code must not reach the raw Host store"
+                    in joined
+                ), joined
+        assert "neha-deployment/src/runtime/mod.rs:10" not in joined, joined
         assert "neha-deployment/src/tests/probe.rs" not in joined, joined
         assert "control_plane/routes/tests.rs" not in joined, joined
 
@@ -552,7 +571,7 @@ def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
         problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "ControlPlane::store must stay" not in joined, joined
-        assert "production code must not call `.store()`" not in joined, joined
+        assert "production code must not reach the raw Host store" not in joined, joined
 
 
 def test_board_vault_upward_edges() -> None:
@@ -2091,6 +2110,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
         ("tokio::process", 'let _ = tokio::process::Command::new("x");'),
         ("SystemTime::now", "let _ = std::time::SystemTime::now();"),
         ("Instant::now", "let _ = std::time::Instant::now();"),
+        ("Timestamp::now", "let _ = neha::time::Timestamp::now();"),
     )
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2099,6 +2119,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
             root,
             "crates/neha/src/lib.rs",
             "mod production;\nmod conditional;\nmod grouped;\nmod inline_only;\n"
+            "mod time;\n"
             "#[cfg(test)]\nmod helper;\n",
         )
         production_body = "".join(
@@ -2112,11 +2133,15 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
             "pub fn production() {\n"
             f"{production_body}"
             "}\n"
-            "pub fn sanctioned_clock() -> neha::time::Timestamp {\n"
-            "    neha::time::Timestamp::now()\n"
-            "}\n"
             "#[cfg(feature = \"test-support\")]\n"
             'fn support() { let _ = std::env::var_os("X"); }\n',
+        )
+        # The single definition file of the clock seam is the only exemption
+        # for `Timestamp::now`; another file in the same crate is still flagged.
+        write(
+            root,
+            "crates/neha/src/time.rs",
+            "pub fn now() -> neha::time::Timestamp { neha::time::Timestamp::now() }\n",
         )
         write(
             root,
@@ -2151,8 +2176,8 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
 
         problems = run_checks(root, domain_io_allowlist=frozenset())
         joined = "\n".join(problems)
-        assert len(problems) == 11, problems
-        assert joined.count("crates/neha/src/production.rs:") == 8, joined
+        assert len(problems) == 12, problems
+        assert joined.count("crates/neha/src/production.rs:") == 9, joined
         assert joined.count("crates/neha/src/conditional.rs:") == 1, joined
         assert joined.count("crates/neha/src/grouped.rs:") == 2, joined
         for token, _ in token_snippets:
@@ -2162,6 +2187,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
             "crates/neha/src/tests/fixture.rs",
             "crates/neha/src/production_tests.rs",
             "crates/neha/src/inline_only.rs",
+            "crates/neha/src/time.rs",
         ):
             assert ignored not in joined, joined
 

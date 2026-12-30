@@ -63,6 +63,7 @@ async fn push() -> (tempfile::TempDir, Arc<Push>) {
         "mailto:test@example.com".to_owned(),
     )
     .await;
+    push.set_address_policy_for_test(AddressPolicy::with_loopback());
     (directory, push)
 }
 
@@ -353,6 +354,16 @@ async fn a_private_push_destination_is_refused() {
             P256DH,
             AUTH,
             AddressPolicy::default(),
+        )
+        .is_err(),
+        "loopback HTTP is refused unless the Space explicitly admits loopback"
+    );
+    assert!(
+        validate_subscription_with_policy(
+            "http://127.0.0.1/push",
+            P256DH,
+            AUTH,
+            AddressPolicy::with_loopback(),
         )
         .is_ok()
     );
@@ -857,6 +868,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         "mailto:test@example.com".to_owned(),
     )
     .await;
+    push.set_address_policy_for_test(AddressPolicy::with_loopback());
     assert!(
         push.status().await.is_none(),
         "a failed load installs no VAPID key"
@@ -2111,10 +2123,10 @@ async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
     )
     .await;
     let push = Arc::get_mut(&mut push).unwrap();
-    push.address_policy = AddressPolicy {
+    push.set_address_policy_for_test(AddressPolicy {
         allow_loopback: false,
         allow_benchmark: false,
-    };
+    });
     let subscription = Subscription {
         endpoint: "http://localhost/push".to_owned(),
         p256dh: P256DH.to_owned(),
@@ -2415,6 +2427,9 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
         .await
         .unwrap(),
     );
+    server
+        .push
+        .set_address_policy_for_test(AddressPolicy::with_loopback());
     let account = server
         .identity
         .create_delegated_account("neha-host", "test:ada", "Ada", neha::role::Role::Member)
@@ -3880,6 +3895,34 @@ async fn a_relay_endpoint_delivers_to_the_trusted_internal_url() {
         assert!(
             matches!(delivery, Delivery::Failed(_)),
             "an external private or lookalike endpoint must be refused: {delivery:?}"
+        );
+    }
+}
+
+#[test]
+fn cross_runtime_push_payload_goldens_match_the_serialized_wire_shape() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../neha/fixtures/cross-runtime-parity.json"
+    ))
+    .expect("cross-runtime parity fixture must be valid JSON");
+    let payloads = fixture["json_payloads"]["push"]
+        .as_array()
+        .expect("json_payloads.push array");
+    assert!(!payloads.is_empty());
+    for entry in payloads {
+        let golden = entry.as_str().expect("push payload string");
+        let value: serde_json::Value = serde_json::from_str(golden).expect("push payload JSON");
+        let payload = Payload {
+            kind: value["kind"].as_str().expect("kind"),
+            title: value["title"].as_str().expect("title"),
+            url: value["url"].as_str().expect("url"),
+            tag: value["tag"].as_str().expect("tag"),
+            actor: value.get("actor").and_then(serde_json::Value::as_str),
+        };
+        assert_eq!(
+            serde_json::to_value(&payload).expect("serialize payload"),
+            value,
+            "push payload golden drifted: {golden}"
         );
     }
 }

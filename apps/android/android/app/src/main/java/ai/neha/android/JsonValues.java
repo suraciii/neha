@@ -6,13 +6,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A small JSON reader for the shapes the direct-access code reads and writes.
+ * The one small JSON reader for the pure-Java wire parsers.
  *
- * <p>Objects become {@link Map}s with String keys in document order, arrays
- * become {@link List}s, and scalars become String, Long, Double, Boolean, or
- * null. Nesting and input length are bounded so a hostile answer cannot
- * exhaust the stack. It is plain Java so the parsers that use it are
- * unit-tested without Android; {@code org.json} is a stub in unit tests.
+ * <p>It serves two styles. {@link #parse} reads one whole document into maps,
+ * lists, and scalars. {@link #reader} exposes a bounded cursor for the parsers
+ * that read fields in order and refuse duplicates or trailing content. Objects
+ * become {@link Map}s with String keys in document order, arrays become
+ * {@link List}s, and scalars become String, Long, Double, Boolean, or null.
+ * Nesting and input length are bounded so a hostile answer cannot exhaust the
+ * stack. It is plain Java so the parsers that use it are unit-tested without
+ * Android; {@code org.json} is a stub in unit tests.
  */
 final class JsonValues {
 
@@ -20,10 +23,12 @@ final class JsonValues {
     private static final int MAX_DEPTH = 16;
 
     private final String source;
+    private final int maxDepth;
     private int offset;
 
-    private JsonValues(String source) {
+    private JsonValues(String source, int maxDepth) {
         this.source = source;
+        this.maxDepth = maxDepth;
     }
 
     /** Parses one JSON document, or throws {@link IllegalArgumentException}. */
@@ -31,7 +36,7 @@ final class JsonValues {
         if (json == null) throw invalid();
         String text = json.trim();
         if (text.isEmpty() || text.length() > MAX_LENGTH) throw invalid();
-        JsonValues parser = new JsonValues(text);
+        JsonValues parser = new JsonValues(text, MAX_DEPTH);
         Object value = parser.value(0);
         parser.whitespace();
         if (parser.offset != parser.source.length()) throw invalid();
@@ -45,6 +50,16 @@ final class JsonValues {
         @SuppressWarnings("unchecked")
         Map<String, Object> object = (Map<String, Object>) value;
         return object;
+    }
+
+    /** A cursor over one document, bounded to the default nesting depth. */
+    static JsonValues reader(String source) {
+        return new JsonValues(source, MAX_DEPTH);
+    }
+
+    /** A cursor over one document with a caller-chosen nesting bound. */
+    static JsonValues reader(String source, int maxDepth) {
+        return new JsonValues(source, maxDepth);
     }
 
     /** The String a map holds under {@code key}, or null for any other shape. */
@@ -120,62 +135,36 @@ final class JsonValues {
         out.append('"');
     }
 
-    private Object value(int depth) {
-        if (depth > MAX_DEPTH) throw invalid();
+    // --- Cursor API used by the wire parsers --------------------------------
+
+    /** Consumes one literal character after optional whitespace. */
+    void expect(char expected) {
         whitespace();
-        if (offset >= source.length()) throw invalid();
-        char current = source.charAt(offset);
-        switch (current) {
-            case '{':
-                return object(depth);
-            case '[':
-                return array(depth);
-            case '"':
-                return string();
-            case 't':
-                literal("true");
-                return Boolean.TRUE;
-            case 'f':
-                literal("false");
-                return Boolean.FALSE;
-            case 'n':
-                literal("null");
-                return null;
-            default:
-                if (current == '-' || (current >= '0' && current <= '9')) return number();
-                throw invalid();
+        if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
+        offset++;
+    }
+
+    /** Consumes {@code expected} when it is next, after optional whitespace. */
+    boolean consume(char expected) {
+        whitespace();
+        if (offset < source.length() && source.charAt(offset) == expected) {
+            offset++;
+            return true;
+        }
+        return false;
+    }
+
+    /** Skips JSON whitespace. */
+    void whitespace() {
+        while (offset < source.length()) {
+            char current = source.charAt(offset);
+            if (current != ' ' && current != '\n' && current != '\r' && current != '\t') break;
+            offset++;
         }
     }
 
-    private Map<String, Object> object(int depth) {
-        offset++;
-        Map<String, Object> members = new LinkedHashMap<>();
-        whitespace();
-        if (consume('}')) return members;
-        do {
-            whitespace();
-            String key = string();
-            whitespace();
-            expect(':');
-            members.put(key, value(depth + 1));
-        } while (consume(','));
-        expect('}');
-        return members;
-    }
-
-    private List<Object> array(int depth) {
-        offset++;
-        List<Object> items = new ArrayList<>();
-        whitespace();
-        if (consume(']')) return items;
-        do {
-            items.add(value(depth + 1));
-        } while (consume(','));
-        expect(']');
-        return items;
-    }
-
-    private String string() {
+    /** Reads one JSON string. */
+    String string() {
         expect('"');
         StringBuilder value = new StringBuilder();
         while (offset < source.length()) {
@@ -233,32 +222,208 @@ final class JsonValues {
         throw invalid();
     }
 
-    private Object number() {
+    /** Reads a JSON string or {@code null}. */
+    String nullableString() {
+        whitespace();
+        if (isNextNull()) {
+            offset += 4;
+            return null;
+        }
+        return string();
+    }
+
+    /** Whether the next token is {@code null}, without consuming it. */
+    boolean isNextNull() {
+        whitespace();
+        return offset + 4 <= source.length() && source.startsWith("null", offset);
+    }
+
+    /** Reads {@code true}, {@code false}, or {@code null}. */
+    Boolean nullableBoolean() {
+        whitespace();
+        if (isNextNull()) {
+            offset += 4;
+            return null;
+        }
+        if (offset < source.length() && source.charAt(offset) == 't') {
+            literal("true");
+            return Boolean.TRUE;
+        }
+        if (offset < source.length() && source.charAt(offset) == 'f') {
+            literal("false");
+            return Boolean.FALSE;
+        }
+        throw invalid();
+    }
+
+    /** Reads an integral number or {@code null}; a fraction or exponent is refused. */
+    Long nullableLong() {
+        whitespace();
+        if (isNextNull()) {
+            offset += 4;
+            return null;
+        }
         int start = offset;
-        if (source.charAt(offset) == '-') offset++;
+        numberToken();
+        String raw = source.substring(start, offset);
+        try {
+            return Long.valueOf(raw);
+        } catch (NumberFormatException invalid) {
+            throw invalid();
+        }
+    }
+
+    /** Reads one positive integer that fits in an {@code int}. */
+    int positiveInt() {
+        long value = positiveLong();
+        if (value > Integer.MAX_VALUE) throw invalid();
+        return (int) value;
+    }
+
+    /** Reads one positive integer that fits in a {@code long}. */
+    long positiveLong() {
+        String token = numberToken();
+        if (
+            token.charAt(0) == '-'
+                || token.indexOf('.') >= 0
+                || token.indexOf('e') >= 0
+                || token.indexOf('E') >= 0
+        ) {
+            throw invalid();
+        }
+        try {
+            long value = Long.parseLong(token);
+            if (value <= 0) throw invalid();
+            return value;
+        } catch (NumberFormatException overflow) {
+            throw invalid();
+        }
+    }
+
+    /** Reads a JSON array and reports whether it holds at least one item; null is empty. */
+    boolean nonEmptyArray() {
+        whitespace();
+        if (isNextNull()) {
+            offset += 4;
+            return false;
+        }
+        expect('[');
+        whitespace();
+        if (consume(']')) return false;
+        do {
+            skipValue(1);
+        } while (consume(','));
+        expect(']');
+        return true;
+    }
+
+    /** Skips one JSON value of any shape. */
+    void skipValue(int depth) {
+        if (depth > maxDepth) throw invalid();
+        whitespace();
         if (offset >= source.length()) throw invalid();
-        if (source.charAt(offset) == '0') {
+        char current = source.charAt(offset);
+        if (current == '"') {
+            string();
+        } else if (current == '{') {
             offset++;
-        } else if (source.charAt(offset) >= '1' && source.charAt(offset) <= '9') {
-            while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+            whitespace();
+            if (!consume('}')) {
+                do {
+                    string();
+                    expect(':');
+                    skipValue(depth + 1);
+                } while (consume(','));
+                expect('}');
+            }
+        } else if (current == '[') {
+            offset++;
+            whitespace();
+            if (!consume(']')) {
+                do {
+                    skipValue(depth + 1);
+                } while (consume(','));
+                expect(']');
+            }
+        } else if (current == 't') {
+            literal("true");
+        } else if (current == 'f') {
+            literal("false");
+        } else if (current == 'n') {
+            literal("null");
+        } else if (current == '-' || isDigit(current)) {
+            numberToken();
         } else {
             throw invalid();
         }
-        boolean integral = true;
-        if (offset < source.length() && source.charAt(offset) == '.') {
-            integral = false;
-            offset++;
-            if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-            while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+    }
+
+    /** Refuses trailing content after the document. */
+    void finish() {
+        whitespace();
+        if (offset != source.length()) throw invalid();
+    }
+
+    // --- Whole-document parsing ---------------------------------------------
+
+    private Object value(int depth) {
+        if (depth > maxDepth) throw invalid();
+        whitespace();
+        if (offset >= source.length()) throw invalid();
+        char current = source.charAt(offset);
+        switch (current) {
+            case '{':
+                return object(depth);
+            case '[':
+                return array(depth);
+            case '"':
+                return string();
+            case 't':
+                literal("true");
+                return Boolean.TRUE;
+            case 'f':
+                literal("false");
+                return Boolean.FALSE;
+            case 'n':
+                literal("null");
+                return null;
+            default:
+                if (current == '-' || (current >= '0' && current <= '9')) return number();
+                throw invalid();
         }
-        if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
-            integral = false;
-            offset++;
-            if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) offset++;
-            if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-            while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-        }
-        String text = source.substring(start, offset);
+    }
+
+    private Map<String, Object> object(int depth) {
+        offset++;
+        Map<String, Object> members = new LinkedHashMap<>();
+        whitespace();
+        if (consume('}')) return members;
+        do {
+            whitespace();
+            String key = string();
+            whitespace();
+            expect(':');
+            members.put(key, value(depth + 1));
+        } while (consume(','));
+        expect('}');
+        return members;
+    }
+
+    private List<Object> array(int depth) {
+        offset++;
+        List<Object> items = new ArrayList<>();
+        whitespace();
+        if (consume(']')) return items;
+        do {
+            items.add(value(depth + 1));
+        } while (consume(','));
+        expect(']');
+        return items;
+    }
+
+    private Object number() {
+        String text = numberToken();
+        boolean integral = text.indexOf('.') < 0 && text.indexOf('e') < 0 && text.indexOf('E') < 0;
         if (integral) {
             try {
                 return Long.parseLong(text);
@@ -271,32 +436,40 @@ final class JsonValues {
         return parsed;
     }
 
+    /** Reads one JSON number token and returns its exact source spelling. */
+    private String numberToken() {
+        whitespace();
+        int start = offset;
+        if (offset >= source.length()) throw invalid();
+        if (source.charAt(offset) == '-') offset++;
+        if (offset >= source.length()) throw invalid();
+        if (source.charAt(offset) == '0') {
+            offset++;
+        } else if (source.charAt(offset) >= '1' && source.charAt(offset) <= '9') {
+            while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+        } else {
+            throw invalid();
+        }
+        if (offset < source.length() && source.charAt(offset) == '.') {
+            offset++;
+            if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+            while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+        }
+        if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
+            offset++;
+            if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) offset++;
+            if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
+            while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
+        }
+        return source.substring(start, offset);
+    }
+
     private void literal(String word) {
-        if (!source.startsWith(word, offset)) throw invalid();
+        whitespace();
+        if (offset + word.length() > source.length() || !source.startsWith(word, offset)) {
+            throw invalid();
+        }
         offset += word.length();
-    }
-
-    private void expect(char expected) {
-        whitespace();
-        if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
-        offset++;
-    }
-
-    private boolean consume(char expected) {
-        whitespace();
-        if (offset < source.length() && source.charAt(offset) == expected) {
-            offset++;
-            return true;
-        }
-        return false;
-    }
-
-    private void whitespace() {
-        while (offset < source.length()) {
-            char current = source.charAt(offset);
-            if (current != ' ' && current != '\n' && current != '\r' && current != '\t') break;
-            offset++;
-        }
     }
 
     private static boolean isDigit(char character) {

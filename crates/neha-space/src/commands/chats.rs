@@ -709,7 +709,6 @@ pub(crate) async fn group_archive(
     group: Id,
     archived: bool,
 ) -> Result<Outcome, ApiError> {
-    crate::commands::board::require_unified_group_task_writable(context.core.store).await?;
     let _group = context.core.locks.groups().lock_many(&[group]).await;
     if let Some(mut outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
@@ -1158,7 +1157,7 @@ where
     FileAdded::check_name(&name)
         .and_then(|()| FileAdded::check_media_type(&media_type))
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let file_limit = super::file_quota::file_size_limit(context.core.store.backend()).await?;
+    let file_limit = neha::file::MAX_FILE_BYTES;
     let (_reservation, max_bytes) = context
         .files
         .quota
@@ -1169,9 +1168,6 @@ where
         Err(BlobsError::FileTooLarge) => {
             if max_bytes < file_limit {
                 return Err(context.files.quota.quota_error());
-            }
-            if file_limit < neha::file::MAX_FILE_BYTES {
-                return Err(super::file_quota::upgrade_required());
             }
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,

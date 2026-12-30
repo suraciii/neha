@@ -262,11 +262,12 @@ pub(super) async fn chat_completions(
                     "length" => {
                         finished = true;
                         finish_failure = Some(ModelError::Truncated {
-                            usage,
+                            usage: Box::new(usage),
                             reported_cost_micro_usd,
                             partial_text: None,
                             partial_reasoning: None,
                             truncated_tool_call: false,
+                            truncated_tool_name: None,
                         });
                     }
                     "content_filter" => {
@@ -307,12 +308,17 @@ pub(super) async fn chat_completions(
                 partial_text: kept,
                 partial_reasoning,
                 truncated_tool_call,
+                truncated_tool_name,
             } => {
-                *reported = usage;
+                **reported = usage;
                 *cost = reported_cost_micro_usd;
                 *kept = super::partial_text(text);
                 *partial_reasoning = super::partial_text(reasoning_text);
                 *truncated_tool_call = !calls.is_empty();
+                *truncated_tool_name = calls.values().find_map(|call| {
+                    let name = call.name.trim();
+                    (!name.is_empty()).then(|| name.to_owned())
+                });
             }
             ModelError::Filtered {
                 usage: reported,

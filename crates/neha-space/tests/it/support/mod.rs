@@ -70,6 +70,30 @@ pub(crate) async fn start(home: Home, port: u16) -> Result<Running, ServerError>
     }
 }
 
+/// Starts a Space on a home whose Web Push delivery may reach a loopback fake
+/// device.
+pub(crate) async fn start_with_loopback_push(
+    home: Home,
+    port: u16,
+) -> Result<Running, ServerError> {
+    const WAIT: Duration = Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match neha_space::test_support::server::start_with_loopback_push(home.clone(), port).await {
+            Err(ServerError::HomeLock(neha_space::HomeLockError::Busy))
+                if Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(running) => {
+                running.apply_fast_test_timings_for_test();
+                return Ok(running);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Rebuilds every canonical projection table from the retained record through
 /// the explicit offline helper, certifying the projection markers. Integration
 /// tests that seed historical events through raw `Store::append` use this

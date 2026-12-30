@@ -28,9 +28,7 @@ Every widget runs in an opaque zero-network iframe (`connect-src 'none'`).
   - `"chart.js"` — `window.Chart`
   - `"katex"` — `window.katex` (stylesheet auto-injected)
   - `"d3"` — `window.d3`
-- Keep payloads compact (`<= 128 KiB`). Pass an HTML fragment
-  (`<style>...</style><div>...</div><script>...</script>`) or full document;
-  Neha wraps fragments automatically.
+- Keep payloads compact (<= 128 KiB, one focused visual per call—for large multi-panel docs, write HTML in parts via `write_file(append: true)` and `neha page save`). Pass an HTML fragment (<style>...) or full document; Neha wraps fragments automatically.
 
 ## Visual craft (`theme: "app"`)
 

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "@/shared/api";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import DeleteBotDialog from "./DeleteBotDialog";
 
 const bot: Bot = {

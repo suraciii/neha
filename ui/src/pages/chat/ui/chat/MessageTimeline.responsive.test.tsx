@@ -11,6 +11,12 @@ import {
 } from "@/shared/lib/interaction";
 import { installStreamLayout, type StreamLayout } from "@/test/readingLayout";
 import { createRunActivity } from "../../model/runActivity";
+import {
+  chatPortsFromFlat,
+  messageTimelineActionsFromFlat,
+  messageTimelineViewFromFlat,
+} from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import MessageTimeline from "./MessageTimeline";
 import { createChatStatus } from "./status";
@@ -210,7 +216,17 @@ function renderTimeline(options: TimelineOptions) {
         return options.playback;
       },
     };
-    return <MessageTimeline {...(props as unknown as Parameters<typeof MessageTimeline>[0])} />;
+    return (
+      <ChatViewProvider value={chatPortsFromFlat(props)}>
+        <MessageTimeline
+          timeline={timeline}
+          identity={identity}
+          status={status}
+          view={messageTimelineViewFromFlat(props)}
+          actions={messageTimelineActionsFromFlat(props)}
+        />
+      </ChatViewProvider>
+    );
   });
 }
 

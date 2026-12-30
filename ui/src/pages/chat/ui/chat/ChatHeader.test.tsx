@@ -22,6 +22,8 @@ import {
 import { domRect } from "@/test/readingLayout";
 import { preloadScreenPanel } from "../preloadScreenPanel";
 import ChatHeader from "./ChatHeader";
+import { type ChatFlatProps, chatPortsFromFlat } from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
 import type { WaitJumpSummary } from "./WaitJump";
@@ -138,7 +140,7 @@ function header(
     hasWaitingThread?: boolean;
     canvasOpen?: boolean;
     onCanvasToggle?: HeaderProps["onCanvasToggle"];
-    onGroupSettings?: HeaderProps["onGroupSettings"];
+    onGroupSettings?: ChatFlatProps["onGroupSettings"];
     computer?: Computer | null;
     localComputerId?: string | null;
     processes?:
@@ -246,27 +248,29 @@ function header(
     const identity = createChatIdentity(base);
     const status = createChatStatus(base, identity);
     return (
-      <ChatHeader
-        {...base}
-        narrowColumn={options.narrowColumn}
-        codingAvailable={options.codingAvailable}
-        codingRunning={options.codingRunning}
-        onOpenCoding={options.onOpenCoding}
-        status={status}
-        groupNotifications={groupNotifications}
-        onJumpToWait={base.onJumpToWait}
-        waitJump={base.waitJump}
-        onOpenMembers={base.onOpenMembers}
-        onGroupAction={base.onGroupAction}
-        groupView={base.groupView}
-        onGroupView={base.onGroupView}
-        hasThreads={base.hasThreads}
-        taskCount={base.taskCount}
-        unreadThreadCount={base.unreadThreadCount}
-        hasWaitingThread={base.hasWaitingThread}
-        canvasOpen={base.canvasOpen}
-        onCanvasToggle={base.onCanvasToggle}
-      />
+      <ChatViewProvider value={chatPortsFromFlat(base)}>
+        <ChatHeader
+          {...base}
+          narrowColumn={options.narrowColumn}
+          codingAvailable={options.codingAvailable}
+          codingRunning={options.codingRunning}
+          onOpenCoding={options.onOpenCoding}
+          status={status}
+          groupNotifications={groupNotifications}
+          onJumpToWait={base.onJumpToWait}
+          waitJump={base.waitJump}
+          onOpenMembers={base.onOpenMembers}
+          onGroupAction={base.onGroupAction}
+          groupView={base.groupView}
+          onGroupView={base.onGroupView}
+          hasThreads={base.hasThreads}
+          taskCount={base.taskCount}
+          unreadThreadCount={base.unreadThreadCount}
+          hasWaitingThread={base.hasWaitingThread}
+          canvasOpen={base.canvasOpen}
+          onCanvasToggle={base.onCanvasToggle}
+        />
+      </ChatViewProvider>
     );
   };
   return {

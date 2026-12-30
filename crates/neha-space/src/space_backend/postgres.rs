@@ -43,12 +43,25 @@ fn offline(error: neha_record_sql::store::StoreError) -> SpaceBackendError {
 pub struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
+    /// The wall clock a cold-provisioned Space projection reads.
+    clock: Arc<dyn neha_record::clock::Clock>,
 }
 
 impl PgSpaceBackend {
     #[doc(hidden)]
     pub fn new(pool: PgPool, control_pool: PgPool) -> Self {
-        Self { pool, control_pool }
+        Self {
+            pool,
+            control_pool,
+            clock: Arc::new(crate::clock::SystemClock),
+        }
+    }
+
+    /// Passes the caller's clock to every projection this backend opens.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn neha_record::clock::Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     async fn departure_impact_direct(
@@ -165,7 +178,7 @@ impl PgSpaceBackend {
                 .space_lease()
                 .expect("a PostgreSQL Store holds a lease");
             let opened = record
-                .open_projected()
+                .open_projected_with_clock(Arc::clone(&self.clock))
                 .await
                 .map_err(crate::space_backend::store)?;
             store = Some(Arc::clone(&opened));

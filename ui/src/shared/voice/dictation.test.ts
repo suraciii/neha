@@ -6,6 +6,7 @@ import {
   setDictationVoiceChoice,
 } from "@/shared/dictation";
 import { ApiError, api, type VoiceConfig, type VoiceModelOption } from "@/shared/http";
+import { claimAudioChannel } from "./coordinator";
 import {
   createDictation,
   type DictationController,
@@ -331,6 +332,69 @@ describe("the dictation controller", () => {
     await second.dictation.stop();
     expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
     expect(transcribe.mock.calls[0]?.[1]).toMatchObject({ provider: "p1", model: "m1" });
+  });
+
+  it("claims the dictation audio channel to stop read-aloud and file audio", async () => {
+    installRecorder();
+    const stopRead = vi.fn();
+    const releaseRead = claimAudioChannel("read-aloud", stopRead);
+    try {
+      const first = await recordingDictation();
+      expect(stopRead).toHaveBeenCalledTimes(1);
+      await first.dictation.cancel();
+    } finally {
+      releaseRead();
+    }
+
+    const stopFile = vi.fn();
+    const releaseFile = claimAudioChannel("file-player", stopFile);
+    try {
+      const second = await recordingDictation();
+      expect(stopFile).toHaveBeenCalledTimes(1);
+      await second.dictation.cancel();
+    } finally {
+      releaseFile();
+    }
+
+    // Another audio owner claiming the channel cancels the live dictation.
+    const stopThird = vi.fn();
+    const releaseThird = claimAudioChannel("read-aloud", stopThird);
+    try {
+      const third = await recordingDictation();
+      expect(stopThird).toHaveBeenCalledTimes(1);
+      const takeover = claimAudioChannel("file-player", vi.fn());
+      await Promise.resolve();
+      expect(third.dictation.phase()).toBe("idle");
+      expect(third.dictation.failure()).toBeNull();
+      takeover();
+    } finally {
+      releaseThird();
+    }
+  });
+
+  it("finishes a recording when the microphone ends and reports recorder errors for retry", async () => {
+    installRecorder();
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "kept", text: "kept" });
+    const first = await recordingDictation();
+    const firstOptions = recorderMocks.create.mock.calls.at(-1)?.[0] as
+      | { onInterrupted?: (failure: unknown) => void }
+      | undefined;
+    firstOptions?.onInterrupted?.(null);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(first.inserted[0]?.text).toBe("kept");
+    expect(first.dictation.phase()).toBe("idle");
+
+    const second = await recordingDictation();
+    const secondOptions = recorderMocks.create.mock.calls.at(-1)?.[0] as
+      | { onInterrupted?: (failure: unknown) => void }
+      | undefined;
+    secondOptions?.onInterrupted?.(new Error("the microphone recording was interrupted"));
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    expect(second.dictation.phase()).toBe("failed");
+    expect(second.dictation.failure()).toMatchObject({ kind: "recording", retryable: true });
   });
 
   it("intercepts a silent take locally with zero transcription requests", async () => {

@@ -205,7 +205,7 @@ describe("CredentialCard", () => {
       request: "v-conflict",
       name: "cloud-login",
       label: "Customer portal",
-      template: "login",
+      template: "custom",
       schema,
       defaults: { url: address, host: "cloud.evil.example", username: "" },
     });
@@ -627,5 +627,59 @@ describe("CredentialCard", () => {
       "Saved as readable details without encryption. Only Scout can read them, and you can edit or remove them in the Vault.",
     );
     replacingScreen.unmount();
+  });
+
+  it("renders, localizes, prefills, and submits a built-in template request when schema is null", async () => {
+    const liveSsh: VaultRequest = {
+      request: "v-ssh-live",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "prod-bastion",
+      label: "Bastion SSH key",
+      purpose: "Connect to the bastion host.",
+      template: "ssh",
+      schema: null,
+      defaults: { host: "10.0.1.5", username: "ubuntu" },
+      saved: false,
+      declined: false,
+    };
+    const screen = card(liveSsh);
+    const dialog = openDialog(screen);
+
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v-ssh-live-host"]').value).toBe(
+      "10.0.1.5",
+    );
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v-ssh-live-port"]').value).toBe(
+      "22",
+    );
+    expect(control<HTMLInputElement>(dialog, '[name="credential-v-ssh-live-username"]').value).toBe(
+      "ubuntu",
+    );
+    expect(dialog.textContent).toContain("Scout wants to sign in to 10.0.1.5");
+    expect(dialog.textContent).toContain("Host");
+    expect(dialog.textContent).toContain("Private key");
+
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(dialog.textContent).toContain("主机"));
+    expect(dialog.textContent).toContain("用户名");
+    expect(dialog.textContent).toContain("私钥");
+
+    flush(() => setLocale("en-US"));
+    await waitFor(() => expect(dialog.textContent).toContain("Private key"));
+
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-ssh-live-private_key"]'), {
+        target: { value: "-----BEGIN KEY-----" },
+      }),
+    );
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
+
+    expect(screen.onSave).toHaveBeenCalledWith(liveSsh, {
+      secrets: { private_key: "-----BEGIN KEY-----" },
+      values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
+      ephemeral: false,
+    });
   });
 });

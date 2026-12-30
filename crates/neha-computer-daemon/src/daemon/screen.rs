@@ -33,6 +33,7 @@ use super::channel::{
     CANCEL_GRACE, FrameContext, OUTBOUND_QUEUE_BYTES, release_bytes, socket_url, socket_url_worker,
     within_byte_budget,
 };
+use super::desktop_events::{DesktopControlEvent, ScreenChange, emit as emit_desktop_event};
 
 mod inject;
 pub(super) use inject::{Injector, ScreenInput, hosted_input, local_input};
@@ -605,18 +606,24 @@ pub(super) struct ControlState {
 }
 
 impl ControlState {
-    fn report(&self, event: &'static str) {
+    fn report(&self, change: ScreenChange) {
         if self.local {
+            let event = change.tracing_event();
             tracing::info!(target: "neha::computer::status", event, viewers = self.viewers,
                 controlled = !self.sessions.is_empty(),
                 space_key = %self.space_key, space_url = %self.space_url,
                 computer_id = %self.computer_id, "Local screen activity changed");
+            emit_desktop_event(DesktopControlEvent::Screen {
+                change,
+                viewers: self.viewers,
+                controlled: !self.sessions.is_empty(),
+            });
         }
     }
 
     fn end_route(&mut self, session: &str) {
         if self.sessions.remove(session) {
-            self.report("computer.control.changed");
+            self.report(ScreenChange::ControlChanged);
         }
     }
 
@@ -833,7 +840,7 @@ impl ControlState {
             // session is added and no input routes. The User asks again after
             // the owner releases.
             if !self.claim_machine() {
-                self.report("computer.control.changed");
+                self.report(ScreenChange::ControlChanged);
                 return None;
             }
             // A newer session that takes the Bot over replaces the old one,
@@ -846,14 +853,14 @@ impl ControlState {
                 self.sessions.remove(previous);
             }
             self.sessions.insert(session.to_owned());
-            self.report("computer.control.changed");
+            self.report(ScreenChange::ControlChanged);
             // Controlling a screen holds it; a claim after a grace keeps it.
             self.leases.insert(bot.to_owned());
             return replaced;
         }
         let removed = self.sessions.remove(session);
         if removed {
-            self.report("computer.control.changed");
+            self.report(ScreenChange::ControlChanged);
         }
         // A newer session may hold the Bot already: only the session that
         // reported the control clears it, so an old session's release does
@@ -961,7 +968,7 @@ impl<'a> LocalViewer<'a> {
     fn opened(controls: &'a Controls) -> Self {
         let mut state = controls.lock().expect("control state");
         state.viewers += 1;
-        state.report("computer.screen.opened");
+        state.report(ScreenChange::Opened);
         Self(controls)
     }
 }
@@ -970,7 +977,7 @@ impl Drop for LocalViewer<'_> {
     fn drop(&mut self) {
         let mut state = self.0.lock().expect("control state");
         state.viewers -= 1;
-        state.report("computer.screen.closed");
+        state.report(ScreenChange::Closed);
     }
 }
 
@@ -2053,7 +2060,7 @@ async fn serve_screen(
         _ = channel_stop.changed() => return Ok(()),
     };
     let _viewer = local.map(LocalViewer::opened);
-    bridge_screen(socket, desktop, &mut cancelled, channel_stop).await
+    bridge_screen(session, socket, desktop, &mut cancelled, channel_stop).await
 }
 
 trait ScreenStream: AsyncRead + AsyncWrite + Unpin {}
@@ -2071,11 +2078,16 @@ fn screen_finished(session: String, outcome: Result<(), String>) -> DeviceFrame 
 /// The Space relays these bytes untouched; the desktop's VNC server is
 /// view-only, so what comes back from a viewer can only ask for more picture.
 async fn bridge_screen(
+    session: &str,
     socket: tokio_tungstenite::WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
     desktop: impl ScreenStream,
     cancelled: &mut watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    let bytes_from_desktop = AtomicU64::new(0);
+    let bytes_from_space = AtomicU64::new(0);
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (mut desktop_read, mut desktop_write) = tokio::io::split(desktop);
     let upstream = async {
@@ -2084,24 +2096,30 @@ async fn bridge_screen(
             let read = tokio::io::AsyncReadExt::read(&mut desktop_read, &mut buffer)
                 .await
                 .map_err(|e| e.to_string())?;
-            if read == 0
-                || ws_sink
-                    .send(Message::Binary(buffer[..read].to_vec().into()))
-                    .await
-                    .is_err()
+            if read == 0 {
+                return Err("the desktop closed the screen connection unexpectedly".to_owned());
+            }
+            bytes_from_desktop.fetch_add(read as u64, AtomicOrdering::Relaxed);
+            if ws_sink
+                .send(Message::Binary(buffer[..read].to_vec().into()))
+                .await
+                .is_err()
             {
-                break;
+                // The viewer's socket is gone: the bridge ended normally, not
+                // because the desktop failed.
+                return Ok(());
             }
         }
-        Ok(())
     };
     let downstream = async {
         while let Some(Ok(message)) = ws_stream.next().await {
             match message {
                 Message::Binary(bytes) => {
+                    let len = bytes.len();
                     tokio::io::AsyncWriteExt::write_all(&mut desktop_write, &bytes)
                         .await
                         .map_err(|e| e.to_string())?;
+                    bytes_from_space.fetch_add(len as u64, AtomicOrdering::Relaxed);
                 }
                 Message::Close(_) => break,
                 _ => {}
@@ -2109,12 +2127,26 @@ async fn bridge_screen(
         }
         Ok(())
     };
-    tokio::select! {
+    let outcome = tokio::select! {
+        biased;
         _ = cancelled.changed() => Ok(()),
         _ = channel_stop.changed() => Ok(()),
         result = upstream => result,
         result = downstream => result,
+    };
+    if let Err(reason) = &outcome {
+        let error_message = neha::diagnostics::scrub_error(reason);
+        tracing::warn!(
+            target: "neha::computer::screen",
+            event = "computer.screen.handshake_failed",
+            session = %session,
+            bytes_from_desktop = bytes_from_desktop.load(AtomicOrdering::Relaxed),
+            bytes_from_space = bytes_from_space.load(AtomicOrdering::Relaxed),
+            error_message = error_message.as_str(),
+            "the desktop screen connection failed"
+        );
     }
+    outcome
 }
 
 /// Returns the WebSocket address one screen session reaches its Space through.
@@ -2258,6 +2290,7 @@ mod tests {
         let (stream, _viewer) = tokio::io::duplex(128);
         let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
         let failure = super::bridge_screen(
+            "session",
             socket,
             tokio::io::join(Locked, tokio::io::sink()),
             &mut cancelled,
@@ -2272,12 +2305,85 @@ mod tests {
         let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
         let (desktop, _capture) = tokio::io::duplex(128);
         close.send(true).unwrap();
-        let stopped =
-            super::bridge_screen(socket, desktop, &mut cancelled, &mut channel_stop).await;
+        let stopped = super::bridge_screen(
+            "session",
+            socket,
+            desktop,
+            &mut cancelled,
+            &mut channel_stop,
+        )
+        .await;
         assert!(matches!(
             super::screen_finished("session".into(), stopped),
             super::DeviceFrame::ScreenStopped { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn the_bridge_logs_a_short_desktop_eof_as_a_handshake_failure() {
+        use tokio::io::AsyncWriteExt as _;
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let log = tempfile::NamedTempFile::new().expect("a log file");
+        let subscriber = tracing_subscriber::registry().with(
+            json_subscriber::fmt::layer()
+                .flatten_event(true)
+                .with_writer(log.reopen().expect("the log writer")),
+        );
+        let guard = tracing::subscriber::set_default(subscriber);
+        let (_stop, mut channel_stop) = tokio::sync::watch::channel(false);
+        let (_close, mut cancelled) = tokio::sync::watch::channel(false);
+        let (desktop, mut writer) = tokio::io::duplex(256);
+        writer
+            .write_all(b"RFB 003.003\n\x00\x00\x00\x00\x00\x00\x00\x1aToo many security failures")
+            .await
+            .expect("the rejection frame is written");
+        drop(writer);
+        let (stream, _viewer) = tokio::io::duplex(256);
+        let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+        let failure = super::bridge_screen(
+            "session-1",
+            socket,
+            desktop,
+            &mut cancelled,
+            &mut channel_stop,
+        )
+        .await;
+        assert!(failure.is_err(), "an unexpected desktop EOF is a failure");
+        assert!(matches!(
+            super::screen_finished("session-1".into(), failure),
+            super::DeviceFrame::ScreenFailed { .. }
+        ));
+        drop(guard);
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(log.path())
+            .expect("the log")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON log line"))
+            .collect();
+        let failed: Vec<&serde_json::Value> = records
+            .iter()
+            .filter(|record| record["event"] == "computer.screen.handshake_failed")
+            .collect();
+        assert_eq!(failed.len(), 1, "{records:?}");
+        let event = failed[0];
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(event["target"], "neha::computer::screen");
+        assert_eq!(event["session"], "session-1");
+        assert_eq!(event["bytes_from_desktop"], 46);
+        assert_eq!(event["bytes_from_space"], 0);
+        assert!(
+            event["error_message"]
+                .as_str()
+                .is_some_and(|message| message.contains("desktop closed")),
+            "{event:?}"
+        );
+        assert!(
+            !records
+                .iter()
+                .any(|record| record.to_string().contains("Too many security")),
+            "picture bytes never enter the log: {records:?}"
+        );
     }
 
     #[test]
