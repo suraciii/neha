@@ -888,6 +888,48 @@ fn a_failure_text_stops_at_the_channel_limit() {
 }
 
 #[test]
+fn channel_outbound_localizes_truncated_and_empty_reply_in_zh_and_en() {
+    let cases = [
+        (
+            Some("truncated"),
+            "I could not answer: the Provider cut the reply at its output limit",
+        ),
+        (Some("empty_reply"), "The Model returned an empty reply."),
+        (
+            Some("rate_limited"),
+            "the Provider rate-limited the call (HTTP 429): slow down",
+        ),
+        (Some("quota_exceeded"), "the monthly quota is used up"),
+    ];
+    for (code, raw) in cases {
+        for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+            let text = copy::localized_run_failure(locale, code, raw);
+            assert!(
+                !text.contains("I could not answer:"),
+                "the raw English failure must not leak: {text}"
+            );
+            assert!(
+                !text.contains("The Model returned an empty reply"),
+                "the raw empty-reply sentence must not leak: {text}"
+            );
+            assert!(
+                text.starts_with(match locale {
+                    ChannelLocale::Zh => "任务失败：",
+                    ChannelLocale::En => "Task failed: ",
+                }),
+                "failure prefix stays localized: {text}"
+            );
+        }
+    }
+    // Legacy raw error text without an error_code still resolves via
+    // `legacy_error_code` inside the localized copy helper.
+    let raw = "I could not answer: the Provider cut the reply at its output limit";
+    let legacy_code = neha_record::state::runs::legacy_error_code(raw);
+    let legacy = copy::localized_run_failure(ChannelLocale::Zh, legacy_code, raw);
+    assert!(!legacy.contains("I could not answer:"), "{legacy}");
+}
+
+#[test]
 fn a_media_type_picks_the_channel_kind() {
     assert_eq!(media_kind("image/png"), MediaKind::Image);
     assert_eq!(media_kind("audio/silk"), MediaKind::Voice);

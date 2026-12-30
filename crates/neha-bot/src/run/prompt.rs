@@ -579,6 +579,10 @@ pub const STOPPED_RUN_MESSAGE_NOTE: &str =
 /// Maximum characters emitted for one failed-Run handoff note.
 const MAX_INTERRUPTED_HANDOFF_CHARS: usize = 1_800;
 
+/// The character ceiling of the compact handoff for a zero-action
+/// `truncated` or `empty_reply` failed Run.
+const MAX_COMPACT_HANDOFF_CHARS: usize = 400;
+
 /// Maximum recorded tool actions listed in one failed-Run handoff note.
 const MAX_INTERRUPTED_HANDOFF_ACTIONS: usize = 12;
 
@@ -3446,16 +3450,8 @@ pub async fn load_interrupted_context(
             previous.run.plan = detail.run.plan;
         }
         let delivered = delivered_by_run(snapshot, previous.run.id);
-        // If a failed Run produced no actions, plan, or deliverables, the Chat's
-        // own failure Message already carries everything there is to know.
-        if !previous.action_tools.is_empty()
-            || !previous.run.plan.is_empty()
-            || !delivered.is_empty()
-        {
-            failed_handoff = Some((
-                previous.run.seq,
-                format_interrupted_handoff(&previous, &delivered),
-            ));
+        if let Some(handoff) = failed_run_handoff(&previous, &delivered) {
+            failed_handoff = Some((previous.run.seq, handoff));
         }
     }
 
@@ -4097,6 +4093,54 @@ fn format_interrupted_handoff(
     } else {
         out
     }
+}
+
+/// Builds the conditional recovery handoff for an immediately preceding
+/// failed Run, or `None` when there is nothing worth carrying across.
+///
+/// A Run with recorded actions, a plan, or delivered artifacts keeps the full
+/// handoff. A zero-action Run whose failure was `truncated` or `empty_reply`
+/// still gets a compact note so a follow-up "continue" does not fail the same
+/// way; every other zero-action failure stays unwrapped.
+fn failed_run_handoff(
+    previous: &neha_record::store::read::RunSnapshot,
+    delivered: &[String],
+) -> Option<String> {
+    let has_progress =
+        !previous.action_tools.is_empty() || !previous.run.plan.is_empty() || !delivered.is_empty();
+    if has_progress {
+        return Some(format_interrupted_handoff(previous, delivered));
+    }
+    matches!(
+        previous.run.error_code.as_deref(),
+        Some("truncated" | "empty_reply")
+    )
+    .then(|| format_compact_failure_handoff(previous))
+}
+
+/// Builds the compact handoff for a zero-action failed Run whose reply was
+/// truncated or empty, so a follow-up retry asks for a smaller answer instead
+/// of repeating the same failure.
+fn format_compact_failure_handoff(previous: &neha_record::store::read::RunSnapshot) -> String {
+    let code = previous.run.error_code.as_deref().unwrap_or("empty_reply");
+    let mut out = match code {
+        "truncated" => format!(
+            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (truncated).\n- Continue/retry: \
+             answer the previous request directly, smaller or step-by-step; no oversized \
+             output, never NO_REPLY."
+        ),
+        _ => format!(
+            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (empty_reply).\n- Continue/retry: \
+             answer the previous request directly, smaller or step-by-step; no oversized \
+             output, never NO_REPLY."
+        ),
+    };
+    if out.chars().count() > MAX_COMPACT_HANDOFF_CHARS {
+        let mut clipped: String = out.chars().take(MAX_COMPACT_HANDOFF_CHARS - 3).collect();
+        clipped.push_str("...");
+        out = clipped;
+    }
+    out
 }
 
 fn trim_inline(text: &str, max_chars: usize) -> String {
@@ -11021,6 +11065,58 @@ mod tests {
                 && INTERRUPTED_HANDOFF_PREFIX.contains("otherwise ignore it completely"),
             "failed-run handoff is explicitly framed as conditional automated data"
         );
+    }
+
+    #[test]
+    fn zero_action_truncated_and_empty_reply_runs_still_emit_compact_handoff() {
+        let fixture = fixture(false, false);
+        let run = fixture
+            .state
+            .runs
+            .get(&fixture.run)
+            .expect("the run")
+            .clone();
+        let snapshot = |error_code: Option<&str>, status: RunStatus| {
+            let mut run = run.clone();
+            run.status = status;
+            run.error_code = error_code.map(str::to_owned);
+            neha_record::store::read::RunSnapshot {
+                run,
+                metadata: None,
+                has_reasoning: false,
+                action_tools: Vec::new(),
+            }
+        };
+
+        for code in ["truncated", "empty_reply"] {
+            let snapshot = snapshot(Some(code), RunStatus::Failed);
+            let handoff = super::failed_run_handoff(&snapshot, &[])
+                .expect("a zero-action failed run gets a compact handoff");
+            assert!(
+                handoff.chars().count() <= super::MAX_COMPACT_HANDOFF_CHARS,
+                "compact handoff stays <= 400 chars: {} chars",
+                handoff.chars().count()
+            );
+            assert!(
+                handoff.contains(&format!("failed ({code})")),
+                "the handoff names the failure class: {handoff}"
+            );
+            assert!(handoff.contains("NO_REPLY"), "{handoff}");
+            assert!(handoff.contains("continue or retry"), "{handoff}");
+            assert!(
+                handoff.contains(super::INTERRUPTED_HANDOFF_PREFIX),
+                "{handoff}"
+            );
+        }
+
+        // Any other zero-action failure keeps its old behavior (no handoff).
+        for code in [None, Some("rate_limited"), Some("provider_unavailable")] {
+            let snapshot = snapshot(code, RunStatus::Failed);
+            assert!(
+                super::failed_run_handoff(&snapshot, &[]).is_none(),
+                "a zero-action non-truncated failure does not inflate handoff: {code:?}"
+            );
+        }
     }
 
     #[test]

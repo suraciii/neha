@@ -71,8 +71,8 @@ pub(crate) use self::waiting::{container_source, control_request_wait_pending};
 
 use self::delivery::{
     BatchCard, Delivery, DeliveryInput, DeliveryKind, WaitingCard, batch_waiting_text_for,
-    delivery_decision, lasting_scope_display_for, outgoing_draft_text_for, truncate_error_for,
-    truncate_summary, typing_due, waiting_text_for,
+    delivery_decision, lasting_scope_display_for, outgoing_draft_text_for, truncate_summary,
+    typing_due, waiting_text_for,
 };
 use self::keepalive::{TypingState, keepalive_tick, typing_tick};
 use self::media::{
@@ -100,6 +100,7 @@ const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TELEGRAM_MEDIA_BYTES: u64 = 50 * 1024 * 1024;
 
 /// The longest failure excerpt a channel message carries.
+#[cfg(test)]
 const ERROR_TEXT_LIMIT: usize = 500;
 
 /// The longest approval summary a channel card carries.
