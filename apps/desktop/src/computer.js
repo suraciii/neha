@@ -280,27 +280,23 @@ function createComputer({ ctx, electron, lib }) {
   const { app, dialog, session } = electron;
   const {
     AbortController,
-    ACTION_TARGET,
     CREDENTIAL_REJECTED,
     MANIFEST,
     OFFICE_RUNTIME_MANIFEST,
-    STATUS_TARGET,
     URL,
     applyPairing,
     clearTimeout,
     cliInvocation,
+    desktopControlStatus,
     ensureAgentDesktop,
     ensureOfficeRuntime,
     fetch,
     findPairing,
     fs,
-    localComputerActionPhase,
-    localComputerConnectFailure,
-    localComputerDesktopUpdate,
-    localComputerStatus,
     logs,
     machineName,
     pairingWorkspace,
+    parseDesktopControlEvent,
     path,
     pathsOverlap,
     pollRemotePairing,
@@ -1008,9 +1004,9 @@ function createComputer({ ctx, electron, lib }) {
             if (watcher.signal.aborted) return;
             if (result.ok) {
               // A spawned daemon is not Connected: the page learns that from the
-              // daemon's own `computer.connected` report through the stderr
-              // reader, which is the same signal `localComputerStatusForPage`
-              // reads. Ending the watcher here is enough.
+              // daemon's own connected control event on its stdout pipe, which
+              // is the same signal `localComputerStatusForPage` reads. Ending
+              // the watcher here is enough.
               return;
             }
             if (result.status === 401) {
@@ -1373,8 +1369,8 @@ function createComputer({ ctx, electron, lib }) {
         return result;
       }
       controller.credentialRejected = false;
-      // A spawned daemon is not Connected: the daemon's own `computer.connected`
-      // report turns the page Connected, exactly as the status answer does.
+      // A spawned daemon is not Connected: the daemon's own connected control
+      // event turns the page Connected, exactly as the status answer does.
       return { ok: true };
     } finally {
       controller.retrying = false;
@@ -1489,13 +1485,13 @@ function createComputer({ ctx, electron, lib }) {
    *
    * A saved pairing is not connectivity: the daemon may be stopped, still
    * starting, or refused by the Space. `online` therefore needs both a live
-   * daemon and its own `computer.connected` status, and the last failure stays
+   * daemon and its own connected control event, and the last failure stays
    * readable after the event so a page that opens later can explain it.
    */
   /**
    * Hands a Space-triggered update to the shell's updater and reports how it
    * ended. The request is logged by id only: its ticket is a download credential.
-   * @param {NonNullable<ReturnType<typeof localComputerDesktopUpdate>>} request
+   * @param {{ request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null }} request
    */
   function forwardDesktopUpdate(request) {
     const updater = ctx.desktopUpdater;
@@ -1643,7 +1639,7 @@ function createComputer({ ctx, electron, lib }) {
         NEHA_DESKTOP_SPACE_URL: spaceUrl,
         NEHA_DESKTOP_STOP_ON_EOF: "1",
         NEHA_LOG_FORMAT: "json",
-        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug,${ACTION_TARGET}=debug`,
+        NEHA_LOG: process.env.NEHA_LOG ?? "info",
         ...invocation.env,
       },
       // Give the managed daemon its own Unix process group for forced teardown.
@@ -1676,7 +1672,7 @@ function createComputer({ ctx, electron, lib }) {
         ? ctx.COMPUTER_CONNECT_TIMEOUT_MS
         : 20_000;
     // Spawning is not connecting: a daemon that stalls before its first
-    // `computer.connected` is restarted on the bounded backoff instead of
+    // connected control event is restarted on the bounded backoff instead of
     // sitting offline forever. A refused credential is terminal and stays put.
     connectTimer = setTimeout(() => {
       if (
@@ -1704,59 +1700,42 @@ function createComputer({ ctx, electron, lib }) {
     child.stdin.on("error", (/** @type {unknown} */ error) =>
       ctx.log("the Local Computer stop pipe failed:", errorMessage(error)),
     );
-    // The daemon uses stdout as a private control pipe for Desktop update
-    // handoffs. Intercept those lines before forwarding ordinary output; the
-    // ticket must never reach the terminal or the Desktop log.
+    // The daemon writes its control events as NDJSON on stdout; every other
+    // stdout line is ordinary output. Consume a control event here and never
+    // forward it: an update event carries the short-lived feed ticket, which
+    // must not reach the terminal or the Desktop log.
     readline.createInterface({ input: child.stdout }).on("line", (/** @type {string} */ line) => {
       if (controller.daemon !== child) return;
-      if (typeof localComputerDesktopUpdate === "function") {
-        const request = localComputerDesktopUpdate(line);
-        if (request) {
-          forwardDesktopUpdate(request);
-          return;
-        }
+      const event = parseDesktopControlEvent(line);
+      if (event === null) {
+        process.stdout.write(`[computer] ${redactLocalComputerLogLine(line)}\n`);
+        return;
       }
-      process.stdout.write(`[computer] ${redactLocalComputerLogLine(line)}\n`);
-    });
-    readline.createInterface({ input: child.stderr }).on("line", (/** @type {string} */ line) => {
-      const safeLine = redactLocalComputerLogLine(line);
-      process.stderr.write(`[computer:err] ${safeLine}\n`);
-      ctx.desktopLog.scope("computer").error(safeLine);
-      if (controller.daemon !== child) return;
-      // A Desktop-managed daemon hands an update the Space asked for to this
-      // shell on stdout, never on the stderr log channel. Older records are
-      // logged redacted above and are not executed from stderr.
-      if (typeof localComputerDesktopUpdate === "function") {
-        const request = localComputerDesktopUpdate(line);
-        if (request) {
-          return;
-        }
+      if (event.type === "desktop_update") {
+        forwardDesktopUpdate(event.request);
+        return;
       }
-      const failure = localComputerConnectFailure(line);
-      if (failure === CREDENTIAL_REJECTED) {
+      if (event.type === "action") {
+        if (event.phase === "started") {
+          noteRemoteActionStart(controller);
+        } else if (event.phase === "finished") {
+          noteRemoteAction(controller);
+        } else {
+          controller.activeActions = Math.max(0, controller.activeActions - 1);
+          if (controller.activeActions === 0) {
+            clearRemoteAction(controller);
+            ctx.installMenu();
+            scheduleIdleRestart(controller);
+          }
+        }
+        return;
+      }
+      if (event.type === "connect_failed" && event.reason === CREDENTIAL_REJECTED) {
         noteCredentialRejected(controller);
         return;
       }
-      const phase = localComputerActionPhase(line);
-      if (phase === "started") {
-        noteRemoteActionStart(controller);
-        return;
-      }
-      if (phase === "finished") {
-        noteRemoteAction(controller);
-        return;
-      }
-      if (phase === "cancelled") {
-        controller.activeActions = Math.max(0, controller.activeActions - 1);
-        if (controller.activeActions === 0) {
-          clearRemoteAction(controller);
-          ctx.installMenu();
-          scheduleIdleRestart(controller);
-        }
-        return;
-      }
-      const status = localComputerStatus(line);
-      if (status) {
+      const status = desktopControlStatus(event);
+      if (status !== null) {
         const wasOnline = ctx.controllerOnline(controller);
         ctx.setControllerStatus(controller, status);
         // A daemon that reports an update state is alive and handles its own
@@ -1778,6 +1757,13 @@ function createComputer({ ctx, electron, lib }) {
           ctx.emitComputerState(controller, "connected");
         }
       }
+    });
+    // The daemon's tracing output is human diagnostics on stderr. It is only
+    // logged, redacted, and never parsed for control.
+    readline.createInterface({ input: child.stderr }).on("line", (/** @type {string} */ line) => {
+      const safeLine = redactLocalComputerLogLine(line);
+      process.stderr.write(`[computer:err] ${safeLine}\n`);
+      ctx.desktopLog.scope("computer").error(safeLine);
     });
     const released = () => {
       if (controller.daemon !== child) return false;

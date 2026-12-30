@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::channel::{OUTBOUND_QUEUE_BYTES, flush_answers, release_bytes, within_byte_budget};
 use super::config::Config;
+use super::desktop_events::{DesktopControlEvent, emit as emit_desktop_event};
 use super::update_engine::{
     IDLE_TIMEOUT, Progress, ProgressSink, SpaceSource, UpdateEngine, UpdateError, UpdateRequest,
     exec_into_current, restart_failed,
@@ -511,33 +512,28 @@ fn is_direct_peer_url(url: &str) -> bool {
         .is_some_and(|host| host.ends_with(".p2p.neha.invalid"))
 }
 
-/// Builds the JSON control record sent to the Desktop shell on stdout.
+/// Builds the control event that hands a Space update to the Desktop shell.
 fn desktop_handoff_event(
     channel: &UpdateChannel,
     request: &UpdateRequest,
     desktop_feed_ticket: Option<&str>,
     direct_unroutable: bool,
-) -> serde_json::Value {
-    let space_url: Option<&str> = (!direct_unroutable).then(|| channel.config.display_space_url());
-    let ticket: Option<&str> = if direct_unroutable {
-        None
-    } else {
-        desktop_feed_ticket
-    };
-    serde_json::json!({
-        "service": "neha-computer",
-        "target": "neha::computer",
-        "event": "computer.update.desktop",
-        "space_key": channel.config.space_key,
-        "computer_id": channel.config.computer,
-        "space_url": space_url,
-        "request_id": request.request_id,
-        "target_version": request.target_version,
-        "target_build_id": request.target_build_id,
-        "manifest_path": request.manifest_path,
-        "expected_sha256": request.expected_sha256,
-        "desktop_feed_ticket": ticket,
-    })
+) -> DesktopControlEvent {
+    DesktopControlEvent::DesktopUpdate {
+        space_key: channel.config.space_key.clone(),
+        computer_id: channel.config.computer.clone(),
+        space_url: (!direct_unroutable).then(|| channel.config.display_space_url().to_owned()),
+        request_id: request.request_id.clone(),
+        target_version: request.target_version.clone(),
+        target_build_id: request.target_build_id.clone(),
+        manifest_path: request.manifest_path.clone(),
+        expected_sha256: request.expected_sha256.clone(),
+        desktop_feed_ticket: if direct_unroutable {
+            None
+        } else {
+            desktop_feed_ticket.map(str::to_owned)
+        },
+    }
 }
 
 /// Tells the Desktop shell, which reads this daemon's stdout control pipe, to
@@ -549,11 +545,15 @@ fn forward_to_desktop(
     direct_unroutable: bool,
 ) {
     // stdout is the Desktop-managed child's private control pipe. The shell
-    // intercepts this line before forwarding stdout, so the short-lived ticket
+    // consumes this event before forwarding stdout, so the short-lived ticket
     // never enters stderr or the Desktop log. stderr carries only redacted
     // diagnostics for a person reading logs.
-    let event = desktop_handoff_event(channel, request, desktop_feed_ticket, direct_unroutable);
-    println!("{event}");
+    emit_desktop_event(desktop_handoff_event(
+        channel,
+        request,
+        desktop_feed_ticket,
+        direct_unroutable,
+    ));
     tracing::info!(
         target: "neha::computer",
         event = "computer.update.desktop_requested",
@@ -946,11 +946,19 @@ mod tests {
         assert!(is_direct_peer_url(ch.config.display_space_url()));
         assert!(!is_direct_peer_url("https://space.example.com"));
 
-        let direct_event = desktop_handoff_event(&ch, &request, Some("ticket-1"), true);
+        let direct_event =
+            serde_json::to_value(desktop_handoff_event(&ch, &request, Some("ticket-1"), true))
+                .unwrap();
         assert!(direct_event["space_url"].is_null());
         assert!(direct_event["desktop_feed_ticket"].is_null());
 
-        let normal_event = desktop_handoff_event(&ch, &request, Some("ticket-1"), false);
+        let normal_event = serde_json::to_value(desktop_handoff_event(
+            &ch,
+            &request,
+            Some("ticket-1"),
+            false,
+        ))
+        .unwrap();
         assert_eq!(
             normal_event["space_url"].as_str(),
             Some("https://peer-abc.p2p.neha.invalid")

@@ -8,8 +8,9 @@ instead of repeating the rules.
 ## Signals stay on the machine
 
 A diagnostic signal leaves the process only on stderr. stdout carries the
-command's result and the startup lines the desktop and the tests parse, so a
-diagnostic never writes there.
+command's result, the startup lines the desktop and the tests parse, and a
+Desktop-managed daemon's NDJSON control events, so a diagnostic never writes
+there.
 
 The Space sends no telemetry anywhere. No external sink, collector, product
 analytics endpoint, or crash service receives a signal. A future sink is a
@@ -105,7 +106,7 @@ credential, a path, or an unbounded identity.
 | `neha::catalog` | model catalog refresh |
 | `neha::runs` | run execution |
 | `neha::computer` | Computer pairing and channel |
-| `neha::computer::status` | Local daemon connection and screen activity for the desktop application menu |
+| `neha::computer::status` | Local daemon connection and screen activity diagnostics |
 | `neha::screen` | Screen viewer lifecycle |
 | `neha::worker` | worker lifecycle |
 | `neha::supervisor` | the Docker Supervisor (Local and Standalone) and its Local bridge |

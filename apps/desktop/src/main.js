@@ -19,18 +19,14 @@ const { probe, request: sendSpaceRequest, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine, parseStartupRefusal, startupUrl } = require("./startup");
 const {
-  ACTION_TARGET,
   CREDENTIAL_REJECTED,
   applyPairing,
+  desktopControlStatus,
   detectedMachineName: detectMachineName,
   findPairing,
-  isLocalComputerAction,
-  localComputerActionPhase,
-  localComputerConnectFailure,
-  localComputerDesktopUpdate,
   localComputerId,
-  localComputerStatus,
   machineName,
+  parseDesktopControlEvent,
   prefetchPairings,
   pairingWorkspace,
   pathsOverlap,
@@ -45,7 +41,6 @@ const {
   startRemotePairing,
   stopComputerDaemon,
   workspaceSlug,
-  STATUS_TARGET,
 } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const { ensureOfficeRuntime, MANIFEST: OFFICE_RUNTIME_MANIFEST } = require("./office-runtime");
@@ -174,11 +169,8 @@ function createDesktopShell(options = {}) {
     applyPairing,
     findPairing,
     localComputerId,
-    localComputerStatus,
-    localComputerDesktopUpdate,
-    isLocalComputerAction,
-    localComputerActionPhase,
-    localComputerConnectFailure,
+    desktopControlStatus,
+    parseDesktopControlEvent,
     CREDENTIAL_REJECTED,
     machineName,
     detectedMachineName: detectMachineName,
@@ -196,8 +188,6 @@ function createDesktopShell(options = {}) {
     startRemotePairing,
     stopComputerDaemon,
     workspaceSlug,
-    ACTION_TARGET,
-    STATUS_TARGET,
     ensureAgentDesktop,
     MANIFEST,
     ensureOfficeRuntime,

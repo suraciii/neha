@@ -170,47 +170,21 @@ function run(main, key) {
   main.ctx.runLocalComputer(main.ctx.computerController(key), key);
 }
 
+/** Writes one control event on the daemon's stdout pipe, as the daemon does. */
 async function publish(child, event, fields = {}) {
-  child.stderr.write(
-    `${JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer::status",
-      event,
-      ...fields,
-    })}\n`,
-  );
+  child.stdout.write(`${JSON.stringify({ event, ...fields })}\n`);
   await flush();
   await flush();
 }
 
 /** Reports one Space connection the saved credential could not open. */
 async function publishConnectFailure(child, reason = "credential") {
-  child.stderr.write(
-    `${JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer::status",
-      event: "computer.connect.failed",
-      reason,
-    })}\n`,
-  );
-  await flush();
-  await flush();
+  await publish(child, "connect_failed", { reason });
 }
 
-/** Reports one finished Action, the only action record the daemon emits. */
+/** Reports one Action phase from the daemon's stdout control pipe. */
 async function publishAction(child, botId, status = "success", phase = "finished") {
-  child.stderr.write(
-    `${JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer",
-      event: "computer.action",
-      phase,
-      bot_id: botId,
-      status,
-    })}\n`,
-  );
-  await flush();
-  await flush();
+  await publish(child, "action", { phase, bot_id: botId, status });
 }
 
 async function until(check, message, timeoutMs = 4000) {
@@ -314,7 +288,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
     origin,
   );
 
-  for (const call of spawned.calls) await publish(call.child, "computer.connected");
+  for (const call of spawned.calls) await publish(call.child, "connected");
   assert.equal(controllerState(main, ACME, "status"), "Online");
   assert.equal(controllerState(main, STUDIO, "status"), "Online");
   assert.equal(controllerState(main, "local", "status"), "Online");
@@ -335,14 +309,15 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   };
   main.ctx.desktopUpdater = updater;
   const handoff = {
-    service: "neha-computer",
-    target: "neha::computer",
-    event: "computer.update.desktop",
+    event: "desktop_update",
+    space_key: ACME,
+    computer_id: computerId("p-acme"),
+    space_url: ACME,
     request_id: "update-1",
     target_version: "2027.1.1",
+    target_build_id: null,
     manifest_path: "/api/computer/update/manifest",
     expected_sha256: "ab".repeat(32),
-    space_url: ACME,
     desktop_feed_ticket: "stdout-only-ticket",
   };
   bySpace.get(ACME).child.stdout.write(`${JSON.stringify(handoff)}\n`);
@@ -360,6 +335,13 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   );
   assert.equal(updates.length, 1);
   assert.equal(main.logLines.join("\n").includes("stdout-only-ticket"), false);
+
+  // A control event written to stderr is a diagnostic log line only; the
+  // shell reads control events from the stdout pipe.
+  bySpace.get(ACME).child.stderr.write(`${JSON.stringify({ event: "disconnected" })}\n`);
+  await flush();
+  await flush();
+  assert.equal(controllerState(main, ACME, "status"), "Online");
 
   // An already-in-progress Space-triggered update logs quietly without popping
   // an error dialog over an active download/install.
@@ -481,13 +463,11 @@ test("a daemon waiting on an update reports the state without a short restart", 
     await flush();
     const child = spawned.children[0];
 
-    // The maintenance daemon reports update_required on its own target.
-    child.stderr.write(
+    // The maintenance daemon reports update_required on its stdout pipe.
+    child.stdout.write(
       `${JSON.stringify({
-        service: "neha-computer",
-        target: "neha::computer",
-        event: "computer.update_required",
-        computer_id: computerId("p-acme"),
+        event: "update_required",
+        reason: "version_mismatch",
       })}\n`,
     );
     await flush();
@@ -513,7 +493,7 @@ test("a daemon waiting on an update reports the state without a short restart", 
     assert.equal(menuSubmenu(main)[0].label, "Space needs update");
     assert.equal(main.ctx.aggregateComputerStatus(), "Space needs update");
 
-    await publish(child, "computer.connected");
+    await publish(child, "connected");
     assert.equal(controllerState(main, ACME, "status"), "Online");
     assert.equal(main.ctx.aggregateComputerStatus(), "Online");
   } finally {
@@ -945,8 +925,8 @@ test("the menu, tray summary, and updater read every controller", async (t) => {
   pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
   run(main, ACME);
   run(main, STUDIO);
-  await publish(spawned.children[0], "computer.connected");
-  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[0], "connected");
+  await publish(spawned.children[1], "connected");
 
   assert.equal(menuSubmenu(main)[0].label, "Online (2 Spaces)");
   assert.equal(main.ctx.aggregateComputerStatus(), "Online (2 Spaces)");
@@ -954,7 +934,11 @@ test("the menu, tray summary, and updater read every controller", async (t) => {
   assert.equal(main.ctx.updaterLocalState().remoteSession, false);
   assert.equal(main.ctx.hasLocalServices(), true);
 
-  await publish(spawned.children[0], "computer.control.changed", { viewers: 1, controlled: true });
+  await publish(spawned.children[0], "screen", {
+    change: "control_changed",
+    viewers: 1,
+    controlled: true,
+  });
   assert.equal(menuSubmenu(main)[0].label, "Controlled remotely");
   assert.equal(main.ctx.aggregateComputerStatus(), "Controlled remotely");
   assert.equal(main.ctx.updaterLocalState().remoteSession, true);
@@ -979,10 +963,11 @@ test("a remote Action names its Space in the read-only menu", async (t) => {
   main.ctx.activeKey = ACME;
   run(main, ACME);
   run(main, STUDIO);
-  // The managed daemon must report its action records, not only its status.
-  assert.match(spawned.calls[0].options.env.NEHA_LOG, /neha::computer=debug/);
-  await publish(spawned.children[0], "computer.connected");
-  await publish(spawned.children[1], "computer.connected");
+  // The managed daemon reports control events on stdout, not by forcing
+  // tracing targets onto stderr.
+  assert.equal(spawned.calls[0].options.env.NEHA_LOG, "info");
+  await publish(spawned.children[0], "connected");
+  await publish(spawned.children[1], "connected");
   assert.equal(menuSubmenu(main)[0].label, "Online");
   assert.equal(main.ctx.aggregateComputerStatus(), "Online (2 Spaces)");
 
@@ -1006,8 +991,8 @@ test("a remote Action names its Space in the read-only menu", async (t) => {
   await publishAction(spawned.children[1], computerId("p-studio"), "cancelled", "cancelled");
   assert.equal(controllerState(main, STUDIO, "activity"), undefined);
   assert.equal(main.ctx.aggregateComputerStatus(), "In use by acme.example.com");
-  await publish(spawned.children[0], "computer.disconnected");
-  await publish(spawned.children[1], "computer.disconnected");
+  await publish(spawned.children[0], "disconnected");
+  await publish(spawned.children[1], "disconnected");
   assert.equal(controllerState(main, ACME, "activity"), undefined);
   assert.equal(main.ctx.aggregateComputerStatus(), "Offline");
 });
@@ -1318,7 +1303,7 @@ test("the Local Space retry starts this machine's Local Computer without a pairi
     false,
     "a spawned daemon is not Connected yet",
   );
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   assert.equal(
     local.sent.some(
       ([event, payload]) =>
@@ -1380,7 +1365,7 @@ test("a Hosted Space retry restarts an existing paired daemon and asks to re-pai
   assert.equal(started.ok, true);
   assert.equal(spawned.calls.length, 1);
   assert.deepEqual(spawned.calls[0].args.slice(1, 3), ["computer", "run"]);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   assert.equal(
     acme.sent.some(
       ([event, payload]) =>
@@ -1500,7 +1485,7 @@ test("a daemon that exits unexpectedly comes back on its own", async (t) => {
     false,
     "a crash that is being retried is not a terminal failure for the page",
   );
-  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[1], "connected");
   assert.equal(
     controllerState(main, "local", "restartAttempt"),
     0,
@@ -1617,7 +1602,7 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
     false,
     "the reconnect alone does not show Connected",
   );
-  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[1], "connected");
   assert.equal(
     local.sent.some(
       ([event, payload]) =>
@@ -1751,7 +1736,7 @@ test("a driver-install restart starts a new daemon, while a deliberate stop does
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
 
   main.ctx.restartControllerDaemon(main.ctx.computerController(ACME));
   assert.equal(controllerState(main, ACME, "restartRequested"), true);
@@ -1874,7 +1859,7 @@ test("a failed daemon start keeps the approved pairing and retries the same Comp
     false,
     "the retried spawn is not Connected before the daemon reports",
   );
-  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[1], "connected");
   assert.equal(
     acme.sent.some(
       ([event, payload]) =>
@@ -2115,7 +2100,7 @@ test("two concurrent remote Actions keep one Space in use until the last finishe
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     run(main, ACME);
-    await publish(spawned.children[0], "computer.connected");
+    await publish(spawned.children[0], "connected");
     main.ctx.REMOTE_ACTION_ACTIVE_MS = 10;
 
     await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
@@ -2162,7 +2147,7 @@ test("a deferred restart waits for an active Action and runs when the Space is i
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     run(main, ACME);
-    await publish(spawned.children[0], "computer.connected");
+    await publish(spawned.children[0], "connected");
     main.ctx.REMOTE_ACTION_ACTIVE_MS = 10;
     const restart = (defer) =>
       main.ctx.restartControllerDaemon(
@@ -2192,7 +2177,7 @@ test("a deferred restart waits for an active Action and runs when the Space is i
     assert.equal(spawned.calls.length, 2, "the replacement daemon starts");
     assert.equal(controllerState(main, ACME, "daemon"), spawned.children[1]);
 
-    await publish(spawned.children[1], "computer.connected");
+    await publish(spawned.children[1], "connected");
     await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
     restart(true);
     assert.equal(controllerState(main, ACME, "pendingRestart"), true);
@@ -2211,7 +2196,7 @@ test("a deferred restart waits for an active Action and runs when the Space is i
     await flush();
     assert.equal(spawned.calls.length, 3, "the second replacement daemon starts");
 
-    await publish(spawned.children[2], "computer.connected");
+    await publish(spawned.children[2], "connected");
     restart(true);
     assert.equal(controllerState(main, ACME, "pendingRestart"), false);
     assert.equal(controllerState(main, ACME, "restartRequested"), true);
@@ -2231,11 +2216,12 @@ test("a deferred restart waits while the screen is watched or controlled", async
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   const restart = () =>
     main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
 
-  await publish(spawned.children[0], "computer.control.changed", {
+  await publish(spawned.children[0], "screen", {
+    change: "control_changed",
     viewers: 1,
     controlled: false,
   });
@@ -2243,7 +2229,8 @@ test("a deferred restart waits while the screen is watched or controlled", async
   restart();
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
   assert.equal(controllerState(main, ACME, "restartRequested"), false);
-  await publish(spawned.children[0], "computer.control.changed", {
+  await publish(spawned.children[0], "screen", {
+    change: "control_changed",
     viewers: 0,
     controlled: false,
   });
@@ -2256,15 +2243,17 @@ test("a deferred restart waits while the screen is watched or controlled", async
   spawned.children[0].emit("close", 0, null);
   await waitSpawned(spawned, 2, "the watched Space's daemon restarts");
 
-  await publish(spawned.children[1], "computer.connected");
-  await publish(spawned.children[1], "computer.control.changed", {
+  await publish(spawned.children[1], "connected");
+  await publish(spawned.children[1], "screen", {
+    change: "control_changed",
     viewers: 0,
     controlled: true,
   });
   assert.equal(controllerState(main, ACME, "status"), "Controlled remotely");
   restart();
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
-  await publish(spawned.children[1], "computer.control.changed", {
+  await publish(spawned.children[1], "screen", {
+    change: "control_changed",
     viewers: 0,
     controlled: false,
   });
@@ -2284,7 +2273,7 @@ test("stopping or rejecting a controller clears a deferred restart", async (t) =
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   const defer = () =>
     main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
 
@@ -2300,7 +2289,7 @@ test("stopping or rejecting a controller clears a deferred restart", async (t) =
 
   run(main, ACME);
   await waitSpawned(spawned, 2, "a new daemon starts");
-  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[1], "connected");
   await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
   defer();
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
@@ -2319,7 +2308,7 @@ test("a new daemon clears a dormant deferred restart", async (t) => {
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
 
   await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
   main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
@@ -2340,7 +2329,7 @@ test("a repeated Offline report clears remote work and refreshes the menu", asyn
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   let menuRefreshes = 0;
   const installMenu = main.ctx.installMenu;
   main.ctx.installMenu = () => {
@@ -2348,7 +2337,7 @@ test("a repeated Offline report clears remote work and refreshes the menu", asyn
     installMenu();
   };
 
-  await publish(spawned.children[0], "computer.disconnected");
+  await publish(spawned.children[0], "disconnected");
   assert.equal(controllerState(main, ACME, "status"), "Offline");
   await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
   assert.equal(controllerState(main, ACME, "activeActions"), 1);
@@ -2356,7 +2345,7 @@ test("a repeated Offline report clears remote work and refreshes the menu", asyn
   assert.equal(main.ctx.controllerInUse(main.ctx.computerController(ACME)), true);
 
   menuRefreshes = 0;
-  await publish(spawned.children[0], "computer.disconnected");
+  await publish(spawned.children[0], "disconnected");
   assert.equal(controllerState(main, ACME, "status"), "Offline");
   assert.equal(controllerState(main, ACME, "activeActions"), 0);
   assert.equal(controllerState(main, ACME, "activity"), undefined);
@@ -2371,14 +2360,12 @@ test("a cancelled Action's pending restart lets the next Action start first", as
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   main.ctx.REMOTE_ACTION_ACTIVE_MS = 10;
   const bot = computerId("p-acme");
   const actionLine = (fields) =>
     `${JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer",
-      event: "computer.action",
+      event: "action",
       bot_id: bot,
       ...fields,
     })}\n`;
@@ -2389,7 +2376,7 @@ test("a cancelled Action's pending restart lets the next Action start first", as
 
   // One daemon line cancels the Action and the next line starts another in
   // the same turn: the pending restart must not stop the daemon underneath it.
-  spawned.children[0].stderr.write(
+  spawned.children[0].stdout.write(
     actionLine({ phase: "cancelled", status: "cancelled" }) +
       actionLine({ phase: "started", status: "running" }),
   );
@@ -2422,11 +2409,10 @@ test("an Online report does not bypass a cancelled Action's idle restart window"
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
+  await publish(spawned.children[0], "connected");
   main.ctx.REMOTE_ACTION_ACTIVE_MS = 100;
   const bot = computerId("p-acme");
-  const line = (target, fields) =>
-    `${JSON.stringify({ service: "neha-computer", target, ...fields })}\n`;
+  const line = (fields) => `${JSON.stringify(fields)}\n`;
 
   await publishAction(spawned.children[0], bot, "running", "started");
   main.ctx.restartControllerDaemon(main.ctx.computerController(ACME), { deferIfBusy: true });
@@ -2434,15 +2420,16 @@ test("an Online report does not bypass a cancelled Action's idle restart window"
 
   // The daemon cancels the Action and reports the screen back to Online in the
   // same turn: the idle window must still guard the following Action.
-  spawned.children[0].stderr.write(
-    line("neha::computer", {
-      event: "computer.action",
+  spawned.children[0].stdout.write(
+    line({
+      event: "action",
       phase: "cancelled",
       bot_id: bot,
       status: "cancelled",
     }) +
-      line("neha::computer::status", {
-        event: "computer.control.changed",
+      line({
+        event: "screen",
+        change: "control_changed",
         viewers: 0,
         controlled: false,
       }),
@@ -2522,6 +2509,6 @@ test("a newly paired daemon that exits before connecting emits failed and later 
 
   // The bounded background restart brings the daemon up and connects.
   await waitSpawned(spawned, 2, "the failed daemon restarted in the background");
-  await publish(spawned.children[1], "computer.connected");
+  await publish(spawned.children[1], "connected");
   await until(() => states().includes("connected"), "subsequent connect emitted to the Space view");
 });

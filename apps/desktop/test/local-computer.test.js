@@ -10,16 +10,13 @@ const { createDesktopShell } = require("../src/main");
 
 const {
   CREDENTIAL_REJECTED,
-  DESKTOP_UPDATE_EVENT,
   UNREADABLE_PAIRINGS,
   applyPairing,
+  desktopControlStatus,
   detectedMachineName,
-  isLocalComputerAction,
-  localComputerConnectFailure,
-  localComputerDesktopUpdate,
   localComputerId,
-  localComputerStatus,
   machineName,
+  parseDesktopControlEvent,
   pathsOverlap,
   pollRemotePairing,
   prefetchPairings,
@@ -34,6 +31,11 @@ const {
 } = require("../src/local-computer");
 
 const FAKE_CLI = path.join(__dirname, "support", "fake-neha.js");
+// The golden JSONL the Rust `DesktopControlEvent` unit test serializes to.
+const CONTROL_EVENT_FIXTURE = path.join(
+  __dirname,
+  "../../../crates/neha-computer-daemon/tests/fixtures/desktop-control-events.jsonl",
+);
 const COMPUTER = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 const OTHER = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a6c";
 
@@ -454,105 +456,205 @@ test("a poll that the Space forgot reports gone", async () => {
   assert.deepEqual(gone, { state: "gone" });
 });
 
-test("only the daemon's finished-Action record counts as remote work", () => {
-  const record = (fields) => JSON.stringify({ service: "neha-computer", ...fields });
-  assert.equal(
-    isLocalComputerAction(
-      record({
-        target: "neha::computer",
-        event: "computer.action",
-        bot_id: COMPUTER,
-        status: "success",
-      }),
-    ),
-    true,
-  );
-  for (const line of [
-    "not json",
-    record({ target: "neha::computer::status", event: "computer.connected" }),
-    record({ target: "neha::computer", event: "computer.stop" }),
-    record({ target: "neha::computer", event: "computer.action" }),
-    record({ target: "neha::computer", event: "computer.action", bot_id: "" }),
-    JSON.stringify({
-      service: "another",
-      target: "neha::computer",
-      event: "computer.action",
+test("parses the daemon's control events from its stdout pipe", () => {
+  const line = (event, fields = {}) => JSON.stringify({ event, ...fields });
+  const parse = (event, fields) => parseDesktopControlEvent(line(event, fields));
+
+  assert.deepEqual(parse("connected"), { type: "connected" });
+  assert.equal(desktopControlStatus(parse("connected")), "Online");
+  assert.deepEqual(parse("disconnected"), { type: "disconnected" });
+  assert.equal(desktopControlStatus(parse("disconnected")), "Offline");
+
+  for (const [fields, status] of [
+    [{ change: "opened", viewers: 1, controlled: false }, "Being watched remotely"],
+    [{ change: "closed", viewers: 0, controlled: false }, "Online"],
+    [{ change: "control_changed", viewers: 2, controlled: true }, "Controlled remotely"],
+    [{ change: "control_changed", viewers: 0, controlled: false }, "Online"],
+  ]) {
+    const event = parse("screen", fields);
+    assert.deepEqual(event, { type: "screen", ...fields });
+    assert.equal(desktopControlStatus(event), status);
+  }
+
+  for (const [phase, status, reported] of [
+    ["started", undefined, null],
+    ["finished", "success", "success"],
+    ["cancelled", "cancelled", "cancelled"],
+  ]) {
+    const event = parse("action", { phase, bot_id: COMPUTER, status });
+    assert.deepEqual(event, {
+      type: "action",
+      phase,
       bot_id: COMPUTER,
-    }),
-  ]) {
-    assert.equal(isLocalComputerAction(line), false, line);
+      status: reported,
+    });
+    assert.equal(desktopControlStatus(event), null);
   }
-});
 
-test("recognizes only the daemon's credential-rejection record", () => {
-  const record = (fields) => JSON.stringify({ service: "neha-computer", ...fields });
-  assert.equal(
-    localComputerConnectFailure(
-      record({
-        target: "neha::computer::status",
-        event: "computer.connect.failed",
-        reason: CREDENTIAL_REJECTED,
-      }),
-    ),
-    "credential",
-  );
-  for (const line of [
-    "not json",
-    record({ target: "neha::computer::status", event: "computer.connected" }),
-    record({ target: "neha::computer::status", event: "computer.connect.failed" }),
-    record({ target: "neha::computer::status", event: "computer.connect.failed", reason: "" }),
-    JSON.stringify({ service: "another", event: "computer.connect.failed", reason: "credential" }),
+  assert.deepEqual(parse("connect_failed", { reason: CREDENTIAL_REJECTED }), {
+    type: "connect_failed",
+    reason: "credential",
+  });
+  for (const [reason, status] of [
+    ["version_mismatch", "Needs update"],
+    ["space_outdated", "Space needs update"],
+    ["unconfirmed_trees", null],
+    ["proxy", null],
   ]) {
-    assert.equal(localComputerConnectFailure(line), null, line);
+    const event = parse("connect_failed", { reason });
+    assert.equal(desktopControlStatus(event), status, reason);
   }
-});
-
-test("reads daemon update records as plain update state", () => {
-  const record = (fields) => JSON.stringify({ service: "neha-computer", ...fields });
-  assert.equal(
-    localComputerStatus(record({ target: "neha::computer", event: "computer.update_required" })),
-    "Needs update",
-  );
-  assert.equal(
-    localComputerStatus(
-      record({
-        target: "neha::computer",
-        event: "computer.update_required",
-        reason: "space_outdated",
-      }),
-    ),
-    "Space needs update",
-  );
-  assert.equal(
-    localComputerStatus(record({ target: "neha::computer", event: "computer.update_available" })),
-    "Update available",
-  );
   for (const [reason, status] of [
     ["version_mismatch", "Needs update"],
     ["space_outdated", "Space needs update"],
   ]) {
-    assert.equal(
-      localComputerStatus(
-        record({ target: "neha::computer", event: "computer.connect.failed", reason }),
-      ),
-      status,
-    );
-    assert.equal(
-      localComputerStatus(
-        record({ target: "neha::computer::status", event: "computer.connect.failed", reason }),
-      ),
-      status,
-    );
+    assert.equal(desktopControlStatus(parse("update_required", { reason })), status);
   }
-  for (const line of [
-    "not json",
-    JSON.stringify({ service: "neha-computer", event: "computer.connected" }),
-    record({ event: "computer.connect.failed", reason: "credential" }),
-    record({ event: "computer.connect.failed", reason: "unconfirmed_trees" }),
-    JSON.stringify({ service: "another", event: "computer.update_required" }),
+  assert.equal(desktopControlStatus(parse("update_available")), "Update available");
+
+  // The stderr tracing records the shell used to scrape are not control
+  // events; the parser accepts only the stdout protocol.
+  for (const old of [
+    JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer::status",
+      event: "computer.connected",
+    }),
+    JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer",
+      event: "computer.action",
+      bot_id: COMPUTER,
+    }),
+    JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer::status",
+      event: "computer.control.changed",
+      viewers: 1,
+      controlled: true,
+    }),
   ]) {
-    assert.equal(localComputerStatus(line), null, line);
+    assert.equal(parseDesktopControlEvent(old), null, old);
   }
+
+  for (const bad of [
+    "not json",
+    "[]",
+    line("unknown"),
+    line("connected", { event: 7 }),
+    line("screen", { change: "moved", viewers: 1, controlled: false }),
+    line("screen", { change: "opened", viewers: -1, controlled: false }),
+    line("screen", { change: "opened", viewers: 1.5, controlled: false }),
+    line("screen", { change: "opened", viewers: 1, controlled: "yes" }),
+    line("action", { phase: "paused", bot_id: COMPUTER }),
+    line("action", { phase: "started", bot_id: "" }),
+    line("action", { phase: "started", bot_id: COMPUTER, status: 7 }),
+    line("connect_failed"),
+    line("connect_failed", { reason: "" }),
+    line("update_required"),
+    line("update_required", { reason: "" }),
+  ]) {
+    assert.equal(parseDesktopControlEvent(bad), null, bad);
+  }
+});
+
+test("parses every shared golden control event the daemon writes", () => {
+  const lines = fs.readFileSync(CONTROL_EVENT_FIXTURE, "utf8").trimEnd().split("\n");
+  assert.deepEqual(
+    lines.map((line) => parseDesktopControlEvent(line)),
+    [
+      { type: "connected" },
+      { type: "disconnected" },
+      { type: "screen", change: "opened", viewers: 1, controlled: false },
+      { type: "screen", change: "closed", viewers: 0, controlled: false },
+      { type: "screen", change: "control_changed", viewers: 2, controlled: true },
+      { type: "action", phase: "started", bot_id: COMPUTER, status: null },
+      { type: "action", phase: "finished", bot_id: COMPUTER, status: "success" },
+      { type: "action", phase: "cancelled", bot_id: COMPUTER, status: null },
+      { type: "connect_failed", reason: "credential" },
+      { type: "connect_failed", reason: "version_mismatch" },
+      { type: "connect_failed", reason: "space_outdated" },
+      { type: "update_required", reason: "version_mismatch" },
+      { type: "update_available" },
+      {
+        type: "desktop_update",
+        request: {
+          request_id: "update-1",
+          target_version: "2027.1.1",
+          manifest_path: "/api/computer/update/manifest",
+          expected_sha256: "ab".repeat(32),
+          space_url: "https://space.example.com",
+          desktop_feed_ticket: "ticket-1",
+        },
+      },
+      {
+        type: "desktop_update",
+        request: {
+          request_id: "update-p2p",
+          target_version: "2027.1.1",
+          manifest_path: "/api/computer/update/manifest",
+          expected_sha256: null,
+          space_url: null,
+          desktop_feed_ticket: null,
+        },
+      },
+    ],
+  );
+  // Pin the wire field set too: a field either side renames, adds, or drops
+  // must update this shared contract.
+  const desktopUpdateKeys = [
+    "computer_id",
+    "desktop_feed_ticket",
+    "event",
+    "expected_sha256",
+    "manifest_path",
+    "request_id",
+    "space_key",
+    "space_url",
+    "target_build_id",
+    "target_version",
+  ];
+  assert.deepEqual(
+    lines.map((line) => Object.keys(JSON.parse(line)).sort()),
+    [
+      ["event"],
+      ["event"],
+      ["change", "controlled", "event", "viewers"],
+      ["change", "controlled", "event", "viewers"],
+      ["change", "controlled", "event", "viewers"],
+      ["bot_id", "event", "phase"],
+      ["bot_id", "event", "phase", "status"],
+      ["bot_id", "event", "phase"],
+      ["event", "reason"],
+      ["event", "reason"],
+      ["event", "reason"],
+      ["event", "reason"],
+      ["event"],
+      desktopUpdateKeys,
+      desktopUpdateKeys,
+    ],
+  );
+  const statuses = lines.map((line) => {
+    const event = parseDesktopControlEvent(line);
+    return event === null ? "unparsed" : desktopControlStatus(event);
+  });
+  assert.deepEqual(statuses, [
+    "Online",
+    "Offline",
+    "Being watched remotely",
+    "Online",
+    "Controlled remotely",
+    null,
+    null,
+    null,
+    null,
+    "Needs update",
+    "Space needs update",
+    "Needs update",
+    "Update available",
+    null,
+    null,
+  ]);
 });
 
 test("the native menu follows the daemon without a Stop for this computer", {
@@ -601,13 +703,16 @@ test("the native menu follows the daemon without a Stop for this computer", {
         assert.equal(args[0], FAKE_CLI);
         assert.deepEqual([...args.slice(1, 3)], ["computer", "run"]);
         assert.equal(options.env.NEHA_LOG_FORMAT, "json");
-        assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
-        assert.match(options.env.NEHA_LOG, /neha::computer=debug/);
+        assert.equal(
+          options.env.NEHA_LOG,
+          "off",
+          "the shell adds no tracing targets for the control pipe",
+        );
         assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
         assert.equal(options.stdio[0], "pipe");
         // A signal or forced exit cannot send the fixture's final release.
         // Each viewer must observe cleanup before its connection closes.
-        const fixture = `process.stdin.pipe(process.stderr, { end: false });
+        const fixture = `process.stdin.pipe(process.stdout, { end: false });
           process.stdin.once("end", () => {
             for (const fd of [3, 4]) require("node:fs").writeSync(fd, "released");
           });`;
@@ -635,24 +740,18 @@ test("the native menu follows the daemon without a Stop for this computer", {
   assert.equal(menu[0].label, "Offline");
   const emit = async (event, fields, label) => {
     const next = once(updates, "menu");
-    const line = JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer::status",
-      event,
-      ...fields,
-    });
+    const line = JSON.stringify({ event, ...fields });
     daemon.stdin.write(line.slice(0, 12));
     daemon.stdin.write(line.slice(12) + "\n");
     await next;
     assert.equal(menu[0].label, label);
   };
-  await emit("computer.connected", {}, "Online");
+  await emit("connected", {}, "Online");
   const actionUpdate = once(updates, "menu");
   daemon.stdin.write(
     `${JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer",
-      event: "computer.action",
+      event: "action",
+      phase: "finished",
       bot_id: COMPUTER,
       status: "success",
     })}\n`,
@@ -674,16 +773,28 @@ test("the native menu follows the daemon without a Stop for this computer", {
     undefined,
     "this computer has no Stop",
   );
-  await emit("computer.screen.opened", { viewers: 1, controlled: false }, "Being watched remotely");
-  await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
   await emit(
-    "computer.control.changed",
-    { viewers: 2, controlled: false },
+    "screen",
+    { change: "opened", viewers: 1, controlled: false },
     "Being watched remotely",
   );
-  await emit("computer.disconnected", {}, "Offline");
-  await emit("computer.connected", {}, "Online");
-  await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
+  await emit(
+    "screen",
+    { change: "control_changed", viewers: 2, controlled: true },
+    "Controlled remotely",
+  );
+  await emit(
+    "screen",
+    { change: "control_changed", viewers: 2, controlled: false },
+    "Being watched remotely",
+  );
+  await emit("disconnected", {}, "Offline");
+  await emit("connected", {}, "Online");
+  await emit(
+    "screen",
+    { change: "control_changed", viewers: 2, controlled: true },
+    "Controlled remotely",
+  );
   const releases = daemon.stdio.slice(3).map(async (pipe) => {
     let message = "";
     for await (const chunk of pipe) message += chunk;
@@ -1152,103 +1263,92 @@ test("machineName falls back to Computer only when no real name is detected", ()
   );
 });
 
-test("a daemon's Desktop update request is recognized field by field and nothing else is", () => {
-  const record = (fields) =>
-    JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer",
-      event: "computer.update.desktop",
-      ...fields,
-    });
-  const request = localComputerDesktopUpdate(
-    record({
+test("a daemon's Desktop update event is recognized field by field and nothing else is", () => {
+  const event = (fields) => JSON.stringify({ event: "desktop_update", ...fields });
+  const parsed = parseDesktopControlEvent(
+    event({
+      space_key: "https://space.example",
+      computer_id: COMPUTER,
+      space_url: "https://space.example",
+      request_id: "update-1",
+      target_version: "2027.1.1",
+      target_build_id: "build-1",
+      manifest_path: "/api/computer/update/manifest",
+      expected_sha256: "ab".repeat(32),
+      desktop_feed_ticket: "ticket-1",
+    }),
+  );
+  assert.deepEqual(parsed, {
+    type: "desktop_update",
+    request: {
       request_id: "update-1",
       target_version: "2027.1.1",
       manifest_path: "/api/computer/update/manifest",
       expected_sha256: "ab".repeat(32),
       space_url: "https://space.example",
       desktop_feed_ticket: "ticket-1",
-    }),
-  );
-  assert.deepEqual(request, {
-    request_id: "update-1",
-    target_version: "2027.1.1",
-    manifest_path: "/api/computer/update/manifest",
-    expected_sha256: "ab".repeat(32),
-    space_url: "https://space.example",
-    desktop_feed_ticket: "ticket-1",
+    },
   });
-  assert.equal(DESKTOP_UPDATE_EVENT, "computer.update.desktop");
 
   // Without a ticket, digest, or Space origin the request still reaches the
   // shell, which applies its own fallback and refusal rules.
   assert.deepEqual(
-    localComputerDesktopUpdate(
-      record({ request_id: "u", target_version: "1", manifest_path: "/m" }),
-    ),
+    parseDesktopControlEvent(event({ request_id: "u", target_version: "1", manifest_path: "/m" })),
     {
-      request_id: "u",
-      target_version: "1",
-      manifest_path: "/m",
-      expected_sha256: null,
-      space_url: null,
-      desktop_feed_ticket: null,
+      type: "desktop_update",
+      request: {
+        request_id: "u",
+        target_version: "1",
+        manifest_path: "/m",
+        expected_sha256: null,
+        space_url: null,
+        desktop_feed_ticket: null,
+      },
     },
   );
 
-  // A record from another service or target, or without the request's identity,
+  // An event without the request's identity, or the old stderr record shape,
   // is not an update request.
   for (const line of [
-    JSON.stringify({
-      service: "neha-space",
-      target: "neha::computer",
-      event: DESKTOP_UPDATE_EVENT,
-      request_id: "u",
-      target_version: "1",
-      manifest_path: "/m",
-    }),
-    JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer::status",
-      event: DESKTOP_UPDATE_EVENT,
-      request_id: "u",
-      target_version: "1",
-      manifest_path: "/m",
-    }),
-    record({ request_id: "", target_version: "1", manifest_path: "/m" }),
-    record({ request_id: "u", target_version: "", manifest_path: "/m" }),
-    record({
+    event({ request_id: "", target_version: "1", manifest_path: "/m" }),
+    event({ request_id: "u", target_version: "", manifest_path: "/m" }),
+    event({
       request_id: "u",
       target_version: "1",
       manifest_path: "https://evil.example/manifest",
     }),
-    record({ request_id: "u", target_version: "1", manifest_path: "//evil.example/manifest" }),
-    record({ request_id: "u", target_version: "1", manifest_path: "manifest" }),
-    record({ request_id: 7, target_version: "1", manifest_path: "/m" }),
+    event({ request_id: "u", target_version: "1", manifest_path: "//evil.example/manifest" }),
+    event({ request_id: "u", target_version: "1", manifest_path: "manifest" }),
+    event({ request_id: 7, target_version: "1", manifest_path: "/m" }),
+    JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer",
+      event: "computer.update.desktop",
+      request_id: "u",
+      target_version: "1",
+      manifest_path: "/m",
+    }),
     "not json",
   ]) {
-    assert.equal(localComputerDesktopUpdate(line), null, line);
+    assert.equal(parseDesktopControlEvent(line), null, line);
   }
-  // The Computer's own token never appears in the record the shell reads.
-  const update = /** @type {Record<string, unknown>} */ (
-    localComputerDesktopUpdate(
-      record({
-        request_id: "u",
-        target_version: "1",
-        manifest_path: "/m",
-        token: "never expose this",
-      }),
-    )
+  // The Computer's own token never appears in the request the shell reads.
+  const withToken = parseDesktopControlEvent(
+    event({
+      request_id: "u",
+      target_version: "1",
+      manifest_path: "/m",
+      token: "never expose this",
+    }),
   );
-  assert.equal("token" in update, false);
-  assert.equal(JSON.stringify(update).includes("never expose this"), false);
+  assert.equal(withToken.type, "desktop_update");
+  assert.equal("token" in withToken.request, false);
+  assert.equal(JSON.stringify(withToken).includes("never expose this"), false);
 });
 
 test("a Desktop feed ticket is redacted before daemon output reaches a log", () => {
   const line = JSON.stringify({
-    service: "neha-computer",
-    target: "neha::computer",
-    event: DESKTOP_UPDATE_EVENT,
+    event: "desktop_update",
     request_id: "update-1",
     desktop_feed_ticket: "short-lived-ticket",
   });
