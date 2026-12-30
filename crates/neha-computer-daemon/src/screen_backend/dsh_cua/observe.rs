@@ -2044,15 +2044,8 @@ where
             AppAction::Wait { .. } => unreachable!("wait handled before activity check"),
         };
         if let Ok((app_ref, app_handle, window)) = scope {
-            let (captured, failed) = capture_preview(
-                connection,
-                state,
-                config,
-                &app_ref,
-                &app_handle,
-                window.as_deref(),
-            )
-            .await;
+            let (captured, failed) =
+                capture_preview(connection, state, &app_ref, &app_handle, window.as_deref()).await;
             ui_preview = captured;
             connection_failed = failed;
         }
@@ -2631,15 +2624,8 @@ where
             })
             .or_else(|| preferred_window(&state_windows));
         if let Some(window) = window {
-            let (captured, failed) = capture_preview(
-                connection,
-                state,
-                config,
-                &app_ref,
-                &app_handle,
-                Some(&window),
-            )
-            .await;
+            let (captured, failed) =
+                capture_preview(connection, state, &app_ref, &app_handle, Some(&window)).await;
             preview = captured;
             connection_failed = failed;
         }
@@ -2747,7 +2733,6 @@ fn validate_screenshot(
 async fn capture_preview<S>(
     connection: &SharedConnection<S>,
     state: &mut BotAppState,
-    config: &ClientConfig,
     app_ref: &str,
     app_handle: &str,
     window: Option<&str>,
@@ -2770,10 +2755,10 @@ where
             {
                 Some(window)
             } else {
-                match refresh_windows(connection, state, config, app_ref, app_handle).await {
-                    Ok(windows) => preferred_window(&windows),
-                    Err(error) => return (None, error.fatal),
-                }
+                // Never issue an unbounded window-list request from the
+                // preview path: the action must stay inside the preview
+                // budget, so an unknown window simply has no preview.
+                return (None, false);
             }
         }
     };

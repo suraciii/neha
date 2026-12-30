@@ -980,6 +980,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     noteWaiting: runActivity.noteWaiting,
     startedAtOf: runActivity.startedAtOf,
     restoreWindowPreviews: runActivity.restoreWindowPreviews,
+    windowPreviewRevision: runActivity.windowPreviewRevision,
     setActivity,
     setStoppedActivity,
     activity,

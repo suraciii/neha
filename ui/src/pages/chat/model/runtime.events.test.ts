@@ -884,7 +884,7 @@ describe("the runtime's run_show restore", () => {
     expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
   });
 
-  it("keeps newer live window metadata when an older run_show snapshot restores", async () => {
+  it("a run_show snapshot replaces previews that were evicted while disconnected", async () => {
     const chat = {
       id: "h1",
       owner: "u1",
@@ -946,11 +946,13 @@ describe("the runtime's run_show restore", () => {
     flush();
     expect(value.shownActivity()?.windowPreviews?.[0]?.windowTitle).toBe("Live");
 
+    // The snapshot request starts after the live frame, so the Space's list is
+    // authoritative: an evicted window must not linger on the card.
     await value.refreshConversation();
     expect(value.shownActivity()?.windowPreviews?.[0]).toMatchObject({
       id: "w1",
-      windowTitle: "Live",
-      updatedAt: "2026-01-01T00:00:05.000Z",
+      windowTitle: "Old",
+      updatedAt: "2026-01-01T00:00:01.000Z",
     });
   });
 });

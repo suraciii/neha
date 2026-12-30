@@ -89,20 +89,46 @@ describe("window previews in Run activity", () => {
     expect(run.groupActivities().r1?.windowPreviews).toEqual([]);
   });
 
-  it("merges run_show snapshots without replacing newer live metadata", () => {
+  it("merges a run_show snapshot when a live frame arrived after the request started", () => {
     const run = runtime();
     run.setActivity(emptyActivity());
     const live = preview("w1", "Notes", "2026-01-01T00:00:05.000Z", "Live");
     run.noteWindowPreviews("r1", [live]);
-    run.restoreWindowPreviews("r1", [
-      preview("w1", "Notes", "2026-01-01T00:00:01.000Z", "Stale"),
-      preview("w2", "Safari", "2026-01-01T00:00:03.000Z"),
-    ]);
+    run.restoreWindowPreviews(
+      "r1",
+      [
+        preview("w1", "Notes", "2026-01-01T00:00:01.000Z", "Stale"),
+        preview("w2", "Safari", "2026-01-01T00:00:03.000Z"),
+      ],
+      0,
+    );
     flush();
     expect(run.activity()?.windowPreviews).toEqual([
       live,
       preview("w2", "Safari", "2026-01-01T00:00:03.000Z"),
     ]);
+  });
+
+  it("a run_show snapshot clears previews evicted while disconnected", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.noteWindowPreviews("r1", [preview("w1", "Notes", "2026-01-01T00:00:01.000Z")]);
+    run.restoreWindowPreviews("r1", [], run.windowPreviewRevision("r1"));
+    flush();
+    expect(run.activity()?.windowPreviews).toEqual([]);
+  });
+
+  it("clears stamped previews when a Run falls out of the preview LRU", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.noteWindowPreviews("r1", [preview("w1", "Notes", "2026-01-01T00:00:01.000Z")]);
+    for (let index = 2; index <= 65; index += 1) {
+      run.noteWindowPreviews(`r${index}`, [
+        preview(`w${index}`, "Notes", "2026-01-01T00:00:01.000Z"),
+      ]);
+    }
+    flush();
+    expect(run.activity()?.windowPreviews).toBeUndefined();
   });
 
   it("stamps future cards and forgets previews with reset or Conversation cleanup", () => {

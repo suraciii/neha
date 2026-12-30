@@ -390,10 +390,17 @@ impl DshCua {
     pub(crate) async fn probe(
         &self,
     ) -> Result<(bool, Vec<neha_computer::channel::PlatformPermission>), String> {
-        let capabilities = self
-            .system_request("getCapabilities", json!({}))
-            .await
-            .map_err(|error| error.to_message())?;
+        let capabilities = match self.system_request("getCapabilities", json!({})).await {
+            Ok(value) => value,
+            Err(error) => {
+                // A failed probe proves nothing about the current permission:
+                // never keep an earlier `true` alive for a later preview.
+                if self.config.platform == Platform::MacOs {
+                    *self.screen_recording.lock().await = None;
+                }
+                return Err(error.to_message());
+            }
+        };
         let accessibility = capabilities
             .pointer("/permissions/accessibility")
             .and_then(Value::as_bool)

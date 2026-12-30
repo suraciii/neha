@@ -529,6 +529,58 @@ async fn a_denied_screen_recording_permission_never_captures_a_preview() {
 }
 
 #[tokio::test]
+async fn a_failed_probe_clears_the_screen_recording_cache() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fail = std::sync::Arc::new(AtomicBool::new(false));
+    let fail_for_handler = fail.clone();
+    let base = preview_handler(vec![preview_window("w1", "Doc")], true);
+    let helper = FakeHelper::start(move |method, params| {
+        if method == "getCapabilities" && fail_for_handler.load(Ordering::SeqCst) {
+            return Err(("HELPER_DOWN".to_owned(), "probe failed".to_owned()));
+        }
+        base(method, params)
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.probe().await.unwrap();
+    dsh.perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap();
+
+    let crate::screen_backend::ScreenOutput::Observation { preview, .. } = dsh
+        .perform("bot", &preview_observe(true, false, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(preview.is_some(), "a granted probe allows a preview");
+
+    fail.store(true, Ordering::SeqCst);
+    assert!(dsh.probe().await.is_err());
+    let crate::screen_backend::ScreenOutput::Observation { preview, .. } = dsh
+        .perform("bot", &preview_observe(true, false, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(
+        preview.is_none(),
+        "a failed probe clears the cached permission and fails closed"
+    );
+}
+
+#[tokio::test]
 async fn a_preview_reuses_the_model_capture_and_follows_a_successful_act() {
     use super::super::dsh_cua::test_support::FakeHelper;
     use super::super::dsh_cua::{ClientConfig, DshCua, Install};

@@ -140,6 +140,12 @@ export function createRunActivity(deps: RunActivityDeps) {
   // run_show merges only newer entries so an older read cannot undo a live
   // update. Pictures stay in the Space's memory and are fetched by id.
   const windowPreviewsByRun = new Map<string, WindowPreviewView[]>();
+  // A monotonic per-Run revision of live WebSocket preview frames. A run_show
+  // snapshot is authoritative unless a live frame arrived after the request
+  // started (the captured revision is then older than the current one),
+  // including when the snapshot is empty because the Space evicted previews
+  // while disconnected.
+  const windowPreviewRevisions = new Map<string, number>();
 
   function subagentsOf(run: string): SubagentActivity[] {
     const nodes: SubagentActivity[] = [];
@@ -453,24 +459,52 @@ export function createRunActivity(deps: RunActivityDeps) {
     }
     forgetRunProcessLabels(run);
     windowPreviewsByRun.delete(run);
+    windowPreviewRevisions.delete(run);
   }
 
   // A WebSocket frame is the Space's complete current list, so an empty list
-  // clears the row. A run_show restore is only a snapshot: merge it by window
-  // and keep whichever entry has the newer updated_at, leaving newer live data
+  // clears the row. A run_show snapshot is authoritative only if no live frame
+  // arrived after its request started; otherwise merge it by window and keep
+  // whichever entry has the newer updated_at, leaving newer live data
   // untouched. Both paths are bounded and newest-first.
-  function noteWindowPreviews(run: string, previews: readonly WindowPreviewView[], merge = false) {
+  function noteWindowPreviews(
+    run: string,
+    previews: readonly WindowPreviewView[],
+    merge = false,
+    revisionAtRequest?: number,
+  ) {
     if (run === "") return;
     const incoming = normalizeWindowPreviews(previews);
-    const next = merge
-      ? normalizeWindowPreviews([...(windowPreviewsByRun.get(run) ?? []), ...incoming])
-      : incoming;
+    const liveAfterRequest =
+      merge &&
+      revisionAtRequest !== undefined &&
+      (windowPreviewRevisions.get(run) ?? 0) > revisionAtRequest;
+    const next =
+      merge && liveAfterRequest
+        ? normalizeWindowPreviews([...(windowPreviewsByRun.get(run) ?? []), ...incoming])
+        : incoming;
+    if (!merge) {
+      windowPreviewRevisions.set(run, (windowPreviewRevisions.get(run) ?? 0) + 1);
+    }
     windowPreviewsByRun.delete(run);
     windowPreviewsByRun.set(run, next);
     while (windowPreviewsByRun.size > MAX_TRACKED_PREVIEW_RUNS) {
       const oldest = windowPreviewsByRun.keys().next().value;
       if (oldest === undefined) break;
       windowPreviewsByRun.delete(oldest);
+      windowPreviewRevisions.delete(oldest);
+      // An evicted Run's already-stamped rows must not keep previews the
+      // tracker no longer holds.
+      const drop = (current: RunActivity | null): RunActivity | null => {
+        if (!current || current.run !== oldest || current.windowPreviews === undefined) {
+          return current;
+        }
+        const { windowPreviews: _dropped, ...rest } = current;
+        return rest;
+      };
+      setActivity(drop);
+      setStoppedActivity(drop);
+      updateGroupActivity(oldest, drop);
     }
     const stamp = (current: RunActivity | null): RunActivity | null =>
       current && current.run === run ? (withRunState(run, current) ?? current) : current;
@@ -479,8 +513,16 @@ export function createRunActivity(deps: RunActivityDeps) {
     updateGroupActivity(run, stamp);
   }
 
-  function restoreWindowPreviews(run: string, previews: readonly WindowPreviewView[]) {
-    noteWindowPreviews(run, previews, true);
+  function restoreWindowPreviews(
+    run: string,
+    previews: readonly WindowPreviewView[],
+    revisionAtRequest?: number,
+  ) {
+    noteWindowPreviews(run, previews, true, revisionAtRequest);
+  }
+
+  function windowPreviewRevision(run: string): number {
+    return windowPreviewRevisions.get(run) ?? 0;
   }
 
   // The Run moved to a new step, so the card counts the newest one.
@@ -808,6 +850,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     waitingRuns.clear();
     subagentNodes.clear();
     windowPreviewsByRun.clear();
+    windowPreviewRevisions.clear();
     setActivity(null);
     setStoppedActivity(null);
     setGroupActivities({});
@@ -826,6 +869,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     noteWebActivities,
     noteWindowPreviews,
     restoreWindowPreviews,
+    windowPreviewRevision,
     planOf,
     notePlan,
     beginPlanRead,
