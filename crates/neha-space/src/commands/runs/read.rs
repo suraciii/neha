@@ -101,6 +101,7 @@ pub(crate) async fn run_list(
     arguments: RunList,
 ) -> Result<Outcome, ApiError> {
     let limit = page_limit(arguments.limit, MAX_LIST_PAGE)?;
+    let requested_bot = arguments.bot;
     let projected_thread = match arguments.thread {
         Some(thread) => context
             .core
@@ -159,7 +160,7 @@ pub(crate) async fn run_list(
         .run_costs(run_ids)
         .await
         .unwrap_or_default();
-    let result = RunListResult {
+    let mut result = RunListResult {
         runs: resolved
             .into_iter()
             .map(|run| {
@@ -178,7 +179,19 @@ pub(crate) async fn run_list(
             })
             .collect(),
         next_cursor,
+        concurrency: None,
     };
+    if let Some(bot) = requested_bot {
+        result.concurrency = Some(read_state(context.core.state, |state| {
+            let effective_limit = neha_bot::concurrency::effective_limits(
+                state,
+                &context.core.config.limits,
+                &context.core.config.ceilings,
+            )
+            .max_concurrent_runs_per_bot;
+            Ok(bot_concurrency(state, account, bot, effective_limit))
+        })?);
+    }
     let outcome = read_command_state(context.core.state, |_| {
         serde_json::to_value(result).map_err(json_error)
     })?;
@@ -228,30 +241,14 @@ pub(crate) async fn run_trace(
         .run_costs(cost_ids)
         .await
         .unwrap_or_default();
-    let position = if root.run().status == RunStatus::Queued {
-        Some(
-            context
-                .core
-                .store
-                .reader()
-                .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
-                    bot: root.run().bot,
-                    chat: root.run().chat,
-                    thread: root.run().thread_id,
-                    before: root.run().seq,
-                })
-                .await
-                .map_err(store_error)?,
-        )
-    } else {
-        None
-    };
+    let (position, busy_elsewhere) = super::queue_state(context, root.run()).await?;
     let mut plan = trace_plan(
         &root,
         &children,
         &active_metadata,
         &run_costs,
         position,
+        busy_elsewhere,
         arguments,
     )?;
     let summaries = context
@@ -829,6 +826,44 @@ fn list_plan(
     ))
 }
 
+/// Counts one Bot's main Run occupancy. A Space administrator or the Bot's
+/// owner sees every Conversation; any other viewer counts only Conversations
+/// the Space already lets them read, so the numbers never reveal another
+/// Member's private Chats.
+fn bot_concurrency(
+    state: &State,
+    account: &Account,
+    bot: Id,
+    effective_limit: u32,
+) -> neha::surface::BotConcurrency {
+    let sees_every_conversation = account.is_admin
+        || account.administers()
+        || state
+            .bots
+            .get(&bot)
+            .is_some_and(|view| view.owner == account.id);
+    let mut active_main = 0_u32;
+    let mut queued_main = 0_u32;
+    for run in state.runs.values() {
+        if run.bot != bot || run.subagent.is_some() {
+            continue;
+        }
+        if !sees_every_conversation && !state.reads_container(run.chat, account.id) {
+            continue;
+        }
+        match run.status {
+            RunStatus::Running => active_main = active_main.saturating_add(1),
+            RunStatus::Queued => queued_main = queued_main.saturating_add(1),
+            _ => {}
+        }
+    }
+    neha::surface::BotConcurrency {
+        active_main,
+        queued_main,
+        effective_limit,
+    }
+}
+
 fn visible(action: &ActionView) -> bool {
     summary::visible_tool(&action.tool, action.server)
 }
@@ -908,6 +943,7 @@ struct TracePlan {
     start: usize,
     end: usize,
     position: Option<u32>,
+    busy_elsewhere: Option<bool>,
 }
 
 impl TracePlan {
@@ -969,6 +1005,7 @@ fn trace_plan(
     active_metadata: &HashMap<Id, StoredRunMetadata>,
     run_costs: &HashMap<Id, neha_record::billing::RunCostTotals>,
     position: Option<u32>,
+    busy_elsewhere: Option<bool>,
     arguments: RunTrace,
 ) -> Result<TracePlan, ApiError> {
     let run = root.run();
@@ -1034,6 +1071,7 @@ fn trace_plan(
         start: 0,
         end: 0,
         position,
+        busy_elsewhere,
     })
 }
 
@@ -1426,6 +1464,7 @@ fn trace(
             run: plan.header.clone(),
             usage: run.usage,
             position: plan.position,
+            busy_elsewhere: plan.busy_elsewhere,
             approval: run.approval,
             question: run.question,
             cwd: cwd.clone(),

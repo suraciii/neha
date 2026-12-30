@@ -248,6 +248,13 @@
     font-size: var(--text-sm);
   }
 
+  .automations-page__firing-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
   .automations-page__history-error {
     margin: 0;
     color: var(--danger);

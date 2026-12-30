@@ -238,6 +238,69 @@ pub(crate) fn task_stopped(locale: ChannelLocale) -> &'static str {
     }
 }
 
+pub(crate) fn queued_request_cancelled(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已取消排队中的请求。",
+        ChannelLocale::En => "Cancelled the queued request.",
+    }
+}
+
+/// One `/status` line for the Chat's queued main Runs and whether the Bot is
+/// busy in other Conversations.
+pub(crate) fn queued_status_line(
+    locale: ChannelLocale,
+    queued: usize,
+    busy_elsewhere: bool,
+    bot_name: &str,
+) -> String {
+    match (locale, queued, busy_elsewhere) {
+        (ChannelLocale::Zh, 0, _) => "排队中的请求：无".to_owned(),
+        (ChannelLocale::Zh, count, true) => {
+            format!("排队中的请求：{count} 个（{bot_name} 正在其他对话处理任务）")
+        }
+        (ChannelLocale::Zh, count, false) => format!("排队中的请求：{count} 个"),
+        (ChannelLocale::En, 0, _) => "Queued requests: none".to_owned(),
+        (ChannelLocale::En, count, true) => {
+            format!("Queued requests: {count} ({bot_name} is busy in another conversation)")
+        }
+        (ChannelLocale::En, count, false) => format!("Queued requests: {count}"),
+    }
+}
+
+/// The single light notice sent once a channel message has stayed queued for
+/// five seconds, naming how to cancel it. No ETA and no exclamation.
+pub(crate) fn queued_light_notice(
+    locale: ChannelLocale,
+    busy_elsewhere: bool,
+    position: u32,
+    bot_name: &str,
+) -> String {
+    let ahead = position.saturating_sub(1);
+    match (locale, busy_elsewhere) {
+        (ChannelLocale::Zh, true) => {
+            format!("{bot_name} 正在其他对话处理任务，你的消息已排队，发送 /stop 可取消。")
+        }
+        (ChannelLocale::En, true) => format!(
+            "{bot_name} is busy in another conversation; your message is queued. Send /stop to cancel."
+        ),
+        (ChannelLocale::Zh, false) if ahead == 0 => {
+            "你的消息已排队，发送 /stop 可取消。".to_owned()
+        }
+        (ChannelLocale::Zh, false) => {
+            format!("前面还有 {ahead} 个请求，你的消息已排队，发送 /stop 可取消。")
+        }
+        (ChannelLocale::En, false) if ahead == 0 => {
+            "Your message is queued. Send /stop to cancel.".to_owned()
+        }
+        (ChannelLocale::En, false) if ahead == 1 => {
+            "There is 1 request ahead; your message is queued. Send /stop to cancel.".to_owned()
+        }
+        (ChannelLocale::En, false) => format!(
+            "There are {ahead} requests ahead; your message is queued. Send /stop to cancel."
+        ),
+    }
+}
+
 pub(crate) fn approval_allowed(locale: ChannelLocale) -> &'static str {
     match locale {
         ChannelLocale::Zh => "已允许该操作。",
@@ -1210,5 +1273,43 @@ mod tests {
         assert_eq!(ChannelLocale::parse_strict("en-US"), Some("en-US"));
         assert_eq!(ChannelLocale::parse_strict("zh-CN"), Some("zh-CN"));
         assert_eq!(ChannelLocale::parse_strict("fr-FR"), None);
+    }
+
+    #[test]
+    fn queued_channel_copy_is_bilingual_and_never_uses_exclamation() {
+        for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+            assert!(!queued_request_cancelled(locale).contains('!'));
+            for queued in [0, 1] {
+                for busy in [false, true] {
+                    assert!(!queued_status_line(locale, queued, busy, "Scout").contains('!'));
+                }
+            }
+            for busy in [false, true] {
+                for position in [1, 2] {
+                    let notice = queued_light_notice(locale, busy, position, "Scout");
+                    assert!(!notice.contains('!'), "{notice}");
+                    assert!(notice.contains("/stop"), "{notice}");
+                }
+            }
+        }
+        assert!(
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Scout")
+                .contains("正在其他对话处理任务")
+        );
+        assert!(
+            queued_light_notice(ChannelLocale::Zh, false, 2, "Scout").contains("前面还有 1 个请求")
+        );
+        assert!(
+            !queued_light_notice(ChannelLocale::Zh, false, 2, "Scout")
+                .contains("正在其他对话处理任务")
+        );
+        assert_eq!(
+            queued_request_cancelled(ChannelLocale::Zh),
+            "已取消排队中的请求。"
+        );
+        assert_eq!(
+            queued_request_cancelled(ChannelLocale::En),
+            "Cancelled the queued request."
+        );
     }
 }

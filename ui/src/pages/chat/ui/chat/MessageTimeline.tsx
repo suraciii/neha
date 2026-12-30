@@ -1923,7 +1923,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (oldVoiceWait()) return true;
     if (waitingApproval() !== null) return true;
     if (liveActivities().length > 0) return true;
-    if (chat.session.canStop() && !dockedWait()) return true;
+    if (chat.session.canStop() && !dockedWait() && !chat.session.queuedOnly()) return true;
     if (dockedWait()) return stopAvailable();
     return workTone() !== null;
   };

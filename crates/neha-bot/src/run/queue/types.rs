@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -79,6 +79,11 @@ pub struct RunQueue {
     /// The monotonic clock background backoff reads.
     pub(super) clock: Arc<dyn Clock>,
     pub(super) bots: Mutex<HashMap<MainLaneKey, Pump>>,
+    /// Main lanes woken for each Bot in the current wake cycle. A cascade
+    /// after a parked lane skips every lane here so two mutually unresumable
+    /// parked lanes cannot wake each other forever; a fresh public
+    /// `wake_queued_mains` pass clears it so later events retry normally.
+    pub(super) parked_wake_attempts: Mutex<HashMap<Id, BTreeSet<MainWakeLane>>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     pub(super) subagents: Mutex<HashMap<(Id, Id), Pump>>,
     /// Single per-Bot Subagent delivery reconciliation coordinator, so
@@ -285,6 +290,7 @@ impl RunQueue {
         Self {
             clock,
             bots: Mutex::new(HashMap::new()),
+            parked_wake_attempts: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
             deliveries: Mutex::new(HashMap::new()),
             next_worker_id: AtomicU64::new(0),

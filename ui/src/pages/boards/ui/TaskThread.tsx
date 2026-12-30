@@ -248,6 +248,7 @@ export default function TaskThread(props: TaskThreadProps) {
   const [questions, setQuestions] = createSignal<QuestionView[]>(initialCached?.questions ?? []);
   const [wait, setWait] = createSignal<RunWait | null>(initialCached?.wait ?? null);
   const [runBot, setRunBot] = createSignal<string | null>(initialCached?.runBot ?? null);
+  const [runBusyElsewhere, setRunBusyElsewhere] = createSignal(false);
   const [answeredCredentials, setAnsweredCredentials] = createSignal<string[]>([]);
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
   const [bulkApproving, setBulkApproving] = createSignal(false);
@@ -558,9 +559,15 @@ export default function TaskThread(props: TaskThreadProps) {
     } else {
       failed = messageFor(questionRows.reason);
     }
-    const run = runRow.value as { waiting?: RunWait | null; bot?: string | null } | null;
+    const run = runRow.value as {
+      waiting?: RunWait | null;
+      bot?: string | null;
+      status?: string;
+      busy_elsewhere?: boolean;
+    } | null;
     setWait(run?.waiting ?? null);
     setRunBot(run?.bot ?? null);
+    setRunBusyElsewhere(run?.status === "queued" && run.busy_elsewhere === true);
     setCardsError(failed);
     if (failed === null) {
       cardsReady = true;
@@ -646,6 +653,7 @@ export default function TaskThread(props: TaskThreadProps) {
         setLoadingEarlier(false);
         setCardError(null);
         setCardsError(null);
+        setRunBusyElsewhere(false);
         setAnsweredCredentials([]);
         setBusyApproval(null);
         setBusyQuestion(null);
@@ -1494,6 +1502,16 @@ export default function TaskThread(props: TaskThreadProps) {
                 </Show>
               </div>
             )}
+          </Show>
+
+          <Show when={runBusyElsewhere()}>
+            <div class="task-dialog__queue" data-queued-concurrency>
+              <p class="task-dialog__queue-state" role="status" aria-live="polite">
+                {t("boards.thread.waitingConcurrency", {
+                  bot: taskBot()?.name ?? t("bot.memory.author.bot"),
+                })}
+              </p>
+            </div>
           </Show>
 
           <Show when={hasRequests()}>

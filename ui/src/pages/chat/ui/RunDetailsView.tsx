@@ -711,6 +711,22 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
 
   const run = () => trace()?.run;
   const usage = () => trace()?.usage ?? null;
+  const queued = () => run()?.status === "queued";
+  const statusLabelFor = (status: RunStatus): string => {
+    if (status === "queued") {
+      const position = trace()?.position;
+      if (position !== undefined) {
+        return trace()?.busy_elsewhere === true
+          ? t("runDetails.queued.busyElsewhere", { position })
+          : t("runDetails.queued.positionOnly", { position });
+      }
+    }
+    return runStatusLabel(status);
+  };
+  const stopLabel = () =>
+    stopping()
+      ? t(queued() ? "chat.queue.cancelling" : "chat.stopping")
+      : t(queued() ? "chat.queue.cancel" : "chat.stop");
   const steps = () => contentSteps(trace()?.steps ?? []);
   const runActive = () => {
     const status = run()?.status;
@@ -1053,7 +1069,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     <div class="run-details__meta">
                       <span class="run-details__meta-status">
                         <RunStatusMark status={current().status} class="run-details__run-mark" />
-                        <span>{runStatusLabel(current().status)}</span>
+                        <span>{statusLabelFor(current().status)}</span>
                       </span>
                       {metaFacts().length > 0 ? "\u00a0· " : ""}
                       <For each={metaFacts()}>
@@ -1071,7 +1087,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                         variant="soft"
                         shape="circle"
                         icon="stop"
-                        label={stopping() ? t("chat.stopping") : t("chat.stop")}
+                        label={stopLabel()}
                         loading={stopping()}
                         disabled={stopping()}
                         onClick={() => void stopRun()}
@@ -1094,7 +1110,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                 variant="soft"
                 shape="circle"
                 icon="stop"
-                label={stopping() ? t("chat.stopping") : t("chat.stop")}
+                label={stopLabel()}
                 loading={stopping()}
                 disabled={stopping()}
                 onClick={() => void stopRun()}

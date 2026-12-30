@@ -188,6 +188,9 @@ export function stopTargetRun(input: {
     const step = active?.[followed.run];
     if (step === "running" || step === "waiting") return followed.run;
     if (input.workingPredecessor !== null) return input.workingPredecessor;
+    // A queued followed Run with no running predecessor (busy elsewhere) is
+    // the Chat's stop target in its own right.
+    if (step === "queued") return followed.run;
   }
   if (!input.chatId) return null;
   const grouped = input.activeGroup?.id === input.chatId;
@@ -208,6 +211,18 @@ export function stopTargetRun(input: {
     if (running !== null) return running;
   }
   return null;
+}
+
+// The queued Run a quiet "Cancel queued" control ends, independent of a main
+// Stop target that may point at a working predecessor.
+export function queuedCancelTarget(input: {
+  chatId: string | null;
+  runs: ChatState["runs"];
+  followed: FollowedRun | null;
+}): string | null {
+  const followed = input.followed;
+  if (!followed || input.chatId === null) return null;
+  return input.runs[input.chatId]?.active[followed.run] === "queued" ? followed.run : null;
 }
 
 export interface ChatSelectorInputs {
@@ -587,6 +602,13 @@ export function createChatSelectors({
     return target !== null && (run === undefined || target === run);
   };
 
+  const queuedCancel = () =>
+    queuedCancelTarget({
+      chatId: activeId(),
+      runs: chatState.runs,
+      followed: followed(),
+    });
+
   // An empty `<WorkJobline>`: online, a single Chat holds an active Run, but
   // no Activity card and no waiting card explains it. The runtime uses this
   // to run one quiet authoritative check after the shell has sat unexplained.
@@ -643,6 +665,7 @@ export function createChatSelectors({
     groupProgress,
     groupStates,
     groupWaitingForMe,
+    queuedCancelTarget: queuedCancel,
     shellWorkJobline,
     shownActivities,
     shownActivity,

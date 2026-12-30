@@ -164,6 +164,9 @@ export interface ChatSessionPort {
   busy: Accessor<boolean>;
   // The working or waiting target can be stopped.
   canStop: Accessor<boolean>;
+  // The followed Run is queued with no running predecessor (busy elsewhere),
+  // so the composer's queue row is the single place that names the wait.
+  queuedOnly: Accessor<boolean>;
   // The current Conversation's or Thread's active background work.
   background: Accessor<readonly BackgroundWorkItem[] | undefined>;
   // The work row may offer Stop for the current snapshot of work.
@@ -302,6 +305,11 @@ export interface ChatSessionPort {
   onAllowAll: (approvals: Approval[]) => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
+  // Cancels the followed queued Run without stopping a working predecessor.
+  // Undefined while the reader may not cancel it (another Member's queued Run).
+  onCancelQueued?: () => void;
+  // Whether the reader may cancel the followed queued Run right now.
+  canCancelQueued?: Accessor<boolean>;
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;

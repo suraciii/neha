@@ -1739,6 +1739,30 @@ describe("RunDetailsView", () => {
     expect(sheet.textContent).not.toContain("$0.00");
   });
 
+  it("shows a queued Run's position and reason and offers Cancel queued", async () => {
+    const initial = trace({
+      run: runItem({ status: "queued" }),
+      position: 1,
+      busy_elsewhere: true,
+    });
+    const h = setup(initial, async (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "run_stop") return { run: "r1", status: "cancelled" };
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain(
+        "Queued · Position 1 (busy in other conversations)",
+      ),
+    );
+    const stop = element<HTMLButtonElement>(h.view.baseElement, ".run-details__stop");
+    expect(stop.getAttribute("aria-label")).toBe("Cancel queued");
+    fireEvent.click(stop);
+    await waitFor(() => expect(h.command).toHaveBeenCalledWith("run_stop", { run: "r1" }));
+    await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());
+    expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain("Canceled");
+  });
+
   it("offers Stop while the Run is active and updates its state after run_stop", async () => {
     const initial = trace({ run: runItem({ status: "running" }) });
     let releaseStop!: (value: { run: string; status: "cancelled" }) => void;

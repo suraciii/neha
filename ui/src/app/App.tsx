@@ -94,6 +94,7 @@ import {
   emptySettingsState,
   mergeEntries,
   requestComputerMcpDraft,
+  requestPreferencesAnchor,
   SettingsPage,
   type SettingsState,
 } from "@/pages/settings";
@@ -2397,6 +2398,10 @@ export default function App() {
                                       : undefined
                                   }
                                   onCompose={(bot, prefill) => void composeAutomation(bot, prefill)}
+                                  onOpenConcurrencySettings={() => {
+                                    requestPreferencesAnchor("concurrency");
+                                    openSettingsLink("preferences");
+                                  }}
                                   onOpenBot={(bot) => void openBotDetails(bot, "automations")}
                                   onBack={() => selectView("chats")}
                                 />

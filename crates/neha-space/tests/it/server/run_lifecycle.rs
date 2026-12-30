@@ -504,10 +504,10 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
-    let (_dir, running, invite) = running().await;
+async fn a_queued_run_cancels_without_a_model_call_and_advances_the_next_queued_run() {
+    let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![text("first answer")]).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![text("second answer")]).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
@@ -516,35 +516,325 @@ async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
     let mut device = connect_computer(&running, &machine, computer).await;
     wait_online(&mut socket, computer).await;
 
-    // The pump is held before it takes the admit lock, so the Run only waits
-    // in the queue: it has not started, and a stop has nothing to end.
+    // Hold the Bot's pump before it takes the admit lock, so both requests
+    // only wait in the queue and neither has called the Model.
     let pause = neha_space::test_support::server::pause_work_for_test(bot);
-    let queued = submit(&mut socket, chat, "first", None).await;
-    let run = run_of(&queued);
+    let first = submit(&mut socket, chat, "first", None).await;
+    let first_run = run_of(&first);
     tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
-    assert_eq!(queued["status"], "queued");
-    let refused = try_command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
-    assert!(
-        matches!(
-            refused,
-            Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("queued")
-        ),
-        "{refused:?}"
+    let second = submit(&mut socket, chat, "second", None).await;
+    let second_run = run_of(&second);
+    assert_eq!(first["status"], "queued");
+    assert_eq!(second["status"], "queued");
+    assert_eq!(second["position"], 2, "{second}");
+
+    let cancelled = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RunStop { run: first_run },
+    )
+    .await;
+    assert_eq!(cancelled["run"], json!(first_run));
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(
+        show_run(&mut socket, first_run).await["status"],
+        "cancelled"
     );
     assert_eq!(
-        show_run(&mut socket, run).await["status"],
-        "queued",
-        "a refused stop leaves the queued run queued"
+        show_run(&mut socket, second_run).await["position"],
+        1,
+        "the successor takes the cancelled request's place"
+    );
+    assert!(
+        recorded.lock().unwrap().is_empty(),
+        "cancelling a queued Run calls no Model"
     );
 
-    // The pump resumes, and the Run the stop refused starts and answers.
+    // Releasing the pump starts the surviving queued Run, and it is the only
+    // one that asks the Provider.
     pause.release();
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        wait_run(&mut socket, second_run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(recorded.lock().unwrap().len(), 1);
+    let events = record(dir.path()).await;
+    assert_eq!(
+        stopped_run_finished(&events, first_run).as_deref(),
+        Some("cancelled")
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunStep, first_run).is_empty(),
+        "a cancelled queued Run records no step"
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunReply, first_run).is_empty(),
+        "a cancelled queued Run records no reply"
+    );
 
     device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_elsewhere_queued_thread_run_cancels_for_its_owner_only_and_traces_its_reason() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let eve_session = join(&running, "", "Eve", "correct horse battery").await;
+    let eve_id: Id = id_of(&eve_session["account"]["id"]);
+    let eve_token = eve_session["token"].as_str().unwrap().to_owned();
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("group answer"), text("thread follow answer")]).await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::Named {
+                users: vec![eve_id],
+            },
+        }),
+    )
+    .await;
+    let group: Id = id_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Busy Elsewhere".to_owned(),
+                users: vec![eve_id],
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"],
+    );
+
+    // One held Group Run fills the Bot's single slot.
+    let active = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "hold the slot"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, active, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    // A new Group Thread root queues at place 1 because the Bot is busy
+    // elsewhere; its reply queues behind it in the same Thread lane.
+    let thread_send = command(
+        &mut socket,
+        Id::new(),
+        group_root_message(group, bot, "thread queued"),
+    )
+    .await;
+    let thread_root = id_of(&thread_send["message"]);
+    let queued = run_of(&thread_send);
+    assert_eq!(thread_send["status"], "queued", "{thread_send}");
+    assert_eq!(thread_send["position"], 1, "{thread_send}");
+    let shown = show_run(&mut socket, queued).await;
+    assert_eq!(shown["status"], "queued");
+    assert_eq!(shown["position"], 1, "{shown}");
+    assert_eq!(shown["busy_elsewhere"], json!(true), "{shown}");
+    let trace = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RunTrace(neha::surface::RunTrace {
+            run: queued,
+            step_cursor: None,
+            action_cursor: None,
+            direction: None,
+            limit: None,
+            include_internal: false,
+        }),
+    )
+    .await;
+    assert_eq!(trace["position"], json!(1), "{trace}");
+    assert_eq!(trace["busy_elsewhere"], json!(true), "{trace}");
+
+    let follow_send = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "thread follow".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: Some(thread_root),
+            in_flight_mode: Some(InFlightMode::Queue),
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await;
+    let follow = run_of(&follow_send);
+    assert_eq!(follow_send["status"], "queued", "{follow_send}");
+    assert_eq!(show_run(&mut socket, follow).await["position"], 2);
+
+    // Another member who can read the Thread still cannot stop Ada's queue
+    // entry.
+    let mut eve_socket = open_socket(&running, &eve_token).await;
+    let denied = try_command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::RunStop { run: queued },
+    )
+    .await;
+    assert_eq!(denied.unwrap_err().0, ErrorCode::NotFound);
+    assert_eq!(show_run(&mut socket, queued).await["status"], "queued");
+
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: queued }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(show_run(&mut socket, queued).await["status"], "cancelled");
+    assert_eq!(
+        show_run(&mut socket, follow).await["position"],
+        1,
+        "the Thread successor moves to the head of its lane"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        1,
+        "cancelling the queued Thread Run made no Model call"
+    );
+
+    // Freeing the held Group slot starts the Thread successor automatically.
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, active).await["status"], "succeeded");
+    assert_eq!(wait_run(&mut socket, follow).await["status"], "succeeded");
+    assert_eq!(recorded.lock().unwrap().len(), 2);
+
+    eve_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_list_concurrency_counts_are_read_scoped_for_a_member() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 2\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let eve_session = join(&running, "", "Eve", "correct horse battery").await;
+    let eve_id: Id = id_of(&eve_session["account"]["id"]);
+    let eve_token = eve_session["token"].as_str().unwrap().to_owned();
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![hold("ada chat"), hold("shared group")]).await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::Named {
+                users: vec![eve_id],
+            },
+        }),
+    )
+    .await;
+    let shared = id_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Shared".to_owned(),
+                users: vec![eve_id],
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"],
+    );
+    let private = id_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Private".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"],
+    );
+
+    let ada_chat_run = run_of(&submit(&mut socket, chat, "ada active", None).await);
+    wait_status(&mut socket, ada_chat_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+    let shared_run = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(shared, bot, "shared active"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, shared_run, "running").await;
+    wait_for_requests(&recorded, 2).await;
+    let private_queued = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(private, bot, "private queued"),
+        )
+        .await,
+    );
+    assert_eq!(
+        show_run(&mut socket, private_queued).await["status"],
+        "queued"
+    );
+    let chat_queued = run_of(
+        &submit_mode(
+            &mut socket,
+            chat,
+            "ada queued",
+            None,
+            Some(InFlightMode::Queue),
+        )
+        .await,
+    );
+    assert_eq!(show_run(&mut socket, chat_queued).await["status"], "queued");
+
+    let list = |bot: Id| {
+        CommandCall::RunList(neha::surface::RunList {
+            bot: Some(bot),
+            chat: None,
+            thread: None,
+            before_seq: None,
+            limit: None,
+        })
+    };
+    let owner_list = command(&mut socket, Id::new(), list(bot)).await;
+    assert_eq!(
+        owner_list["concurrency"],
+        json!({"active_main": 2, "queued_main": 2, "effective_limit": 2}),
+        "{owner_list}"
+    );
+
+    let mut eve_socket = open_socket(&running, &eve_token).await;
+    let eve_list = command(&mut eve_socket, Id::new(), list(bot)).await;
+    assert_eq!(
+        eve_list["concurrency"],
+        json!({"active_main": 1, "queued_main": 0, "effective_limit": 2}),
+        "a member sees only the conversations they may read: {eve_list}"
+    );
+
+    eve_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
     provider_task.abort();

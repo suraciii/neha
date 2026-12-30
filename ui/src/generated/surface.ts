@@ -538,6 +538,24 @@ at_end: boolean, };
 export type BackgroundProcessView = "stream" | "screen" | "conversation";
 
 /**
+ * One Bot's live main Run concurrency occupancy, scoped to what the caller
+ * may read.
+ */
+export type BotConcurrency = {
+/**
+ * Main Runs executing now.
+ */
+active_main: number,
+/**
+ * Main Runs waiting in their lanes' queues.
+ */
+queued_main: number,
+/**
+ * The effective per-Bot main Run limit.
+ */
+effective_limit: number, };
+
+/**
  * The parameters of `bot_create`.
  */
 export type BotCreate = {
@@ -4197,7 +4215,12 @@ runs: Array<RunListItem>,
 /**
  * The cursor to pass as `before_seq` for the next page, when one exists.
  */
-next_cursor?: string, };
+next_cursor?: string,
+/**
+ * The named Bot's live main concurrency occupancy, when the list names
+ * one Bot and the caller may use it.
+ */
+concurrency?: BotConcurrency, };
 
 /**
  * The detail one Bot reply holds, for the entry that opens it.
@@ -4351,6 +4374,11 @@ usage?: Usage,
  * Its queue position, while it waits for the Bot to finish earlier work.
  */
 position?: number,
+/**
+ * Whether it is queued at place 1 because the Bot already executes
+ * `max_concurrent_runs_per_bot` Runs in other Conversations.
+ */
+busy_elsewhere?: boolean,
 /**
  * The approval it waits on, while that approval is undecided.
  */

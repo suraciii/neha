@@ -2,6 +2,10 @@
   /* Recent runs is a hairline list in the Activity tab, never a card in the
    panel. Its rows keep the standard details-row geometry and touch floor. */
 
+  .bot-activity__concurrency {
+    font-variant-numeric: tabular-nums;
+  }
+
   .bot-recent-runs__row {
     width: 100%;
     min-height: var(--h-ctl-md);

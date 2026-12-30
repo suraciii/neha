@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 #[cfg(feature = "test-support")]
 use std::sync::Mutex;
@@ -226,6 +226,10 @@ impl RunQueue {
             }
             workers
         };
+        self.parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock")
+            .remove(&bot);
         let released: Vec<watch::Sender<u64>> = {
             let mut claims = self.first_use.lock().expect("first-use lock");
             let keys: Vec<FirstUseKey> = claims
@@ -876,6 +880,32 @@ impl RunQueue {
         // behind a Waiting ProcessEvent) never consume a wake slot, and
         // confirmed startable queued lanes take precedence over parked
         // resumable Running lanes whose readiness needs SQL wait rows.
+        //
+        // A fresh wake pass starts a new cascade cycle, so a parked lane that
+        // could not resume earlier is retried when a slot frees or an event
+        // arrives.
+        self.parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock")
+            .remove(&bot);
+        let (wake_lanes, limit) = self.collect_hot_main_wake_lanes(deps, bot, except);
+        let available_slots = limit.saturating_sub(self.executing_main_count(bot, None));
+        let selected = selected_main_wake_lanes(wake_lanes, available_slots);
+        self.record_main_wake_attempts(bot, &selected);
+        for (chat, thread) in selected {
+            self.wake_main(deps, bot, chat, thread);
+        }
+        self.wake_mains_from_projection(deps, bot, except, true);
+    }
+
+    /// Collects the hot-state Main wake lanes for `bot` and stamps parked
+    /// resumable Runs as active, along with the Bot's Main concurrency limit.
+    fn collect_hot_main_wake_lanes(
+        &self,
+        deps: &RunDeps,
+        bot: Id,
+        except: Option<MainWakeLane>,
+    ) -> (MainWakeLanes, usize) {
         let (mut wake_lanes, limit) = deps
             .plane
             .state
@@ -902,7 +932,6 @@ impl RunQueue {
                 (lanes, limit)
             })
             .unwrap_or_default();
-        let available_slots = limit.saturating_sub(self.executing_main_count(bot, None));
         let parked_running = std::mem::take(&mut wake_lanes.parked_runs);
         if !parked_running.is_empty()
             && let Ok(mut state) = deps.plane.state.write()
@@ -918,10 +947,75 @@ impl RunQueue {
                 }
             }
         }
-        for (chat, thread) in selected_main_wake_lanes(wake_lanes, available_slots) {
+        (wake_lanes, limit)
+    }
+
+    /// Records the Main lanes woken in this cycle so a cascade cannot retry
+    /// them.
+    pub(super) fn record_main_wake_attempts(&self, bot: Id, lanes: &[MainWakeLane]) {
+        if lanes.is_empty() {
+            return;
+        }
+        let mut attempts = self
+            .parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock");
+        attempts
+            .entry(bot)
+            .or_default()
+            .extend(lanes.iter().copied());
+    }
+
+    /// Wakes the next parked Main lane(s) after `current` parked without
+    /// resuming, excluding every lane already attempted in this wake cycle.
+    fn cascade_parked_main_wake(&self, deps: &RunDeps, bot: Id, current: MainWakeLane) {
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
+            return;
+        }
+        // A full Bot has no wake slot to offer; skip the state scan and the
+        // parked-Run activity stamping instead of recording an empty attempt.
+        if main_wake_slots(
+            self.main_wake_limit(deps),
+            self.executing_main_count(bot, None),
+        )
+        .is_none()
+        {
+            return;
+        }
+        let (wake_lanes, limit) = self.collect_hot_main_wake_lanes(deps, bot, Some(current));
+        let Some(available_slots) = main_wake_slots(limit, self.executing_main_count(bot, None))
+        else {
+            return;
+        };
+        let selected = {
+            let mut attempts = self
+                .parked_wake_attempts
+                .lock()
+                .expect("parked wake attempts lock");
+            let attempted = attempts.entry(bot).or_default();
+            attempted.insert(current);
+            let selected = cascade_main_wake_lanes(wake_lanes, available_slots, attempted);
+            attempted.extend(selected.iter().copied());
+            selected
+        };
+        for (chat, thread) in selected {
             self.wake_main(deps, bot, chat, thread);
         }
-        self.wake_mains_from_projection(deps, bot, except, true);
+    }
+
+    /// The Bot's effective Main concurrency limit, read from Hot state.
+    fn main_wake_limit(&self, deps: &RunDeps) -> usize {
+        deps.plane
+            .state
+            .read()
+            .ok()
+            .map(|state| {
+                deps.plane
+                    .automation
+                    .effective_limits(&state)
+                    .max_concurrent_runs_per_bot as usize
+            })
+            .unwrap_or(0)
     }
 
     /// Wakes active Main `(bot, chat, thread)` lanes using the partial active-Bot
@@ -1242,6 +1336,10 @@ impl RunQueue {
             workers.extend(wake_tasks.drain(..));
             workers
         };
+        self.parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock")
+            .clear();
         for worker in workers {
             worker.abort();
             let _ = worker.await;
@@ -2264,6 +2362,9 @@ impl PumpTurn<'_> {
                 if deps.plane.runs.has_wake_pending(bot, lane, self.worker_id) {
                     return PumpFlow::Continue;
                 }
+                deps.plane
+                    .runs
+                    .cascade_parked_main_wake(deps, bot, (chat, thread));
                 PumpFlow::Park
             }
         }
@@ -3887,4 +3988,33 @@ pub(super) fn selected_main_wake_lanes(
         ordered.extend(lanes.parked);
     }
     ordered.into_iter().map(|(_, lane)| lane).collect()
+}
+
+/// Returns the free Main wake slots, or `None` when the Bot is already full.
+pub(super) fn main_wake_slots(limit: usize, executing: usize) -> Option<usize> {
+    let available = limit.saturating_sub(executing);
+    (available > 0).then_some(available)
+}
+
+/// Picks the lanes a cascade wake may try after the lanes in `attempted`
+/// already used this cycle's wake attempts.
+pub(super) fn cascade_main_wake_lanes(
+    lanes: MainWakeLanes,
+    available_slots: usize,
+    attempted: &BTreeSet<MainWakeLane>,
+) -> Vec<MainWakeLane> {
+    let remaining = MainWakeLanes {
+        confirmed: lanes
+            .confirmed
+            .into_iter()
+            .filter(|(_, lane)| !attempted.contains(lane))
+            .collect(),
+        parked: lanes
+            .parked
+            .into_iter()
+            .filter(|(_, lane)| !attempted.contains(lane))
+            .collect(),
+        parked_runs: lanes.parked_runs,
+    };
+    selected_main_wake_lanes(remaining, available_slots)
 }

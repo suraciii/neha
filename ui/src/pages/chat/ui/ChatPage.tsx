@@ -118,6 +118,7 @@ export default function ChatPage(props: ChatPageProps) {
     status: chatStatus,
     connectionUncertain,
     canStop,
+    queuedCancelTarget,
     busy: busyChat,
     activity,
     stopped: stoppedActivity,
@@ -158,6 +159,7 @@ export default function ChatPage(props: ChatPageProps) {
     saveChatBotModel: onBotModel,
     stopRun,
     stopWork,
+    cancelQueuedRun,
     closeChat,
     changeGroupMember,
     changeGroupGrant,
@@ -726,6 +728,13 @@ export default function ChatPage(props: ChatPageProps) {
             () => canStop(),
             (values) => values.canStop,
           );
+          const queuedOnly = shown(
+            () => {
+              const target = queuedCancelTarget();
+              return target !== null && canStop(target);
+            },
+            () => false,
+          );
           const status = shown(
             () => chatStatus(),
             (values) => values.status,
@@ -843,6 +852,7 @@ export default function ChatPage(props: ChatPageProps) {
               connectionUncertain: () => connectionUncertain(),
               inFlightMode,
               queue,
+              queuedOnly,
               busy,
               canStop: stoppable,
               background: () => openChat()?.background,
@@ -951,6 +961,10 @@ export default function ChatPage(props: ChatPageProps) {
                   else void stopWork();
                 }
               },
+              onCancelQueued: () => {
+                if (!retiring() && !connectionUncertain()) void cancelQueuedRun();
+              },
+              canCancelQueued: () => !connectionUncertain() && queuedCancelTarget() !== null,
               onBotModel: (model, thinking) => {
                 const known = bot();
                 if (known === null) return Promise.resolve(false);

@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, RunActivity, RunListItem } from "@/shared/api";
+import type { Bot, Commands, RunActivity, RunListItem, RunListResult } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ActivityTab from "./ActivityTab";
 
@@ -33,9 +33,15 @@ function run(overrides: Partial<RunListItem> = {}): RunListItem {
   };
 }
 
-function renderTab(runs: RunListItem[], activity: RunActivity | null = null) {
+function renderTab(
+  runs: RunListItem[],
+  activity: RunActivity | null = null,
+  concurrency?: RunListResult["concurrency"],
+) {
   const command = vi.fn(async (name: string) =>
-    name === "run_list" ? { runs, next_cursor: null } : ({} as never),
+    name === "run_list"
+      ? { runs, next_cursor: null, ...(concurrency === undefined ? {} : { concurrency }) }
+      : ({} as never),
   );
   const commands = { command } as unknown as Commands;
   return render(() => (
@@ -100,5 +106,27 @@ describe("ActivityTab cost display", () => {
       }),
     ]);
     await waitFor(() => expect(view.container.textContent).toContain("$2.50+"));
+  });
+});
+
+describe("ActivityTab concurrency", () => {
+  it("shows live occupancy when runs are active or queued", async () => {
+    const view = renderTab([], null, {
+      active_main: 2,
+      queued_main: 1,
+      effective_limit: 3,
+    });
+    await waitFor(() => expect(view.getByText("2 / 3 (1 queued)")).toBeTruthy());
+    expect(view.getByText("Concurrency")).toBeTruthy();
+  });
+
+  it("hides idle occupancy", async () => {
+    const view = renderTab([], null, {
+      active_main: 0,
+      queued_main: 0,
+      effective_limit: 3,
+    });
+    await waitFor(() => expect(view.getByText("No work yet.")).toBeTruthy());
+    expect(view.queryByText("Concurrency")).toBeNull();
   });
 });

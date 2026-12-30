@@ -91,9 +91,7 @@
       text-align: end;
       overflow-wrap: anywhere;
     }
-  }
 
-  @media (max-width: 900px) {
     .settings-concurrency__value {
       justify-items: start;
     }

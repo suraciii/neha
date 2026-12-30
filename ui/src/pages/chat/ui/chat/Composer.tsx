@@ -1074,6 +1074,9 @@ export default function Composer(props: ComposerProps) {
     }
     if (specialWait()) return null;
     if (view.session.busy() || status.waitingForAnswer()) {
+      // A followed queued Run has no working work to join: the next send
+      // queues behind it even when the steering preference names join.
+      if (status.queueLabel() !== null) return "queue";
       return view.session.inFlightMode() === "steer" &&
         view.session.canStop() &&
         !status.waitingForAnswer()
@@ -1149,6 +1152,7 @@ export default function Composer(props: ComposerProps) {
       return t("chat.placeholder.approval");
     }
     if (!uploadFailure() && !specialWait() && (view.session.busy() || status.waitingForAnswer())) {
+      if (status.queueLabel() !== null) return t("chat.placeholder.queue");
       return view.session.inFlightMode() === "steer" &&
         view.session.canStop() &&
         !status.waitingForAnswer()
@@ -1582,6 +1586,24 @@ export default function Composer(props: ComposerProps) {
                 {label()}
               </p>
             )}
+          </Show>
+          <Show
+            when={
+              status.queueLabel() &&
+              !connectionUncertain() &&
+              (view.session.canCancelQueued?.() ?? true) &&
+              view.session.onCancelQueued
+            }
+          >
+            <Button
+              variant="quiet"
+              size="sm"
+              class="composer__queue-cancel"
+              disabled={view.session.stopping()}
+              onClick={() => view.session.onCancelQueued?.()}
+            >
+              {t("chat.queue.cancel")}
+            </Button>
           </Show>
           <Show when={approvalNotice()}>
             {(text) => (
