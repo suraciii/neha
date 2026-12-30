@@ -246,7 +246,7 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
                 Err(())
             }
         }
-        ["api", "bot", "board"] | ["api", "bot", "tasks"] => {
+        ["api", "bot", "board"] | ["api", "bot", "tasks"] | ["api", "bot", "threads"] => {
             if method == Method::GET {
                 Ok(Access::Http)
             } else {
@@ -649,6 +649,7 @@ mod tests {
             (Method::GET, "/api/bot/export"),
             (Method::GET, "/api/bot/board"),
             (Method::GET, "/api/bot/tasks"),
+            (Method::GET, "/api/bot/threads"),
             (
                 Method::GET,
                 "/api/bot/tasks/01a22339-d491-72c4-96c4-aa076e308e2e",
@@ -697,13 +698,14 @@ mod tests {
             (Method::POST, "/api/computer/socket"),
             (Method::POST, "/api/bot/board"),
             (Method::POST, "/api/bot/tasks"),
+            (Method::POST, "/api/bot/threads"),
+            (Method::DELETE, "/api/bot/threads"),
             (Method::GET, "/api/bot/tasks/not-an-id"),
             (
                 Method::DELETE,
                 "/api/bot/tasks/01a22339-d491-72c4-96c4-aa076e308e2e",
             ),
             (Method::GET, "/api/bot/threads/not-an-id"),
-            (Method::GET, "/api/bot/threads"),
             (
                 Method::DELETE,
                 "/api/bot/files/01a22339-d491-72c4-96c4-aa076e308e2e",

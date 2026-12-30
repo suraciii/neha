@@ -1521,6 +1521,34 @@ impl BotSession {
             .context("the Space's answer does not describe a Task")
     }
 
+    /// Lists the Threads in the Container this Bot's shell is bound to.
+    pub async fn thread_list(
+        &self,
+        limit: usize,
+        before_seq: Option<neha::seq::Seq>,
+    ) -> Result<neha_space_api::responses::BotThreadListResult> {
+        let mut query = vec![("limit", limit.to_string())];
+        if let Some(seq) = before_seq {
+            query.push(("before_seq", seq.to_string()));
+        }
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}{}", self.url, space_api::BOT_THREADS),
+            )
+            .query(&query)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe Threads")
+    }
+
     /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
     pub async fn thread_read(
         &self,

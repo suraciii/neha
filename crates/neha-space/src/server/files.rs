@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::Author;
+use neha::record::{Author, TaskState};
 use neha::seq::Seq;
 use neha_computer::{
     PreviewError, convert_document_preview, document_preview_available, document_preview_etag,
@@ -27,7 +27,7 @@ use serde_json::Value;
 use crate::commands::{self, hot_is_newer};
 use neha_blob::blobs::{BlobStream, Blobs};
 use neha_record::state::{BotToken, RunView, StateAccess};
-use neha_record_sql::store::read::HistoryWindowRequest;
+use neha_record_sql::store::read::{HistoryWindowRequest, ThreadActivityRequest};
 
 use super::{ApiError, Authed, SpaceServer, bearer};
 
@@ -977,6 +977,12 @@ const BOT_TASK_LIMIT: usize = 50;
 const BOT_THREAD_TAIL_DEFAULT: usize = 20;
 /// The most Thread Messages one Bot pull returns.
 const BOT_THREAD_TAIL_MAX: usize = 100;
+/// The most Threads one Bot pull lists.
+const BOT_THREAD_LIST_MAX: usize = 100;
+/// The Threads one Bot pull lists when `limit` is absent.
+const BOT_THREAD_LIST_DEFAULT: usize = 20;
+/// The longest Thread preview one Bot pull carries, in UTF-8 bytes.
+const BOT_THREAD_PREVIEW_BYTES: usize = 200;
 
 /// The live Container a Bot's run token may pull from.
 ///
@@ -1227,6 +1233,163 @@ pub(super) async fn bot_thread_read(
     Ok(Json(serde_json::to_value(result).map_err(|_| {
         ApiError::internal("the Thread could not be serialized")
     })?))
+}
+
+/// Lists the Threads of the Container a Bot's run token is bound to.
+pub(super) async fn bot_thread_list(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    Query(query): Query<BotThreadListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let container = live_bot_container(&server, &token, token.chat)?;
+    let limit = query
+        .limit
+        .unwrap_or(BOT_THREAD_LIST_DEFAULT)
+        .clamp(1, BOT_THREAD_LIST_MAX);
+    let live = server
+        .store
+        .last_seq()
+        .await
+        .map_err(|_| ApiError::internal("the history cursor could not be read"))?;
+    let reader = server.store.reader();
+    let activity = reader
+        .group_thread_activity(ThreadActivityRequest {
+            group: container.id(),
+            max_seq: live,
+        })
+        .await
+        .map_err(|_| ApiError::internal("the Threads could not be read"))?;
+    let threads = reader
+        .threads_for_group(container.id())
+        .await
+        .map_err(|_| ApiError::internal("the Threads could not be read"))?;
+    let tasks = reader
+        .tasks_page(&[container.id()], None, None)
+        .await
+        .map_err(|_| ApiError::internal("the Tasks could not be read"))?;
+    let views: std::collections::HashMap<Id, &neha_record::store::read::ThreadSnapshot> = threads
+        .iter()
+        .map(|thread| (thread.thread.id, thread))
+        .collect();
+    let task_views: std::collections::HashMap<Id, (Id, TaskState, Option<String>)> = tasks
+        .into_iter()
+        .map(|task| {
+            let title = task
+                .title
+                .as_deref()
+                .map(|title| {
+                    neha::entity_ref::sanitize_display_text(
+                        title,
+                        neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
+                    )
+                })
+                .filter(|title| !title.is_empty());
+            (task.thread, (task.task, task.state, title))
+        })
+        .collect();
+    let mut entries: Vec<neha_space_api::responses::BotThreadSummary> = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        activity
+            .into_iter()
+            .filter(|thread| {
+                query
+                    .before_seq
+                    .is_none_or(|before| thread.last_seq < before)
+            })
+            .filter_map(|thread| {
+                let view = views.get(&thread.thread)?;
+                let (author_kind, author_name) = match view.thread.author {
+                    Author::User(user) => (
+                        "user",
+                        state
+                            .users
+                            .get(&user)
+                            .map_or_else(|| user.to_string(), |view| view.display_name.clone()),
+                    ),
+                    Author::Bot(bot) => (
+                        "bot",
+                        state
+                            .bots
+                            .get(&bot)
+                            .map_or_else(|| bot.to_string(), |view| view.name.clone()),
+                    ),
+                };
+                let (task, task_state, task_title) = task_views
+                    .get(&thread.thread)
+                    .cloned()
+                    .map_or((None, None, None), |(task, state, title)| {
+                        (Some(task), Some(state), title)
+                    });
+                Some(neha_space_api::responses::BotThreadSummary {
+                    thread: thread.thread,
+                    preview: bot_thread_preview(&view.thread.preview),
+                    reply_count: thread.reply_count,
+                    last_activity: thread.last_at,
+                    last_activity_seq: thread.last_seq.as_i64(),
+                    author_kind: Some(author_kind.to_owned()),
+                    author_name: Some(author_name),
+                    created: Some(view.thread.created),
+                    task,
+                    task_state,
+                    task_title,
+                })
+            })
+            .collect()
+    };
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_activity_seq));
+    let has_more = entries.len() > limit;
+    entries.truncate(limit);
+    let next_before_seq = if has_more {
+        entries.last().map(|entry| entry.last_activity_seq)
+    } else {
+        None
+    };
+    let mut result = neha_space_api::responses::BotThreadListResult {
+        threads: entries,
+        has_more,
+        next_before_seq,
+    };
+    loop {
+        let size = serde_json::to_vec(&result).map_or(usize::MAX, |bytes| bytes.len());
+        if size <= neha_bot::run::MAX_ANSWER_BYTES || result.threads.is_empty() {
+            break;
+        }
+        result.threads.pop();
+        result.has_more = true;
+        result.next_before_seq = result.threads.last().map(|entry| entry.last_activity_seq);
+    }
+    live_bot_container(&server, &token, container.id())?;
+    commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
+    Ok(Json(serde_json::to_value(result).map_err(|_| {
+        ApiError::internal("the Threads could not be serialized")
+    })?))
+}
+
+/// The query a Bot's Thread list names.
+#[derive(Deserialize)]
+pub(super) struct BotThreadListQuery {
+    /// How many Threads to return; defaults to the pull default.
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Return Threads older than this cursor.
+    #[serde(default)]
+    before_seq: Option<Seq>,
+}
+
+/// Cuts one Thread preview to the pull bound on a character boundary.
+fn bot_thread_preview(text: &str) -> String {
+    if text.len() <= BOT_THREAD_PREVIEW_BYTES {
+        return text.to_owned();
+    }
+    let mut end = BOT_THREAD_PREVIEW_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 
 /// The query a Bot's Task read names.

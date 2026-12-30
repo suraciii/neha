@@ -2010,6 +2010,7 @@ impl SpaceServer {
             .route(ep::BOT_BOARD, get(bot_board_read))
             .route(ep::BOT_TASKS, get(bot_task_list))
             .route(ep::BOT_TASKS_BY_TASK, get(bot_task_get))
+            .route(ep::BOT_THREADS, get(bot_thread_list))
             .route(ep::BOT_THREADS_BY_THREAD, get(bot_thread_read))
             .route(
                 ep::BOT_FILES,

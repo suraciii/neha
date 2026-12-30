@@ -63,6 +63,7 @@ macro_rules! with_computer_bot_endpoints {
             BOT_PAGES_BY_PAGE, bot_pages_by_page(page) => "/api/bot/pages/{page}";
             BOT_TASKS => "/api/bot/tasks";
             BOT_TASKS_BY_TASK, bot_tasks_by_task(task) => "/api/bot/tasks/{task}";
+            BOT_THREADS => "/api/bot/threads";
             BOT_THREADS_BY_THREAD, bot_threads_by_thread(thread) => "/api/bot/threads/{thread}";
             $($between)*
             COMPUTER_PAIR => "/api/computer/pair";

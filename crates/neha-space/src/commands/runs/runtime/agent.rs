@@ -277,40 +277,67 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
                     };
                     match call {
-                        neha_loop::tools::TaskCall::List => {
-                            let allowed = {
-                                match self
-                                    .state
-                                    .read()
-                                    .map_err(|_| crate::error::ApiError::internal("state lock"))
-                                {
-                                    Ok(state) => {
-                                        Ok(state.bot_container_role(log.chat, log.bot).is_some_and(
-                                            |role| role.includes(neha::record::GroupRole::Post),
-                                        ))
+                        neha_loop::tools::TaskCall::List { group } => {
+                            let target = {
+                                let state = match self.state.read() {
+                                    Ok(state) => state,
+                                    Err(_) => {
+                                        return Ok(ActionResult::failed("state lock".to_owned()));
                                     }
-                                    Err(error) => Err(error),
+                                };
+                                let Some(run) = state.runs.get(&log.run) else {
+                                    return Ok(ActionResult::failed("the run is gone".to_owned()));
+                                };
+                                match neha_record::state::resolve_readable_target_container(
+                                    &state, run, group, false,
+                                ) {
+                                    Ok(target) => target,
+                                    Err(refusal) => {
+                                        return Ok(ActionResult::failed(refusal.to_owned()));
+                                    }
                                 }
                             };
-                            match allowed {
-                                Err(error) => Ok(ActionResult::failed(error.to_string())),
-                                Ok(false) => Ok(ActionResult::failed(
-                                    "the Bot cannot post in the Group".to_owned(),
-                                )),
-                                Ok(true) => match crate::commands::list_from_bot(
-                                    log.store(),
-                                    self.state,
-                                    log.chat,
-                                    log.acting,
-                                )
-                                .await
-                                {
-                                    Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                            match crate::commands::list_from_bot(
+                                log.store(),
+                                self.state,
+                                target,
+                                log.acting,
+                            )
+                            .await
+                            {
+                                Ok(value) => {
+                                    let still = {
+                                        match self.state.read() {
+                                            Ok(state) => {
+                                                match state.runs.get(&log.run).map(|run| {
+                                                    neha_record::state::resolve_readable_target_container(
+                                                        &state, run, group, false,
+                                                    )
+                                                }) {
+                                                    Some(Ok(current)) if current == target => true,
+                                                    Some(Err(refusal)) => {
+                                                        return Ok(ActionResult::failed(
+                                                            refusal.to_owned(),
+                                                        ));
+                                                    }
+                                                    _ => false,
+                                                }
+                                            }
+                                            Err(_) => false,
+                                        }
+                                    };
+                                    if !still {
+                                        return Ok(ActionResult::failed(
+                                            neha_record::state::NO_SUCH_READABLE_CONTAINER
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
                                         serde_json::to_string(&value)
                                             .unwrap_or_else(|_| "[]".to_owned()),
-                                    ))),
-                                    Err(error) => Ok(ActionResult::failed(error.to_string())),
-                                },
+                                    )))
+                                }
+                                Err(error) => Ok(ActionResult::failed(error.to_string())),
                             }
                         }
                         neha_loop::tools::TaskCall::Create { .. }

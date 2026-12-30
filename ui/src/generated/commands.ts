@@ -1369,6 +1369,72 @@ revoked_at?: string,
 snapshot?: string, };
 
 /**
+ * The Threads one Container holds, as a Bot's `neha thread list` reads them.
+ */
+export type BotThreadListResult = {
+/**
+ * The Threads, most recently active first.
+ */
+threads: Array<BotThreadSummary>,
+/**
+ * Whether older Threads exist beyond this page.
+ */
+has_more: boolean,
+/**
+ * The cursor to pass as `before_seq` for the next page.
+ */
+next_before_seq?: number, };
+
+/**
+ * One Thread as a Bot's `neha thread list` reads it.
+ */
+export type BotThreadSummary = {
+/**
+ * The Thread's identifier, which is its Root Message.
+ */
+thread: string,
+/**
+ * The Root Message's bounded preview.
+ */
+preview: string,
+/**
+ * How many replies the Thread holds.
+ */
+reply_count: number,
+/**
+ * When the Thread last received a Message.
+ */
+last_activity: string,
+/**
+ * The cursor of the Thread's last Message.
+ */
+last_activity_seq: number,
+/**
+ * The Root Message's writer kind, when known.
+ */
+author_kind?: string,
+/**
+ * The Root Message's writer display name, when known.
+ */
+author_name?: string,
+/**
+ * When the Root Message was recorded, when known.
+ */
+created?: string,
+/**
+ * The Task whose work log this Thread is, when one names it.
+ */
+task?: string,
+/**
+ * That Task's live state.
+ */
+task_state?: TaskState,
+/**
+ * That Task's live title, when it has one.
+ */
+task_title?: string, };
+
+/**
  * The Bot a `bot_update` changed.
  */
 export type BotUpdateResult = {

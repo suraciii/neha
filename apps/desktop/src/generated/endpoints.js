@@ -164,6 +164,7 @@ const spaceEndpoints = Object.freeze({
   botTasks: "/api/bot/tasks",
   /** @param {string} task */
   botTasksByTask: (task) => `/api/bot/tasks/${encodeURIComponent(task)}`,
+  botThreads: "/api/bot/threads",
   /** @param {string} thread */
   botThreadsByThread: (thread) => `/api/bot/threads/${encodeURIComponent(thread)}`,
   channels: "/api/channels",

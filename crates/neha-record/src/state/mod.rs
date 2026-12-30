@@ -139,7 +139,13 @@ pub mod bots;
 pub mod chats;
 pub mod cold;
 pub mod cold_read;
+pub mod cross_container;
 pub use chats::format_message_text;
+pub use cross_container::{
+    CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE, NO_SUCH_READABLE_CONTAINER,
+    SHARED_CROSS_CONTAINER_REFUSAL, SOLO_CROSS_CONTAINER_REFUSAL, cross_container_read_allowed,
+    resolve_readable_target_container,
+};
 pub mod automation;
 pub mod computers;
 pub mod container;

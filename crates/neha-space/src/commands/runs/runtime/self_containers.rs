@@ -23,8 +23,22 @@ use neha_bot::run::RunLog;
 /// Refusal message returned when a Run does not meet the self-container gate.
 pub(crate) const SELF_CONTAINER_GATE_REFUSAL: &str = "creating a private Board or Group from this Bot is available only to a non-Primary Bot in its owner's 1:1 attended Chat";
 
+/// Refusal message returned when a Run may not list its readable containers.
+pub(crate) const LIST_MY_GROUPS_GATE_REFUSAL: &str = "listing your Groups and Boards is available only in an attended 1:1 Chat or its owner's Schedule";
+
+/// One readable container row `list_my_groups` returns.
+struct ListedContainer {
+    group: Id,
+    kind: &'static str,
+    name: String,
+    description: Option<String>,
+    my_role: GroupRole,
+    archived: bool,
+    is_shared: bool,
+}
+
 /// Returns why one Run may not use `create_board` / `create_group` /
-/// `list_my_groups` / `create_task` (or non-Primary `present_action`), or
+/// `create_task` (or non-Primary `present_action`), or
 /// `None` when it may.
 ///
 /// Reuses the exact owner 1:1 attended Chat predicate of `skill_save` and
@@ -173,12 +187,25 @@ pub(crate) async fn execute(
     call: SelfContainerCall,
 ) -> Result<Value, ApiError> {
     let management = plane.locks.management().await;
+    let list_include_archived = match &call {
+        SelfContainerCall::ListMyGroups { include_archived } => Some(*include_archived),
+        _ => None,
+    };
     let (run_message, external_taint) = {
         let state = plane
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if let Some(reason) =
+        if list_include_archived.is_some() {
+            let allowed = state.runs.get(&log.run).is_some_and(|run| {
+                neha_record::state::cross_container_read_allowed(
+                    &state, log.bot, log.acting, log.chat, run,
+                )
+            });
+            if !allowed {
+                return Err(ApiError::forbidden(LIST_MY_GROUPS_GATE_REFUSAL));
+            }
+        } else if let Some(reason) =
             self_containers_gate_refusal(&state, log.bot, log.acting, log.chat, Some(log.run))
         {
             return Err(ApiError::forbidden(reason));
@@ -188,60 +215,71 @@ pub(crate) async fn execute(
         (message, tainted)
     };
 
-    if matches!(call, SelfContainerCall::ListMyGroups) {
-        let mut containers: Vec<(Id, &'static str, String, Option<String>)> = {
+    if let Some(include_archived) = list_include_archived {
+        let mut containers: Vec<ListedContainer> = {
             let state = plane
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let mut rows: Vec<(Id, &'static str, String, Option<String>)> = state
-                .groups
-                .values()
-                .filter(|group| {
-                    !group.archived
-                        && state
-                            .bot_container_role(group.id, log.bot)
-                            .is_some_and(|role| role.includes(GroupRole::Post))
-                        && state
-                            .container_role(group.id, log.acting)
-                            .is_some_and(|role| role.includes(GroupRole::Post))
-                })
-                .map(|group| {
-                    (
-                        group.id,
-                        "group",
-                        group.name.clone(),
-                        group.description.clone(),
-                    )
-                })
-                .collect();
-            rows.extend(
-                state
-                    .boards
-                    .values()
-                    .filter(|board| {
-                        board.standalone
-                            && !board.archived
-                            && state
-                                .bot_container_role(board.board, log.bot)
-                                .is_some_and(|role| role.includes(GroupRole::Post))
-                            && state
-                                .container_role(board.board, log.acting)
-                                .is_some_and(|role| role.includes(GroupRole::Post))
-                    })
-                    .map(|board| {
-                        (
-                            board.board,
-                            "board",
-                            board.name.clone(),
-                            board.description.clone(),
-                        )
-                    }),
-            );
+            let mut rows = Vec::new();
+            for group in state.groups.values() {
+                if !include_archived && group.archived {
+                    continue;
+                }
+                let Some(my_role) = state.bot_container_role(group.id, log.bot) else {
+                    continue;
+                };
+                if !my_role.includes(GroupRole::Read)
+                    || !state
+                        .container_role(group.id, log.acting)
+                        .is_some_and(|role| role.includes(GroupRole::Read))
+                {
+                    continue;
+                }
+                rows.push(ListedContainer {
+                    group: group.id,
+                    kind: "group",
+                    name: group.name.clone(),
+                    description: group.description.clone(),
+                    my_role,
+                    archived: group.archived,
+                    is_shared: state.is_shared_container(group.id),
+                });
+            }
+            for board in state.boards.values() {
+                if !board.standalone || (!include_archived && board.archived) {
+                    continue;
+                }
+                let Some(my_role) = state.bot_container_role(board.board, log.bot) else {
+                    continue;
+                };
+                if !my_role.includes(GroupRole::Read)
+                    || !state
+                        .container_role(board.board, log.acting)
+                        .is_some_and(|role| role.includes(GroupRole::Read))
+                {
+                    continue;
+                }
+                rows.push(ListedContainer {
+                    group: board.board,
+                    kind: "board",
+                    name: board.name.clone(),
+                    description: board.description.clone(),
+                    my_role,
+                    archived: board.archived,
+                    is_shared: state.is_shared_container(board.board),
+                });
+            }
             rows
         };
-        containers.sort_by(|left, right| left.2.cmp(&right.2).then_with(|| left.0.cmp(&right.0)));
-        let group_ids: Vec<Id> = containers.iter().map(|(id, _, _, _)| *id).collect();
+        containers.sort_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then_with(|| left.group.cmp(&right.group))
+        });
+        let truncated = containers.len() > 100;
+        containers.truncate(100);
+        let group_ids: Vec<Id> = containers.iter().map(|row| row.group).collect();
         let tasks = if group_ids.is_empty() {
             Vec::new()
         } else {
@@ -258,20 +296,23 @@ pub(crate) async fn execute(
         }
         let listed: Vec<Value> = containers
             .into_iter()
-            .map(|(group, kind, name, description)| {
+            .map(|row| {
                 let mut item = json!({
-                    "group": group,
-                    "kind": kind,
-                    "name": name,
-                    "task_count": counts.get(&group).copied().unwrap_or(0),
+                    "group": row.group,
+                    "kind": row.kind,
+                    "name": row.name,
+                    "my_role": row.my_role,
+                    "archived": row.archived,
+                    "is_shared": row.is_shared,
+                    "task_count": counts.get(&row.group).copied().unwrap_or(0),
                 });
-                if let Some(description) = description {
+                if let Some(description) = row.description {
                     item["description"] = json!(description);
                 }
                 item
             })
             .collect();
-        return Ok(json!({ "groups": listed }));
+        return Ok(json!({ "groups": listed, "truncated": truncated }));
     }
 
     crate::commands::management::serve_self_container(

@@ -878,7 +878,9 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
         &space.plane,
         &log,
         Id::new(),
-        neha_loop::tools::SelfContainerCall::ListMyGroups,
+        neha_loop::tools::SelfContainerCall::ListMyGroups {
+            include_archived: false,
+        },
     )
     .await
     .expect("list_my_groups succeeds");
@@ -1617,7 +1619,9 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
         &space.plane,
         &specialist_log,
         Id::new(),
-        neha_loop::tools::SelfContainerCall::ListMyGroups,
+        neha_loop::tools::SelfContainerCall::ListMyGroups {
+            include_archived: false,
+        },
     )
     .await
     .unwrap();

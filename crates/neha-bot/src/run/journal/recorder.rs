@@ -2475,7 +2475,10 @@ impl Recorder for RunRecorder<'_, '_> {
         // A Canvas call reads or writes the Group's shared document, which the
         // record already holds; it never plans a memory write. A Canvas read
         // stays inside the Space's trusted circle, so it taints nothing.
-        if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
+        if matches!(
+            request,
+            MemoryCall::CanvasRead { .. } | MemoryCall::CanvasEdit(_)
+        ) {
             return crate::run::canvas::answer(&self.log, step, call, request).await;
         }
         // The history, Group, and Library tools read the record instead of

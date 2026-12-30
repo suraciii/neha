@@ -3703,6 +3703,97 @@ fn a_bot_shell_reads_threads_before_a_cursor() {
 }
 
 #[test]
+fn a_bot_shell_lists_threads_with_paging_flags() {
+    use neha::seq::Seq;
+
+    let Top::Thread {
+        command:
+            super::chats::ThreadCommand::List {
+                group,
+                group_option,
+                board,
+                limit,
+                before_seq,
+                json,
+            },
+    } = parse(&[
+        "thread",
+        "list",
+        "--limit",
+        "5",
+        "--before-seq",
+        "42",
+        "--json",
+    ])
+    else {
+        panic!("expected thread list");
+    };
+    assert!(group.is_none());
+    assert!(group_option.is_none());
+    assert!(board.is_none());
+    assert_eq!(limit, Some(5));
+    assert_eq!(before_seq, Some(Seq::from_i64(42).unwrap()));
+    assert!(json);
+
+    // The human form may omit the Group in clap and reports the missing
+    // choice at execution time instead.
+    assert!(matches!(
+        parse(&["thread", "list"]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                group: None,
+                group_option: None,
+                board: None,
+                ..
+            }
+        }
+    ));
+    let group = Id::new();
+    let board = Id::new();
+    assert!(matches!(
+        parse(&["thread", "list", &group.to_string()]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                group: Some(parsed),
+                ..
+            }
+        } if parsed == group
+    ));
+    assert!(matches!(
+        parse(&["thread", "list", "--group", &group.to_string()]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                group_option: Some(parsed),
+                ..
+            }
+        } if parsed == group
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "thread",
+            "list",
+            "--group",
+            &group.to_string(),
+            "--board",
+            &board.to_string(),
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "thread",
+            "list",
+            &group.to_string(),
+            "--board",
+            &board.to_string(),
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn page_save_names_the_html_file_once_as_positional_or_option() {
     use clap::CommandFactory as _;
 

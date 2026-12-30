@@ -48,6 +48,7 @@ async fn a_private_chat_bot_token_cannot_pull_board_context() {
     for path in [
         "/api/bot/board".to_owned(),
         "/api/bot/tasks".to_owned(),
+        "/api/bot/threads".to_owned(),
         format!("/api/bot/tasks/{absent}"),
         format!("/api/bot/threads/{absent}"),
     ] {
@@ -124,7 +125,7 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
             Id::new(),
             CommandCall::TaskCreate {
                 group,
-                title: None,
+                title: Some("Ops task".to_owned()),
                 text: "the task".to_owned(),
                 state: None,
                 start_run: None,
@@ -283,6 +284,48 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     .unwrap();
     assert_eq!(thread["thread"], json!(root));
     assert_eq!(thread["messages"][0]["id"], json!(root));
+
+    let listed: Value = pull(&running, &bot_token, "/api/bot/threads")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["has_more"], json!(false));
+    let threads = listed["threads"].as_array().unwrap();
+    let root_row = threads
+        .iter()
+        .find(|row| row["thread"] == json!(root))
+        .expect("the root Thread is listed");
+    assert!(root_row.get("task").is_none());
+    let task_row = threads
+        .iter()
+        .find(|row| row["thread"] == json!(task_thread))
+        .expect("the Task Thread is listed");
+    assert_eq!(task_row["task"], json!(task));
+    assert_eq!(task_row["task_state"], json!("claimed"));
+    assert_eq!(task_row["task_title"], json!("Ops task"));
+    assert!(task_row["author_kind"].is_string());
+
+    // `limit` and `before_seq` page the Thread list in activity order.
+    let page: Value = pull(&running, &bot_token, "/api/bot/threads?limit=1")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["has_more"], json!(true));
+    assert_eq!(page["threads"].as_array().unwrap().len(), 1);
+    let next = page["next_before_seq"].as_i64().unwrap();
+    let older: Value = pull(
+        &running,
+        &bot_token,
+        &format!("/api/bot/threads?limit=1&before_seq={next}"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(older["threads"].as_array().unwrap().len(), 1);
+    assert_ne!(older["threads"][0]["thread"], page["threads"][0]["thread"]);
 
     // Another Board's Task and Thread are absent, not forbidden.
     for path in [
@@ -491,6 +534,7 @@ async fn a_revoked_bot_reads_none_of_the_pull_endpoints() {
     for path in [
         "/api/bot/board".to_owned(),
         "/api/bot/tasks".to_owned(),
+        "/api/bot/threads".to_owned(),
         format!("/api/bot/tasks/{absent}"),
         format!("/api/bot/threads/{absent}"),
     ] {
@@ -601,6 +645,22 @@ async fn a_board_bot_token_reads_its_board_and_its_tasks() {
         .unwrap();
     assert_eq!(tasks["total"], json!(1));
     assert_eq!(tasks["tasks"][0]["task"], json!(task));
+
+    let listed: Value = pull(&running, &bot_token, "/api/bot/threads")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["has_more"], json!(false));
+    let threads = listed["threads"].as_array().unwrap();
+    assert!(
+        threads.iter().any(|row| row["thread"] == json!(root)),
+        "the Board root Thread is listed: {listed}"
+    );
+    assert!(
+        threads.iter().any(|row| row["task"] == json!(task)),
+        "the Board Task Thread is listed: {listed}"
+    );
 
     let thread: Value = pull(&running, &bot_token, &format!("/api/bot/threads/{root}"))
         .await

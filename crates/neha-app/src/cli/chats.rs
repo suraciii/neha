@@ -142,10 +142,27 @@ pub(super) enum ChatCommand {
 pub(super) enum ThreadCommand {
     /// List the latest Threads in a Group or standalone Board.
     List {
-        #[arg(required_unless_present = "board", conflicts_with = "board")]
+        #[arg(conflicts_with_all = ["board", "group_option"])]
         group: Option<Id>,
+        /// The Group identifier, when named as a flag instead of positionally.
+        #[arg(
+            long = "group",
+            value_name = "GROUP",
+            hide = true,
+            conflicts_with_all = ["group", "board"]
+        )]
+        group_option: Option<Id>,
         #[arg(long)]
         board: Option<Id>,
+        /// How many Threads to print; a Bot's shell defaults to the newest 20.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// List Threads older than this cursor.
+        #[arg(long = "before-seq", value_name = "SEQ")]
+        before_seq: Option<Seq>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Start a Thread, optionally addressing one or more Bots.
     Open {
@@ -205,10 +222,42 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
 }
 
 pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
-    // A Bot's shell has no User credential; `thread read` pulls its own
-    // Container through the run token instead.
+    // A Bot's shell has no User credential; `thread list` and `thread read`
+    // pull its own Container through the run token instead.
     if let Some(bot) = client::BotSession::from_env()? {
         match command {
+            ThreadCommand::List {
+                group,
+                group_option,
+                board,
+                limit,
+                before_seq,
+                json,
+            } => {
+                if group.is_some() || group_option.is_some() || board.is_some() {
+                    bail!(
+                        "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in group_read tool in a 1:1 Chat"
+                    );
+                }
+                let limit = limit.unwrap_or(20).clamp(1, 100);
+                let result = bot.thread_list(limit, before_seq).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    for entry in &result.threads {
+                        println!("{}", bot_thread_row(entry));
+                    }
+                    if result.has_more {
+                        match result.next_before_seq {
+                            Some(next) => {
+                                println!("more Threads available; pass --before-seq {next}")
+                            }
+                            None => println!("more Threads available"),
+                        }
+                    }
+                }
+                return Ok(());
+            }
             ThreadCommand::Read {
                 thread,
                 group,
@@ -219,7 +268,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             } => {
                 if group.is_some() || board.is_some() {
                     bail!(
-                        "a Bot's shell reads the Thread of its own Container; omit --group and --board"
+                        "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in group_read tool in a 1:1 Chat"
                     );
                 }
                 let tail = tail.unwrap_or(20).clamp(1, 100);
@@ -239,14 +288,22 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 return Ok(());
             }
             _ => bail!(
-                "a Bot's shell runs `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`"
+                "a Bot's shell runs `neha thread list [--limit N] [--before-seq SEQ] [--json]` or `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`"
             ),
         }
     }
     let credential = Credential::load()?;
     let (chat, reply_to, text, bots) = match command {
-        ThreadCommand::List { group, board } => {
-            let group = group.or(board).context("choose a Group or --board")?;
+        ThreadCommand::List {
+            group,
+            group_option,
+            board,
+            ..
+        } => {
+            let group = group
+                .or(group_option)
+                .or(board)
+                .context("choose a Group or --board")?;
             let threads: Vec<ThreadSummary> =
                 client::command_typed(&credential, CommandCall::GroupThreadsList { group }).await?;
             for entry in threads {
@@ -2267,6 +2324,31 @@ pub(super) fn group_thread_row(entry: &ThreadSummary) -> String {
         escape_text(preview),
         replies
     )
+}
+
+/// Formats one Thread row a Bot's shell pulled with `neha thread list`.
+fn bot_thread_row(entry: &neha_space_api::responses::BotThreadSummary) -> String {
+    let mut row = format!(
+        "{}  {} replies  author {}",
+        entry.thread,
+        entry.reply_count,
+        entry
+            .author_name
+            .as_deref()
+            .map(escape_text)
+            .unwrap_or_else(|| "-".to_owned())
+    );
+    if let Some(task) = entry.task {
+        row.push_str(&format!("  task {task}"));
+        if let Some(state) = entry.task_state {
+            row.push_str(&format!(" ({})", state.as_str()));
+        }
+        if let Some(title) = entry.task_title.as_deref() {
+            row.push_str(&format!(" {}", escape_text(title)));
+        }
+    }
+    row.push_str(&format!("  {}", escape_text(&entry.preview)));
+    row
 }
 
 /// Returns the Chat a command acts on: the one named, the Bot's, or the only one.

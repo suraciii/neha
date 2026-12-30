@@ -128,6 +128,7 @@ export const spaceEndpoints = {
   botPagesByPage: (page: string) => `/api/bot/pages/${encodeURIComponent(page)}`,
   botTasks: "/api/bot/tasks",
   botTasksByTask: (task: string) => `/api/bot/tasks/${encodeURIComponent(task)}`,
+  botThreads: "/api/bot/threads",
   botThreadsByThread: (thread: string) => `/api/bot/threads/${encodeURIComponent(thread)}`,
   channels: "/api/channels",
   channelsTelegramAuthStart: "/api/channels/telegram/auth/start",
