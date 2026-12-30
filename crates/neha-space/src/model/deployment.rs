@@ -17,7 +17,8 @@ use neha_record::state::{ModelView, State};
 /// A paused Model, a Model that cannot call tools, and a Model whose provider
 /// is paused are skipped so review resolution falls through to the next layer.
 fn review_model_available(catalog: &DeploymentModelCatalog, model: &ModelView) -> bool {
-    model.tools
+    !model.is_voice_only()
+        && model.tools
         && model
             .overrides
             .as_ref()
@@ -50,7 +51,9 @@ pub(crate) fn review_default_candidates(
     {
         candidates.push(dep_default);
     }
-    if let Some(space_default) = state.default_model() {
+    if let Some(space_default) = state.default_model()
+        && !space_default.is_voice_only()
+    {
         candidates.push(space_default.id);
     }
     if let Some(catalog) = deployment
@@ -117,7 +120,7 @@ pub(crate) fn effective_space_default_model_id(
             catalog
                 .models
                 .iter()
-                .any(|model| model.id == dep_default && model.tools)
+                .any(|model| model.id == dep_default && !model.is_voice_only() && model.tools)
         })
     {
         return Some(dep_default);
@@ -132,6 +135,7 @@ pub(crate) fn effective_space_default_model_id(
             .providers
             .get(&space_default.provider)
             .is_none_or(|provider| provider.enabled != Some(false))
+        && !space_default.is_voice_only()
     {
         return Some(space_default.id);
     }
@@ -143,7 +147,7 @@ pub(crate) fn effective_space_default_model_id(
             catalog
                 .models
                 .iter()
-                .any(|model| model.id == *id && model.tools)
+                .any(|model| model.id == *id && !model.is_voice_only() && model.tools)
         })
     })
 }

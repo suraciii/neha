@@ -24,10 +24,18 @@ enum Mode {
     LineStart,
     /// Reading the first run of backticks or tildes at a line start.
     FenceProbe,
+    /// A backtick run opened a possible fence; reading the rest of the line
+    /// to see whether a backtick in the info string makes it inline code.
+    FenceInfo,
     /// Inside a prose line.
     Prose,
     /// Skipping the rest of a table row.
     TableRow,
+    /// A line starting with `-` or `:` may be a table's delimiter row.
+    DelimiterProbe,
+    /// Inside a table block, buffering a line until its first `|` or its end
+    /// decides whether it is another row or the prose that ends the table.
+    TableLine,
     /// Inside a code block, skipping the rest of the opening (info string) line.
     CodeOpening,
     /// Inside a code block, at a line start, checking for the closing fence.
@@ -66,6 +74,13 @@ pub(crate) struct SpokenFilter {
     token_dropped: bool,
     /// A skipped table block ended; the next content needs a line break first.
     block_break: bool,
+    /// Raw line text buffered while a line's shape is being decided.
+    line_probe: String,
+    /// Whether the current line may still be a table delimiter row.
+    row_from_line_start: bool,
+    /// Whether the current line belongs to a table block whose delimiter row
+    /// has already been seen.
+    table_active: bool,
 }
 
 impl SpokenFilter {
@@ -96,6 +111,18 @@ impl SpokenFilter {
                 out.push_str(&self.line_head);
                 self.line_head.clear();
             }
+            Mode::TableLine => {
+                // The line never met a pipe: it is the prose that ends the
+                // table, and a pause cannot hold it back forever.
+                self.table_active = false;
+                self.flush_block_break(&mut out);
+                let probe = std::mem::take(&mut self.line_probe);
+                self.mode = Mode::Prose;
+                for character in probe.chars() {
+                    self.prose_char(character, &mut out);
+                }
+                self.flush_token(&mut out);
+            }
             // A probe, a table row, or a code line may continue in a later
             // delta; what it buffered is not prose and stays withheld.
             _ => {}
@@ -112,16 +139,26 @@ impl SpokenFilter {
         match self.mode {
             Mode::LineStart => self.line_start_char(character, out),
             Mode::FenceProbe => self.fence_probe_char(character, out),
+            Mode::FenceInfo => self.fence_info_char(character, out),
             Mode::Prose => self.prose_char(character, out),
             Mode::TableRow => {
                 if character == '\n' {
+                    if self.row_from_line_start && is_table_delimiter_row(&self.line_probe) {
+                        self.table_active = true;
+                    }
+                    self.line_probe.clear();
+                    self.row_from_line_start = false;
                     // The table may continue on the next line; the separating
                     // break waits until a non-table line starts.
                     self.block_break = true;
                     self.mode = Mode::LineStart;
                     self.line_head.clear();
+                } else if self.row_from_line_start {
+                    self.line_probe.push(character);
                 }
             }
+            Mode::DelimiterProbe => self.delimiter_probe_char(character, out),
+            Mode::TableLine => self.table_line_char(character, out),
             Mode::CodeOpening => {
                 if character == '\n' {
                     self.mode = Mode::CodeLineStart;
@@ -149,6 +186,8 @@ impl SpokenFilter {
 
     fn line_start_char(&mut self, character: char, out: &mut String) {
         if character == '\n' {
+            // A blank line ends a table block.
+            self.table_active = false;
             self.flush_block_break(out);
             out.push_str(&self.line_head);
             self.line_head.clear();
@@ -161,6 +200,8 @@ impl SpokenFilter {
         }
         match character {
             '`' | '~' => {
+                // A fence is never a table row.
+                self.table_active = false;
                 self.probe_marker = character;
                 self.probe_run = 1;
                 self.mode = Mode::FenceProbe;
@@ -168,10 +209,25 @@ impl SpokenFilter {
             '|' => {
                 // A table row (a data row or its separator row) is skipped
                 // whole, including the indentation before it.
+                self.line_probe.clear();
+                self.line_probe.push('|');
+                self.row_from_line_start = true;
                 self.mode = Mode::TableRow;
                 self.line_head.clear();
             }
             _ => {
+                if self.table_active {
+                    self.line_probe = std::mem::take(&mut self.line_head);
+                    self.line_probe.push(character);
+                    self.mode = Mode::TableLine;
+                    return;
+                }
+                if matches!(character, '-' | ':') {
+                    self.line_probe = std::mem::take(&mut self.line_head);
+                    self.line_probe.push(character);
+                    self.mode = Mode::DelimiterProbe;
+                    return;
+                }
                 self.flush_block_break(out);
                 out.push_str(&self.line_head);
                 self.line_head.clear();
@@ -187,6 +243,30 @@ impl SpokenFilter {
             return;
         }
         if self.probe_run >= MIN_FENCE_CHARS {
+            if self.probe_marker == '`' {
+                // A backtick fence's info string may not contain a backtick.
+                // Hold the opening line until a backtick (inline code) or the
+                // line end (a real fence) decides it.
+                if character == '\n' {
+                    self.fence = Some(Fence {
+                        marker: '`',
+                        length: self.probe_run,
+                    });
+                    self.probe_run = 0;
+                    self.line_head.clear();
+                    self.flush_block_break(out);
+                    self.mode = Mode::CodeLineStart;
+                    return;
+                }
+                let mut probe = std::mem::take(&mut self.line_head);
+                for _ in 0..self.probe_run {
+                    probe.push('`');
+                }
+                probe.push(character);
+                self.line_probe = probe;
+                self.mode = Mode::FenceInfo;
+                return;
+            }
             // The rest of this line is the fence's info string and is not
             // spoken. The fence's length is the whole opening run, so a
             // closing run must be at least as long.
@@ -215,6 +295,78 @@ impl SpokenFilter {
         }
         self.probe_run = 0;
         self.mode = Mode::Prose;
+        self.prose_char(character, out);
+    }
+
+    fn fence_info_char(&mut self, character: char, out: &mut String) {
+        if character == '\n' {
+            self.fence = Some(Fence {
+                marker: '`',
+                length: self.probe_run,
+            });
+            self.probe_run = 0;
+            self.line_probe.clear();
+            self.line_head.clear();
+            self.flush_block_break(out);
+            self.mode = Mode::CodeLineStart;
+            return;
+        }
+        if character == '`' {
+            // The info string contains a backtick: this is inline code such
+            // as ```foo```, not a fence. Replay the line as prose.
+            self.probe_run = 0;
+            self.replay_probe(character, out);
+            return;
+        }
+        self.line_probe.push(character);
+    }
+
+    fn delimiter_probe_char(&mut self, character: char, out: &mut String) {
+        if character == '\n' {
+            if is_table_delimiter_row(&self.line_probe) {
+                self.table_active = true;
+                self.block_break = true;
+                self.line_probe.clear();
+                self.mode = Mode::LineStart;
+                self.line_head.clear();
+                return;
+            }
+            self.replay_probe(character, out);
+            return;
+        }
+        if is_table_delimiter_char(character) {
+            self.line_probe.push(character);
+            return;
+        }
+        self.replay_probe(character, out);
+    }
+
+    fn table_line_char(&mut self, character: char, out: &mut String) {
+        if character == '|' {
+            // The line is another row of the table: drop it whole, including
+            // the prefix that was still buffered.
+            self.line_probe.clear();
+            self.row_from_line_start = false;
+            self.mode = Mode::TableRow;
+            return;
+        }
+        if character == '\n' {
+            // No pipe on this line: the table ended and the line is prose.
+            self.table_active = false;
+            self.replay_probe(character, out);
+            return;
+        }
+        self.line_probe.push(character);
+    }
+
+    /// Gives a buffered line back to prose, ending with `character`.
+    fn replay_probe(&mut self, character: char, out: &mut String) {
+        self.flush_block_break(out);
+        let probe = std::mem::take(&mut self.line_probe);
+        self.mode = Mode::Prose;
+        for buffered in probe.chars() {
+            self.prose_char(buffered, out);
+        }
         self.prose_char(character, out);
     }
 
@@ -293,6 +445,16 @@ impl SpokenFilter {
             out.push(character);
             return;
         }
+        if character == '|' {
+            // A bare pipe starts a table row. The prose before it has already
+            // flowed and cannot be withdrawn; the rest of the line is not
+            // spoken.
+            self.flush_token(out);
+            self.line_probe.clear();
+            self.row_from_line_start = false;
+            self.mode = Mode::TableRow;
+            return;
+        }
         self.push_token_char(character);
     }
 
@@ -301,7 +463,8 @@ impl SpokenFilter {
             return;
         }
         self.token.push(character);
-        if self.token.len() > OVERLONG_LINK_CHARS && is_bare_link(&self.token) {
+        if self.token.len() > OVERLONG_LINK_CHARS && is_bare_link(bare_link_candidate(&self.token))
+        {
             self.token.clear();
             self.token_dropped = true;
         }
@@ -359,6 +522,47 @@ fn is_bare_link(token: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Strips the wrappers and sentence punctuation around a possible bare link
+/// before its shape is checked: `(https://…)`, `` `https://…` ``, and
+/// `<https://…>.` all name a bare link, while `[anchor](url)` still begins
+/// with its anchor and is left to the inline cleanup.
+fn bare_link_candidate(token: &str) -> &str {
+    token
+        .trim_start_matches(&['(', '`', '<'][..])
+        .trim_end_matches(&[')', '`', '>', '.', ',', ';', ':', '!', '?'][..])
+}
+
+/// Whether one character may appear in a table delimiter row.
+fn is_table_delimiter_char(character: char) -> bool {
+    character.is_whitespace() || matches!(character, '-' | ':' | '|')
+}
+
+/// Whether one line is a GFM table delimiter row such as `| --- | :---: |`
+/// or `--- | ---`. It must contain a pipe and every cell must be hyphens with
+/// optional alignment colons.
+fn is_table_delimiter_row(row: &str) -> bool {
+    let trimmed = row.trim();
+    if !trimmed.contains('|') {
+        return false;
+    }
+    let body = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let body = body.strip_suffix('|').unwrap_or(body);
+    let mut cells = 0usize;
+    for cell in body.split('|') {
+        let cell = cell.trim();
+        if cell.is_empty() {
+            return false;
+        }
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        if cell.is_empty() || !cell.chars().all(|character| character == '-') {
+            return false;
+        }
+        cells += 1;
+    }
+    cells > 0
 }
 
 /// Removes canonical lowercase UUIDv7 tokens from one bare prose token.
@@ -541,6 +745,69 @@ mod tests {
     }
 
     #[test]
+    fn tables_without_leading_pipes_are_filtered_from_the_delimiter_row_on() {
+        // The header prefix before its first pipe has already flowed as prose
+        // and cannot be withdrawn; the rest of the header and every row are
+        // withheld, and the table ends at the first line without a pipe.
+        let reply = "Intro line.\n\
+                     Name | Value\n\
+                     --- | ---\n\
+                     alpha | 1\n\
+                     beta | 2\n\
+                     Outro line.\n";
+        let expected = "Intro line.\nName \nOutro line.\n";
+        assert_eq!(feed_whole(reply), expected);
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), reply),
+            expected,
+            "a delta may split a table without leading pipes at any character"
+        );
+    }
+
+    #[test]
+    fn a_leading_pipe_table_skips_rows_without_leading_pipes_until_prose() {
+        let reply = "| Name | Value |\n\
+                     | --- | --- |\n\
+                     alpha | 1\n\
+                     Outro line.\n";
+        let expected = "\nOutro line.\n";
+        assert_eq!(feed_whole(reply), expected);
+        assert_eq!(feed_by_char(&mut SpokenFilter::new(), reply), expected);
+    }
+
+    #[test]
+    fn a_delimiter_shaped_line_only_starts_a_table_when_it_has_a_pipe() {
+        for reply in [
+            "- a bullet line\n- another bullet\n",
+            ": plain colon line\n",
+            "---\nVisible.\n",
+        ] {
+            assert_eq!(
+                feed_whole(reply),
+                reply,
+                "ordinary prose starting with a dash or colon still speaks"
+            );
+            assert_eq!(feed_by_char(&mut SpokenFilter::new(), reply), reply);
+        }
+    }
+
+    #[test]
+    fn inline_triple_backticks_at_a_line_start_are_prose_not_a_fence() {
+        let reply = "```foo```\nVisible sentence.\n";
+        assert_eq!(feed_whole(reply), reply);
+        assert_eq!(feed_by_char(&mut SpokenFilter::new(), reply), reply);
+
+        let reply = "```foo``` and `bar`\n```rust\nlet secret = 1;\n```\nVisible.\n";
+        let expected = "```foo``` and `bar`\n\nVisible.\n";
+        assert_eq!(feed_whole(reply), expected);
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), reply),
+            expected,
+            "a real fence after an inline-code line still opens and closes"
+        );
+    }
+
+    #[test]
     fn overlong_bare_links_and_paths_are_dropped_but_short_ones_speak() {
         let url = "https://example.com/a/very/long/path/that/keeps/going/on/and/on";
         let path = "/usr/local/share/some/really/long/path/to/a/file.txt";
@@ -572,6 +839,35 @@ mod tests {
             feed_whole(&long_word),
             long_word,
             "a long word without link punctuation is spoken"
+        );
+    }
+
+    #[test]
+    fn overlong_links_wrapped_in_parentheses_or_backticks_are_dropped() {
+        let url = "https://example.com/a/very/long/path/that/keeps/going/on/and/on";
+        let reply = format!("See ({url}), `{url}`; <{url}>. Done.");
+        let spoken = feed_whole(&reply);
+        assert!(!spoken.contains("https://"), "{spoken:?}");
+        assert!(spoken.contains("See "), "{spoken:?}");
+        assert!(spoken.contains("Done."), "{spoken:?}");
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), &reply),
+            spoken,
+            "a delta may split a wrapped link at any character"
+        );
+
+        let short = "See (`https://example.com`) now.";
+        assert_eq!(
+            feed_whole(short),
+            short,
+            "a short wrapped link is still spoken"
+        );
+
+        let markdown = format!("Read [docs]({url}) now.");
+        assert_eq!(
+            feed_whole(&markdown),
+            markdown,
+            "a Markdown link keeps its anchor and target"
         );
     }
 

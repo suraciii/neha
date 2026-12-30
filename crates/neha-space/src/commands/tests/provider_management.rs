@@ -1454,6 +1454,82 @@ async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_c
     assert_eq!(effective(&withdrawn, Some(&unfunded)), None);
 }
 
+#[tokio::test]
+async fn effective_space_default_skips_voice_only_models() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:voice-default",
+        "http://127.0.0.1:9/v1",
+        &["chat"],
+    )
+    .await;
+    let chat = models[0];
+    let voice = Id::new();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let mut view = state.models[&chat].clone();
+        view.id = voice;
+        view.name = "gpt-realtime".to_owned();
+        view.realtime = Some(RealtimeDialogKind::OpenAiRealtime);
+        view.tools = false;
+        view.is_default = false;
+        state.models.insert(voice, view);
+        state.models.get_mut(&chat).unwrap().is_default = true;
+    }
+    let policy = StoredQuotaPolicy {
+        default_monthly_limit_micro_usd: None,
+        default_deployment_model: None,
+        updated_at: 1,
+        updated_by: Some(admin.id),
+    };
+    let effective = |policy: &StoredQuotaPolicy, catalog: Option<&DeploymentModelCatalog>| {
+        effective_space_default_model_id(&space.plane.state.read().unwrap(), policy, catalog)
+    };
+    assert_eq!(effective(&policy, None), Some(chat));
+    let mut voice_catalog = DeploymentModelCatalog {
+        providers: Vec::new(),
+        models: Vec::new(),
+        default_model_id: Some(voice),
+        funded: true,
+        ever_funded: true,
+        web_search: Default::default(),
+    };
+    let mut voice_view = space.plane.state.read().unwrap().models[&voice].clone();
+    voice_view.scope = neha::usage::ProviderScope::Deployment;
+    voice_view.is_default = false;
+    voice_catalog.models.push(voice_view);
+    let deployment_voice = StoredQuotaPolicy {
+        default_deployment_model: Some(voice),
+        ..policy
+    };
+    assert_eq!(
+        effective(&deployment_voice, Some(&voice_catalog)),
+        Some(chat),
+        "a voice-only Deployment default is skipped in favour of the chat default"
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .models
+        .get_mut(&chat)
+        .unwrap()
+        .is_default = false;
+    assert_eq!(
+        effective(&deployment_voice, Some(&voice_catalog)),
+        None,
+        "no voice-only Model becomes the effective default"
+    );
+    assert_eq!(
+        provider,
+        space.plane.state.read().unwrap().models[&chat].provider
+    );
+}
+
 struct UnreadableCatalog;
 
 impl crate::server::DelegatedModels for UnreadableCatalog {
@@ -3344,7 +3420,10 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     assert!(model_of(&space, refresh_model).is_default);
-    assert!(model_of(&space, refresh_model).tools);
+    assert!(
+        !model_of(&space, refresh_model).tools,
+        "the projection masks a speech Model's stale tools override even before refresh heals it"
+    );
     assert_eq!(
         model_of(&space, refresh_model).speech,
         Some(SpeechRole::Transcribe)

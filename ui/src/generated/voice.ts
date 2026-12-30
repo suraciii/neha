@@ -169,7 +169,12 @@ display_name: string,
  * The HTTP synthesis API for a text-to-speech Model; transcription
  * options omit it, and older Spaces omit it entirely.
  */
-api?: VoiceSpeechApi | null, };
+api?: VoiceSpeechApi | null,
+/**
+ * Whether the speech-to-text Model can serve only a streaming session,
+ * never the HTTP transcription endpoint. Older Spaces omit it.
+ */
+streaming_only?: boolean, };
 
 /**
  * The native realtime dialog choices the Space can offer.

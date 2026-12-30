@@ -338,7 +338,8 @@ pub struct RealtimeUsage {
     ///
     /// Like text and audio input, these are included in total
     /// [`Self::input_tokens`]; cached image tokens are included in
-    /// [`Self::cached_input_tokens`].
+    /// [`Self::cached_input_tokens`] and
+    /// [`Self::cached_image_input_tokens`].
     #[serde(default)]
     pub image_input_tokens: u64,
     /// Output text tokens.
@@ -347,9 +348,28 @@ pub struct RealtimeUsage {
     /// Output audio tokens.
     #[serde(default)]
     pub output_audio_tokens: u64,
-    /// Cached input tokens.
+    /// Total cached input tokens.
+    ///
+    /// A Provider may report only this total or also break it down into
+    /// [`Self::cached_text_input_tokens`],
+    /// [`Self::cached_audio_input_tokens`], and
+    /// [`Self::cached_image_input_tokens`]. Pricing never attributes an
+    /// audio or total-only cached count to fresh image tokens.
     #[serde(default)]
     pub cached_input_tokens: u64,
+    /// Cached input text tokens, when the Provider reports the breakdown.
+    #[serde(default)]
+    pub cached_text_input_tokens: u64,
+    /// Cached input audio tokens, when the Provider reports the breakdown.
+    ///
+    /// Audio has no separate cached rate here, so these tokens still bill at
+    /// the audio input rate; the count is retained for modality-isolated
+    /// accounting.
+    #[serde(default)]
+    pub cached_audio_input_tokens: u64,
+    /// Cached input image tokens, when the Provider reports the breakdown.
+    #[serde(default)]
+    pub cached_image_input_tokens: u64,
 }
 
 impl RealtimeUsage {
@@ -361,7 +381,12 @@ impl RealtimeUsage {
     /// zero here because realtime tokens are priced by [`RealtimePricing`].
     #[must_use]
     pub fn to_usage(self) -> Usage {
-        let cache_read = self.cached_input_tokens.min(self.input_tokens);
+        let declared_cached = self.cached_input_tokens.max(
+            self.cached_text_input_tokens
+                .saturating_add(self.cached_audio_input_tokens)
+                .saturating_add(self.cached_image_input_tokens),
+        );
+        let cache_read = declared_cached.min(self.input_tokens);
         Usage {
             uncached_input: self.input_tokens.saturating_sub(cache_read),
             cache_read,
@@ -442,16 +467,37 @@ impl RealtimePricing {
     /// Calculates one realtime response's cost from its detailed tokens.
     #[must_use]
     pub fn calculate(&self, usage: RealtimeUsage) -> CostCalculation {
-        let cached_text = usage.cached_input_tokens.min(usage.input_text_tokens);
+        let detailed_cached = usage
+            .cached_text_input_tokens
+            .saturating_add(usage.cached_audio_input_tokens)
+            .saturating_add(usage.cached_image_input_tokens);
+        // A Provider that reports cached tokens per modality gets them
+        // deducted only from that modality: cached audio never offsets fresh
+        // image tokens, and cached text never offsets audio. Cached audio has
+        // no separate rate here, so it still bills at the audio input rate.
+        // When only a total cached count is reported, allocate at most the
+        // non-image (text + audio) share by proportion and never touch image.
+        let (cached_text, cached_image) = if detailed_cached > 0 {
+            (
+                usage.cached_text_input_tokens.min(usage.input_text_tokens),
+                usage
+                    .cached_image_input_tokens
+                    .min(usage.image_input_tokens),
+            )
+        } else {
+            let non_image = usage
+                .input_text_tokens
+                .saturating_add(usage.input_audio_tokens);
+            if non_image == 0 {
+                (0, 0)
+            } else {
+                let allocated = usage.cached_input_tokens.min(non_image);
+                let cached_text = ((u128::from(allocated) * u128::from(usage.input_text_tokens))
+                    / u128::from(non_image)) as u64;
+                (cached_text, 0)
+            }
+        };
         let uncached_text = usage.input_text_tokens.saturating_sub(cached_text);
-        // Realtime usage reports one total cached-input count. Preserve the
-        // existing text-first allocation, then attribute the remaining cached
-        // tokens to image input. Cached audio has no separate rate and keeps
-        // billing at the ordinary audio input rate.
-        let cached_image = usage
-            .cached_input_tokens
-            .saturating_sub(cached_text)
-            .min(usage.image_input_tokens);
         let uncached_image = usage.image_input_tokens.saturating_sub(cached_image);
         let cached_rate = self
             .cached_text_input_per_million
@@ -1927,6 +1973,9 @@ mod proptests {
             output_text_tokens: 200_000,
             output_audio_tokens: 100_000,
             cached_input_tokens: 250_000,
+            cached_text_input_tokens: 250_000,
+            cached_audio_input_tokens: 0,
+            cached_image_input_tokens: 0,
             image_input_tokens: 0,
         };
         let calculated = pricing.calculate_realtime(usage);
@@ -1996,6 +2045,108 @@ mod proptests {
     }
 
     #[test]
+    fn realtime_cached_tokens_are_deducted_within_their_own_modality() {
+        let pricing = RealtimePricing {
+            text_input_per_million: 4_000_000,
+            text_output_per_million: 16_000_000,
+            audio_input_per_million: 32_000_000,
+            audio_output_per_million: 64_000_000,
+            cached_text_input_per_million: Some(400_000),
+            image_input_per_million: Some(5_000_000),
+            cached_image_input_per_million: Some(500_000),
+        };
+        // 90k of 100k audio tokens are cached, but no image token is cached:
+        // cached audio must never discount the 100k fresh image tokens.
+        let usage = RealtimeUsage {
+            input_tokens: 300_000,
+            input_text_tokens: 100_000,
+            input_audio_tokens: 100_000,
+            image_input_tokens: 100_000,
+            cached_input_tokens: 100_000,
+            cached_text_input_tokens: 10_000,
+            cached_audio_input_tokens: 90_000,
+            cached_image_input_tokens: 0,
+            ..RealtimeUsage::default()
+        };
+        let calculated = pricing.calculate(usage);
+        assert_eq!(
+            calculated.cost_micro_usd,
+            364_000 + 3_200_000 + 500_000,
+            "10k cached text, 100k audio at audio rate, 100k fresh image at image rate"
+        );
+        assert_eq!(calculated.cache_savings_micro_usd, 36_000);
+        assert_eq!(
+            usage.to_usage(),
+            Usage {
+                uncached_input: 200_000,
+                cache_read: 100_000,
+                ..Usage::default()
+            }
+        );
+
+        // Detailed cached image and text are each deducted; audio cache still
+        // cannot spill into either.
+        let usage = RealtimeUsage {
+            input_tokens: 300_000,
+            input_text_tokens: 100_000,
+            input_audio_tokens: 100_000,
+            image_input_tokens: 100_000,
+            cached_input_tokens: 70_000,
+            cached_text_input_tokens: 20_000,
+            cached_audio_input_tokens: 0,
+            cached_image_input_tokens: 50_000,
+            ..RealtimeUsage::default()
+        };
+        let calculated = pricing.calculate(usage);
+        assert_eq!(calculated.cost_micro_usd, 328_000 + 3_200_000 + 275_000);
+        assert_eq!(calculated.cache_savings_micro_usd, 297_000);
+    }
+
+    #[test]
+    fn realtime_total_only_cached_tokens_are_split_across_non_image_modalities() {
+        let pricing = RealtimePricing {
+            text_input_per_million: 4_000_000,
+            text_output_per_million: 16_000_000,
+            audio_input_per_million: 32_000_000,
+            audio_output_per_million: 64_000_000,
+            cached_text_input_per_million: Some(400_000),
+            image_input_per_million: Some(5_000_000),
+            cached_image_input_per_million: Some(500_000),
+        };
+        // Only a total cached count: allocate across text (300k) and audio
+        // (100k) in proportion; the 500k fresh images get no cache discount.
+        let usage = RealtimeUsage {
+            input_tokens: 900_000,
+            input_text_tokens: 300_000,
+            input_audio_tokens: 100_000,
+            image_input_tokens: 500_000,
+            cached_input_tokens: 200_000,
+            ..RealtimeUsage::default()
+        };
+        let calculated = pricing.calculate(usage);
+        // 150k cached + 150k uncached text, 100k audio, 500k fresh image.
+        assert_eq!(
+            calculated.cost_micro_usd,
+            600_000 + 60_000 + 3_200_000 + 2_500_000
+        );
+        assert_eq!(calculated.cache_savings_micro_usd, 540_000);
+
+        // A total that exceeds the non-image tokens still never discounts
+        // images.
+        let usage = RealtimeUsage {
+            input_tokens: 300_000,
+            input_text_tokens: 0,
+            input_audio_tokens: 0,
+            image_input_tokens: 300_000,
+            cached_input_tokens: 250_000,
+            ..RealtimeUsage::default()
+        };
+        let calculated = pricing.calculate(usage);
+        assert_eq!(calculated.cost_micro_usd, 1_500_000);
+        assert_eq!(calculated.cache_savings_micro_usd, 0);
+    }
+
+    #[test]
     fn realtime_pricing_bills_unattributed_tokens_at_the_conservative_max_rate() {
         let pricing = RealtimePricing {
             text_input_per_million: 4_000_000,
@@ -2028,6 +2179,9 @@ mod proptests {
             output_text_tokens: 250_000,
             output_audio_tokens: 0,
             cached_input_tokens: 0,
+            cached_text_input_tokens: 0,
+            cached_audio_input_tokens: 0,
+            cached_image_input_tokens: 0,
         };
         let partial_calc = pricing.calculate(partial);
         assert_eq!(
@@ -2058,6 +2212,7 @@ mod proptests {
             input_tokens: 200_000,
             image_input_tokens: 200_000,
             cached_input_tokens: 50_000,
+            cached_image_input_tokens: 50_000,
             ..RealtimeUsage::default()
         };
         let calculated = model.calculate_realtime(usage);
@@ -2129,6 +2284,7 @@ mod proptests {
             input_tokens: 1_000_000,
             image_input_tokens: 1_000_000,
             cached_input_tokens: 250_000,
+            cached_image_input_tokens: 250_000,
             ..RealtimeUsage::default()
         });
         assert_eq!(cached.cost_micro_usd, 100_000 + 3_000_000);

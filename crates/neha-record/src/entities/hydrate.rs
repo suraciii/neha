@@ -1730,7 +1730,9 @@ fn hydrate_hot_projections(
             max_output,
             reads_images: parse_bool("models", &row.model_id, "reads_images", row.reads_images)?,
             thinks: parse_bool("models", &row.model_id, "thinks", row.thinks)?,
-            tools: parse_bool("models", &row.model_id, "tools", row.tools)? && realtime.is_none(),
+            tools: parse_bool("models", &row.model_id, "tools", row.tools)?
+                && realtime.is_none()
+                && speech.is_none(),
             thinking,
             thinking_levels,
             source,
@@ -3466,8 +3468,8 @@ mod tests {
             "an old record without speech metadata falls back to the name"
         );
         assert!(
-            hydrated.models[&ids[5]].tools,
-            "hydration preserves the old record until refresh/edit heals it"
+            !hydrated.models[&ids[5]].tools,
+            "a derived speech role masks the stale tools override in the projected view"
         );
         assert_eq!(
             hydrated.models[&ids[6]].realtime,

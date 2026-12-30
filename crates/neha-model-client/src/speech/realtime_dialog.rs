@@ -55,6 +55,13 @@ const DELEGATE_TOOL: &str = "delegate_to_bot";
 const INPUT_QUEUE_CAPACITY: usize = 64;
 /// How often the session sends a WebSocket ping to keep an idle socket alive.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// How long the session waits for the Provider's Pong before treating the
+/// connection as dead.
+const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most unsettled speech markers the adapter retains; older ones are
+/// evicted so a Provider that never finishes an item cannot grow memory
+/// without bound.
+const MAX_SPEECHES: usize = 32;
 /// How long the session waits for `session.created` and then `session.updated`
 /// before the connection counts as failed.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -140,7 +147,12 @@ pub enum RealtimeDialogEvent {
     /// audio. Nothing precedes it.
     Ready,
     /// The Provider heard the user begin speaking.
-    InputStarted,
+    InputStarted {
+        /// The user audio item the Provider named for this utterance, when
+        /// it reported one (from `speech_started` or the user item created
+        /// for it).
+        item_id: Option<String>,
+    },
     /// The Provider's current text of the user utterance in progress.
     InputDelta {
         /// The conversation item the utterance belongs to.
@@ -216,6 +228,10 @@ pub enum RealtimeDialogEvent {
         call_id: String,
         /// The conversation item carrying the call.
         item_id: String,
+        /// The response the call belongs to, when the Provider reported one
+        /// on the item or through `response.created`; a caller can reject a
+        /// call whose response has already ended.
+        response_id: Option<String>,
         /// The tool name, such as `delegate_to_bot`.
         name: String,
         /// The raw JSON string of arguments the model generated.
@@ -939,8 +955,10 @@ async fn dialog_task(
     let mut ping =
         tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pong_deadline: Option<tokio::time::Instant> = None;
     let _ = events.send(RealtimeDialogEvent::Ready);
     let outcome = loop {
+        let mut pong_received = false;
         let step = tokio::select! {
             control = control.recv() => {
                 handle_control(control, &mut writer, &mut state).await
@@ -949,9 +967,37 @@ async fn dialog_task(
                 handle_audio(audio, &mut writer, &mut resampler, &mut state).await
             }
             frame = reader.next() => {
-                handle_frame(frame, &mut writer, &events, &mut state, &secrets).await
+                let result = handle_frame(
+                    frame,
+                    &mut writer,
+                    &events,
+                    &mut state,
+                    &secrets,
+                    &mut pong_received,
+                )
+                .await;
+                if pong_received {
+                    pong_deadline = None;
+                }
+                result
             }
-            _ = ping.tick() => send_ping(&mut writer).await,
+            _ = ping.tick() => {
+                match send_ping(&mut writer).await {
+                    Ok(step) => {
+                        if pong_deadline.is_none() {
+                            pong_deadline =
+                                Some(tokio::time::Instant::now() + PONG_TIMEOUT);
+                        }
+                        Ok(step)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            _ = tokio::time::sleep_until(pong_deadline.unwrap_or_else(tokio::time::Instant::now)), if pong_deadline.is_some() => {
+                Err(timeout_error(
+                    "the realtime dialog Provider stopped answering WebSocket pings",
+                ))
+            }
         };
         match step {
             Ok(Step::Continue) => {}
@@ -984,6 +1030,14 @@ struct DialogState {
     audio_bytes: u64,
     /// Qwen-Omni's cumulative input transcription so far, by item id.
     input_partial: HashMap<String, String>,
+    /// The last user item `conversation.item.created` named, waiting for its
+    /// `speech_started` when that event carries no item id.
+    pending_input_item: Option<String>,
+    /// A held trailing PCM16 byte between Qwen-Omni audio chunks.
+    pcm_carry: Option<u8>,
+    /// Which assistant transcript stream (audio transcript or text) has
+    /// already spoken for an item, so a dual stream is not emitted twice.
+    transcript_sources: HashMap<String, TranscriptSource>,
     /// Utterances whose `speech_started` arrived, oldest first.
     speeches: VecDeque<Speech>,
     /// Function calls being assembled or already reported, by item id.
@@ -993,6 +1047,8 @@ struct DialogState {
     started_items: HashSet<String>,
     /// The last assistant message item the Provider began.
     active_item: Option<String>,
+    /// The response `response.created` most recently announced.
+    active_response_id: Option<String>,
     /// Whether a response is active (or was asked for and has not ended).
     active_response: bool,
     /// A `response.create` waiting for the active response to end.
@@ -1006,10 +1062,18 @@ struct Speech {
     end_ms: Option<u64>,
 }
 
+/// One of Qwen-Omni's two assistant transcript streams for an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TranscriptSource {
+    AudioTranscript,
+    Text,
+}
+
 /// One function call item while its arguments arrive.
 #[derive(Default)]
 struct ToolCallState {
     call_id: Option<String>,
+    response_id: Option<String>,
     name: Option<String>,
     arguments: String,
     finalized: bool,
@@ -1024,11 +1088,55 @@ impl DialogState {
 
     fn start_speech(&mut self, item_id: Option<&str>) {
         let start_ms = self.audio_ms();
-        self.speeches.push_back(Speech {
+        self.record_speech(Speech {
             item_id: item_id.map(ToOwned::to_owned),
             start_ms,
             end_ms: None,
         });
+    }
+
+    /// Retains one speech marker, evicting the oldest beyond the bound.
+    fn record_speech(&mut self, speech: Speech) {
+        if self.speeches.len() >= MAX_SPEECHES {
+            self.speeches.pop_front();
+            tracing::debug!(
+                target: "neha::model",
+                event = "model.realtime_dialog_speech_evicted",
+                limit = MAX_SPEECHES,
+                "evicting the oldest speech marker"
+            );
+        }
+        self.speeches.push_back(speech);
+    }
+
+    /// Names the most recent unnamed speech marker with `item_id`, if any.
+    fn name_latest_speech(&mut self, item_id: &str) -> bool {
+        let Some(speech) = self.speeches.back_mut() else {
+            return false;
+        };
+        if speech.item_id.is_some() {
+            return false;
+        }
+        speech.item_id = Some(item_id.to_owned());
+        true
+    }
+
+    /// Whether an assistant transcript source should be emitted for `item_id`.
+    ///
+    /// Qwen-Omni may stream the same text through both the audio-transcript
+    /// and text events; the first source seen for an item wins so the caller
+    /// does not receive every transcript twice. OpenAI keeps both streams.
+    fn accept_transcript(&mut self, item_id: &str, source: TranscriptSource) -> bool {
+        if self.dialect != DialogDialect::QwenOmni || item_id.is_empty() {
+            return true;
+        }
+        match self.transcript_sources.get(item_id) {
+            Some(existing) => *existing == source,
+            None => {
+                self.transcript_sources.insert(item_id.to_owned(), source);
+                true
+            }
+        }
     }
 
     fn stop_speech(&mut self, item_id: Option<&str>) {
@@ -1056,7 +1164,7 @@ impl DialogState {
             }
             // The Provider stopped speech whose start it never reported;
             // record a zero-length utterance so its transcript still pairs up.
-            None => self.speeches.push_back(Speech {
+            None => self.record_speech(Speech {
                 item_id: item_id.map(ToOwned::to_owned),
                 start_ms: end_ms,
                 end_ms: Some(end_ms),
@@ -1086,11 +1194,14 @@ impl DialogState {
         end_ms.saturating_sub(speech.start_ms)
     }
 
-    fn record_tool_call(&mut self, item: &Value) {
+    fn record_tool_call(&mut self, item: &Value, response_id: Option<&str>) {
         let Some(item_id) = item.get("id").and_then(Value::as_str) else {
             return;
         };
         let tool = self.tool_calls.entry(item_id.to_owned()).or_default();
+        if let Some(response_id) = response_id.filter(|id| !id.is_empty()) {
+            tool.response_id = Some(response_id.to_owned());
+        }
         if let Some(call_id) = item.get("call_id").and_then(Value::as_str) {
             tool.call_id = Some(call_id.to_owned());
         }
@@ -1122,11 +1233,16 @@ impl DialogState {
         let (Some(call_id), Some(name)) = (tool.call_id.clone(), tool.name.clone()) else {
             return;
         };
+        let response_id = tool
+            .response_id
+            .clone()
+            .or_else(|| self.active_response_id.clone());
         tool.emitted = true;
         let arguments = std::mem::take(&mut tool.arguments);
         let _ = events.send(RealtimeDialogEvent::ToolCall {
             call_id,
             item_id: item_id.to_owned(),
+            response_id,
             name,
             arguments,
         });
@@ -1308,7 +1424,20 @@ async fn handle_audio(
     state.audio_bytes += chunk.len() as u64;
     let payload = match state.dialect {
         DialogDialect::OpenAi => resampler.push(&chunk),
-        DialogDialect::QwenOmni => chunk,
+        DialogDialect::QwenOmni => {
+            // Qwen-Omni takes raw PCM16; hold one odd trailing byte until the
+            // next chunk completes its sample instead of sending half a frame.
+            let mut bytes =
+                Vec::with_capacity(chunk.len() + usize::from(state.pcm_carry.is_some()));
+            if let Some(carry) = state.pcm_carry.take() {
+                bytes.push(carry);
+            }
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() % 2 == 1 {
+                state.pcm_carry = bytes.pop();
+            }
+            bytes
+        }
     };
     if payload.is_empty() {
         // An odd trailing byte or a too-short chunk waits for more input.
@@ -1343,6 +1472,7 @@ async fn handle_frame(
     events: &mpsc::UnboundedSender<RealtimeDialogEvent>,
     state: &mut DialogState,
     secrets: &SecretSet,
+    pong_received: &mut bool,
 ) -> Result<Step, ModelError> {
     match frame {
         None | Some(Ok(Message::Close(_))) => Err(closed_error()),
@@ -1352,9 +1482,11 @@ async fn handle_frame(
             };
             handle_event(&value, writer, events, state, secrets).await
         }
-        Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {
+        Some(Ok(Message::Pong(_))) => {
+            *pong_received = true;
             Ok(Step::Continue)
         }
+        Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Frame(_))) => Ok(Step::Continue),
         Some(Err(error)) => Err(ws_error(error)),
     }
 }
@@ -1410,6 +1542,32 @@ async fn handle_event(
             }
             return Err(stream_error(value, secrets));
         }
+        "conversation.item.created" => {
+            // OpenAI and Qwen may name the user audio item here before or
+            // after `speech_started`; keep it for the matching InputStarted
+            // and the speech audio timeline.
+            let Some(item) = value.get("item") else {
+                return Ok(Step::Continue);
+            };
+            let Some(item_id) = item.get("id").and_then(Value::as_str) else {
+                return Ok(Step::Continue);
+            };
+            let role = item.get("role").and_then(Value::as_str);
+            let item_type = item.get("type").and_then(Value::as_str);
+            let is_user = match role {
+                Some(role) => role == "user",
+                None => item_type.is_none_or(|kind| kind == "message" || kind == "input_audio"),
+            };
+            if is_user
+                && !state.name_latest_speech(item_id)
+                && !state
+                    .speeches
+                    .iter()
+                    .any(|speech| speech.item_id.as_deref() == Some(item_id))
+            {
+                state.pending_input_item = Some(item_id.to_owned());
+            }
+        }
         "conversation.item.input_audio_transcription.delta" => {
             let item_id = text("item_id").unwrap_or_default().to_owned();
             if state.dialect == DialogDialect::QwenOmni {
@@ -1458,23 +1616,30 @@ async fn handle_event(
             if state.dialect == DialogDialect::QwenOmni {
                 state.input_partial.clear();
             }
-            state.start_speech(text("item_id"));
+            let item_id = text("item_id")
+                .or_else(|| value.pointer("/item/id").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+                .or_else(|| state.pending_input_item.take());
+            state.pending_input_item = None;
+            state.start_speech(item_id.as_deref());
             // The user has the floor; a context response waiting for the
             // interrupted response is superseded by the user's turn.
             state.pending_response = None;
-            let _ = events.send(RealtimeDialogEvent::InputStarted);
+            let _ = events.send(RealtimeDialogEvent::InputStarted { item_id });
         }
         "input_audio_buffer.speech_stopped" => {
             state.stop_speech(text("item_id"));
         }
         "response.created" => {
             state.active_response = true;
+            state.transcript_sources.clear();
             let response_id = value
                 .pointer("/response/id")
                 .and_then(Value::as_str)
                 .or_else(|| value.get("response_id").and_then(Value::as_str))
                 .unwrap_or_default()
                 .to_owned();
+            state.active_response_id = (!response_id.is_empty()).then(|| response_id.clone());
             let _ = events.send(RealtimeDialogEvent::ResponseStarted { response_id });
         }
         "response.output_item.added" => {
@@ -1497,7 +1662,7 @@ async fn handle_event(
                         });
                     }
                 }
-                Some("function_call") => state.record_tool_call(item),
+                Some("function_call") => state.record_tool_call(item, Some(response_id.as_str())),
                 _ => {}
             }
         }
@@ -1558,7 +1723,7 @@ async fn handle_event(
                     }
                 }
                 Some("function_call") => {
-                    state.record_tool_call(item);
+                    state.record_tool_call(item, Some(response_id.as_str()));
                     let tool = state.tool_calls.entry(item_id.clone()).or_default();
                     tool.finalized = true;
                     if let Some(arguments) = item
@@ -1604,6 +1769,14 @@ async fn handle_event(
                 .map(ToOwned::to_owned)
                 .or_else(|| state.active_item.clone())
                 .unwrap_or_default();
+            let source = if kind.contains("audio_transcript") {
+                TranscriptSource::AudioTranscript
+            } else {
+                TranscriptSource::Text
+            };
+            if !state.accept_transcript(&item_id, source) {
+                return Ok(Step::Continue);
+            }
             let _ = events.send(RealtimeDialogEvent::OutputTranscriptDelta {
                 item_id,
                 delta: text("delta").unwrap_or_default().to_owned(),
@@ -1617,6 +1790,14 @@ async fn handle_event(
                 .map(ToOwned::to_owned)
                 .or_else(|| state.active_item.clone())
                 .unwrap_or_default();
+            let source = if kind.contains("audio_transcript") {
+                TranscriptSource::AudioTranscript
+            } else {
+                TranscriptSource::Text
+            };
+            if !state.accept_transcript(&item_id, source) {
+                return Ok(Step::Continue);
+            }
             let _ = events.send(RealtimeDialogEvent::OutputTranscriptDone {
                 item_id,
                 transcript: text("transcript")
@@ -1649,6 +1830,8 @@ async fn handle_event(
             state.started_items.clear();
             state.tool_calls.clear();
             state.active_item = None;
+            state.active_response_id = None;
+            state.transcript_sources.clear();
             state.flush_pending_response(writer).await?;
         }
         _ => {}
@@ -1692,18 +1875,29 @@ fn realtime_usage(usage: &Value) -> RealtimeUsage {
     let image_input_tokens = field(input_details, "image_tokens");
     let output_text_tokens = field(output_details, "text_tokens");
     let output_audio_tokens = field(output_details, "audio_tokens");
-    let cached_input_tokens = match input_details.and_then(|details| details.get("cached_tokens")) {
-        Some(Value::Number(_)) => field(input_details, "cached_tokens"),
-        Some(details @ Value::Object(_)) => field(Some(details), "text_tokens")
-            .saturating_add(field(Some(details), "audio_tokens"))
-            .saturating_add(field(Some(details), "image_tokens")),
-        _ => {
-            let details = input_details.and_then(|details| details.get("cached_tokens_details"));
-            field(details, "text_tokens")
-                .saturating_add(field(details, "audio_tokens"))
-                .saturating_add(field(details, "image_tokens"))
-        }
-    };
+    // Cached input may be only a total (`cached_tokens`) or broken down by
+    // modality (`cached_tokens_details`, or the legacy `cached_tokens`
+    // object). Keep the per-modality counts so pricing never spends an audio
+    // cache on fresh image tokens.
+    let cached_details = input_details
+        .and_then(|details| details.get("cached_tokens_details"))
+        .filter(|details| details.is_object())
+        .or_else(|| {
+            input_details
+                .and_then(|details| details.get("cached_tokens"))
+                .filter(|details| details.is_object())
+        });
+    let cached_text_input_tokens = field(cached_details, "text_tokens");
+    let cached_audio_input_tokens = field(cached_details, "audio_tokens");
+    let cached_image_input_tokens = field(cached_details, "image_tokens");
+    let cached_from_details = cached_text_input_tokens
+        .saturating_add(cached_audio_input_tokens)
+        .saturating_add(cached_image_input_tokens);
+    let cached_input_tokens = input_details
+        .and_then(|details| details.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(cached_from_details)
+        .max(cached_from_details);
     let input_tokens = match field(Some(usage), "input_tokens") {
         0 => input_text_tokens
             .saturating_add(input_audio_tokens)
@@ -1723,6 +1917,9 @@ fn realtime_usage(usage: &Value) -> RealtimeUsage {
         output_text_tokens,
         output_audio_tokens,
         cached_input_tokens,
+        cached_text_input_tokens,
+        cached_audio_input_tokens,
+        cached_image_input_tokens,
     }
 }
 

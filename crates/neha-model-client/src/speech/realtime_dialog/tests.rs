@@ -18,11 +18,12 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::super::ws::Resampler16To24;
 use super::{
-    DialogControl, DialogDialect, INPUT_QUEUE_CAPACITY, MAX_TOOL_OUTPUT_IMAGE_BYTES,
-    RealtimeDialogConnection, RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession,
-    RealtimeToolDefinition, RealtimeToolOutputPart, RealtimeUsage, UNTRUSTED_TOOL_IMAGE_NOTICE,
-    openai_realtime_endpoint, prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates,
-    realtime_usage, session_update,
+    DialogControl, DialogDialect, DialogState, INPUT_QUEUE_CAPACITY, MAX_SPEECHES,
+    MAX_TOOL_OUTPUT_IMAGE_BYTES, RealtimeDialogConnection, RealtimeDialogEvent,
+    RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition, RealtimeToolOutputPart,
+    RealtimeUsage, TranscriptSource, UNTRUSTED_TOOL_IMAGE_NOTICE, openai_realtime_endpoint,
+    prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates, realtime_usage,
+    session_update,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -513,10 +514,12 @@ async fn openai_realtime_dialog_speaks_the_ga_protocol_and_maps_events() {
     ));
 
     assert!(session.send_pcm16(&ramp()));
-    assert!(matches!(
-        next_session_event(&mut session).await,
-        RealtimeDialogEvent::InputStarted
-    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputStarted { item_id } => {
+            assert_eq!(item_id.as_deref(), Some("item_u1"));
+        }
+        other => panic!("expected user speech to start, got {other:?}"),
+    }
     assert!(session.send_pcm16(&ramp()));
     match next_session_event(&mut session).await {
         RealtimeDialogEvent::InputDelta { item_id, delta } => {
@@ -604,6 +607,9 @@ async fn openai_realtime_dialog_speaks_the_ga_protocol_and_maps_events() {
                 output_text_tokens: 5,
                 output_audio_tokens: 15,
                 cached_input_tokens: 10,
+                cached_text_input_tokens: 8,
+                cached_audio_input_tokens: 2,
+                cached_image_input_tokens: 0,
             }
         ),
         other => panic!("expected usage before the response finishes, got {other:?}"),
@@ -1021,11 +1027,17 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
         RealtimeDialogEvent::ToolCall {
             call_id,
             item_id,
+            response_id,
             name,
             arguments,
         } => {
             assert_eq!(call_id, "call_1");
             assert_eq!(item_id, "fc_1");
+            assert_eq!(
+                response_id.as_deref(),
+                Some("resp_1"),
+                "the tool call names the response it belongs to"
+            );
             assert_eq!(name, "delegate_to_bot");
             assert_eq!(arguments, "{\"instruction\":\"summarize\"}");
         }
@@ -1099,6 +1111,9 @@ fn usage_maps_text_audio_and_cached_tokens() {
             output_text_tokens: 5,
             output_audio_tokens: 15,
             cached_input_tokens: 10,
+            cached_text_input_tokens: 8,
+            cached_audio_input_tokens: 2,
+            cached_image_input_tokens: 0,
         }
     );
     let folded: Usage = usage.into();
@@ -1136,6 +1151,9 @@ fn usage_maps_text_audio_and_cached_tokens() {
             output_text_tokens: 2,
             output_audio_tokens: 6,
             cached_input_tokens: 4,
+            cached_text_input_tokens: 3,
+            cached_audio_input_tokens: 1,
+            cached_image_input_tokens: 0,
         }
     );
 
@@ -1167,6 +1185,9 @@ fn usage_maps_text_audio_and_cached_tokens() {
             output_text_tokens: 10,
             output_audio_tokens: 20,
             cached_input_tokens: 20,
+            cached_text_input_tokens: 10,
+            cached_audio_input_tokens: 5,
+            cached_image_input_tokens: 5,
         }
     );
 }
@@ -1773,9 +1794,10 @@ async fn the_session_pings_the_provider_every_twenty_seconds() {
         complete_handshake(&mut socket, &seen).await;
         while let Some(frame) = socket.next().await {
             match frame {
-                Ok(Message::Ping(_)) => {
+                Ok(Message::Ping(payload)) => {
                     seen.lock().unwrap().pings += 1;
                     notifier.notify_one();
+                    socket.send(Message::Pong(payload)).await.unwrap();
                 }
                 Ok(Message::Close(_)) | Err(_) => break,
                 Ok(Message::Text(text)) => seen
@@ -2058,10 +2080,12 @@ async fn a_late_tool_output_after_barge_sends_no_response() {
         }
         other => panic!("expected a started response, got {other:?}"),
     }
-    assert!(matches!(
-        next_session_event(&mut session).await,
-        RealtimeDialogEvent::InputStarted
-    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputStarted { item_id } => {
+            assert_eq!(item_id.as_deref(), Some("item_u1"));
+        }
+        other => panic!("expected user speech to start, got {other:?}"),
+    }
     session
         .send_tool_output_parts(
             "call_late",
@@ -2393,6 +2417,28 @@ async fn qwen_omni_realtime_dialog_speaks_the_dashscope_protocol_and_maps_events
             }),
         )
         .await;
+        // Qwen-Omni may repeat the same item's transcript on the text stream;
+        // the adapter must not emit the item's transcript twice.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.text.delta",
+                "response_id": "resp_q",
+                "item_id": "item_1",
+                "delta": "Hello",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.text.done",
+                "response_id": "resp_q",
+                "item_id": "item_1",
+                "text": "Hello",
+            }),
+        )
+        .await;
         send_json(
             &mut socket,
             &json!({
@@ -2443,10 +2489,12 @@ async fn qwen_omni_realtime_dialog_speaks_the_dashscope_protocol_and_maps_events
         RealtimeDialogEvent::Ready
     ));
     assert!(session.send_pcm16(&ramp()));
-    assert!(matches!(
-        next_session_event(&mut session).await,
-        RealtimeDialogEvent::InputStarted
-    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputStarted { item_id } => {
+            assert_eq!(item_id.as_deref(), Some("item_u1"));
+        }
+        other => panic!("expected user speech to start, got {other:?}"),
+    }
     assert!(session.send_pcm16(&ramp()));
     match next_session_event(&mut session).await {
         RealtimeDialogEvent::InputDelta { item_id, delta } => {
@@ -2534,6 +2582,9 @@ async fn qwen_omni_realtime_dialog_speaks_the_dashscope_protocol_and_maps_events
                 output_text_tokens: 5,
                 output_audio_tokens: 15,
                 cached_input_tokens: 0,
+                cached_text_input_tokens: 0,
+                cached_audio_input_tokens: 0,
+                cached_image_input_tokens: 0,
             }
         ),
         other => panic!("expected usage before the response finishes, got {other:?}"),
@@ -2697,11 +2748,17 @@ async fn qwen_omni_tools_are_nested_and_tool_output_requests_a_response() {
         RealtimeDialogEvent::ToolCall {
             call_id,
             item_id,
+            response_id,
             name,
             arguments,
         } => {
             assert_eq!(call_id, "call_q");
             assert_eq!(item_id, "fc_1");
+            assert_eq!(
+                response_id.as_deref(),
+                Some("resp_1"),
+                "the Qwen tool call names the response it belongs to"
+            );
             assert_eq!(name, "delegate_to_bot");
             assert_eq!(arguments, "{\"instruction\":\"check\"}");
         }
@@ -3493,4 +3550,340 @@ async fn benign_race_error_codes_keep_the_session_open_while_other_errors_remain
     no_more_session_events(&mut session).await;
     drop(session);
     assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[test]
+fn realtime_usage_keeps_total_only_cached_tokens_without_a_modality_breakdown() {
+    let usage = realtime_usage(&json!({
+        "input_tokens": 100,
+        "output_tokens": 5,
+        "input_token_details": {
+            "text_tokens": 60,
+            "audio_tokens": 40,
+            "cached_tokens": 30,
+        },
+        "output_token_details": {"text_tokens": 1, "audio_tokens": 4},
+    }));
+    assert_eq!(
+        usage,
+        RealtimeUsage {
+            input_tokens: 100,
+            output_tokens: 5,
+            input_text_tokens: 60,
+            input_audio_tokens: 40,
+            image_input_tokens: 0,
+            output_text_tokens: 1,
+            output_audio_tokens: 4,
+            cached_input_tokens: 30,
+            cached_text_input_tokens: 0,
+            cached_audio_input_tokens: 0,
+            cached_image_input_tokens: 0,
+        },
+        "a flat cached_tokens total is kept; pricing must not attribute it to images"
+    );
+
+    // The legacy object form of cached_tokens still provides per-modality
+    // details when cached_tokens_details is absent.
+    let usage = realtime_usage(&json!({
+        "input_tokens": 100,
+        "input_token_details": {
+            "text_tokens": 60,
+            "audio_tokens": 40,
+            "cached_tokens": {"text_tokens": 7, "audio_tokens": 3},
+        },
+    }));
+    assert_eq!(usage.cached_input_tokens, 10);
+    assert_eq!(usage.cached_text_input_tokens, 7);
+    assert_eq!(usage.cached_audio_input_tokens, 3);
+    assert_eq!(usage.cached_image_input_tokens, 0);
+}
+
+#[test]
+fn dialog_speech_markers_are_bounded_and_evict_the_oldest() {
+    let mut state = DialogState {
+        dialect: DialogDialect::QwenOmni,
+        ..DialogState::default()
+    };
+    for index in 0..(MAX_SPEECHES + 4) {
+        let item = format!("item_{index}");
+        state.start_speech(Some(&item));
+    }
+    assert_eq!(state.speeches.len(), MAX_SPEECHES);
+    assert_eq!(
+        state
+            .speeches
+            .front()
+            .and_then(|speech| speech.item_id.as_deref()),
+        Some("item_4"),
+        "the oldest markers are evicted first"
+    );
+    assert_eq!(
+        state
+            .speeches
+            .back()
+            .and_then(|speech| speech.item_id.as_deref()),
+        Some("item_35")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_ends_when_the_provider_stops_answering_pings() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        // Keep the socket open but never read or answer the Ping. Reading it
+        // would let tungstenite queue its automatic Pong.
+        let _held = socket;
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    let event = tokio::time::timeout(Duration::from_secs(60), session.events().recv())
+        .await
+        .expect("an unanswered Ping times out")
+        .expect("the session reports an error instead of closing silently");
+    match event {
+        RealtimeDialogEvent::Error(ModelError::Transport {
+            kind: TransportKind::Timeout,
+            detail,
+        }) => assert_eq!(
+            detail,
+            "the realtime dialog Provider stopped answering WebSocket pings"
+        ),
+        other => panic!("expected a Ping timeout error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    drop(session);
+    task.abort();
+}
+
+#[tokio::test]
+async fn qwen_input_started_takes_item_id_from_conversation_item_created() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.created",
+                "item": {"id": "item_a", "type": "message", "role": "assistant"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.created",
+                "item": {"id": "item_u2", "type": "message", "role": "user"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputStarted { item_id } => assert_eq!(
+            item_id.as_deref(),
+            Some("item_u2"),
+            "the user item created before speech_started supplies the id"
+        ),
+        other => panic!("expected user speech to start, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn qwen_odd_pcm_chunks_keep_whole_samples() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        let first = next_json(&mut socket, &seen).await;
+        assert_eq!(first["type"], "input_audio_buffer.append");
+        assert_eq!(
+            STANDARD.decode(first["audio"].as_str().unwrap()).unwrap(),
+            vec![1, 2, 3, 4],
+            "the held byte completes the next chunk's first sample"
+        );
+        let second = next_json(&mut socket, &seen).await;
+        assert_eq!(second["type"], "input_audio_buffer.append");
+        assert_eq!(
+            STANDARD.decode(second["audio"].as_str().unwrap()).unwrap(),
+            vec![5, 6]
+        );
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_odd", "status": "in_progress"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    assert!(session.send_pcm16(&[1]));
+    assert!(session.send_pcm16(&[2, 3, 4]));
+    assert!(session.send_pcm16(&[5, 6]));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_odd");
+        }
+        other => panic!("expected the response after whole-sample appends, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames.len(),
+        3,
+        "session.update and two whole-sample appends"
+    );
+    assert_eq!(appended_audio(&seen), vec![1, 2, 3, 4, 5, 6]);
+    assert_qwen_event_ids(&seen);
+    assert!(seen.closed);
+}
+
+#[test]
+fn qwen_dual_transcript_streams_emit_only_the_first_source_per_item() {
+    let mut qwen = DialogState {
+        dialect: DialogDialect::QwenOmni,
+        ..DialogState::default()
+    };
+    assert!(qwen.accept_transcript("item_a", TranscriptSource::AudioTranscript));
+    assert!(qwen.accept_transcript("item_a", TranscriptSource::AudioTranscript));
+    assert!(!qwen.accept_transcript("item_a", TranscriptSource::Text));
+    assert!(qwen.accept_transcript("item_b", TranscriptSource::Text));
+    assert!(!qwen.accept_transcript("item_b", TranscriptSource::AudioTranscript));
+
+    // OpenAI keeps both transcript streams unchanged.
+    let mut openai = DialogState {
+        dialect: DialogDialect::OpenAi,
+        ..DialogState::default()
+    };
+    assert!(openai.accept_transcript("item_a", TranscriptSource::AudioTranscript));
+    assert!(openai.accept_transcript("item_a", TranscriptSource::Text));
+}
+
+#[test]
+fn tool_call_response_id_prefers_the_item_then_the_active_response() {
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+    let mut state = DialogState {
+        dialect: DialogDialect::OpenAi,
+        active_response_id: Some("resp_active".to_owned()),
+        ..DialogState::default()
+    };
+
+    // The item's own response id wins over the active response.
+    state.record_tool_call(
+        &json!({
+            "id": "fc_item",
+            "type": "function_call",
+            "call_id": "call_item",
+            "name": "delegate_to_bot",
+            "arguments": "{}",
+        }),
+        Some("resp_item"),
+    );
+    state.tool_calls.get_mut("fc_item").unwrap().finalized = true;
+    state.emit_tool_call("fc_item", &events_tx);
+    match events_rx.try_recv().expect("one tool call") {
+        RealtimeDialogEvent::ToolCall {
+            call_id,
+            item_id,
+            response_id,
+            name,
+            arguments,
+        } => {
+            assert_eq!(call_id, "call_item");
+            assert_eq!(item_id, "fc_item");
+            assert_eq!(response_id.as_deref(), Some("resp_item"));
+            assert_eq!(name, "delegate_to_bot");
+            assert_eq!(arguments, "{}");
+        }
+        other => panic!("expected a tool call, got {other:?}"),
+    }
+
+    // Without an item response id, the active `response.created` id is used.
+    state.record_tool_call(
+        &json!({
+            "id": "fc_fallback",
+            "type": "function_call",
+            "call_id": "call_fallback",
+            "name": "delegate_to_bot",
+            "arguments": "{}",
+        }),
+        None,
+    );
+    state.tool_calls.get_mut("fc_fallback").unwrap().finalized = true;
+    state.emit_tool_call("fc_fallback", &events_tx);
+    match events_rx.try_recv().expect("one tool call") {
+        RealtimeDialogEvent::ToolCall {
+            item_id,
+            response_id,
+            ..
+        } => {
+            assert_eq!(item_id, "fc_fallback");
+            assert_eq!(response_id.as_deref(), Some("resp_active"));
+        }
+        other => panic!("expected a tool call, got {other:?}"),
+    }
+
+    // With no response id at all the event says None instead of guessing.
+    state.active_response_id = None;
+    state.record_tool_call(
+        &json!({
+            "id": "fc_unknown",
+            "type": "function_call",
+            "call_id": "call_unknown",
+            "name": "delegate_to_bot",
+            "arguments": "{}",
+        }),
+        None,
+    );
+    state.tool_calls.get_mut("fc_unknown").unwrap().finalized = true;
+    state.emit_tool_call("fc_unknown", &events_tx);
+    match events_rx.try_recv().expect("one tool call") {
+        RealtimeDialogEvent::ToolCall { response_id, .. } => assert_eq!(response_id, None),
+        other => panic!("expected a tool call, got {other:?}"),
+    }
 }

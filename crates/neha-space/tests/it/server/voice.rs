@@ -82,6 +82,9 @@ struct RealtimeScript {
     refuse: bool,
     fail_mid: bool,
     fail_final: bool,
+    /// Finalized segments the Provider emits during Recording, before any
+    /// client commit (for example a streaming turn that ends early).
+    early_finals: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -141,6 +144,8 @@ impl FakeStt {
         let app = Router::new()
             .route("/v1/audio/transcriptions", post(stt_handler))
             .route("/v1/realtime", get(realtime_handler))
+            .route("/v1/listen", get(deepgram_nova_handler))
+            .route("/v2/listen", get(deepgram_flux_handler))
             .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -194,6 +199,12 @@ impl FakeStt {
         script.refuse = false;
         script.fail_mid = false;
         script.fail_final = false;
+        script.early_finals.clear();
+    }
+
+    fn set_realtime_early_finals(&self, finals: &[&str]) {
+        self.realtime.lock().unwrap().early_finals =
+            finals.iter().map(|text| (*text).to_owned()).collect();
     }
 
     fn refuse_realtime(&self) {
@@ -340,6 +351,18 @@ async fn realtime_session(mut socket: WebSocket, state: SttState) {
                             .await;
                         break;
                     }
+                    for segment in &script.early_finals {
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "conversation.item.input_audio_transcription.completed",
+                                    "transcript": segment,
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                    }
                 }
             }
             "input_audio_buffer.commit" => {
@@ -372,6 +395,183 @@ async fn realtime_session(mut socket: WebSocket, state: SttState) {
         }
     }
     state.realtime_closed.fetch_add(1, Ordering::SeqCst);
+}
+
+async fn deepgram_nova_handler(
+    AxumState(state): AxumState<SttState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    assert_eq!(
+        headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Token sk-voice-test")
+    );
+    ws.on_upgrade(move |socket| deepgram_nova_session(socket, state))
+}
+
+async fn deepgram_nova_session(mut socket: WebSocket, state: SttState) {
+    let mut audio = false;
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            WsMessage::Binary(bytes) if !bytes.is_empty() => {
+                if !audio && state.realtime.lock().unwrap().fail_mid {
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "Error",
+                                "description": "the Provider failed mid-dictation",
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                    break;
+                }
+                audio = true;
+            }
+            WsMessage::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                match frame["type"].as_str() {
+                    Some("Finalize") => {
+                        let transcript = if audio {
+                            "deepgram nova transcript"
+                        } else {
+                            ""
+                        };
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "Results",
+                                    "channel": {"alternatives": [{"transcript": transcript}]},
+                                    "is_final": true,
+                                    "speech_final": true,
+                                    "from_finalize": true,
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                    }
+                    Some("CloseStream") => break,
+                    _ => {}
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn deepgram_flux_handler(
+    AxumState(state): AxumState<SttState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    assert_eq!(
+        headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Token sk-voice-test")
+    );
+    ws.on_upgrade(move |socket| deepgram_flux_session(socket, state))
+}
+
+async fn deepgram_flux_session(mut socket: WebSocket, state: SttState) {
+    let _ = socket
+        .send(WsMessage::Text(
+            json!({"type": "Connected"}).to_string().into(),
+        ))
+        .await;
+    let mut audio = false;
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            WsMessage::Binary(bytes) if !bytes.is_empty() => {
+                if !audio {
+                    audio = true;
+                    let script = state.realtime.lock().unwrap().clone();
+                    for (turn_index, segment) in script.early_finals.iter().enumerate() {
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "TurnInfo",
+                                    "event": "EndOfTurn",
+                                    "transcript": segment,
+                                    "turn_index": turn_index,
+                                    "trigger": "eager",
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                    }
+                    if script.fail_mid {
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "Error",
+                                    "description": "the Provider failed mid-dictation",
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                        break;
+                    }
+                }
+            }
+            WsMessage::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                match frame["type"].as_str() {
+                    Some("ForceEndTurn") => {
+                        let script = state.realtime.lock().unwrap().clone();
+                        if script.fail_final {
+                            let _ = socket
+                                .send(WsMessage::Text(
+                                    json!({
+                                        "type": "Error",
+                                        "description": "FORCE_END_TURN_NO_ACTIVE_TURN",
+                                    })
+                                    .to_string()
+                                    .into(),
+                                ))
+                                .await;
+                            break;
+                        }
+                        let transcript = if !script.final_text.is_empty() {
+                            script.final_text.clone()
+                        } else if audio {
+                            "deepgram flux transcript".to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "TurnInfo",
+                                    "event": "EndOfTurn",
+                                    "transcript": transcript,
+                                    "turn_index": 0,
+                                    "trigger": "manual",
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                    }
+                    Some("CloseStream") => break,
+                    _ => {}
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -3819,6 +4019,108 @@ async fn voice_config_exposes_each_tts_models_speech_api() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn voice_config_lists_streaming_only_deepgram_models_and_dictate_uses_them() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    let deepgram_pricing = || ModelPricing {
+        realtime: Some(Box::new(RealtimePricing {
+            text_input_per_million: 550_000,
+            text_output_per_million: 3_300_000,
+            audio_input_per_million: 4_500_000,
+            audio_output_per_million: 17_700_000,
+            cached_text_input_per_million: None,
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
+        })),
+        ..ModelPricing::free()
+    };
+    let deepgram_declaration = |name: &str| ModelDeclaration {
+        name: name.to_owned(),
+        overrides: ModelOverrides {
+            speech: Some(SpeechRole::Transcribe),
+            tools: Some(false),
+            pricing: Some(deepgram_pricing()),
+            ..ModelOverrides::default()
+        },
+    };
+    let (provider, models) = add_provider(
+        &mut socket,
+        provider_add(
+            "Deepgram",
+            &stt.base_url,
+            vec![
+                deepgram_declaration("nova-3"),
+                deepgram_declaration("flux-general-en"),
+            ],
+            None,
+            false,
+        ),
+    )
+    .await;
+
+    // The config summary exposes both streaming-only Models with the
+    // additive flag, since the dictation socket can use them.
+    let config = voice_config(&running, &token).await;
+    for name in ["nova-3", "flux-general-en"] {
+        let option = config["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["model"] == name)
+            .unwrap_or_else(|| panic!("{name} is listed in the dictation config: {config}"));
+        assert_eq!(option["streaming_only"], json!(true), "{option}");
+        assert!(option.get("api").is_none(), "{option}");
+    }
+
+    // The HTTP transcription endpoint still strictly refuses a
+    // streaming-only Model selected by provider/model id.
+    let response = post_voice(
+        &running,
+        Some(&token),
+        &format!("?provider={provider}&model={}", models[0]),
+        Some("audio/webm"),
+        vec![0_u8; 640],
+    )
+    .await;
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let error: Value = response.json().await.unwrap();
+    assert_eq!(error["code"], json!("invalid_argument"), "{error}");
+    assert_eq!(
+        stt.requests().len(),
+        0,
+        "the rejected streaming-only Model posts no HTTP audio"
+    );
+
+    // Both Deepgram dialects work through the streaming dictation socket
+    // without any HTTP upload.
+    for (index, (name, expected)) in [
+        ("nova-3", "deepgram nova transcript"),
+        ("flux-general-en", "deepgram flux transcript"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut dictate = connect_dictation(&running, &token).await;
+        dictate
+            .send(start_frame(provider, models[index], None, None, false))
+            .await;
+        expect_ready(&mut dictate, name, true).await;
+        dictate.send_pcm(&dictate_pcm(400)).await;
+        dictate.send(VoiceDictateClientFrame::Finish).await;
+        let (text, raw_text, polished) = expect_final(&mut dictate).await;
+        assert_eq!(text, expected);
+        assert_eq!(raw_text, expected);
+        assert!(!polished);
+        assert!(dictate.next().await.is_none());
+    }
+    assert_eq!(stt.requests().len(), 0);
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 2);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn voice_config_lists_qwen_realtime_candidates_only_with_complete_pricing() {
     let (_directory, running, mut socket, token, _owner) = owner_setup().await;
     add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
@@ -5029,6 +5331,210 @@ async fn streaming_dictation_sends_partials_final_and_one_ledger_row() {
     assert_eq!(stt.realtime_commits(), 1);
     assert!(stt.realtime_appends() >= 1);
     assert_eq!(stt.request_count(), 0, "live dictation does not post WAV");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_dictation_keeps_early_final_segments_before_finish() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("first partial", "closing words");
+    stt.set_realtime_early_finals(&["first segment", "second segment"]);
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Early Final Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    // Read the previews until both early segments are finalized and shown.
+    let mut previews = Vec::new();
+    loop {
+        match dictate.next().await.expect("a preview before Finish") {
+            VoiceDictateServerFrame::Partial { text } => {
+                previews.push(text.clone());
+                if text == "first segment second segment" {
+                    break;
+                }
+            }
+            other => panic!("expected a partial preview, got {other:?}"),
+        }
+    }
+    assert!(
+        previews.iter().any(|text| text == "first partial"),
+        "the provider partial is still previewed: {previews:?}"
+    );
+    assert!(
+        previews.iter().any(|text| text == "first segment"),
+        "the first early final updates the preview: {previews:?}"
+    );
+
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "first segment second segment closing words");
+    assert_eq!(raw_text, "first segment second segment closing words");
+    assert!(!polished);
+    assert!(dictate.next().await.is_none());
+
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "one dictation writes one ledger row: {rows:?}"
+    );
+    assert_eq!(stt.request_count(), 0, "live dictation posts no WAV");
+    assert_eq!(stt.realtime_commits(), 1);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_only_dictation_returns_early_finals_when_closing_turn_fails() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("", "closing turn");
+    stt.set_realtime_early_finals(&["first part"]);
+    stt.fail_realtime_final();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Flux Voice",
+        &stt.base_url,
+        "flux-general-en",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "flux-general-en", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    loop {
+        match dictate.next().await.expect("the early segment preview") {
+            VoiceDictateServerFrame::Partial { text } if text == "first part" => break,
+            VoiceDictateServerFrame::Partial { .. } => {}
+            other => panic!("expected the early preview, got {other:?}"),
+        }
+    }
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "first part");
+    assert_eq!(raw_text, "first part");
+    assert!(!polished);
+    assert!(dictate.next().await.is_none());
+    assert_eq!(
+        stt.request_count(),
+        0,
+        "a streaming-only Model has no HTTP fallback to retry"
+    );
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1, "the finalized segments are billed: {rows:?}");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_only_dictation_fails_immediately_when_live_session_drops() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("", "not reached");
+    stt.fail_realtime_mid();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Nova Voice",
+        &stt.base_url,
+        "nova-3",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "nova-3", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    // No Finish is sent: the disconnect during Recording itself reports the
+    // recoverable error instead of letting the listener record for 130 s.
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
+    assert!(!message.is_empty());
+    assert!(
+        recoverable,
+        "the client may retry instead of recording with a dead session"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 0, "no HTTP upload is available");
+    assert!(
+        transcribe_rows(&running, owner).await.is_empty(),
+        "a failed live session with no words writes no ledger row"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_only_dictation_reports_a_drop_after_early_finals_during_recording() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("", "not reached");
+    stt.set_realtime_early_finals(&["first part"]);
+    stt.fail_realtime_mid();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Flux Voice",
+        &stt.base_url,
+        "flux-general-en",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "flux-general-en", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    loop {
+        match dictate.next().await.expect("the early segment preview") {
+            VoiceDictateServerFrame::Partial { text } if text == "first part" => break,
+            VoiceDictateServerFrame::Partial { .. } => {}
+            other => panic!("expected the early preview, got {other:?}"),
+        }
+    }
+    // No Finish is sent: the drop while still Recording reports a recoverable
+    // error instead of silently finalizing the early prefix.
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
+    assert!(!message.is_empty());
+    assert!(
+        recoverable,
+        "the client may retry instead of receiving only the early prefix"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 0, "no HTTP upload is available");
+    assert!(
+        transcribe_rows(&running, owner).await.is_empty(),
+        "the failed Recording writes no ledger row"
+    );
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
