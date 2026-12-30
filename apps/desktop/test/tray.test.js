@@ -577,6 +577,112 @@ test("tray mirrors dynamic desktop updater states (ready, available, downloading
   );
 });
 
+test("tray and menu label Nightly states with the short run format", async () => {
+  const { createTrayShell } = require("../src/tray");
+  const actions = { check: 0, download: 0, install: 0 };
+  const { options, instances } = fixture({
+    status: "Online",
+    checkForUpdate: () => actions.check++,
+    downloadUpdate: () => actions.download++,
+    installUpdate: () => actions.install++,
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  const nightlyState = {
+    status: "downloading",
+    track: "nightly",
+    currentVersion: "0.0.70-ci.gaaaaaaa",
+    availableVersion: "0.0.71-ci.gc1ba459",
+    nightlyRun: 71,
+    progress: 42.4,
+  };
+
+  tray.update({ updaterState: nightlyState });
+  assert.ok(native.menu.find((item) => item.label === "Downloading Nightly #71 (42%)…"));
+
+  tray.update({
+    locale: "zh-CN",
+    updaterState: { ...nightlyState, status: "ready", progress: 100 },
+  });
+  assert.ok(native.menu.find((item) => item.label === "重启并更新到每日构建 #71…"));
+
+  const shell = createTrayShell({
+    ctx: {
+      appIdentity: { productName: "Neha" },
+      effectiveLocale: () => "en-US",
+      quitting: false,
+      log: () => {},
+      desktopUpdater: {
+        getState: () => ({
+          status: "ready",
+          track: "nightly",
+          currentVersion: "0.0.70-ci.gaaaaaaa",
+          availableVersion: "0.0.71-ci.gc1ba459",
+          nightlyRun: 71,
+          progress: 100,
+          dismissedVersion: null,
+        }),
+        check: async () => ({ ok: true, status: "ready" }),
+        openReleaseNotes: async () => {},
+        install: async () => ({ ok: true }),
+      },
+    },
+    electron: { app: {}, dialog: { showErrorBox: () => {} }, Menu: {}, shell: {}, Tray: () => {} },
+    lib: { path: require("node:path"), process, selection: {}, logs: {}, createTray: () => null },
+  });
+  const items = shell.desktopUpdateMenuItems();
+  assert.equal(items[0].label, "Neha v0.0.70-ci.gaaaaaaa");
+  assert.equal(items[1].label, "Restart to Update to Nightly #71…");
+  const available = shell.desktopUpdateAvailableMenu();
+  assert.equal(available[0].label, "Update Available");
+  assert.equal(available[0].submenu[0].label, "Restart to Update to Nightly #71");
+  assert.equal(available[0].submenu[1].label, "View Changes");
+});
+
+test("checkForUpdateFromMenu explains an unsigned Nightly build and opens its fallback link", async () => {
+  const { createTrayShell } = require("../src/tray");
+  const dialogs = [];
+  let releaseNotesOpened = 0;
+  const ctx = {
+    appIdentity: { productName: "Neha" },
+    effectiveLocale: () => "en-US",
+    quitting: false,
+    log: () => {},
+    desktopUpdater: {
+      check: async () => ({ ok: false, supported: false, reason: "nightly", message: "unsigned" }),
+      getState: () => ({
+        status: "idle",
+        track: "nightly",
+        currentVersion: "0.0.70-ci.gaaaaaaa",
+        availableVersion: null,
+        nightlyRun: 70,
+        progress: 0,
+      }),
+      openReleaseNotes: async () => {
+        releaseNotesOpened += 1;
+      },
+    },
+    openReleaseNotesFromMenu: async () => {
+      releaseNotesOpened += 1;
+    },
+    showMessageDialog: async (opts) => {
+      dialogs.push(opts);
+      return { response: 1 };
+    },
+  };
+  const shell = createTrayShell({
+    ctx,
+    electron: { app: {}, dialog: { showErrorBox: () => {} }, Menu: {}, shell: {}, Tray: () => {} },
+    lib: { path: require("node:path"), process, selection: {}, logs: {}, createTray: () => null },
+  });
+  await shell.checkForUpdateFromMenu();
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].message, "Unsigned Nightly builds do not update automatically.");
+  assert.equal(dialogs[0].detail, "Nightly builds are available from the official Nightly feed.");
+  assert.deepEqual(dialogs[0].buttons, ["Cancel", "View Nightly builds"]);
+  assert.equal(releaseNotesOpened, 1);
+});
+
 test("checkForUpdateFromMenu prompts to restart when a manual check finishes ready", async () => {
   const { createTrayShell } = require("../src/tray");
   const dialogs = [];

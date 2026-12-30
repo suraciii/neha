@@ -335,13 +335,22 @@ function buildEnglishMessages(appName) {
     updateChecking: "Checking for Updates…",
     updateDownloading: (/** @type {string} */ version, /** @type {number} */ progress) =>
       `Downloading v${version} (${progress}%)…`,
+    updateNightlyDownloading: (
+      /** @type {number | string} */ run,
+      /** @type {number} */ progress,
+    ) => `Downloading Nightly #${run} (${progress}%)…`,
     updateDownloadEllipsis: (/** @type {string} */ version) => `Download Update to v${version}…`,
     updateRestartEllipsis: (/** @type {string} */ version) => `Restart to Update to v${version}…`,
+    updateNightlyRestartEllipsis: (/** @type {number | string} */ run) =>
+      `Restart to Update to Nightly #${run}…`,
     updateInstalling: "Installing Update…",
     updateAvailable: "Update Available",
     updateDownload: (/** @type {string} */ version) => `Download Update to v${version}`,
     updateRestart: (/** @type {string} */ version) => `Restart to Update to v${version}`,
+    updateNightlyRestart: (/** @type {number | string} */ run) =>
+      `Restart to Update to Nightly #${run}`,
     updateReleaseNotes: "Release Notes",
+    updateViewChanges: "View Changes",
     updateNotNow: "Not now",
     // Native dialogs the shell shows itself: updates, quit,
     // Remote Access port collisions, Local Computer pairing, and app links.
@@ -353,15 +362,18 @@ function buildEnglishMessages(appName) {
     releaseNotesFailedTitle: "Release notes could not be opened",
     releaseNotesFailedMessage: "Release notes could not be opened. Try again.",
     updateUpToDate: `${appName} is up to date.`,
+    updateNightlyUpToDate: `${appName} is up to date with the latest Nightly.`,
     updateViewReleases: "View Releases",
+    updateViewNightly: "View Nightly builds",
     updateUnsupportedDetail: "Official Neha releases are available on GitHub.",
+    updateNightlyDetail: "Nightly builds are available from the official Nightly feed.",
     updateUnsupportedMessage: (/** @type {string} */ reason, /** @type {string} */ fallback) => {
       if (reason === "development") {
         return "This is a development build. Automatic updates are unavailable.";
       }
       if (reason === "unsupported") return "This build does not support automatic updates.";
       if (reason === "nightly") {
-        return "This is a test build. Automatic updates are unavailable.";
+        return "Unsigned Nightly builds do not update automatically.";
       }
       return fallback ?? "";
     },
@@ -372,6 +384,8 @@ function buildEnglishMessages(appName) {
     updateDownloadNow: "Download Update",
     updateRestartConfirm: (/** @type {string} */ version) =>
       `Restart ${appName} to install v${version}?`,
+    updateNightlyRestartConfirm: (/** @type {number | string} */ run) =>
+      `Restart ${appName} to install Nightly #${run}?`,
     updateRestartAction: "Restart to Update",
     updateStopDetail: "The Local Space and Local Computer will stop temporarily.",
     updateStopDetailRemote:
@@ -505,13 +519,21 @@ function buildChineseMessages(appName) {
     updateChecking: "正在检查更新…",
     updateDownloading: (/** @type {string} */ version, /** @type {number} */ progress) =>
       `正在下载 v${version}（${progress}%）…`,
+    updateNightlyDownloading: (
+      /** @type {number | string} */ run,
+      /** @type {number} */ progress,
+    ) => `正在下载每日构建 #${run}（${progress}%）…`,
     updateDownloadEllipsis: (/** @type {string} */ version) => `下载更新 v${version}…`,
     updateRestartEllipsis: (/** @type {string} */ version) => `重启并更新到 v${version}…`,
+    updateNightlyRestartEllipsis: (/** @type {number | string} */ run) =>
+      `重启并更新到每日构建 #${run}…`,
     updateInstalling: "正在安装更新…",
     updateAvailable: "有可用更新",
     updateDownload: (/** @type {string} */ version) => `下载更新 v${version}`,
     updateRestart: (/** @type {string} */ version) => `重启并更新到 v${version}`,
+    updateNightlyRestart: (/** @type {number | string} */ run) => `重启并更新到每日构建 #${run}`,
     updateReleaseNotes: "更新日志",
+    updateViewChanges: "查看变更",
     updateNotNow: "暂不更新",
     cancel: "取消",
     ok: "好",
@@ -521,12 +543,15 @@ function buildChineseMessages(appName) {
     releaseNotesFailedTitle: "无法打开更新日志",
     releaseNotesFailedMessage: "无法打开更新日志。请重试。",
     updateUpToDate: `${appName} 已是最新版本。`,
+    updateNightlyUpToDate: `${appName} 已是最新每日构建。`,
     updateViewReleases: "查看发布页",
+    updateViewNightly: "查看每日构建",
     updateUnsupportedDetail: "Neha 的正式版本发布在 GitHub 上。",
+    updateNightlyDetail: "每日构建可从官方每日构建源获取。",
     updateUnsupportedMessage: (/** @type {string} */ reason, /** @type {string} */ fallback) => {
       if (reason === "development") return "这是开发版，无法使用自动更新。";
       if (reason === "unsupported") return "此版本不支持自动更新。";
-      if (reason === "nightly") return "这是测试版，无法使用自动更新。";
+      if (reason === "nightly") return "当前每日构建未签名，不支持自动更新。";
       return fallback ?? "";
     },
     updateBetaAvailable: (/** @type {string} */ version) =>
@@ -534,6 +559,8 @@ function buildChineseMessages(appName) {
     updateBetaDetail: "Beta 版本只会在你选择后下载。更新前请先备份本地 Space 数据。",
     updateDownloadNow: "下载更新",
     updateRestartConfirm: (/** @type {string} */ version) => `重启 ${appName} 以安装 v${version}？`,
+    updateNightlyRestartConfirm: (/** @type {number | string} */ run) =>
+      `重启 ${appName} 以安装每日构建 #${run}？`,
     updateRestartAction: "重启并更新",
     updateStopDetail: "本地 Space 和本地电脑将临时停止。",
     updateStopDetailRemote: "本地 Space 和本地电脑将临时停止。当前的远程查看或控制会话将断开。",
