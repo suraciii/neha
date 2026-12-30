@@ -46,6 +46,9 @@ const TTS_FINISH_WAIT: Duration = Duration::from_secs(30);
 const TASK_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a Deepgram stream may stay idle before a `KeepAlive` is sent.
 const DEEPGRAM_KEEPALIVE: Duration = Duration::from_secs(3);
+/// How long a Deepgram Flux stream may stay idle before a WebSocket Ping is
+/// sent; Flux v2 rejects the v1 JSON `KeepAlive` control.
+const FLUX_PING: Duration = Duration::from_secs(20);
 
 /// The realtime transcription protocol a Model speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,10 +754,16 @@ async fn stt_task(
     // dialect arms this deadline.
     let mut keepalive_deadline = (dialect == SttDialect::DeepgramNova)
         .then(|| tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
+    // Flux v2 has no JSON KeepAlive; a WebSocket Ping keeps an idle
+    // connection alive instead.
+    let mut flux_ping_deadline =
+        (dialect == SttDialect::DeepgramFlux).then(|| tokio::time::Instant::now() + FLUX_PING);
     // The command that ended a run of queued audio while it was coalesced.
     let mut held: Option<SttCommand> = None;
     // Deepgram's finalized window segments of the utterance in progress.
     let mut deepgram_turn = DeepgramTurn::default();
+    // The last Flux partial, so repeated Updates do not reach the caller.
+    let mut last_flux_partial: Option<String> = None;
     let _ = events.send(SttEvent::Ready);
     let outcome = loop {
         tokio::select! {
@@ -824,6 +833,9 @@ async fn stt_task(
                         keepalive_deadline =
                             Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
                     }
+                    if dialect == SttDialect::DeepgramFlux && !deepgram_empty {
+                        flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
+                    }
                 }
                 Some(SttCommand::Commit { milliseconds }) => {
                     committed.push_back(milliseconds);
@@ -834,6 +846,9 @@ async fn stt_task(
                     if dialect == SttDialect::DeepgramNova {
                         keepalive_deadline =
                             Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
+                    }
+                    if dialect == SttDialect::DeepgramFlux {
+                        flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
                     }
                 }
                 Some(SttCommand::Finish) => {
@@ -874,6 +889,7 @@ async fn stt_task(
                     close_after_final = true;
                     deadline = Some(tokio::time::Instant::now() + FINAL_WAIT);
                     keepalive_deadline = None;
+                    flux_ping_deadline = None;
                 }
             },
             frame = reader.next() => match frame {
@@ -884,6 +900,9 @@ async fn stt_task(
                     };
                     match stt_frame(&value, &secrets) {
                         Some(SttFrame::SpeechStarted) => {
+                            if dialect == SttDialect::DeepgramFlux {
+                                last_flux_partial = None;
+                            }
                             if vad {
                                 speech_starts.push_back(vad_audio_bytes);
                             }
@@ -893,9 +912,19 @@ async fn stt_task(
                             let _ = events.send(SttEvent::SpeechStopped);
                         }
                         Some(SttFrame::Partial(text)) => {
-                            let _ = events.send(SttEvent::Partial(text));
+                            let duplicate = dialect == SttDialect::DeepgramFlux
+                                && last_flux_partial.as_deref() == Some(text.as_str());
+                            if !duplicate {
+                                if dialect == SttDialect::DeepgramFlux {
+                                    last_flux_partial = Some(text.clone());
+                                }
+                                let _ = events.send(SttEvent::Partial(text));
+                            }
                         }
                         Some(SttFrame::Final(text)) => {
+                            if dialect == SttDialect::DeepgramFlux {
+                                last_flux_partial = None;
+                            }
                             let duration_ms = final_duration(
                                 vad,
                                 &mut committed,
@@ -959,6 +988,12 @@ async fn stt_task(
                     break Err(error);
                 }
                 keepalive_deadline = Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
+            },
+            _ = tokio::time::sleep_until(flux_ping_deadline.unwrap_or_else(tokio::time::Instant::now)), if flux_ping_deadline.is_some() => {
+                if let Err(error) = send_message(&mut writer, Message::Ping(Default::default())).await {
+                    break Err(error);
+                }
+                flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
             },
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => break Ok(()),
         }
@@ -1235,6 +1270,7 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
         "TurnInfo" => return flux_turn_info(value),
         "Connected" => return None,
         "FatalError" => return Some(SttFrame::Failed(deepgram_error(value, secrets))),
+        "Warning" => return flux_warning(value),
         "SpeechStarted" => return Some(SttFrame::SpeechStarted),
         "UtteranceEnd" => return Some(SttFrame::SpeechStopped),
         "Error" => return Some(SttFrame::Failed(deepgram_error(value, secrets))),
@@ -1300,6 +1336,27 @@ fn flux_turn_info(value: &Value) -> Option<SttFrame> {
         "EndOfTurn" => Some(SttFrame::Final(transcript.to_owned())),
         _ => None,
     }
+}
+
+/// A `ForceEndTurn` sent with no active turn is answered with this Warning
+/// instead of `EndOfTurn`; it still ends the manual turn with an empty final.
+/// Other warnings are informational and carry no transcript event.
+fn flux_warning(value: &Value) -> Option<SttFrame> {
+    let code = value
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| value.pointer("/error/code").and_then(Value::as_str))
+        .unwrap_or_default();
+    if code == "FORCE_END_TURN_NO_ACTIVE_TURN" {
+        return Some(SttFrame::Final(String::new()));
+    }
+    tracing::debug!(
+        target: "neha::model",
+        event = "model.deepgram_flux_warning",
+        code,
+        "ignoring a Deepgram Flux warning"
+    );
+    None
 }
 
 /// Maps one Deepgram `Results` frame. `is_final` only closes a window segment;

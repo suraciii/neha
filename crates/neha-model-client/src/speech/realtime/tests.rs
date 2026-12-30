@@ -34,6 +34,7 @@ struct Seen {
     headers: BTreeMap<String, String>,
     frames: Vec<Value>,
     binary: Vec<u8>,
+    pings: usize,
     closed: bool,
 }
 
@@ -2624,6 +2625,17 @@ async fn flux_vad_session_maps_turn_info_without_finalizing_eager_turns() {
             }),
         )
         .await;
+        // A repeated Update with the same text must not reach the caller twice.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "Update",
+                "transcript": "hel",
+                "turn_index": 0,
+            }),
+        )
+        .await;
         send_json(
             &mut socket,
             &json!({
@@ -3059,6 +3071,28 @@ fn flux_turn_info_frames_map_turns_and_errors() {
         )
         .is_none()
     );
+    assert!(
+        matches!(
+            stt_frame(
+                &json!({
+                    "type": "Warning",
+                    "code": "FORCE_END_TURN_NO_ACTIVE_TURN",
+                    "description": "ForceEndTurn was sent while no turn was active",
+                }),
+                &secrets
+            ),
+            Some(SttFrame::Final(text)) if text.is_empty()
+        ),
+        "a ForceEndTurn with no active turn releases the manual turn with an empty Final"
+    );
+    assert!(
+        stt_frame(
+            &json!({"type": "Warning", "code": "SOME_OTHER_WARNING"}),
+            &secrets
+        )
+        .is_none(),
+        "other Flux warnings carry no transcript event"
+    );
     for (error, expected) in [
         (
             json!({"type": "Error", "code": "sk-test-code"}),
@@ -3083,4 +3117,113 @@ fn flux_turn_info_frames_map_turns_and_errors() {
             other => panic!("expected a scrubbed provider error, got {other:?}"),
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn flux_idle_pings_the_provider_without_json_keepalive() {
+    let pinged = Arc::new(tokio::sync::Notify::new());
+    let notifier = Arc::clone(&pinged);
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        let message = socket
+            .next()
+            .await
+            .expect("a frame")
+            .expect("a clean frame");
+        let Message::Ping(payload) = message else {
+            panic!("expected a Flux WebSocket Ping, not JSON KeepAlive: {message:?}");
+        };
+        assert!(payload.is_empty());
+        seen.lock().unwrap().pings += 1;
+        notifier.notify_one();
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(&mut socket, &json!({"type": "CloseStream"})).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(flux_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    tokio::time::timeout(Duration::from_secs(60), pinged.notified())
+        .await
+        .expect("a WebSocket Ping after 20 idle seconds");
+    session.finish();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.pings, 1);
+    assert_eq!(
+        seen.frames,
+        vec![json!({"type": "CloseStream"})],
+        "Flux never receives the Nova JSON KeepAlive"
+    );
+    assert_eq!(
+        seen.uri,
+        "/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=1.0&eot_timeout_ms=30000"
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn flux_force_end_turn_warning_without_active_turn_emits_empty_final_immediately() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        let force = next_json(&mut socket, &seen).await;
+        assert_eq!(force, json!({"type": "ForceEndTurn"}));
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Warning",
+                "code": "FORCE_END_TURN_NO_ACTIVE_TURN",
+                "description": "ForceEndTurn was sent while no turn was active",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(flux_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&[]);
+    session.commit();
+    session.finish();
+    let final_event = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("the no-active-turn Warning releases the manual turn immediately");
+    assert_eq!(final_(final_event), (String::new(), Some(0)));
+    let closed = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("the session closes after the empty final instead of waiting for the deadline");
+    assert!(matches!(closed, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.binary.is_empty());
+    assert_eq!(
+        seen.frames,
+        vec![
+            json!({"type": "ForceEndTurn"}),
+            json!({"type": "CloseStream"})
+        ]
+    );
+    assert!(seen.closed);
 }

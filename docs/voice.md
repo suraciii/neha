@@ -135,9 +135,14 @@ Hands-free uses Flux's built-in turn detection; Automatic, Semantic and Server
 preferences all resolve to server-side turn detection, while an explicit
 **Off** keeps the local gate. Hold-to-talk and dictation send `ForceEndTurn`
 after audio to commit manually and close with `CloseStream`; Flux has no
-`Finalize` or `KeepAlive` control. `EagerEndOfTurn` and `TurnResumed` are only
-predictions and never end an utterance; only `EndOfTurn` produces the final
-transcript, and an empty `EndOfTurn` releases the utterance as an empty final.
+`Finalize` or JSON `KeepAlive` control, so an idle Flux connection is kept open
+with WebSocket Ping frames. A `ForceEndTurn` that arrives with no active turn
+is answered by a `FORCE_END_TURN_NO_ACTIVE_TURN` warning rather than an
+`EndOfTurn`; Neha treats that warning as an empty final so a noisy or
+very-short push-to-talk utterance is released immediately instead of timing
+out. `EagerEndOfTurn` and `TurnResumed` are only predictions and never end an
+utterance; only `EndOfTurn` produces the final transcript, and an empty
+`EndOfTurn` releases the utterance as an empty final.
 The protocol paths are covered by fake-WebSocket tests; a real Deepgram API
 key is required to verify live TLS/authentication, Flux turn detection,
 `ForceEndTurn`, and transcripts, and is not verified here.
