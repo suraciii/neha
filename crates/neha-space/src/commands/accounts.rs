@@ -750,7 +750,7 @@ pub(super) async fn space_limits_update(
             context.core.state,
             context.core.locks.groups(),
             context.core.runs,
-            new_runs,
+            context.core.effective_max_concurrent_runs_per_bot(),
         )
         .await
         {

@@ -3704,6 +3704,11 @@ impl PumpTurn<'_> {
             })
         });
         if !can_start {
+            if let Lane::Main(chat, thread) = lane {
+                deps.plane
+                    .runs
+                    .wake_queued_mains(deps, bot, Some((chat, thread)));
+            }
             return PumpFlow::Continue;
         }
         let recovering = deps
@@ -3767,6 +3772,12 @@ impl PumpTurn<'_> {
                         .max_concurrent_runs_per_bot as usize,
                 ));
             if !still_startable {
+                drop(_gate);
+                if let Lane::Main(chat, thread) = lane {
+                    deps.plane
+                        .runs
+                        .wake_queued_mains(deps, bot, Some((chat, thread)));
+                }
                 return PumpFlow::Continue;
             }
             if thread_busy
@@ -4085,6 +4096,11 @@ impl PumpTurn<'_> {
             drop(commit);
             drop(revoking);
             drop(admit);
+            if let Lane::Main(chat, thread) = lane {
+                deps.plane
+                    .runs
+                    .wake_queued_mains(deps, bot, Some((chat, thread)));
+            }
             return PumpFlow::Continue;
         }
         let active = match deps
@@ -4643,6 +4659,28 @@ fn queued_run_can_start(
         return false;
     }
     run.origin != neha::record::RunOrigin::Automation || computer_ready(state, links, home)
+}
+
+/// Hot-state readiness pre-check for a parked `Running` lane before SQL wait
+/// rows are read. Mirrors the home-Computer check in `resumable_can_start_with`.
+fn parked_running_may_start(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    run: &RunView,
+) -> bool {
+    if state.is_final_recovered(run.id) {
+        return true;
+    }
+    let Some(home) = run
+        .computer
+        .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+    else {
+        return true;
+    };
+    if links.computer_resetting(home) {
+        return false;
+    }
+    run.origin != RunOrigin::Automation || computer_ready(state, links, home)
 }
 
 /// Whether a resumable Run must wait for its offline Local Computer.
@@ -5754,7 +5792,9 @@ fn collect_main_wake_lanes(
                     .push((run.seq, run.id));
             }
             RunStatus::Running if !is_active_run(run.id) => {
-                parked.push((lane, run.seq));
+                if parked_running_may_start(state, links, run) {
+                    parked.push((lane, run.seq));
+                }
                 parked_runs.push(run.id);
             }
             _ => {}
@@ -5814,12 +5854,16 @@ fn collect_main_wake_lanes(
 }
 
 /// Picks the lanes to wake in priority order: confirmed queued lanes first,
-/// then parked resumable lanes with any remaining slots.
+/// then parked resumable lanes when slots remain. Every parked lane is woken
+/// once a slot is still open because Hot state alone cannot distinguish a
+/// ready resume from one still waiting on SQL wait rows; each woken lane
+/// re-checks the per-Bot concurrency cap under its own gate.
 fn selected_main_wake_lanes(lanes: MainWakeLanes, available_slots: usize) -> Vec<(Id, Option<Id>)> {
     let mut ordered = lanes.confirmed;
-    let remaining = available_slots.saturating_sub(ordered.len());
-    ordered.extend(lanes.parked.into_iter().take(remaining));
     ordered.truncate(available_slots);
+    if ordered.len() < available_slots {
+        ordered.extend(lanes.parked);
+    }
     ordered.into_iter().map(|(_, lane)| lane).collect()
 }
 
@@ -5842,11 +5886,11 @@ mod tests {
             }
         }
 
-        fn connect(&self, computer: neha::id::Id) {
+        pub(super) fn connect(&self, computer: neha::id::Id) {
             self.online.lock().unwrap().insert(computer);
         }
 
-        fn set_resetting(&self, computer: neha::id::Id, resetting: bool) {
+        pub(super) fn set_resetting(&self, computer: neha::id::Id, resetting: bool) {
             let mut set = self.resetting.lock().unwrap();
             if resetting {
                 set.insert(computer);
@@ -8043,6 +8087,155 @@ mod background_compaction_tests {
             selected_main_wake_lanes(lanes, 1),
             vec![queued_lane],
             "an unconfirmed parked Running lane must not crowd a startable queued lane"
+        );
+    }
+
+    #[test]
+    fn parked_running_lane_with_unready_computer_is_skipped_in_favor_of_ready_parked_lane() {
+        let bot = Id::new();
+        let acting = Id::new();
+        let resetting_computer = Id::new();
+        let offline_local = Id::new();
+        let online_local = Id::new();
+        let resetting_lane: (Id, Option<Id>) = (Id::new(), None);
+        let offline_auto_lane: (Id, Option<Id>) = (Id::new(), None);
+        let ready_lane: (Id, Option<Id>) = (Id::new(), None);
+        let mut state = neha_record::state::State::default();
+        for (computer, online) in [
+            (resetting_computer, true),
+            (offline_local, false),
+            (online_local, true),
+        ] {
+            state.computers.insert(
+                computer,
+                serde_json::from_value(serde_json::json!({
+                    "id": computer, "owner": acting, "kind": "local", "online": online,
+                    "workspace": "workspaces/local", "name": "Laptop",
+                    "sharing": "exclusive", "space": false,
+                }))
+                .unwrap(),
+            );
+        }
+        let resetting_run = queued_or_running_run(
+            bot,
+            resetting_lane.0,
+            acting,
+            10,
+            RunStatus::Running,
+            RunOrigin::User,
+            resetting_computer,
+        );
+        let offline_auto = queued_or_running_run(
+            bot,
+            offline_auto_lane.0,
+            acting,
+            15,
+            RunStatus::Running,
+            RunOrigin::Automation,
+            offline_local,
+        );
+        let ready_run = queued_or_running_run(
+            bot,
+            ready_lane.0,
+            acting,
+            20,
+            RunStatus::Running,
+            RunOrigin::User,
+            online_local,
+        );
+        let all_ids = [resetting_run.id, offline_auto.id, ready_run.id];
+        state.runs.insert(resetting_run.id, resetting_run);
+        state.runs.insert(offline_auto.id, offline_auto);
+        state.runs.insert(ready_run.id, ready_run);
+        let links = FakeLinks::new();
+        links.connect(resetting_computer);
+        links.connect(online_local);
+        links.set_resetting(resetting_computer, true);
+        let candidates = state
+            .runs
+            .values()
+            .map(|run| (run.id, (run.chat, run.thread_id)));
+        let lanes = collect_main_wake_lanes(&state, &links, bot, None, candidates, &|_| false);
+        for id in all_ids {
+            assert!(
+                lanes.parked_runs.contains(&id),
+                "parked_runs keeps every parked Running run for activity stamping"
+            );
+        }
+        assert_eq!(
+            lanes
+                .parked
+                .iter()
+                .map(|(_, lane)| *lane)
+                .collect::<Vec<_>>(),
+            vec![ready_lane],
+            "resetting and offline-Automation parked lanes are excluded from wake candidates"
+        );
+        assert_eq!(selected_main_wake_lanes(lanes, 1), vec![ready_lane]);
+    }
+
+    #[test]
+    fn selected_main_wake_lanes_wakes_trailing_parked_lanes_when_slot_open_while_confirmed_still_wins()
+     {
+        let bot = Id::new();
+        let acting = Id::new();
+        let computer = Id::new();
+        let first_parked: (Id, Option<Id>) = (Id::new(), None);
+        let second_parked: (Id, Option<Id>) = (Id::new(), None);
+        let confirmed_lane: (Id, Option<Id>) = (Id::new(), None);
+        let mut state = neha_record::state::State::default();
+        let parked_a = queued_or_running_run(
+            bot,
+            first_parked.0,
+            acting,
+            10,
+            RunStatus::Running,
+            RunOrigin::User,
+            computer,
+        );
+        let parked_b = queued_or_running_run(
+            bot,
+            second_parked.0,
+            acting,
+            20,
+            RunStatus::Running,
+            RunOrigin::User,
+            computer,
+        );
+        let queued = queued_or_running_run(
+            bot,
+            confirmed_lane.0,
+            acting,
+            30,
+            RunStatus::Queued,
+            RunOrigin::User,
+            computer,
+        );
+        state.runs.insert(parked_a.id, parked_a);
+        state.runs.insert(parked_b.id, parked_b);
+        state.runs.insert(queued.id, queued);
+        let links = FakeLinks::new();
+        let collect = || {
+            let candidates = state
+                .runs
+                .values()
+                .map(|run| (run.id, (run.chat, run.thread_id)));
+            collect_main_wake_lanes(&state, &links, bot, None, candidates, &|_| false)
+        };
+        assert_eq!(
+            selected_main_wake_lanes(collect(), 0),
+            Vec::<(Id, Option<Id>)>::new(),
+            "zero free slots wake no lanes"
+        );
+        assert_eq!(
+            selected_main_wake_lanes(collect(), 1),
+            vec![confirmed_lane],
+            "confirmed queued lanes still win when they fill all available slots"
+        );
+        assert_eq!(
+            selected_main_wake_lanes(collect(), 2),
+            vec![confirmed_lane, first_parked, second_parked],
+            "when slots remain after confirmed lanes, every parked lane wakes so an SQL-unready head cannot starve a ready lane behind it"
         );
     }
 

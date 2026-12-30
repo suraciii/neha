@@ -11,7 +11,7 @@
 // every browser primitive through injection seams so the state machine runs
 // in tests without a browser or a server.
 
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import { spaceEndpoints } from "@/generated/endpoints";
 import type { VoiceClientFrame } from "@/generated/voice";
 import { setVoiceMicDeviceId, type VoiceSessionMode, voiceMicDeviceId } from "@/shared/dictation";
@@ -2456,9 +2456,18 @@ export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
   return session;
 }
 
+export function clearVoiceCallFailure(): void {
+  if (currentSession === null && untrack(voiceCall).phase === "failed") {
+    setVoiceCall(idleVoiceCall);
+  }
+}
+
 export function stopVoiceSession(): void {
   const session = currentSession;
-  if (session === null) return;
+  if (session === null) {
+    clearVoiceCallFailure();
+    return;
+  }
   currentSession = null;
   publishVoiceCall(null);
   session.hangUp();

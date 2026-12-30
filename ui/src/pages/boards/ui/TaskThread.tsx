@@ -867,8 +867,8 @@ export default function TaskThread(props: TaskThreadProps) {
     allow: boolean,
     lasting: boolean,
     outgoingDraft?: OutgoingDraftValues,
-  ): Promise<void> {
-    if (busyApproval() !== null) return;
+  ): Promise<boolean> {
+    if (busyApproval() !== null) return false;
     const visit = visitGeneration;
     setBusyApproval(approval.approval);
     setCardError(null);
@@ -890,7 +890,7 @@ export default function TaskThread(props: TaskThreadProps) {
         lasting: sentLasting,
         ...(values !== undefined ? { outgoing_draft: values } : {}),
       });
-      if (visit !== visitGeneration) return;
+      if (visit !== visitGeneration) return false;
       setApprovals((cards) =>
         cards.map((card) => {
           if (card.approval !== approval.approval) return card;
@@ -910,8 +910,10 @@ export default function TaskThread(props: TaskThreadProps) {
       );
       await loadCards(props.containerId, props.task.active_run, props.commands);
       if (visit === visitGeneration) props.onChanged();
+      return visit === visitGeneration;
     } catch (reason) {
       if (visit === visitGeneration) setCardError(commandError(reason));
+      return false;
     } finally {
       if (visit === visitGeneration) setBusyApproval(null);
     }
@@ -942,7 +944,7 @@ export default function TaskThread(props: TaskThreadProps) {
         ) {
           continue;
         }
-        await decideApproval(current, true, false);
+        if (!(await decideApproval(current, true, false))) break;
       }
     } finally {
       if (visit === visitGeneration) setBulkApproving(false);
