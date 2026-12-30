@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import type { Accessor } from "solid-js";
+import type { Accessor, Setter } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -7,19 +7,18 @@ import {
   For,
   Loading,
   lazy,
-  Match,
   onCleanup,
   Show,
-  Switch,
   untrack,
 } from "solid-js";
-import { BotAvatar, type BotAvatarChatCue } from "@/entities/bot";
+import type { BotAvatarChatCue } from "@/entities/bot";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   AccountCreditSummary,
   Approval,
   ApprovalAudienceView,
   Bot,
+  BotPicture,
   BotTemplateStatusResult,
   Card,
   GroupApproval,
@@ -32,7 +31,6 @@ import type {
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import {
-  cardPlainText,
   createFoldController,
   type FoldController,
   isAudienceApproval,
@@ -40,85 +38,48 @@ import {
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import {
-  budgetFailureCopy,
-  failureCodeOf,
-  failureKey,
-  failureLooksLikeLostComputer,
-  failureLooksLikeQueueExhausted,
-  failureLooksLikeWakeTimeout,
-  isTransientRunFailure,
-  quotaFailureKey,
-  quotaFailureOf,
-} from "@/shared/lib/errors";
-import { dayLabel, escapeControls, isToday, timeOfDay } from "@/shared/lib/format";
-import {
   type AudioPlaybackController,
   createMediaQuery,
-  isContextMenuKey,
   NARROW_QUERY,
-  shouldYieldToNativeContextMenu,
 } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import { compareSeq } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
-import Tooltip, { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   ApprovalCard,
   ControlRequestCard,
   CredentialDialog,
   GroupApprovalCard,
-  MessageCardRenderer,
-  QuestionCard,
 } from "@/widgets/answer-cards";
-import MessageFiles from "@/widgets/message-files";
-import { PageCard } from "@/widgets/page-viewer";
 import { appContextKey } from "../../model/appContext";
 import {
-  BOT_TEMPLATE_CARD_KIND,
   botTemplateCardReference,
   deriveBotTemplateCardState,
   latestDraftTemplateMessageId,
 } from "../../model/botTemplate";
-import { cardFile } from "../../model/cards";
-import { type ChatQuote, readChatQuote } from "../../model/chatQuote";
+import type { ChatQuote } from "../../model/chatQuote";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
-import { parseScreenContextMessage } from "../../model/screenContext";
-import {
-  deriveSkillSaveCards,
-  SKILL_SAVE_CARD_KIND,
-  type SkillSaveCardView,
-} from "../../model/skillSave";
+import { deriveSkillSaveCards, type SkillSaveCardView } from "../../model/skillSave";
 import { type ThreadWaiting, waitingByThread } from "../../model/threadWaiting";
 import ActivityCard from "../ActivityCard";
-import AppCard from "../AppCard";
-import BotTemplateCard from "./BotTemplateCard";
-import CreatedBotCard from "./CreatedBotCard";
 
 import { useChatView } from "./context";
 import MessageCardSlot, { type TimelineCard } from "./MessageCardSlot";
+import MessageRow from "./MessageRow";
+import { TimelineTooltipButton } from "./TimelineBits";
 import TimelineEmptyState from "./TimelineEmptyState";
 
 const ChatModelOnboarding = lazy(() => import("./ChatModelOnboarding"));
 
 import { groupDocumentMessages } from "./fileGroups";
-import GroupMentionText from "./GroupMentionText";
-import { type GroupAvatar, GroupAvatarFace, GroupThreadRootBar } from "./GroupThreadRootBar";
+import type { GroupAvatar } from "./GroupThreadRootBar";
 import type { ChatIdentity } from "./identity";
-import MessageBubbleMenu from "./MessageBubbleMenu";
-import {
-  createMessageActionsController,
-  MessageActions,
-  messageBubbleMenuItems,
-} from "./messageActions";
 import type { ChatViewProps } from "./props";
 import QuoteSelection from "./QuoteSelection";
-import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
-import SkillSaveCard from "./SkillSaveCard";
+import { type ChatRow, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
 import {
   liveSuggestionsFrom,
@@ -230,6 +191,84 @@ export interface MessageTimelineProps {
   actions: MessageTimelineActions;
 }
 
+// What one rendered Message row reads from the stream around it. The row
+// component owns its grouping, Card slot, bubble, actions, and Thread root
+// row; the stream keeps the row list, the card placement, the scroll
+// controller, and the shared projections.
+export interface MessageRowStream {
+  chat: ChatViewProps;
+  identity: ChatIdentity;
+  status: ChatStatusView;
+  view: MessageTimelineView;
+  timeline: MessageTimelineController;
+  actions: MessageTimelineActions;
+  visibleRows: Accessor<ChatRow[]>;
+  rowPositions: Accessor<Map<string, number>>;
+  firstUnreadMessageId: Accessor<string | null>;
+  cardsBefore: (position: number) => TimelineCard[];
+  summaries: Accessor<Map<string, ThreadSummary>>;
+  waitingThreadMap: Accessor<ReadonlyMap<string, ThreadWaiting>>;
+  activityIndex: Accessor<Map<string, RunActivity>>;
+  activities: Accessor<RunActivity[]>;
+  heldAnchorId: Accessor<string | null>;
+  anchoredHeld: Accessor<RunActivity | null>;
+  expandedActivityRun: Accessor<string | null>;
+  documentGroups: Accessor<{
+    groups: MessageDocumentGroup[];
+    byMessage: Map<string, MessageDocumentGroup[]>;
+  }>;
+  docContinuation: (messageId: string) => boolean;
+  foldController: () => FoldController;
+  skillSaveCards: Accessor<Map<string, SkillSaveCardView>>;
+  groupStream: Accessor<boolean>;
+  groupPhone: Accessor<boolean>;
+  phoneBubbleSheet: () => boolean;
+  compactActions: Accessor<boolean>;
+  groupAvatar: (
+    author: { kind: "user" | "bot"; id: string } | null | undefined,
+  ) => GroupAvatar | null;
+  groupMentionBots: (message: Message) => { name: string; picture?: BotPicture | null }[];
+  replyLabel: (count: number) => string;
+  templateLinkStateFor: (message: Message) => {
+    owned: boolean;
+    link: BotTemplateStatusResult | undefined;
+  };
+  templateCardState: (
+    message: Message,
+    card: Card,
+  ) => ReturnType<typeof deriveBotTemplateCardState> | { status: "draft"; action: "download" };
+  activityRow: (
+    activity: Accessor<RunActivity>,
+    stopped?: boolean,
+    jobline?: boolean,
+  ) => JSX.Element;
+  canAnswerQuestion: (question: QuestionView) => boolean;
+  canPostCard: () => boolean;
+  canSendCard: () => boolean;
+  sendFromCard: (message: Message, text: string) => ReturnType<MessageTimelineActions["onSend"]>;
+  cardConversation: (message: Message) => string;
+  messageMenuAnchor: (bubble: HTMLElement) => HTMLElement;
+  bubbleMenu: Accessor<{
+    messageId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+    sheet: boolean;
+  } | null>;
+  setBubbleMenu: Setter<{
+    messageId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+    sheet: boolean;
+  } | null>;
+  ephemeralSubmitted: Accessor<Record<string, boolean>>;
+  setOpenCredentialId: Setter<string | null>;
+  setCredentialTrigger: (trigger: HTMLButtonElement | undefined) => void;
+  retryingRun: Accessor<boolean>;
+  setRetryingRun: Setter<boolean>;
+  unavailable: () => boolean;
+  singleChat: () => boolean;
+}
+
 // `useMessageTimeline.onScroll` keeps following while the foot gap is at most
 // 24px. The Group end mark uses that same 24px band: it stays visible until
 // the gap reaches 24px, and a reader a full 24px above the foot is not pulled
@@ -240,50 +279,6 @@ const GROUP_FOOT_TOLERANCE = 24;
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
 // activity. It owns no page state; the timeline controller owns the row and
 // scroll bookkeeping shared with the header and composer.
-function TimelineTooltipButton(props: {
-  class: string;
-  label: string;
-  "data-chat-return"?: string;
-  "data-chat-return-state"?: string;
-  onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
-  children: JSX.Element;
-}) {
-  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
-  const tip = useTooltip({
-    content: () => props.label,
-    anchor,
-    describe: () => false,
-    keyboardFocusOnly: true,
-  });
-
-  return (
-    <>
-      <button
-        ref={setAnchor}
-        class={props.class}
-        type="button"
-        data-chat-return={props["data-chat-return"]}
-        data-chat-return-state={props["data-chat-return-state"]}
-        aria-label={props.label}
-        onMouseEnter={tip.onMouseEnter}
-        onMouseLeave={tip.onMouseLeave}
-        onPointerDown={tip.onPointerDown}
-        onFocus={tip.onFocusIn}
-        onBlur={tip.onFocusOut}
-        onClick={props.onClick}
-      >
-        {props.children}
-      </button>
-      <TooltipPopover
-        anchor={anchor()}
-        open={tip.open()}
-        tooltipId={tip.tooltipId}
-        content={props.label}
-        onClose={tip.hide}
-      />
-    </>
-  );
-}
 
 export default function MessageTimeline(props: MessageTimelineProps) {
   const chat = useChatView();
@@ -296,7 +291,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       : Boolean(chat.team.bot()));
   const canSendCard = () =>
     canPostCard() &&
-    (chat.team.group() ||
+    (chat.team.group() != null ||
       ((props.view.modelsLoaded ?? true) &&
         (props.view.modelReadiness === undefined ||
           props.view.modelReadiness === "ready" ||
@@ -1519,1165 +1514,66 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           </div>
         </Show>
         <For each={visibleRows()}>
-          {(row, index) => {
-            const message = row.message;
-            const position = () => rowPositions().get(message.id) ?? -1;
-            // The row directly above this visible one: a hidden terminal
-            // Skill save row is not drawn, so the day/time grouping and
-            // author run read the stream as the reader sees it. A memo keeps
-            // an appended Message from waking every earlier row's grouping
-            // when the visible array is new but its neighbor is unchanged.
-            const previous = createMemo(() => {
-              const at = index();
-              return at > 0 ? visibleRows()[at - 1]?.message : undefined;
-            });
-            const newDay = () => {
-              const before = previous();
-              return !before || startsDay(before, message);
-            };
-            // A time group opens a span of Messages under one centred time.
-            // The day's first Message opens the day and its first group; a
-            // lull since the last Message opens another, so a long
-            // conversation reads as a few spans, not one endless run.
-            const newGroup = () => {
-              const before = previous();
-              return !before || startsTimeGroup(before, message);
-            };
-            const isBot = () => message.author.kind === "bot";
-            const anchorsHeld = () => heldAnchorId() === message.id;
-            const createdBots = () =>
-              isBot() && chat.team.onCreatedBot ? message.run_summary?.created_bots : undefined;
-            const isRoot = () => !message.thread_id || message.thread_id === message.id;
-            // A Question Card carries the Message's own words, so the stream
-            // draws the Card as that Message instead of repeating the text in a
-            // bubble above it. A record that names no Question still draws its
-            // placeholder, so it keeps the text bubble.
-            const questionCard = () =>
-              message.card?.kind === "question" && Boolean(message.card?.question);
-            // A Skill save Card carries the Message's whole content and its
-            // record text stays empty; it draws no bubble above the Card.
-            const skillSaveCard = () => message.card?.kind === SKILL_SAVE_CARD_KIND;
-            const skillSave = () => skillSaveCards().get(message.id);
-            const runActivity = createMemo(() =>
-              message.run === null ? undefined : activityIndex().get(message.run),
-            );
-            // When the auto-expanded failed ActivityCard for this 1:1 Run sits
-            // directly below a failure-only Bot Message (final row, expanded,
-            // no kept prose, files, cards, or created Bots), avoid repeating
-            // the exact same failure sentence in a gray bubble directly above
-            // it. Group chats keep the bubble because non-acting observers do
-            // not see the card's error details and newer messages can interleave.
-            const failedActivityCarriesError = createMemo(() => {
-              if (chat.team.group() || !isBot() || message.run === null) return false;
-              if (position() !== props.timeline.rows().length - 1) return false;
-              if (!props.status.failed()) return false;
-              if (expandedActivityRun() !== message.run) return false;
-              const activity = runActivity();
-              if (!activity?.failed || activity.error === null) return false;
-              if (message.text !== activity.error) return false;
-              if (messageFiles(message).length > 0 || message.card || createdBots()?.length) {
-                return false;
-              }
-              return true;
-            });
-            const hasBubble = () =>
-              !!message.text &&
-              !questionCard() &&
-              !skillSaveCard() &&
-              !failedActivityCarriesError();
-            // A Bot Message that records a failure keeps its raw text in the
-            // record and for copying; the bubble explains it in the reader's
-            // language. A truncated reply keeps its generated prose as the
-            // Message, which reads as prose and is never replaced.
-            // The Run's activity is its own memo: a tool event that changes
-            // another Run leaves this one the same value, so `shownText` does
-            // not recompute (and neither do its failure checks).
-            const shownText = createMemo(() => {
-              if (!isBot() || message.run === null) return message.text;
-              const activity = runActivity();
-              if (activity && !activity.failed) return message.text;
-              // A failed Run can keep the prose its Model generated before
-              // the failure. Only the failure sentence itself is replaced;
-              // kept prose stays the Message it is.
-              if (activity?.failed && activity.error !== null && message.text !== activity.error) {
-                return message.text;
-              }
-              const failure =
-                activity?.failed && activity.error !== null ? activity.error : message.text;
-              // The fixed queue-exhausted sentence has its own reader-facing
-              // copy; the record keeps the English sentence for diagnosis.
-              if (failureLooksLikeQueueExhausted(failure)) {
-                return t("chat.activity.queueExhausted");
-              }
-              if (failureLooksLikeWakeTimeout(failure)) {
-                return t("chat.activity.wakeTimeout");
-              }
-              if (failureLooksLikeLostComputer(failure)) {
-                return t("chat.activity.lostComputer");
-              }
-              const code =
-                activity?.failed && activity.error !== null
-                  ? failureCodeOf(activity.errorCode, activity.error)
-                  : failureCodeOf(undefined, message.text);
-              const quota = quotaFailureOf(
-                activity?.failed ? activity.errorCode : undefined,
-                activity?.failed ? activity.error : message.text,
-              );
-              if (quota !== null) {
-                return t(
-                  quotaFailureKey(
-                    quota,
-                    chat.workspace.account().role === "owner" ||
-                      chat.workspace.account().role === "admin",
-                  ),
-                );
-              }
-              if (code === "budget_exceeded") {
-                const copy = budgetFailureCopy(failure, locale());
-                return t(copy.key, copy.params);
-              }
-              return code === null ? message.text : t(failureKey(code));
-            });
-            // When the latest Bot turn ended from a transient Provider fault
-            // (or an output-limit cut), offer one quiet plain-text recovery
-            // action right below the bubble: Retry when no tool step ran, or
-            // Continue so the Space's interrupted-run handoff carries forward
-            // the completed steps.
-            const transientRetry = createMemo(() => {
-              if (!isBot() || message.run === null) return null;
-              if (failedActivityCarriesError()) return null;
-              if (position() !== props.timeline.rows().length - 1) return null;
-              if (
-                unavailable() ||
-                chat.session.submitting() ||
-                chat.session.busy() ||
-                chat.chrome.retiring() ||
-                retryingRun()
-              ) {
-                return null;
-              }
-              if (
-                props.status.waitingForAnswer() ||
-                props.status.questionWaiting() ||
-                props.status.approvalWaiting() ||
-                props.status.credentialWaiting() ||
-                props.status.controlRequest() !== null ||
-                props.status.queueLabel() !== null
-              ) {
-                return null;
-              }
-              if (activities().some((entry) => !entry.failed)) return null;
-              const group = chat.team.group();
-              if (group) {
-                if (group.archived === true || !canPostGroup(group, chat.workspace.account())) {
-                  return null;
-                }
-                const botInGroup = group.members.some(
-                  (entry) => entry.member.kind === "bot" && entry.member.id === message.author.id,
-                );
-                if (!botInGroup) return null;
-              }
-              const activity = runActivity();
-              if (activity && !activity.failed) return null;
-              const code =
-                activity?.failed && activity.error !== null
-                  ? failureCodeOf(activity.errorCode, activity.error)
-                  : failureCodeOf(undefined, message.text);
-              if (!isTransientRunFailure(code)) return null;
-              const threadTarget = !props.view.thread
-                ? (message.thread_id ?? message.reply_to ?? message.id)
-                : undefined;
-              const groupRoute = (keepInThread: boolean) =>
-                chat.team.group()
-                  ? {
-                      mentions: [message.author.id],
-                      ...(keepInThread && threadTarget !== undefined
-                        ? { replyTo: threadTarget, thread: threadTarget }
-                        : {}),
-                    }
-                  : undefined;
-              const hasPriorWork =
-                (activity?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
-              if (code === "truncated" || hasPriorWork) {
-                const prompt = t("chat.failure.continuePrompt");
-                const botName = props.identity.authorName(message);
-                return {
-                  mode: "continue" as const,
-                  label: t("chat.failure.continue"),
-                  text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
-                  route: groupRoute(true),
-                };
-              }
-              const prev = previous();
-              const canRetryPrev =
-                message.automation == null &&
-                !(chat.team.group() && !props.view.thread) &&
-                prev !== undefined &&
-                (message.reply_to == null || message.reply_to === prev.id) &&
-                ((prev.runs?.length ?? 0) === 0 || (prev.runs ?? []).includes(message.run)) &&
-                prev.author.kind === "user" &&
-                prev.author.id === chat.workspace.account().id &&
-                prev.text.trim().length > 0 &&
-                messageFiles(prev).length === 0;
-              if (canRetryPrev) {
-                return {
-                  mode: "retry" as const,
-                  label: t("chat.failure.retry"),
-                  text: prev.text,
-                  route: groupRoute(message.thread_id != null),
-                };
-              }
-              const prompt = t("chat.failure.continuePrompt");
-              const botName = props.identity.authorName(message);
-              return {
-                mode: "continue" as const,
-                label: t("chat.failure.continue"),
-                text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
-                route: groupRoute(true),
-              };
-            });
-            const summary = () => {
-              const entry = message.run_summary;
-              if (!isBot() || !entry?.has_details || !chat.actions.onOpenRun) return null;
-              return canReadRun(chat.session.messages(), chat.workspace.account().id, entry.run)
-                ? entry
-                : null;
-            };
-            const rootTask = createMemo(() =>
-              chat.team.group() && isRoot()
-                ? props.view.tasks?.find((task) => task.root_message === message.id)
-                : undefined,
-            );
-            const isOwnUser = () =>
-              message.author.kind === "user" && message.author.id === chat.workspace.account().id;
-            // Only the User's own User Message from an external chat channel is
-            // marked: a Bot reply and a native client Message carry no origin.
-            const sourceChannel = () =>
-              isOwnUser() && !isBot() ? message.source_channel : undefined;
-            const sourceChannelLabel = () => {
-              const channel = sourceChannel();
-              if (!channel) return undefined;
-              return channel === "weixin"
-                ? t("chat.message.source.weixin")
-                : t("chat.message.source.telegram");
-            };
-            const sourceChannelIcon = () =>
-              sourceChannel() === "weixin" ? "channel-weixin" : "channel-telegram";
-            const source = createMemo(
-              () =>
-                singleChat() &&
-                message.chat === chat.session.conversationId() &&
-                message.author.kind === "bot" &&
-                message.author.id === chat.team.chat()?.bot &&
-                !message.card &&
-                hasBubble() &&
-                shownText() === message.text,
-            );
-            const quoted = createMemo(() =>
-              singleChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
-            );
-            const screenContext = createMemo(() =>
-              !isBot() && !quoted() ? parseScreenContextMessage(message.text) : null,
-            );
-            const [screenContextOpen, setScreenContextOpen] = createSignal(false);
-            const author = () => props.identity.authorName(message);
-            // One controller per Message owns its copy, read-aloud, Run, and
-            // quote state; the hover controls and the bubble context menu both
-            // read it, so a copy or a reading is never registered twice.
-            let bubbleEl: HTMLDivElement | undefined;
-            const actions = createMessageActionsController({
-              get text() {
-                if (isBot()) return hasBubble() ? message.text : cardPlainText(message.card);
-                if (!hasBubble()) return undefined;
-                const parsed = screenContext();
-                return parsed && parsed.body !== "" ? parsed.body : message.text;
-              },
-              get onQuote() {
-                return source() &&
-                  props.actions.onQuoteSelection &&
-                  !chat.session.submitting() &&
-                  !chat.chrome.retiring() &&
-                  !props.view.voiceActive
-                  ? () =>
-                      props.actions.onQuoteSelection?.({
-                        messageId: message.id,
-                        text: markdownToClipboard(message.text).plain.trim(),
-                      })
-                  : undefined;
-              },
-              get summary() {
-                return summary();
-              },
-              get onOpenRun() {
-                return chat.actions.onOpenRun;
-              },
-              get commands() {
-                return chat.workspace.commands;
-              },
-              get onOpenModelsSettings() {
-                return chat.actions.onOpenModelsSettings;
-              },
-              get playback() {
-                return props.view.playback;
-              },
-              get botId() {
-                return isBot() ? message.author.id : undefined;
-              },
-              get botName() {
-                return author();
-              },
-              get messageId() {
-                return message.id;
-              },
-              get conversationId() {
-                return chat.session.conversationId();
-              },
-              get plainCopy() {
-                return !isBot();
-              },
-            });
-            const bubbleMenuItems = () =>
-              messageBubbleMenuItems(
-                {
-                  grouped: chat.team.group() != null,
-                  bot: isBot(),
-                  root: isRoot(),
-                  hasTask: rootTask() !== undefined,
-                  canPost: chat.team.group()
-                    ? canPostGroup(chat.team.group(), chat.workspace.account())
-                    : false,
-                  canTrackFromChat: props.view.canTrackFromChat === true && !chat.team.group(),
-                  hideReply: props.view.hideReply === true,
-                  author: author(),
-                  reply: () => props.actions.onReply(message),
-                  promote: () => props.actions.onPromoteTask?.(message),
-                  runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
+          {(row, index) => (
+            <MessageRow
+              row={row}
+              index={index}
+              stream={{
+                chat,
+                identity: props.identity,
+                status: props.status,
+                get view() {
+                  return props.view;
                 },
-                actions,
-              );
-            const openBubbleMenu = (
-              bubble: HTMLElement,
-              point: { x: number; y: number } | null,
-              sheet = false,
-            ): boolean => {
-              if (!bubbleMenuable()) return false;
-              const minItems = sheet ? 1 : 2;
-              if (bubbleMenuItems().length < minItems) return false;
-              setBubbleMenu({
-                messageId: message.id,
-                anchor: messageMenuAnchor(bubble),
-                point,
-                sheet,
-              });
-              return true;
-            };
-            // A one-to-one User Message keeps its native menu unless tracking
-            // into a Group is available alongside Copy. Every other bubble is
-            // a right-click target and a keyboard menu target when focused.
-            const bubbleMenuable = () =>
-              isBot() || Boolean(chat.team.group()) || props.view.canTrackFromChat === true;
-            const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
-              if (!bubbleMenuable()) return;
-              if (phoneBubbleSheet()) return;
-              if (shouldYieldToNativeContextMenu(event)) return;
-              // Files and quoted cards embedded in a bubble keep their own
-              // pointer behavior; a right-click on them is not a bubble menu.
-              if (
-                (event.target as Element | null)?.closest(
-                  ".message-files, .chat__sent-quote, .chat__screen-context",
-                )
-              ) {
-                return;
-              }
-              if (
-                !openBubbleMenu(event.currentTarget, {
-                  x: event.clientX,
-                  y: event.clientY,
-                })
-              ) {
-                return;
-              }
-              event.preventDefault();
-            };
-            const onBubbleKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDivElement }) => {
-              if (!bubbleMenuable()) return;
-              if (event.target !== event.currentTarget) return;
-              if (!isContextMenuKey(event)) return;
-              if (!openBubbleMenu(event.currentTarget, null, phoneBubbleSheet())) return;
-              event.preventDefault();
-            };
-            const onBubbleClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
-              if (!phoneBubbleSheet()) return;
-              if (!bubbleMenuable()) return;
-              const target = event.target instanceof Element ? event.target : null;
-              if (
-                target?.closest(
-                  "a[href], button, .message-files, .chat__sent-quote, .chat__screen-context, pre, code",
-                )
-              ) {
-                return;
-              }
-              const selection = window.getSelection?.();
-              if (selection && selection.toString().trim() !== "") return;
-              if (!openBubbleMenu(event.currentTarget, null, true)) return;
-            };
-            const handoffSource = () =>
-              message.handoff
-                ? props.identity.botNameOf(
-                    message.handoff.path[message.handoff.path.length - 2] ?? message.author.id,
-                  )
-                : "";
-            const handoffTarget = () =>
-              message.handoff
-                ? props.identity.botNameOf(
-                    message.handoff.path[message.handoff.path.length - 1] ?? "",
-                  )
-                : "";
-            const handoffPath = () =>
-              message.handoff?.path.map(props.identity.botNameOf).join(" / ") ?? "";
-            // A run of turns by one author keeps one acting mark on the turn
-            // that starts it; the day's first turn starts a run too.
-            const startsRun = () => {
-              const before = previous();
-              return !before || startsAuthorRun(before, message);
-            };
-            // The row is kept attached, in its place, while its app answers
-            // the teardown request; it is only hidden, never moved, because a
-            // moved iframe resets the document the app is running in. A view
-            // the page is retiring hides and closes every app row the same
-            // way: the page keeps the frame alive until the app answers.
-            const hidden = () => chat.chrome.retiring() === true || props.timeline.retiringRow(row);
-            const codingEntry = () => props.view.codingAction?.(message) ?? null;
-            // Card rows need more space than consecutive text bubbles.
-            const rowClass = () => {
-              const parts = [
-                "chat-row",
-                isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
-              ];
-              if (
-                message.card ||
-                messageFiles(message).length > 0 ||
-                rootTask() ||
-                createdBots()?.length
-              )
-                parts.push("chat-row--card");
-              if (chat.team.group() && startsRun()) parts.push("chat-row--author-change");
-              if (chat.team.group() && summaries().has(message.id)) parts.push("chat-row--root");
-              if (chat.team.group() && props.view.activeThread === message.id)
-                parts.push("chat-row--thread-active");
-              if (docContinuation(message.id)) parts.push("chat-row--doc-continuation");
-              if (hidden()) parts.push("chat-row--closing");
-              return parts.join(" ");
-            };
-            return (
-              <>
-                <For each={cardsBefore(position())}>
-                  {(item) => (
-                    <MessageCardSlot
-                      item={item}
-                      identity={props.identity}
-                      status={props.status}
-                      ephemeralSubmitted={ephemeralSubmitted()}
-                      onOpenCredential={(request, trigger) => {
-                        credentialTrigger = trigger;
-                        setOpenCredentialId(request.request);
-                      }}
-                    />
-                  )}
-                </For>
-                <Show when={firstUnreadMessageId() === message.id}>
-                  <div class="chat__unread-divider" role="note" data-unread-divider="true">
-                    <span>{t("chat.unread.divider")}</span>
-                  </div>
-                </Show>
-                <Show when={anchorsHeld() ? anchoredHeld() : null}>
-                  {(held) => activityRow(held)}
-                </Show>
-                <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
-                  <Show when={newDay()}>
-                    <div class="chat__day">
-                      {groupStream() ? (
-                        <span class="chat__day-label">
-                          <Icon name="calendar" size="sm" class="chat__day-calendar" />
-                          <time datetime={message.at}>{dayLabel(message.at, locale())}</time>
-                        </span>
-                      ) : (
-                        <time datetime={message.at}>
-                          <Show when={previous() || !isToday(new Date(message.at))}>
-                            {dayLabel(message.at, locale())}
-                            {" · "}
-                          </Show>
-                          {timeOfDay(message.at)}
-                        </time>
-                      )}
-                    </div>
-                  </Show>
-                  <Show when={!groupStream() && !newDay() && newGroup()}>
-                    <div class="chat__time">
-                      <time datetime={message.at}>{timeOfDay(message.at)}</time>
-                    </div>
-                  </Show>
-                  <article
-                    class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
-                    data-message={message.id}
-                    tabindex={-1}
-                  >
-                    <span class="sr-only">{author()}</span>
-                    <Show when={chat.team.group()}>
-                      <div
-                        class={`chat__author-line${groupStream() && isOwnUser() ? " chat__author-line--own" : ""}`}
-                      >
-                        <Show
-                          when={
-                            isBot() &&
-                            !groupStream() &&
-                            !(props.view.thread !== undefined && chat.chrome.mobile() === true)
-                          }
-                        >
-                          <BotAvatar
-                            name={author()}
-                            picture={props.identity.botOf(message.author.id)?.picture}
-                            size="sm"
-                          />
-                        </Show>
-                        <Show
-                          when={
-                            (groupStream() && groupPhone() && !isOwnUser()) ||
-                            (props.view.thread !== undefined &&
-                              chat.chrome.mobile() === true &&
-                              !isOwnUser())
-                              ? groupAvatar(message.author)
-                              : null
-                          }
-                        >
-                          {(avatar) => (
-                            <span class="chat__author-line-avatar" aria-hidden="true">
-                              <GroupAvatarFace avatar={avatar()} />
-                            </span>
-                          )}
-                        </Show>
-                        <span class="chat__author" aria-hidden="true">
-                          {author()}
-                        </span>
-                        <Show
-                          when={
-                            (groupStream() && !groupPhone()) ||
-                            (props.view.thread !== undefined && chat.chrome.mobile() === true)
-                          }
-                        >
-                          <time class="chat__author-time" datetime={message.at}>
-                            {timeOfDay(message.at)}
-                          </time>
-                        </Show>
-
-                        {/* Keep the actions on the inner side of the author, so
-                          revealing them never shifts the author or time. */}
-                        <div class="chat__turn-actions">
-                          <Show when={!props.view.hideReply}>
-                            <IconButton
-                              class="chat__reply"
-                              icon="message"
-                              size="xs"
-                              label={t("group.reply.to", { name: author() })}
-                              onClick={() => props.actions.onReply(message)}
-                            />
-                          </Show>
-                          <Show
-                            when={
-                              isRoot() &&
-                              rootTask() === undefined &&
-                              canPostGroup(chat.team.group()!, chat.workspace.account())
-                            }
-                          >
-                            <IconButton
-                              icon="kanban"
-                              size="xs"
-                              label={t("task.promote")}
-                              onClick={() => props.actions.onPromoteTask?.(message)}
-                            />
-                          </Show>
-                          {/* A Group message's menu accelerates the visible
-                              actions; a User bubble adds its own copy control
-                              beside reply and promote so no action is
-                              right-click only. */}
-                          <Show when={!isBot() && hasBubble()}>
-                            <IconButton
-                              class="chat__turn-copy"
-                              icon={actions.copyIcon()}
-                              size="xs"
-                              label={actions.copyLabel()}
-                              data-state={actions.copyState()}
-                              onClick={actions.copy}
-                            />
-                          </Show>
-                        </div>
-                        <Show when={!isBot() && hasBubble()}>
-                          <span class="sr-only" role="status" aria-live="polite">
-                            {actions.copyFeedback()?.label ?? ""}
-                          </span>
-                        </Show>
-                      </div>
-                    </Show>
-                    <Show when={chat.team.group() ? message.handoff : null}>
-                      {(handoff) => (
-                        <span class="chat__handoff" role="note">
-                          <span class="chat__handoff-main">
-                            <Icon name="arrow-right" size="sm" />
-                            <span>
-                              {t("group.handoff", {
-                                source: handoffSource(),
-                                target: handoffTarget(),
-                                hop: handoff().hop,
-                              })}
-                            </span>
-                          </span>
-                          <span class="chat__handoff-path">
-                            {t("group.handoff.chain", { path: handoffPath() })}
-                          </span>
-                        </span>
-                      )}
-                    </Show>
-                    <div class="chat__body">
-                      <Show when={isBot() ? message.automation : null}>
-                        {(automation) => (
-                          <p class="chat__automation" role="note">
-                            <Icon name="repeat" size="sm" />
-                            <span>{t("chat.automation", { name: automation().name })}</span>
-                          </p>
-                        )}
-                      </Show>
-                      <Show
-                        when={groupStream() && !groupPhone() ? groupAvatar(message.author) : null}
-                      >
-                        {(avatar) => (
-                          <span class="chat__author-avatar" aria-hidden="true">
-                            <GroupAvatarFace avatar={avatar()} />
-                          </span>
-                        )}
-                      </Show>
-                      <Show
-                        when={
-                          !failedActivityCarriesError() &&
-                          (hasBubble() ||
-                            summary() ||
-                            (isBot() && Boolean(cardPlainText(message.card))))
-                        }
-                      >
-                        <div
-                          class={`chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`}
-                        >
-                          <Show when={!chat.team.group() && !isBot() && hasBubble()}>
-                            <div class="chat__user-actions" data-state={actions.copyState()}>
-                              <TimelineTooltipButton
-                                class="chat__copy"
-                                label={actions.copyLabel()}
-                                onClick={actions.copy}
-                              >
-                                <Icon name={actions.copyIcon()} size="sm" />
-                              </TimelineTooltipButton>
-                              <span class="sr-only" role="status" aria-live="polite">
-                                {actions.copyFeedback()?.label ?? ""}
-                              </span>
-                            </div>
-                          </Show>
-                          <Show when={hasBubble() && sourceChannel()}>
-                            <Tooltip
-                              content={sourceChannelLabel() ?? ""}
-                              describe={false}
-                              class="chat__source-channel-anchor"
-                            >
-                              <span
-                                class="chat__source-channel"
-                                role="img"
-                                aria-label={sourceChannelLabel()}
-                              >
-                                <Icon name={sourceChannelIcon()} size="sm" />
-                              </span>
-                            </Tooltip>
-                          </Show>
-                          <Show when={hasBubble()}>
-                            {/* biome-ignore lint/a11y/noStaticElementInteractions: the bubble is the right-click target; every action also has a visible button inside the same Message, and the keyboard shortcut only fires when the bubble itself holds focus. */}
-                            <div
-                              ref={(element) => {
-                                bubbleEl = element;
-                              }}
-                              class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
-                              data-quote-source={source() ? message.id : undefined}
-                              tabindex={bubbleMenuable() ? -1 : undefined}
-                              onContextMenu={onBubbleContextMenu}
-                              onKeyDown={onBubbleKeyDown}
-                              onClick={onBubbleClick}
-                            >
-                              <Show when={quoted()}>
-                                {(entry) => (
-                                  <button
-                                    type="button"
-                                    class="chat__sent-quote"
-                                    data-quote-sent
-                                    aria-label={t("chat.quote.open", { text: entry().quote.text })}
-                                    onPointerDown={(event) => {
-                                      if (event.button === 0) event.preventDefault();
-                                    }}
-                                    onClick={() => void props.timeline.locateQuote(entry().quote)}
-                                  >
-                                    <Icon name="quote" size="sm" />
-                                    <span>{entry().quote.text}</span>
-                                  </button>
-                                )}
-                              </Show>
-                              <Show when={screenContext()}>
-                                {(parsed) => {
-                                  const summaryLabel = () =>
-                                    parsed().contexts.length > 1
-                                      ? t("chat.screenContext.count", {
-                                          count: parsed().contexts.length,
-                                        })
-                                      : escapeControls(parsed().contexts[0]?.header ?? "");
-                                  return (
-                                    <div class="chat__screen-context">
-                                      <button
-                                        type="button"
-                                        class="chat__screen-context-toggle"
-                                        aria-expanded={screenContextOpen() ? "true" : "false"}
-                                        onClick={() => setScreenContextOpen((open) => !open)}
-                                      >
-                                        <Icon name="pointer" size="sm" />
-                                        <span>{summaryLabel()}</span>
-                                        <Icon
-                                          name={
-                                            screenContextOpen() ? "chevron-down" : "chevron-right"
-                                          }
-                                          size="sm"
-                                        />
-                                      </button>
-                                      <Show when={screenContextOpen()}>
-                                        <div class="chat__screen-context-list">
-                                          <For each={parsed().contexts}>
-                                            {(ctx) => (
-                                              <div class="chat__screen-context-item">
-                                                <span class="chat__screen-context-header">
-                                                  {escapeControls(ctx.header)}
-                                                </span>
-                                                <Show when={ctx.url}>
-                                                  {(url) => (
-                                                    <span class="chat__screen-context-url">
-                                                      {escapeControls(url())}
-                                                    </span>
-                                                  )}
-                                                </Show>
-                                                <Show when={ctx.textPreview}>
-                                                  {(preview) => (
-                                                    <p class="chat__screen-context-text">
-                                                      {escapeControls(preview())}
-                                                    </p>
-                                                  )}
-                                                </Show>
-                                              </div>
-                                            )}
-                                          </For>
-                                        </div>
-                                      </Show>
-                                    </div>
-                                  );
-                                }}
-                              </Show>
-                              <Show
-                                when={isBot()}
-                                fallback={
-                                  <Show when={screenContext()?.body !== ""}>
-                                    <p class="chat__text">
-                                      <Show
-                                        when={groupStream()}
-                                        fallback={
-                                          screenContext()?.body ?? quoted()?.body ?? message.text
-                                        }
-                                      >
-                                        <GroupMentionText
-                                          text={screenContext()?.body ?? message.text}
-                                          bots={groupMentionBots(message)}
-                                          allBots={message.all_bots === true}
-                                        />
-                                      </Show>
-                                    </p>
-                                  </Show>
-                                }
-                              >
-                                <Markdown text={shownText()} />
-                              </Show>
-                              {/* A Message sent with text and Files is one
-                                  bubble: the Files follow the prose inside it
-                                  instead of reading as a second bubble. */}
-                              <Show when={messageFiles(message).length > 0}>
-                                <MessageFiles
-                                  ids={messageFiles(message)}
-                                  files={chat.session.files()}
-                                  enhanced={!chat.team.group()}
-                                  messageId={message.id}
-                                  chatId={chat.session.conversationId()}
-                                  fold={foldController()}
-                                  documentGroups={documentGroups().byMessage.get(message.id)}
-                                  playback={props.view.playback}
-                                />
-                              </Show>
-                            </div>
-                          </Show>
-                          <Show when={isBot()}>
-                            <MessageActions controller={actions} compact={compactActions()} />
-                          </Show>
-                        </div>
-                      </Show>
-                      <Show when={transientRetry()}>
-                        {(action) => (
-                          <div class="chat__retry-row">
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              class="chat__retry-action"
-                              disabled={chat.session.submitting() || retryingRun()}
-                              onClick={() => {
-                                if (retryingRun()) return;
-                                setRetryingRun(true);
-                                const nextAction = action();
-                                void Promise.resolve(
-                                  props.actions.onSend(nextAction.text, [], nextAction.route),
-                                )
-                                  .then((outcome) => {
-                                    if (
-                                      outcome === "sent" &&
-                                      chat.team.group() &&
-                                      !props.view.thread &&
-                                      nextAction.route?.thread
-                                    ) {
-                                      props.actions.onOpenThread?.(nextAction.route.thread, false);
-                                    }
-                                  })
-                                  .finally(() => setRetryingRun(false));
-                              }}
-                            >
-                              {action().label}
-                            </Button>
-                          </div>
-                        )}
-                      </Show>
-                      <For each={createdBots()}>
-                        {(result) => (
-                          <Show when={props.identity.botOf(result.bot)}>
-                            {(bot) => (
-                              <CreatedBotCard
-                                bot={bot()}
-                                instructionsFailed={
-                                  result.instructions_failed && !bot().instructions
-                                }
-                                onOpen={(destination) =>
-                                  chat.team.onCreatedBot?.(bot(), destination)
-                                }
-                              />
-                            )}
-                          </Show>
-                        )}
-                      </For>
-                      <Show when={!hasBubble() && messageFiles(message).length > 0}>
-                        <Show
-                          when={sourceChannel()}
-                          fallback={
-                            <MessageFiles
-                              ids={messageFiles(message)}
-                              files={chat.session.files()}
-                              enhanced={!chat.team.group()}
-                              messageId={message.id}
-                              chatId={chat.session.conversationId()}
-                              fold={foldController()}
-                              documentGroups={documentGroups().byMessage.get(message.id)}
-                              playback={props.view.playback}
-                            />
-                          }
-                        >
-                          <div class="chat__files-row">
-                            <Tooltip
-                              content={sourceChannelLabel() ?? ""}
-                              describe={false}
-                              class="chat__source-channel-anchor"
-                            >
-                              <span
-                                class="chat__source-channel"
-                                role="img"
-                                aria-label={sourceChannelLabel()}
-                              >
-                                <Icon name={sourceChannelIcon()} size="sm" />
-                              </span>
-                            </Tooltip>
-                            <MessageFiles
-                              ids={messageFiles(message)}
-                              files={chat.session.files()}
-                              enhanced={!chat.team.group()}
-                              messageId={message.id}
-                              chatId={chat.session.conversationId()}
-                              fold={foldController()}
-                              documentGroups={documentGroups().byMessage.get(message.id)}
-                              playback={props.view.playback}
-                            />
-                          </div>
-                        </Show>
-                      </Show>
-                      {/* A Message shows its Card beside its text; neither is
-                        nested in the other. A Question Card is the exception:
-                        it renders the Message's own words, so no bubble
-                        repeats them. */}
-                      <Show when={message.card}>
-                        {(card) => (
-                          <Switch
-                            fallback={
-                              <MessageCardRenderer
-                                card={card()}
-                                messageId={message.id}
-                                files={chat.session.files()}
-                                tasks={props.view.tasks}
-                                groups={chat.workspace.groups()}
-                                boards={chat.workspace.boards()}
-                                onOpenTaskRef={chat.actions.onOpenTaskRef}
-                                onOpenPage={props.actions.onOpenPage}
-                                onOpenAction={chat.actions.onOpenAction}
-                                peopleEvents={chat.workspace.peopleEvents()}
-                                liveTaskOf={props.view.liveTaskOf}
-                                canPromote={canPostCard()}
-                                onSend={
-                                  canSendCard() ? (text) => sendFromCard(message, text) : undefined
-                                }
-                                onPrompt={
-                                  canSendCard() && !(chat.team.group() && props.view.activeThread)
-                                    ? (props.actions.onPrompt ?? props.actions.onSuggest)
-                                    : undefined
-                                }
-                              />
-                            }
-                          >
-                            <Match when={card().kind === "app"}>
-                              <AppCard
-                                card={card()}
-                                file={cardFile(chat.session.files(), card().file)}
-                                message={message.id}
-                                conversation={cardConversation(message)}
-                                commands={chat.workspace.commands}
-                                onSend={(text) => sendFromCard(message, text)}
-                                onOpenPlugins={chat.actions.onOpenPlugins}
-                                closing={hidden()}
-                                onClosed={() => props.timeline.removeRow(row)}
-                              />
-                            </Match>
-                            <Match when={card().kind === "page"}>
-                              <PageCard
-                                card={card()}
-                                commands={chat.workspace.commands}
-                                pageEvents={chat.workspace.pageEvents()}
-                                onOpen={props.actions.onOpenPage}
-                              />
-                            </Match>
-                            <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
-                              <BotTemplateCard
-                                card={card()}
-                                status={templateCardState(message, card()).status}
-                                action={templateCardState(message, card()).action}
-                                templateLink={templateLinkStateFor(message).link}
-                                onViewDetails={(reference) =>
-                                  chat.team.onOpenTemplateCard?.(
-                                    reference,
-                                    message.author.kind === "bot"
-                                      ? message.author.id
-                                      : (chat.team.bot()?.id ?? ""),
-                                    templateCardState(message, card()).status,
-                                  )
-                                }
-                              />
-                            </Match>
-                            <Match when={card().kind === SKILL_SAVE_CARD_KIND}>
-                              <SkillSaveCard
-                                card={card()}
-                                view={skillSave()}
-                                commands={chat.workspace.commands}
-                                onRefreshConversation={chat.session.onRefreshConversation}
-                              />
-                            </Match>
-                            <Match
-                              when={card().kind === "question" ? (card().question ?? null) : null}
-                            >
-                              {(id) => {
-                                const question = () =>
-                                  chat.session.questions()[id()] ?? {
-                                    question: id(),
-                                    answer: null,
-                                    message: message.id,
-                                    run: message.run ?? "",
-                                    chat: message.chat,
-                                    bot: message.author.kind === "bot" ? message.author.id : "",
-                                    acting: message.acting ?? "",
-                                    step: 0,
-                                    index: 0,
-                                    call: "",
-                                    input: (card().input ?? {
-                                      text: message.text,
-                                    }) as QuestionView["input"],
-                                    decision: null,
-                                    expired: false,
-                                    expires_at: null,
-                                    closed: false,
-                                    seq: message.seq,
-                                  };
-                                return (
-                                  <QuestionCard
-                                    question={question()}
-                                    text={message.text}
-                                    viewer={chat.workspace.account().id}
-                                    // A one-to-one Chat decides a plain choice
-                                    // from the row the reader presses. A Group
-                                    // stream keeps Send: its answer speaks for
-                                    // the reader to everyone in the Group.
-                                    direct={!chat.team.group()}
-                                    canAnswer={canAnswerQuestion(question())}
-                                    actingName={props.identity.userNameOf(question().acting)}
-                                    pending={
-                                      chat.session.decidingQuestion() === question().question
-                                    }
-                                    closed={question().closed === true}
-                                    readOnly={unavailable()}
-                                    onDecide={chat.session.onDecideQuestion}
-                                  />
-                                );
-                              }}
-                            </Match>
-                          </Switch>
-                        )}
-                      </Show>
-                    </div>
-                    <Show
-                      when={
-                        chat.team.group() &&
-                        props.view.thread !== undefined &&
-                        chat.chrome.mobile() === true &&
-                        isOwnUser() &&
-                        hasBubble()
-                      }
-                    >
-                      <time class="thread-self-time" datetime={message.at}>
-                        {timeOfDay(message.at)}
-                      </time>
-                    </Show>
-                    <Show
-                      when={
-                        (!chat.team.group() || props.view.thread !== undefined) &&
-                        codingEntry() !== null
-                      }
-                    >
-                      <Show
-                        when={props.view.thread !== undefined && chat.chrome.mobile() === true}
-                        fallback={
-                          <div class="msg-links msg-links--message">
-                            <Show when={codingEntry()}>
-                              {(action) => (
-                                <button
-                                  class="coding-entry coding-entry--message"
-                                  type="button"
-                                  aria-label={action().ariaLabel}
-                                  onClick={() => action().onSelect()}
-                                >
-                                  <Icon name="coding" size="sm" />
-                                  <span>{t("chat.coding.entry")}</span>
-                                  <Icon name="chevron-right" size="sm" />
-                                </button>
-                              )}
-                            </Show>
-                          </div>
-                        }
-                      >
-                        <Show when={codingEntry()}>
-                          {(action) => (
-                            <button
-                              class={`coding-trace${action().status === "running" ? " coding-trace--running" : " coding-trace--ended"}`}
-                              data-coding-state={action().status ?? "ended"}
-                              type="button"
-                              aria-label={action().ariaLabel}
-                              onClick={() => action().onSelect()}
-                            >
-                              <Show when={action().status === "running"}>
-                                <span class="thread-pulse" aria-hidden="true" />
-                              </Show>
-                              <Icon name="coding" size="sm" />
-                              <span class="coding-trace__title">
-                                {action().title ?? t("chat.coding.entry")}
-                              </span>
-                              <span class="coding-trace__meta">
-                                {[action().toolLabel, action().duration]
-                                  .filter((part) => part)
-                                  .join(" · ")}
-                                <Icon name="chevron-right" size="sm" />
-                              </span>
-                            </button>
-                          )}
-                        </Show>
-                      </Show>
-                    </Show>
-                    <Show when={chat.team.group() && props.view.thread === undefined}>
-                      <GroupThreadRootBar
-                        message={message}
-                        summary={summaries().get(message.id)}
-                        unread={chat.session.unreadThreads()?.[message.id]}
-                        draft={(chat.session.threadDrafts()?.[message.id] ?? "").trim() !== ""}
-                        waiting={waitingThreadMap().get(message.id)}
-                        liveCoding={props.view.codingThread?.(message.id) ?? null}
-                        waitingThreadIds={props.view.waitingThreadIds}
-                        rootTask={rootTask()}
-                        phone={groupPhone()}
-                        groupAvatar={groupAvatar}
-                        replyLabel={replyLabel}
-                        onOpen={() => props.actions.onOpenThread?.(message.id)}
-                      />
-                    </Show>
-                    <Show
-                      when={phoneBubbleSheet() && bubbleMenuable() && bubbleMenuItems().length > 0}
-                    >
-                      <IconButton
-                        icon="more"
-                        size="sm"
-                        class="chat__bubble-sheet-trigger"
-                        label={t("chat.message.actions")}
-                        ariaHasPopup="menu"
-                        ariaExpanded={bubbleMenu()?.messageId === message.id}
-                        onClick={(event) => {
-                          if (bubbleMenu()?.messageId === message.id) {
-                            setBubbleMenu(null);
-                            return;
-                          }
-                          openBubbleMenu(event.currentTarget, null, true);
-                        }}
-                      />
-                    </Show>
-                  </article>
-                  <Show when={bubbleMenuable()}>
-                    <MessageBubbleMenu
-                      messageId={message.id}
-                      sheet={bubbleMenu()?.messageId === message.id && bubbleMenu()?.sheet === true}
-                      open={bubbleMenu()?.messageId === message.id}
-                      anchor={
-                        bubbleMenu()?.messageId === message.id ? bubbleMenu()?.anchor : undefined
-                      }
-                      point={
-                        bubbleMenu()?.messageId === message.id
-                          ? (bubbleMenu()?.point ?? null)
-                          : null
-                      }
-                      items={bubbleMenuItems()}
-                      onClose={() => setBubbleMenu(null)}
-                    />
-                  </Show>
-                  {/* The boundary the Chat's compaction left. The stream
-                    still shows every Message above it, and choosing the
-                    mark opens the summary that stands in for that span. */}
-                  <Show when={message.compacted}>
-                    <CompactionMarker summary={message.compacted_summary ?? null} />
-                  </Show>
-                </div>
-              </>
-            );
-          }}
+                timeline: props.timeline,
+                get actions() {
+                  return props.actions;
+                },
+                visibleRows,
+                rowPositions,
+                firstUnreadMessageId,
+                cardsBefore,
+                summaries,
+                waitingThreadMap,
+                activityIndex,
+                activities,
+                heldAnchorId,
+                anchoredHeld,
+                expandedActivityRun,
+                documentGroups,
+                docContinuation,
+                foldController,
+                skillSaveCards,
+                groupStream,
+                groupPhone,
+                phoneBubbleSheet,
+                compactActions,
+                groupAvatar,
+                groupMentionBots,
+                replyLabel,
+                templateLinkStateFor,
+                templateCardState,
+                activityRow,
+                canAnswerQuestion,
+                canPostCard,
+                canSendCard,
+                sendFromCard,
+                cardConversation,
+                messageMenuAnchor,
+                bubbleMenu,
+                setBubbleMenu,
+                ephemeralSubmitted,
+                setOpenCredentialId,
+                setCredentialTrigger: (trigger) => {
+                  credentialTrigger = trigger;
+                },
+                retryingRun,
+                setRetryingRun,
+                unavailable,
+                singleChat,
+              }}
+            />
+          )}
         </For>
 
         {/* Cards with no recorded cursor or arriving after the latest Message
@@ -3034,32 +1930,3 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 // summary; choosing it opens the summary the Model reads in place of the
 // compacted span. A record that carries no summary keeps the plain mark: there
 // is nothing to disclose, so the mark offers no control.
-function CompactionMarker(props: { summary: string | null }) {
-  const summary = () => props.summary ?? "";
-  const [expanded, setExpanded] = createSignal(false);
-  return (
-    <div class="chat__compaction">
-      <Show
-        when={summary() !== ""}
-        fallback={
-          <p class="chat__compacted chat__compacted--static" role="note">
-            <span>{t("chat.compacted")}</span>
-          </p>
-        }
-      >
-        <button
-          class="chat__compacted"
-          type="button"
-          aria-expanded={expanded() ? "true" : "false"}
-          onClick={() => setExpanded((open) => !open)}
-        >
-          <span>{t("chat.compacted")}</span>
-          <Icon name="chevron-down" size="sm" class="chat__compacted-chev" />
-        </button>
-      </Show>
-      <Show when={expanded() && summary() !== ""}>
-        <p class="chat__compacted-summary">{summary()}</p>
-      </Show>
-    </div>
-  );
-}
