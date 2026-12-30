@@ -102,6 +102,7 @@ impl LocalRuntime {
                 Err(message) => return ActionResult::failed(message),
             };
             let mut environment = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+            let allow_spill = !super::has_vault_credentials(&environment, &secret_entries);
 
             match kind {
                 WindowsScriptKind::PowerShell => {
@@ -176,6 +177,7 @@ impl LocalRuntime {
                     command.envs(secrets.env.iter().cloned());
                     let process = PreparedShell {
                         command,
+                        allow_spill,
                         _secret_files: secrets,
                         _temporary_files: vec![script, arguments_file, wrapper],
                     };
@@ -242,6 +244,7 @@ impl LocalRuntime {
                     command.envs(secrets.env.iter().cloned());
                     let process = PreparedShell {
                         command,
+                        allow_spill,
                         _secret_files: secrets,
                         _temporary_files: vec![script],
                     };
@@ -280,6 +283,7 @@ impl LocalRuntime {
                     command.envs(secrets.env.iter().cloned());
                     let process = PreparedShell {
                         command,
+                        allow_spill,
                         _secret_files: secrets,
                         _temporary_files: vec![script],
                     };

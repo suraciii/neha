@@ -1379,6 +1379,10 @@ pub struct Chunk {
     /// withheld tail is only safe to answer once it is true.
     #[serde(default)]
     pub at_end: bool,
+    /// Path on this Computer to the full stream spill file when older bytes
+    /// were evicted past the in-memory ring buffer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_output_path: Option<String>,
 }
 
 /// One terminal screen as a read renders it.
@@ -2751,6 +2755,13 @@ impl ShellStream {
     #[must_use]
     pub fn total(&self) -> u64 {
         self.total
+    }
+
+    /// Returns the complete stream bytes when nothing has been evicted past
+    /// `HEAD_BYTES + TAIL_BYTES`, or `None` once truncation began.
+    #[must_use]
+    pub fn retained_full(&self) -> Option<Vec<u8>> {
+        (self.total <= (HEAD_BYTES + TAIL_BYTES) as u64).then(|| self.full())
     }
 
     fn full(&self) -> Vec<u8> {

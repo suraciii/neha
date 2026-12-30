@@ -643,8 +643,14 @@ impl Session {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             match stream {
-                Stream::Stdout => state.stdout_closed = true,
-                Stream::Stderr => state.stderr_closed = true,
+                Stream::Stdout => {
+                    state.stdout_closed = true;
+                    state.stdout.finish_spill();
+                }
+                Stream::Stderr => {
+                    state.stderr_closed = true;
+                    state.stderr.finish_spill();
+                }
             }
         }
         self.notify.notify_waiters();
@@ -750,7 +756,8 @@ impl Session {
     /// the window does not show.
     pub(super) fn peek_reply(&self) -> Result<ProcessReply, String> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let (stdout_budget, stderr_budget) = snapshot_budgets(&state.stdout, &state.stderr);
+        let (stdout_budget, stderr_budget) =
+            snapshot_budgets(&state.stdout, &state.stderr, MAX_READ_BYTES);
         let stdout = state.stdout.tail_chunk(stdout_budget, state.stdout_closed);
         let stderr = state.stderr.tail_chunk(stderr_budget, state.stderr_closed);
         Ok(ProcessReply {
@@ -901,17 +908,50 @@ impl Session {
             return screen.content;
         }
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let (stdout_budget, stderr_budget) = snapshot_budgets(&state.stdout, &state.stderr);
+        let mut footer = String::new();
+        if let Some(path) = state.stdout.spill_path() {
+            footer.push_str(&format!("[full stdout: {path}]"));
+        }
+        if let Some(path) = state.stderr.spill_path() {
+            if !footer.is_empty() {
+                footer.push('\n');
+            }
+            footer.push_str(&format!("[full stderr: {path}]"));
+        }
+        let label_overhead = if state.stdout.total > 0 && state.stderr.total > 0 {
+            "[stdout]\n\n[stderr]\n".len()
+        } else {
+            0
+        };
+        let footer_overhead = if footer.is_empty() {
+            0
+        } else {
+            footer.len() + 1
+        };
+        let body_budget = MAX_READ_BYTES.saturating_sub(label_overhead + footer_overhead);
+        let (stdout_budget, stderr_budget) =
+            snapshot_budgets(&state.stdout, &state.stderr, body_budget);
         let stdout = decode_tail_lossy(&state.stdout.tail(stdout_budget));
         let stderr = decode_tail_lossy(&state.stderr.tail(stderr_budget));
-        match (stdout.is_empty(), stderr.is_empty()) {
+        let mut text = match (stdout.is_empty(), stderr.is_empty()) {
             (true, true) => String::new(),
             (false, true) => stdout,
             (true, false) => stderr,
             // A labeled section keeps the two streams apart: without it a
             // stack trace would read as part of the program's normal output.
             (false, false) => format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
+        };
+        if !footer.is_empty() {
+            let max_body = MAX_READ_BYTES.saturating_sub(footer_overhead);
+            if text.len() > max_body {
+                text.truncate(floor_char_boundary(&text, max_body));
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&footer);
         }
+        text
     }
 
     /// The marker one watch compares to see whether the session did anything.
@@ -1887,6 +1927,8 @@ pub(super) async fn finish(
         // see the stream as ended.
         state.stdout_closed = true;
         state.stderr_closed = true;
+        state.stdout.finish_spill();
+        state.stderr.finish_spill();
         if let Ok(status) = status {
             #[cfg(unix)]
             {

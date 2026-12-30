@@ -549,6 +549,22 @@ impl ProcessManager {
                 0,
             )
         });
+        let spill_target = (!has_vault_credentials(request.env, request.secret_files))
+            .then(|| SpillTarget::for_runtime(runtime));
+        let spill_stem = spill_target
+            .as_ref()
+            .map(|_| format!("proc-{}", neha::id::Id::new()));
+        let stdout_ring = Ring::with_spill(
+            spill_target
+                .clone()
+                .zip(spill_stem.as_deref())
+                .map(|(target, stem)| OutputSpill::new(target, stem, "stdout")),
+        );
+        let stderr_ring = Ring::with_spill(
+            spill_target
+                .zip(spill_stem.as_deref())
+                .map(|(target, stem)| OutputSpill::new(target, stem, "stderr")),
+        );
         let session = Arc::new(Session {
             id: ticket.id.clone(),
             bot: request.bot.to_owned(),
@@ -601,6 +617,8 @@ impl ProcessManager {
             kill_sent: Mutex::new(None),
             sweep_skipped: AtomicBool::new(false),
             state: Mutex::new(SessionState {
+                stdout: stdout_ring,
+                stderr: stderr_ring,
                 terminal,
                 ..SessionState::default()
             }),

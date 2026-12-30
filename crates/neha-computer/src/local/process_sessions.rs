@@ -24,6 +24,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use crate::channel::SyncedProcessSession;
 
 use super::LocalRuntime;
+use super::output_spill::{OutputSpill, SpillTarget, has_vault_credentials};
 #[cfg(target_os = "linux")]
 use super::process::IdentityProbe;
 use super::process::{BoxedRead, Identity};
@@ -46,15 +47,48 @@ struct Ring {
     bytes: VecDeque<u8>,
     /// How many bytes this stream produced in total.
     total: u64,
+    /// Optional lazy spill writer opened when bytes are first evicted past
+    /// [`STREAM_BUFFER_BYTES`].
+    spill: Option<OutputSpill>,
 }
 
 impl Ring {
+    fn with_spill(spill: Option<OutputSpill>) -> Self {
+        Self {
+            bytes: VecDeque::new(),
+            total: 0,
+            spill,
+        }
+    }
+
     fn push(&mut self, bytes: &[u8]) {
+        let retained_start = self.retained_start();
+        if let Some(spill) = self.spill.as_mut() {
+            if spill.is_active() {
+                spill.push(bytes);
+            } else if !spill.is_disabled()
+                && retained_start == 0
+                && self.bytes.len().saturating_add(bytes.len()) > STREAM_BUFFER_BYTES
+            {
+                let prior: Vec<u8> = self.bytes.iter().copied().collect();
+                spill.spill_initial_and_chunk(&prior, bytes);
+            }
+        }
         self.total += bytes.len() as u64;
         self.bytes.extend(bytes.iter().copied());
         while self.bytes.len() > STREAM_BUFFER_BYTES {
             self.bytes.pop_front();
         }
+    }
+
+    fn finish_spill(&mut self) {
+        if let Some(spill) = self.spill.as_mut() {
+            spill.finish();
+        }
+    }
+
+    fn spill_path(&self) -> Option<&str> {
+        self.spill.as_ref().and_then(OutputSpill::shown_path)
     }
 
     /// The first byte this ring still holds.
@@ -118,20 +152,24 @@ impl Ring {
             text: decode_tail_lossy(&bytes),
             lost_bytes: start,
             at_end: closed,
+            full_output_path: (start > 0)
+                .then(|| self.spill_path().map(str::to_owned))
+                .flatten(),
         }
     }
 }
 
-/// The byte budget one snapshot gives each stream that has output.
+/// The byte budget one snapshot gives each stream that has output, out of
+/// `total_budget`.
 ///
 /// Both streams must survive a snapshot: a program that printed a line to
 /// stdout and failed on stderr would otherwise lose its error entirely. When
 /// both wrote, the read budget is shared; when only one did, it gets it all.
-fn snapshot_budgets(stdout: &Ring, stderr: &Ring) -> (usize, usize) {
+fn snapshot_budgets(stdout: &Ring, stderr: &Ring, total_budget: usize) -> (usize, usize) {
     match (stdout.total > 0, stderr.total > 0) {
-        (true, true) => (MAX_READ_BYTES / 2, MAX_READ_BYTES - MAX_READ_BYTES / 2),
-        (true, false) => (MAX_READ_BYTES, 0),
-        (false, true) => (0, MAX_READ_BYTES),
+        (true, true) => (total_budget / 2, total_budget - total_budget / 2),
+        (true, false) => (total_budget, 0),
+        (false, true) => (0, total_budget),
         (false, false) => (0, 0),
     }
 }
@@ -526,6 +564,9 @@ fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk,
         text,
         lost_bytes: lost,
         at_end,
+        full_output_path: (lost > 0)
+            .then(|| ring.spill_path().map(str::to_owned))
+            .flatten(),
     })
 }
 

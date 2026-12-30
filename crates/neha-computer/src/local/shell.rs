@@ -27,6 +27,7 @@ use crate::action::ActionResult;
 use neha_sandbox::win32::JobObject;
 
 use super::fs::{is_reparse_point, normalize_path, path_within, relative_to};
+use super::output_spill::{SpillTarget, has_vault_credentials};
 #[cfg(windows)]
 use super::process::ActiveShell;
 use super::process::{InFlight, kill_tree};
@@ -37,6 +38,7 @@ use super::{LocalRuntime, Mode};
 use super::{ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest};
 
 mod env;
+pub(super) use env::is_neha_env_key;
 #[cfg(feature = "daemon")]
 pub(crate) use env::worker_tool_capabilities;
 #[cfg(all(test, unix))]
@@ -423,6 +425,7 @@ impl LocalRuntime {
         let _ = io.pty;
         Ok(PreparedShell {
             command: process,
+            allow_spill: !has_vault_credentials(io.env, io.secret_files),
             _secret_files: secrets,
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
@@ -492,6 +495,7 @@ impl LocalRuntime {
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         let mut process = shell.command;
+        let spill = shell.allow_spill.then(|| SpillTarget::for_runtime(self));
         let _secret_files = shell._secret_files;
         #[cfg(windows)]
         let _temporary_files = shell._temporary_files;
@@ -559,12 +563,12 @@ impl LocalRuntime {
                     "cannot start a shell: Windows could not resume its process job child"
                 });
             }
-            super::process::run(child, in_flight, self.timeout).await
+            super::process::run(child, in_flight, self.timeout, spill).await
         }
         #[cfg(not(windows))]
         {
             let in_flight = InFlight::start(&self.in_flight, child.id());
-            super::process::run(child, in_flight, self.timeout).await
+            super::process::run(child, in_flight, self.timeout, spill).await
         }
     }
 
@@ -653,6 +657,7 @@ impl LocalRuntime {
         )?;
         let PreparedShell {
             command: mut process,
+            allow_spill: _,
             _secret_files,
             #[cfg(windows)]
             _temporary_files,
@@ -974,6 +979,9 @@ pub(super) struct SessionGuards {
 /// A built shell command and the private file, if any, that must outlive it.
 struct PreparedShell {
     command: Command,
+    /// Whether oversized output may lazily spill to the Bot's `.neha-outputs/`
+    /// folder (disabled whenever Vault credentials are present).
+    allow_spill: bool,
     /// The private files this command's `secret_files` entries name.
     ///
     /// Dropping the guard removes the files, so a shell that finished, failed

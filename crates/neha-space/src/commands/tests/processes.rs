@@ -1046,6 +1046,7 @@ fn peek_stream(stdout: &str, stderr: &str) -> ProcessReply {
             text: stdout.to_owned(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         },
         stderr: ProcessChunk {
             cursor: 0,
@@ -1053,6 +1054,7 @@ fn peek_stream(stdout: &str, stderr: &str) -> ProcessReply {
             text: stderr.to_owned(),
             lost_bytes: 0,
             at_end: false,
+            full_output_path: None,
         },
         exited: false,
         exit_code: None,

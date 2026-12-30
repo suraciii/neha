@@ -17,14 +17,13 @@ use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
-use tokio::io::AsyncRead;
-#[cfg(windows)]
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Child;
 
+use super::output_spill::{OutputSpill, SpillTarget, format_spill_bytes};
 use crate::action::{ActionResult, ActionStatus};
 use crate::output::{
-    ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell, shell_result,
+    HEAD_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES, render_shell, shell_result,
 };
 #[cfg(windows)]
 use neha_sandbox::win32::JobObject;
@@ -136,6 +135,7 @@ pub(super) async fn run(
     mut child: Child,
     in_flight: InFlight<'_>,
     timeout: Duration,
+    spill: Option<SpillTarget>,
 ) -> ActionResult {
     let pid = child.id();
     let stdout = child.stdout.take();
@@ -153,6 +153,7 @@ pub(super) async fn run(
             stdout,
             stderr,
             wait,
+            spill,
         },
         in_flight,
         timeout,
@@ -170,6 +171,7 @@ pub(super) struct RunningShell {
     pub(super) stdout: Option<BoxedRead>,
     pub(super) stderr: Option<BoxedRead>,
     pub(super) wait: BoxedWait,
+    pub(super) spill: Option<SpillTarget>,
 }
 
 /// Runs one spawned shell child and collects its bounded result.
@@ -183,12 +185,26 @@ pub(super) async fn run_running(
         stdout,
         stderr,
         wait,
+        spill,
     } = shell;
-    let stdout_task = stdout.map(|stdout| tokio::spawn(read_shell_stream(stdout)));
+    let stem = spill
+        .as_ref()
+        .map(|_| format!("shell-{}", neha::id::Id::new()));
+    let stdout_spill = spill
+        .clone()
+        .zip(stem.as_deref())
+        .map(|(target, stem)| OutputSpill::new(target, stem, "stdout"));
+    let stderr_spill = spill
+        .zip(stem.as_deref())
+        .map(|(target, stem)| OutputSpill::new(target, stem, "stderr"));
+    let stdout_task =
+        stdout.map(|stdout| tokio::spawn(read_shell_stream_with_spill(stdout, stdout_spill)));
     #[cfg(windows)]
-    let stderr_task = stderr.map(|stderr| tokio::spawn(read_windows_stderr_stream(stderr)));
+    let stderr_task =
+        stderr.map(|stderr| tokio::spawn(read_windows_stderr_stream(stderr, stderr_spill)));
     #[cfg(not(windows))]
-    let stderr_task = stderr.map(|stderr| tokio::spawn(read_shell_stream(stderr)));
+    let stderr_task =
+        stderr.map(|stderr| tokio::spawn(read_shell_stream_with_spill(stderr, stderr_spill)));
     let deadline = tokio::time::Instant::now() + timeout;
 
     let mut timed_out = false;
@@ -224,8 +240,8 @@ pub(super) async fn run_running(
             .saturating_duration_since(tokio::time::Instant::now())
             .clamp(Duration::from_millis(50), DRAIN_GRACE)
     };
-    let (stdout, stdout_lost) = drain(stdout_task, grace).await;
-    let (stderr, stderr_lost) = drain(stderr_task, grace).await;
+    let (stdout, stdout_spill_path, stdout_lost) = drain(stdout_task, grace).await;
+    let (stderr, stderr_spill_path, stderr_lost) = drain(stderr_task, grace).await;
     let outcome = ShellOutcome {
         exit: status
             .as_ref()
@@ -234,7 +250,21 @@ pub(super) async fn run_running(
         stdout_lost,
         drain_lost: stdout_lost || stderr_lost,
     };
-    let output = render_shell(&stdout, &stderr, &outcome, timeout);
+    let mut output = render_shell(&stdout, &stderr, &outcome, timeout);
+    if output.truncated {
+        if let Some(path) = stdout_spill_path {
+            output.text.push_str(&format!(
+                "[full stdout: {path} ({}); use read_file(offset, limit) or shell]\n",
+                format_spill_bytes(stdout.total())
+            ));
+        }
+        if let Some(path) = stderr_spill_path {
+            output.text.push_str(&format!(
+                "[full stderr: {path} ({}); use read_file(offset, limit) or shell]\n",
+                format_spill_bytes(stderr.total())
+            ));
+        }
+    }
     if !timed_out && canceled {
         return ActionResult {
             status: ActionStatus::Failed,
@@ -246,13 +276,48 @@ pub(super) async fn run_running(
     shell_result(output, &outcome)
 }
 
+fn push_shell_chunk(stream: &mut ShellStream, spill: Option<&mut OutputSpill>, bytes: &[u8]) {
+    if let Some(spill) = spill {
+        if spill.is_active() {
+            spill.push(bytes);
+        } else if stream.total().saturating_add(bytes.len() as u64)
+            > (HEAD_BYTES + TAIL_BYTES) as u64
+            && let Some(prior) = stream.retained_full()
+        {
+            spill.spill_initial_and_chunk(&prior, bytes);
+        }
+    }
+    stream.push(bytes);
+}
+
+async fn read_shell_stream_with_spill(
+    mut reader: impl AsyncRead + Unpin,
+    mut spill: Option<OutputSpill>,
+) -> std::io::Result<(ShellStream, Option<String>)> {
+    let mut stream = ShellStream::new();
+    let mut buffer = [0_u8; 8 * 1024];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        push_shell_chunk(&mut stream, spill.as_mut(), &buffer[..read]);
+    }
+    let path = spill.as_mut().and_then(|spill| {
+        spill.finish();
+        spill.shown_path().map(str::to_owned)
+    });
+    Ok((stream, path))
+}
+
 /// Reads Windows stderr through [`super::clixml::ClixmlDecoder`] into a bounded
 /// [`ShellStream`], so PowerShell `-EncodedCommand` errors arrive as plain text
 /// instead of CLIXML/ANSI noise.
 #[cfg(windows)]
 async fn read_windows_stderr_stream(
     mut reader: impl AsyncRead + Unpin,
-) -> std::io::Result<ShellStream> {
+    mut spill: Option<OutputSpill>,
+) -> std::io::Result<(ShellStream, Option<String>)> {
     let mut stream = ShellStream::new();
     let mut decoder = super::clixml::ClixmlDecoder::new();
     let mut buffer = [0_u8; 8 * 1024];
@@ -265,15 +330,19 @@ async fn read_windows_stderr_stream(
         decoded.clear();
         decoder.push(&buffer[..read], &mut decoded);
         if !decoded.is_empty() {
-            stream.push(&decoded);
+            push_shell_chunk(&mut stream, spill.as_mut(), &decoded);
         }
     }
     decoded.clear();
     decoder.finish(&mut decoded);
     if !decoded.is_empty() {
-        stream.push(&decoded);
+        push_shell_chunk(&mut stream, spill.as_mut(), &decoded);
     }
-    Ok(stream)
+    let path = spill.as_mut().and_then(|spill| {
+        spill.finish();
+        spill.shown_path().map(str::to_owned)
+    });
+    Ok((stream, path))
 }
 
 /// Marks the shell whose process group is running until it is gone.
@@ -388,20 +457,22 @@ impl Drop for InFlight<'_> {
     }
 }
 
+type StreamDrainTask = tokio::task::JoinHandle<std::io::Result<(ShellStream, Option<String>)>>;
+
 async fn drain(
-    task: Option<tokio::task::JoinHandle<std::io::Result<ShellStream>>>,
+    task: Option<StreamDrainTask>,
     grace: Duration,
-) -> (ShellStream, bool) {
+) -> (ShellStream, Option<String>, bool) {
     let Some(task) = task else {
-        return (ShellStream::new(), false);
+        return (ShellStream::new(), None, false);
     };
     let abort = task.abort_handle();
     match tokio::time::timeout(grace, task).await {
-        Ok(Ok(Ok(stream))) => (stream, false),
-        Ok(_) => (ShellStream::new(), true),
+        Ok(Ok(Ok((stream, path)))) => (stream, path, false),
+        Ok(_) => (ShellStream::new(), None, true),
         Err(_) => {
             abort.abort();
-            (ShellStream::new(), true)
+            (ShellStream::new(), None, true)
         }
     }
 }
