@@ -16,11 +16,15 @@
 //! times before a human writes again, so a chatty program cannot spend an
 //! owner's budget in a loop.
 
+use neha::coding_conversation::{
+    CodingConversationTurn, CodingTurnStatus, is_safe_session_id, sanitize_turn_prompt,
+};
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued, RunStatus};
 
 use crate::ports::PlaneHolder;
 use crate::process_events::USER_STOPPED_REASON;
+use crate::run::conversation::{decode_snapshot, fit_turn, scrub_turn};
 use neha_record::state::{ContainerKind, StateAccess as _};
 use neha_record::store::AppendRequest;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -1475,6 +1479,22 @@ fn wake_text(
             stage,
         } => {
             let late = *stage == EndStage::LateOutput;
+            // A captured, scrubbed coding-agent turn is the refined answer the
+            // Bot should read; raw NDJSON output stays the fallback for turns
+            // with no natural-language replies.
+            let conversation = row
+                .conversation_snapshot
+                .as_deref()
+                .and_then(decode_snapshot)
+                .and_then(|mut turn| {
+                    let kind = crate::process_events::coding_agent_kind(row)?;
+                    sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
+                    turn.replies
+                        .iter()
+                        .any(|reply| !reply.trim().is_empty())
+                        .then_some(turn)
+                });
+            let has_conversation = conversation.is_some();
             if late {
                 text.push_str(
                     "The final output of a background process you started arrived late, after \
@@ -1507,7 +1527,8 @@ fn wake_text(
                     "This background process was stopped directly by a user. Do not restart it \
                      unless the User asks.",
                 );
-                if has_final_output(snapshot.as_deref()) && scrubber.is_some() {
+                if (has_final_output(snapshot.as_deref()) || has_conversation) && scrubber.is_some()
+                {
                     text.push_str(
                         " Its final output is below; the session is closed and cannot be read \
                          with process_read.",
@@ -1540,7 +1561,11 @@ fn wake_text(
                      nothing to say.\n",
                 );
             }
-            append_snapshot(&mut text, snapshot.as_deref(), scrubber, can_read);
+            if let Some(turn) = conversation.as_ref() {
+                append_conversation(&mut text, turn, row, scrubber, can_read);
+            } else {
+                append_snapshot(&mut text, snapshot.as_deref(), scrubber, can_read);
+            }
         }
         WakeKind::WatchFired {
             watch_id,
@@ -1721,6 +1746,77 @@ fn append_snapshot(
     }
 }
 
+/// Appends the refined natural-language turn a coding agent produced.
+///
+/// The turn is sanitized, scrubbed with the same rules as a raw snapshot, and
+/// held to [`MAX_WAKE_SNAPSHOT_BYTES`]. When the redaction rules cannot be
+/// verified, the whole turn is withheld instead of showing partial text.
+fn append_conversation(
+    text: &mut String,
+    turn: &CodingConversationTurn,
+    row: &BackgroundProcessRow,
+    scrubber: Option<&crate::run::redaction::Scrubbed>,
+    can_read: bool,
+) {
+    let Some(scrubber) = scrubber else {
+        text.push_str(
+            "\nIts output is withheld because this Space cannot verify its redaction rules.\n",
+        );
+        return;
+    };
+    let turn = fit_turn(scrub_turn(turn, scrubber));
+    let session_id = turn
+        .agent_session_id
+        .clone()
+        .or_else(|| {
+            row.agent_session_id
+                .as_deref()
+                .map(|session_id| scrubber.text(session_id))
+        })
+        .filter(|session_id| is_safe_session_id(session_id));
+    let mut section = String::new();
+    if let Some(session_id) = session_id {
+        section.push_str(&format!("Coding agent session: {session_id}\n"));
+    }
+    section.push_str(&format!("Status: {}\n", status_word(turn.status)));
+    if let Some(error) = turn
+        .error
+        .as_deref()
+        .filter(|error| !error.trim().is_empty())
+    {
+        section.push_str(&format!("Error: {error}\n"));
+    }
+    section.push_str("Reply:\n");
+    section.push_str(&turn.replies.join("\n\n"));
+    if turn.truncated {
+        section.push_str("\n[conversation truncated]");
+    }
+    let trimmed = floor_char_boundary(&section, MAX_WAKE_SNAPSHOT_BYTES);
+    text.push('\n');
+    text.push_str(&section[..trimmed]);
+    if trimmed < section.len() {
+        if can_read {
+            text.push_str(
+                "\n[reply truncated; read the rest with process_read view: \"conversation\"]\n",
+            );
+        } else {
+            text.push_str("\n[reply truncated]\n");
+        }
+    } else if !section.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+/// The stable word a wake uses for one terminal turn status.
+fn status_word(status: CodingTurnStatus) -> &'static str {
+    match status {
+        CodingTurnStatus::Running => "running",
+        CodingTurnStatus::Completed => "completed",
+        CodingTurnStatus::Failed => "failed",
+        CodingTurnStatus::Stopped => "stopped",
+    }
+}
+
 /// Cuts `limit` down to the nearest character boundary of `text`.
 fn floor_char_boundary(text: &str, limit: usize) -> usize {
     let mut limit = limit.min(text.len());
@@ -1823,6 +1919,148 @@ mod tests {
             "a value added after the start is still removed: {text}"
         );
         assert!(text.contains("prefix"), "{text}");
+    }
+
+    /// A captured coding-agent turn reaches the wake as the session id and
+    /// scrubbed natural-language reply, never the raw NDJSON tail.
+    #[test]
+    fn an_exit_wake_prefers_the_captured_conversation_over_raw_output() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                prompt: Some("$(cat $WS/brief.txt)".to_owned()),
+                replies: vec![
+                    "All tests passed with vault-value".to_owned(),
+                    "Final summary".to_owned(),
+                ],
+                status: neha::coding_conversation::CodingTurnStatus::Failed,
+                error: Some("exit 2 after vault-value".to_owned()),
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let scrubber = Scrubbed::new(Some("bot-token-value"), &["vault-value".to_owned()]);
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(2),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("{\"type\":\"result\",\"huge\":\"RAW-NDJSON-TAIL\"}\n"),
+                stage: EndStage::Confirmed,
+            },
+            Some(&scrubber),
+        );
+        assert!(text.contains("Coding agent session: sess-7"), "{text}");
+        assert!(text.contains("Status: failed"), "{text}");
+        assert!(text.contains("Error: exit 2 after [redacted]"), "{text}");
+        assert!(
+            text.contains("Reply:\nAll tests passed with [redacted]"),
+            "{text}"
+        );
+        assert!(text.contains("Final summary"), "{text}");
+        assert!(!text.contains("vault-value"), "{text}");
+        assert!(!text.contains("RAW-NDJSON-TAIL"), "{text}");
+        assert!(!text.contains("Last output:"), "{text}");
+        assert!(!text.contains("$(cat"), "{text}");
+    }
+
+    /// A turn with no replies falls back to the raw output snapshot unchanged.
+    #[test]
+    fn an_exit_wake_falls_back_to_the_raw_snapshot_without_replies() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                prompt: Some("fix the build".to_owned()),
+                status: neha::coding_conversation::CodingTurnStatus::Completed,
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("plain raw output tail\n"),
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            text.contains("Last output:\nplain raw output tail"),
+            "{text}"
+        );
+        assert!(!text.contains("Reply:"), "{text}");
+        assert!(!text.contains("Coding agent session:"), "{text}");
+    }
+
+    #[test]
+    fn a_conversation_wake_without_verifiable_redaction_withholds_its_text() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                replies: vec!["secret reply".to_owned()],
+                status: neha::coding_conversation::CodingTurnStatus::Completed,
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("secret raw\n"),
+                stage: EndStage::Confirmed,
+            },
+            None,
+        );
+        assert!(text.contains("withheld"), "{text}");
+        assert!(!text.contains("secret reply"), "{text}");
+        assert!(!text.contains("secret raw"), "{text}");
+    }
+
+    #[test]
+    fn a_long_conversation_reply_is_bounded_and_marked_truncated() {
+        let mut row = row();
+        row.agent_tool = Some("codex".to_owned());
+        let huge = "é".repeat(MAX_WAKE_SNAPSHOT_BYTES + 200);
+        row.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-7".to_owned()),
+                replies: vec![huge],
+                status: neha::coding_conversation::CodingTurnStatus::Completed,
+                ..neha::coding_conversation::CodingConversationTurn::default()
+            })
+            .unwrap(),
+        );
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: None,
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(text.contains("truncated"), "{text}");
+        assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+        assert!(
+            text.len() <= MAX_WAKE_SNAPSHOT_BYTES + 1024,
+            "wake text grew past its snapshot budget: {} bytes",
+            text.len()
+        );
     }
 
     #[test]
