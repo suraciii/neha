@@ -198,3 +198,25 @@ test("writes the Nightly generic feed overlay for Windows even when unsigned", a
     null,
   );
 });
+
+test("rejects non-HTTPS or malformed Nightly feed URLs and normalizes trailing slashes", async () => {
+  const library = await import("../scripts/package-library.mjs");
+  const nightly = (feedUrl) =>
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", NEHA_NIGHTLY_FEED_URL: feedUrl },
+      { platform: "win" },
+    );
+  assert.deepEqual(nightly("https://updates.example/nightly/"), {
+    publish: [{ provider: "generic", url: "https://updates.example/nightly" }],
+    detectUpdateChannel: false,
+  });
+  for (const feedUrl of [
+    "http://updates.example/nightly",
+    "updates.example/nightly",
+    "https://updates.example/nightly?channel=nightly",
+    "https://updates.example/nightly#feed",
+    "https://user:secret@updates.example/nightly",
+  ]) {
+    assert.throws(() => nightly(feedUrl), undefined, feedUrl);
+  }
+});
