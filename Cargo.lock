@@ -4035,6 +4035,7 @@ version = "2026.12.4"
 dependencies = [
  "neha",
  "serde",
+ "serde_json",
  "ts-rs",
 ]
 

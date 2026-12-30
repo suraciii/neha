@@ -152,3 +152,31 @@ fn push_error(error: crate::push::SubscribeError) -> ApiError {
         crate::push::SubscribeError::Store => ApiError::internal(error.message()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PushStatusBody;
+
+    #[test]
+    fn cross_runtime_push_status_golden_matches_the_wire_shape() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../neha/fixtures/cross-runtime-parity.json"
+        ))
+        .expect("cross-runtime parity fixture must be valid JSON");
+        let expected: serde_json::Value = serde_json::from_str(
+            fixture["json_payloads"]["relay_push_status"]
+                .as_str()
+                .expect("relay_push_status string"),
+        )
+        .expect("relay_push_status JSON");
+        let body = PushStatusBody {
+            key: "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".to_owned(),
+            muted: false,
+            relay_url: Some("https://relay.example.com/api/push-relay".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&body).expect("serialize push status"),
+            expected
+        );
+    }
+}
