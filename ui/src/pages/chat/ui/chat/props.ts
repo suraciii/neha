@@ -136,7 +136,6 @@ export interface ChatViewProps {
   bots?: Bot[];
   groupApprovals?: GroupApproval[];
   activities?: RunActivity[];
-  groupWaitingOn?: string | null;
   computer: Computer | null;
   // Every Computer the page knows, so a row can name one its Bot may use.
   computers?: Computer[];

@@ -94,7 +94,7 @@ async fn a_non_owner_run_hides_the_local_workspace_and_the_owners_directory() {
             let cards = approvals_in(&mut local.socket, Some(group)).await;
             if let Some(card) = cards
                 .into_iter()
-                .find(|card| card["waiting_on"] == json!(eve) && card["bot"] == json!(local.bot))
+                .find(|card| card["acting"] == json!(eve) && card["bot"] == json!(local.bot))
             {
                 found = Some(card);
                 break;

@@ -534,6 +534,19 @@ pub struct Visibility {
     /// recorded Home Computer is not Local. Absent when neither the Run nor
     /// its recorded Computer names a known machine.
     pub run_local_owners: HashMap<Id, Option<Id>>,
+    /// The owner of each Bot named by the events.
+    pub bot_owners: HashMap<Id, Id>,
+    /// The Space Users named as acting Users by the events.
+    pub known_users: HashSet<Id>,
+    /// The (Conversation, User) pairs where the User holds `Post` in a
+    /// writable Group or Board.
+    pub container_post_users: HashSet<(Id, Id)>,
+    /// Writable Groups or Boards whose `everyone` role includes `Post`.
+    pub public_post_containers: HashSet<Id>,
+    /// The (Conversation, User) pairs where the User may read a Group or Board.
+    pub container_read_users: HashSet<(Id, Id)>,
+    /// Groups or Boards whose `everyone` role includes `Read`.
+    pub public_read_containers: HashSet<Id>,
     /// The Pages the account may read.
     pub readable_pages: HashSet<Id>,
     /// The source Chat, Group, or Board of each Page a page event names.
@@ -894,6 +907,14 @@ impl Visibility {
         let mut bots = HashSet::new();
         let mut boards = HashSet::new();
         for event in events {
+            for acting in [event.acting, event_id(event, "acting")]
+                .into_iter()
+                .flatten()
+            {
+                if state.users.contains_key(&acting) {
+                    view.known_users.insert(acting);
+                }
+            }
             for key in ["chat", "source_chat", "group"] {
                 if let Some(conversation) = event_id(event, key) {
                     conversations.insert(conversation);
@@ -920,6 +941,13 @@ impl Visibility {
                 bots.insert(bot);
             }
             if let Some(computer) = event_id(event, "computer")
+                && let Some(value) = state.computers.get(&computer)
+            {
+                view.local_computer_owners
+                    .insert_known(computer, (value.kind == "local").then_some(value.owner));
+            }
+            if event.data.get("tool").and_then(Value::as_str) == Some("transfer_file")
+                && let Some(computer) = event_id(event, "transfer_from")
                 && let Some(value) = state.computers.get(&computer)
             {
                 view.local_computer_owners
@@ -1006,6 +1034,7 @@ impl Visibility {
         let bot_ids: Vec<Id> = bots.iter().copied().collect();
         for bot in bots {
             if let Some(bot) = state.bots.get(&bot) {
+                view.bot_owners.insert(bot.id, bot.owner);
                 if bot.access.allows(bot.owner, account) {
                     view.usable_bots.insert(bot.id);
                 }
@@ -1041,6 +1070,30 @@ impl Visibility {
                 if !board.archived && grants.can_post(account) {
                     view.posting_boards.insert(conversation);
                 }
+                for member in &board.members {
+                    if let GroupMemberRef::User { id } = member.member {
+                        if member.role.includes(neha::record::GroupRole::Read) {
+                            view.container_read_users.insert((conversation, id));
+                        }
+                        if !board.archived && member.role.includes(neha::record::GroupRole::Post) {
+                            view.container_post_users.insert((conversation, id));
+                        }
+                    }
+                }
+                view.container_read_users
+                    .insert((conversation, board.owner));
+                if !board.archived {
+                    view.container_post_users
+                        .insert((conversation, board.owner));
+                }
+                if let Some(everyone) = board.everyone {
+                    if everyone.includes(neha::record::GroupRole::Read) {
+                        view.public_read_containers.insert(conversation);
+                    }
+                    if !board.archived && everyone.includes(neha::record::GroupRole::Post) {
+                        view.public_post_containers.insert(conversation);
+                    }
+                }
                 for bot in &bot_ids {
                     if grants.bot_role(*bot).is_some() {
                         view.board_bots.insert((conversation, *bot));
@@ -1057,6 +1110,30 @@ impl Visibility {
                         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     view.posting_groups.insert(conversation);
+                }
+                for member in &group.members {
+                    if let GroupMemberRef::User { id } = member.member {
+                        if member.role.includes(neha::record::GroupRole::Read) {
+                            view.container_read_users.insert((conversation, id));
+                        }
+                        if !group.archived && member.role.includes(neha::record::GroupRole::Post) {
+                            view.container_post_users.insert((conversation, id));
+                        }
+                    }
+                }
+                view.container_read_users
+                    .insert((conversation, group.owner));
+                if !group.archived {
+                    view.container_post_users
+                        .insert((conversation, group.owner));
+                }
+                if let Some(everyone) = group.everyone {
+                    if everyone.includes(neha::record::GroupRole::Read) {
+                        view.public_read_containers.insert(conversation);
+                    }
+                    if !group.archived && everyone.includes(neha::record::GroupRole::Post) {
+                        view.public_post_containers.insert(conversation);
+                    }
                 }
                 for bot in &bot_ids {
                     if state.bot_role(conversation, *bot).is_some() {
@@ -2164,6 +2241,7 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
     ) && event.acting != Some(account)
         && conversation_of_event(event, view)
             .is_some_and(|conversation| view.knows_threaded(conversation));
+    let question_projection = event.kind == EventKind::QuestionRequested;
     let vault_projection = event.kind == EventKind::VaultRequested;
     let message_thread = if event.kind == EventKind::MessageAdded
         && event.data.get("thread_id").is_none_or(Value::is_null)
@@ -2180,6 +2258,7 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         || board_deleted
         || bot_deleted
         || group_approval
+        || question_projection
         || vault_projection
         || message_thread.is_some())
     {
@@ -2266,6 +2345,45 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         });
         modified = true;
     }
+    if question_projection && let Some(conversation) = conversation_of_event(&projected, view) {
+        let acting = event_id(&projected, "acting");
+        let bot = event_id(&projected, "bot").or(match projected.author {
+            Author::Bot(bot) => Some(bot),
+            _ => None,
+        });
+        let bot_granted = bot.is_some_and(|bot| {
+            view.group_bots.contains(&(conversation, bot))
+                || view.board_bots.contains(&(conversation, bot))
+        });
+        let threaded = view.knows_threaded(conversation);
+        let can_answer = if threaded {
+            (view.posting_groups.contains(&conversation)
+                || view.posting_boards.contains(&conversation))
+                && bot_granted
+        } else {
+            acting == Some(account)
+                && view.readable_chats.contains(&conversation)
+                && bot.is_some_and(|bot| view.usable_bots.contains(&bot))
+        };
+        let acting_can = if threaded {
+            acting.is_some_and(|acting| {
+                (view.container_post_users.contains(&(conversation, acting))
+                    || view.public_post_containers.contains(&conversation))
+                    && bot_granted
+            })
+        } else {
+            can_answer
+        };
+        let direct = can_answer && (acting == Some(account) || !acting_can);
+        if let Some(data) = projected.data.as_object_mut() {
+            data.insert("direct".to_owned(), serde_json::json!(direct));
+            data.insert("can_answer".to_owned(), serde_json::json!(can_answer));
+            if let Some(acting) = acting {
+                data.insert("waiting_on".to_owned(), serde_json::json!(acting));
+            }
+        }
+        modified = true;
+    }
     if group_approval && let Some(conversation) = conversation_of_event(&projected, view) {
         let management =
             projected.data.get("reason").and_then(Value::as_str) == Some("space_management");
@@ -2276,28 +2394,84 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
                 .and_then(Value::as_str)
                 .and_then(|id| id.parse::<Id>().ok())
         };
-        let local_computer_owner = id("computer")
-            .and_then(|computer| view.local_computer_owners.get(&computer))
-            .flatten();
+        let tool = projected
+            .data
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let local_owners: Vec<Id> = ["computer"]
+            .into_iter()
+            .chain((tool == "transfer_file").then_some("transfer_from"))
+            .filter_map(id)
+            .filter_map(|computer| {
+                view.local_computer_owners
+                    .get(&computer)
+                    .and_then(|owner| owner)
+            })
+            .collect();
+        let bot_owner = id("bot").and_then(|bot| view.bot_owners.get(&bot).copied());
+        let acting = id("acting");
+        let local_owner_matches = local_owners.iter().all(|owner| *owner == account);
         let hide_path = hides_approval_event(&projected, view, account);
         // The Group's own rule, built from the projection's snapshot exactly as
         // `State::approval_refusal` builds it from Hot state. A Bot removed from
         // the Group closes the answer here too.
         let can_answer = match (id("acting"), id("bot")) {
-            (Some(acting), Some(bot)) => crate::state::GroupApprovalFacts {
-                management,
-                acting,
-                bot,
-                member_post: view.posting_groups.contains(&conversation)
-                    || view.posting_boards.contains(&conversation),
-                bot_in_group: view.group_bots.contains(&(conversation, bot))
-                    || view.board_bots.contains(&(conversation, bot)),
-                owns_bot: view.owned_bots.contains(&bot),
-                local_computer_owner,
+            (Some(acting), Some(bot)) => {
+                local_owner_matches
+                    && crate::state::GroupApprovalFacts {
+                        management,
+                        acting,
+                        bot,
+                        member_post: view.posting_groups.contains(&conversation)
+                            || view.posting_boards.contains(&conversation),
+                        bot_in_group: view.group_bots.contains(&(conversation, bot))
+                            || view.board_bots.contains(&(conversation, bot)),
+                        owns_bot: view.owned_bots.contains(&bot),
+                        local_computer_owner: local_owners.first().copied(),
+                    }
+                    .refusal(account)
+                    .is_none()
             }
-            .refusal(account)
-            .is_none(),
             _ => false,
+        };
+        let acting_authorized = management
+            && acting.is_some_and(|acting| {
+                view.known_users.contains(&acting)
+                    && (view.container_read_users.contains(&(conversation, acting))
+                        || view.public_read_containers.contains(&conversation))
+            });
+        let waiting_on = if let Some(owner) = local_owners.first() {
+            *owner
+        } else if management {
+            if acting_authorized {
+                acting.unwrap_or(account)
+            } else {
+                bot_owner.or(acting).unwrap_or(account)
+            }
+        } else {
+            acting.unwrap_or(account)
+        };
+        let direct = if can_answer {
+            if !local_owners.is_empty() {
+                local_owners.iter().all(|owner| *owner == account)
+            } else if management {
+                (account == acting.unwrap_or(account) && acting_authorized)
+                    || bot_owner == Some(account)
+            } else {
+                let acting_can = acting.is_some_and(|acting| {
+                    let can_post = view.container_post_users.contains(&(conversation, acting))
+                        || view.public_post_containers.contains(&conversation);
+                    let bot_granted = id("bot").is_some_and(|bot| {
+                        view.group_bots.contains(&(conversation, bot))
+                            || view.board_bots.contains(&(conversation, bot))
+                    });
+                    can_post && bot_granted
+                });
+                account == acting.unwrap_or(account) || !acting_can
+            }
+        } else {
+            false
         };
         let approval = event_id(&projected, "approval");
         let run = event_id(&projected, "run")
@@ -2314,6 +2488,9 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
             ApprovalAudienceMeta {
                 conversation,
                 can_answer,
+                waiting_on,
+                direct,
+                owner_only: !local_owners.is_empty(),
                 subagent_title: title.map(String::as_str),
                 thread,
                 review_context,
@@ -2332,6 +2509,9 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
 struct ApprovalAudienceMeta<'a> {
     conversation: Id,
     can_answer: bool,
+    waiting_on: Id,
+    direct: bool,
+    owner_only: bool,
     subagent_title: Option<&'a str>,
     thread: Option<Id>,
     review_context: Option<crate::state::ApprovalReviewContext>,
@@ -2343,6 +2523,9 @@ fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceM
     let ApprovalAudienceMeta {
         conversation,
         can_answer,
+        waiting_on,
+        direct,
+        owner_only,
         subagent_title,
         thread,
         review_context,
@@ -2382,12 +2565,18 @@ fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceM
                 "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
                 "cwd": if hide_path { Value::Null } else { field("cwd") },
                 "path_style": field("path_style"),
-                "waiting_on": field("acting"),
+                "waiting_on": waiting_on,
                 "decided": Value::Null,
                 "expires_at": field("expires_at"),
                 "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
                 "can_answer": can_answer,
             });
+            if direct {
+                value["direct"] = serde_json::json!(true);
+            }
+            if owner_only {
+                value["owner_only"] = serde_json::json!(true);
+            }
             if let Some(context) = review_context {
                 value["review_context"] = serde_json::json!(context);
             }

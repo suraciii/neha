@@ -114,7 +114,7 @@ pub(crate) async fn attention_list_command(
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
-    let result = {
+    {
         let state = context
             .core
             .state
@@ -122,14 +122,39 @@ pub(crate) async fn attention_list_command(
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
         let computer_updates = computer_update_notices(context.computers, &state, account.id);
-        AttentionListResult {
+        let result = AttentionListResult {
             items,
             recent_outcomes: (!outcomes.is_empty()).then_some(outcomes),
             digest_seen_at: watermark.map(|seen| seen.at),
             computer_updates,
+        };
+        // Question payloads carry the viewer's direct-responsibility flags
+        // like `question_list` does, so the client can render L1/L2/L3 state
+        // lines from the same authoritative answer.
+        let mut value = serde_json::to_value(result).map_err(crate::commands::json_error)?;
+        if let Some(items) = value
+            .get_mut("items")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for item in items {
+                if item.get("kind").and_then(serde_json::Value::as_str) != Some("question") {
+                    continue;
+                }
+                let waiting_on = item.get("waiting_on").cloned();
+                if let Some(question) = item
+                    .get_mut("question")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    question.insert("direct".to_owned(), serde_json::json!(true));
+                    question.insert("can_answer".to_owned(), serde_json::json!(true));
+                    if let Some(waiting_on) = waiting_on {
+                        question.insert("waiting_on".to_owned(), waiting_on);
+                    }
+                }
+            }
         }
-    };
-    Outcome::read(result)
+        Outcome::read(value)
+    }
 }
 
 /// Returns every request that waits for `account`, oldest first, using
@@ -1089,17 +1114,18 @@ fn approvals(
         let Some(audience) = state.approval_audience(view, account) else {
             continue;
         };
-        if !audience.can_answer {
+        if !audience.can_answer || !audience.direct {
             continue;
         }
-        let card = if !group || view.acting == account {
+        let waiting_on = audience.waiting_on;
+        let card = if !group || (waiting_on == account && audience.can_answer) {
             let mut view = state.approval_for_viewer(view, account);
             view.thread = audience.thread;
             ApprovalCard::Full(full_card(&view))
         } else {
             ApprovalCard::Audience(audience)
         };
-        items.push(approval_item(view, card, kind));
+        items.push(approval_item(view, card, kind, waiting_on));
     }
 }
 
@@ -1115,7 +1141,8 @@ fn questions(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
         if run.status != RunStatus::Waiting || run.question != Some(question.question) {
             continue;
         }
-        if state.question_refusal(question, account).is_some() {
+        let audience = state.question_audience(question, account);
+        if !audience.direct {
             continue;
         }
         let Some(kind) = conversation_kind(state, question.chat) else {
@@ -1242,6 +1269,7 @@ fn approval_item(
     view: &ApprovalView,
     card: ApprovalCard,
     kind: AttentionConversationKind,
+    waiting_on: Id,
 ) -> AttentionItem {
     let summary = match &card {
         ApprovalCard::Full(card) => card.summary.clone(),
@@ -1255,7 +1283,7 @@ fn approval_item(
         run: view.run,
         id: view.approval,
         created_at: created_at(view.approval),
-        waiting_on: view.acting,
+        waiting_on,
         summary,
         expires_at: view.expires_at,
         approval: Some(card),
@@ -1808,7 +1836,10 @@ mod tests {
             approval,
         );
         assert_eq!(fixture.ids(fixture.other), vec![approval_id]);
-        assert_eq!(fixture.ids(fixture.owner), vec![approval_id]);
+        assert!(
+            fixture.ids(fixture.owner).is_empty(),
+            "the Group owner may cover the card (L2) but is not its L1 responder"
+        );
 
         // The event-only removal a Group grant change makes. The command also
         // ends the Bot's Runs; this proves the list itself reads the grant.
@@ -1834,6 +1865,7 @@ mod tests {
                 "role": "post"}),
         );
         assert_eq!(fixture.ids(fixture.other), vec![approval_id]);
+        assert!(fixture.ids(fixture.owner).is_empty());
     }
 
     #[test]

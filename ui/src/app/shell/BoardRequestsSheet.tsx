@@ -27,7 +27,11 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { isAudienceApproval, outgoingDraftSourceLabel } from "@/shared/lib/chat";
+import {
+  approvalNoticeKind,
+  isAudienceApproval,
+  outgoingDraftSourceLabel,
+} from "@/shared/lib/chat";
 import {
   computerCanControl,
   computerUpdateAvailableHint,
@@ -836,6 +840,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                               text={question().input.text}
                               viewer={props.account.id}
                               canAnswer={true}
+                              waitDirect={question().direct ?? true}
                               closed={question().closed}
                               actingName={
                                 userName(question().acting) ??
@@ -884,6 +889,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                     approval={approval() as ApprovalAudienceView}
                                     botName={entry.botName || t("group.member")}
                                     botPicture={botPicture(entry)}
+                                    viewer={props.account.id}
                                     waitingName={userName(entry.waitingOn) ?? t("group.member")}
                                     canAnswer={
                                       (approval() as ApprovalAudienceView).can_answer !== false
@@ -918,6 +924,11 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                     pending={pending()}
                                     editable={false}
                                     canAnswer={answerable()}
+                                    noticeKind={
+                                      audience() !== null
+                                        ? approvalNoticeKind(audience()!, props.account.id)
+                                        : null
+                                    }
                                     waitingName={userName(entry.waitingOn) ?? t("group.member")}
                                     onSend={() => {
                                       if (audience() !== null)

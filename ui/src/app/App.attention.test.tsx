@@ -255,7 +255,7 @@ describe("the Space-wide waiting sheet", () => {
     space.questions = [
       question("q-chat", "h1"),
       question("q-group", "g1"),
-      question("q-board", "board1"),
+      { ...question("q-board", "board1"), bot: "b2" },
     ];
     space.recentOutcomes = [outcome({ task: "t1" })];
     const view = await openChat();

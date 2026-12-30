@@ -43,7 +43,6 @@ export interface RosterDataPort {
   progress: Accessor<Record<string, PlanProgress>>;
   groupStatuses: Accessor<Record<string, ChatStatus> | undefined>;
   groupProgress: Accessor<Record<string, PlanProgress> | undefined>;
-  groupWaitingOn: Accessor<((group: Group) => string | null | undefined) | undefined>;
   unread: Accessor<Record<string, boolean>>;
   mentionUnread: Accessor<Record<string, boolean> | undefined>;
   relevantPreviews: Accessor<Record<string, RelevantPreview> | undefined>;

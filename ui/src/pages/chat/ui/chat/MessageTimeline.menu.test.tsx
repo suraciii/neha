@@ -103,6 +103,7 @@ interface TimelineOptions {
   codingThread?: Parameters<typeof MessageTimeline>[0]["codingThread"];
   questions?: Record<string, QuestionView>;
   groupApprovals?: Parameters<typeof MessageTimeline>[0]["groupApprovals"];
+  attentionEntries?: Parameters<typeof MessageTimeline>[0]["attentionEntries"];
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -196,6 +197,7 @@ function renderTimeline(options: TimelineOptions) {
       credentialSeqs,
       questions,
       groupApprovals,
+      attentionEntries: options.attentionEntries ?? [],
       submitting: false,
       inFlightMode: "steer" as const,
       queue: null,
@@ -1440,6 +1442,18 @@ describe("phone Group thread rows", () => {
       group,
       questions: { q1: question },
       messages: [root, questionMessage],
+      attentionEntries: [
+        {
+          kind: "question",
+          question: { ...question, direct: true, can_answer: true, waiting_on: "u1" },
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Question for you",
+          waitingOn: "u1",
+        },
+      ],
     });
     const row = await waitFor(() =>
       element<HTMLButtonElement>(view.container, 'button[data-thread-state="waiting"]'),
@@ -1535,6 +1549,41 @@ describe("phone Group thread rows", () => {
       threadSummaries: [threadSummary("t-wait0", { replies: 0, status: "waiting", latest: false })],
       credentials: [openCred, closedCred],
       messages: [waitRoot, credRoot, closedCredRoot],
+      attentionEntries: [
+        {
+          kind: "approval",
+          approval: {
+            approval: "a-wait0",
+            run: "r-wait0",
+            bot: "b1",
+            chat: "g1",
+            thread: "t-wait0",
+            action: "act",
+            step: 1,
+            tool: "shell",
+            summary: "Waiting for review",
+            reason: "rule",
+            rule: null,
+            decided: null,
+          },
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Waiting for review",
+          waitingOn: "u1",
+        },
+        {
+          kind: "credential",
+          request: openCred,
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "GitHub token",
+          waitingOn: "u1",
+        },
+      ],
     });
 
     const waitRow = await waitFor(() =>
@@ -1710,6 +1759,18 @@ describe("phone Group thread rows", () => {
       questions: { "q1-d": question },
       messages: [root, questionMessage],
       onOpenThread,
+      attentionEntries: [
+        {
+          kind: "question",
+          question: { ...question, direct: true, can_answer: true, waiting_on: "u1" },
+          conversation: group,
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Question for you",
+          waitingOn: "u1",
+        },
+      ],
     });
     const row = await waitFor(() =>
       element<HTMLButtonElement>(

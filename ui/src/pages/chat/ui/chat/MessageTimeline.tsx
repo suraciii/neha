@@ -41,7 +41,7 @@ import {
   isAudienceApproval,
   type MessageDocumentGroup,
 } from "@/shared/lib/chat";
-import { isSoloOwnerGroup } from "@/shared/lib/domain";
+import { isSoloOwnerGroup, WAITING_KIND_KEYS } from "@/shared/lib/domain";
 import {
   budgetFailureCopy,
   failureCodeOf,
@@ -215,6 +215,7 @@ type MessageTimelineProps = Pick<
   | "stopping"
   | "onStop"
   | "waitingRun"
+  | "attentionEntries"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -635,13 +636,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.waitingByThread ??
       waitingByThread({
         group: props.group,
-        accountId: props.account.id,
         messages: props.messages,
-        questions: props.questions,
-        groupApprovals: props.groupApprovals,
-        credentials: props.credentials,
+        entries: props.attentionEntries ?? [],
       }),
   );
+
+  const questionCanAnswer = (question: QuestionView) =>
+    props.group
+      ? (question.can_answer ??
+        (canPostGroup(props.group, props.account) &&
+          (props.answerableQuestions === undefined ||
+            props.answerableQuestions[question.question] !== undefined)))
+      : (question.can_answer ?? question.acting === props.account.id);
+  const questionDirect = (question: QuestionView) =>
+    question.direct ?? question.acting === props.account.id;
   // Only the Group's main Stream carries the outside-avatar reading layout.
   // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
   // its header identity and aligned bubbles.
@@ -729,6 +737,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
+            viewer={props.account.id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             draftEditable={draftEditable()}
           />
@@ -1050,11 +1059,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
+            viewer={props.account.id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             position={props.timeline.position()}
             total={props.status.waiting().length}
             onNavigate={(step) => props.timeline.show(step)}
-            canAnswer={card().can_answer && canPostGroup(props.group, props.account)}
+            canAnswer={
+              card().can_answer === true &&
+              (card().direct === true || canPostGroup(props.group, props.account))
+            }
             pending={props.deciding === card().approval}
             draftEditable={draftEditable()}
             onDecide={(approval, allow, outgoingDraft) =>
@@ -2869,12 +2882,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     // stream keeps Send: its answer speaks for
                                     // the reader to everyone in the Group.
                                     direct={!props.group}
-                                    canAnswer={
+                                    canAnswer={questionCanAnswer(question())}
+                                    waitDirect={
                                       props.group
-                                        ? canPostGroup(props.group, props.account) &&
-                                          (props.answerableQuestions === undefined ||
-                                            props.answerableQuestions[question().question] !==
-                                              undefined)
+                                        ? questionDirect(question())
                                         : question().acting === props.account.id
                                     }
                                     actingName={props.identity.userNameOf(question().acting)}
@@ -2971,8 +2982,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         const runningCoding = () => liveCoding()?.running ?? 0;
                         const isWaiting = () =>
                           waiting() !== undefined ||
-                          props.waitingThreadIds?.has(message.id) === true ||
-                          summary()?.status === "waiting";
+                          props.waitingThreadIds?.has(message.id) === true;
                         const isRunning = () =>
                           !isWaiting() && (summary()?.status === "working" || runningCoding() > 0);
                         const isFailed = () =>
@@ -2991,18 +3001,24 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           showReplies() || isWaiting() || isRunning() || isFailed();
                         const waitingPrompt = () => {
                           if (!isWaiting()) return null;
+                          const entry = waiting();
                           return (
                             (
-                              waiting()?.prompt ||
-                              plainPreview(summary()?.thread.latest?.preview ?? "")
-                            ).trim() || t("chat.waiting.short")
+                              entry?.prompt || plainPreview(summary()?.thread.latest?.preview ?? "")
+                            ).trim() ||
+                            (entry
+                              ? t(WAITING_KIND_KEYS[entry.kind])
+                              : t("group.directory.waiting"))
                           );
                         };
                         const rowCountLabel = () => {
                           if (replyCount() === 0 && !draft() && state() === "running") {
                             return t("chat.working");
                           }
-                          if (!summary() && state() === "waiting") return t("chat.waiting.short");
+                          if (!summary() && state() === "waiting") {
+                            const kind = waiting()?.kind;
+                            return kind ? t(WAITING_KIND_KEYS[kind]) : t("group.directory.waiting");
+                          }
                           if (replyCount() === 0 && !draft() && state() === "failed") {
                             return t("chat.failed");
                           }
@@ -3331,6 +3347,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             <ControlRequestCard
               botName={props.status.botName()}
               botPicture={props.bot?.picture ?? undefined}
+              waitId={card().request ?? card().run}
               text={card().text}
               accepted={card().accepted}
               pending={props.controlRequestPending}

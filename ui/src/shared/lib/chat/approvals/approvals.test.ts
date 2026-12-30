@@ -5,6 +5,7 @@ import {
   approvalAudience,
   approvalFactLine,
   approvalIntent,
+  approvalNoticeKind,
   approvalRequested,
   cautionsOf,
   destructiveApprovalKind,
@@ -45,6 +46,37 @@ const scopeFiles = (path: string) => ({ key: "approval.scope.files", params: { p
 const scopeRoot = { key: "approval.scope.root", params: {} };
 
 describe("approvals", () => {
+  it("classifies direct, covering, owner-only, manager-only, and ordinary waits", () => {
+    const card: ApprovalAudienceView = {
+      approval: "a1",
+      conversation: "g1",
+      bot: "b1",
+      tool: "shell",
+      cautions: [],
+      waiting_on: "u2",
+      decided: null,
+      can_answer: true,
+    };
+    expect(approvalNoticeKind({ ...card, direct: true }, "u1")).toBeNull();
+    expect(approvalNoticeKind({ ...card, direct: false }, "u1")).toBe("cover");
+    expect(
+      approvalNoticeKind({ ...card, direct: false, can_answer: false, owner_only: true }, "u1"),
+    ).toBe("owner");
+    expect(
+      approvalNoticeKind(
+        { ...card, direct: false, can_answer: false, reason: "space_management" },
+        "u1",
+      ),
+    ).toBe("manager");
+    expect(
+      approvalNoticeKind({ ...card, direct: false, can_answer: false, reason: "rule" }, "u1"),
+    ).toBe("waiting");
+    // Older servers lack `direct`; the waiting owner + can_answer still reads L1.
+    expect(approvalNoticeKind(card, "u2")).toBeNull();
+    expect(approvalNoticeKind(card, "u1")).toBe("cover");
+    expect(approvalNoticeKind({ ...card, decided: true, direct: false }, "u1")).toBeNull();
+  });
+
   it("accepts a live first app-control approval and its Local scope", () => {
     const event: RecordEvent = {
       seq: "1",

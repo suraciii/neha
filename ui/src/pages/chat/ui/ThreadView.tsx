@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { FileLightbox, fileThumbUrl, isSafeRasterImage } from "@/entities/file";
 import type {
+  AttentionEntry,
   Group,
   GroupApproval,
   InFlightMode,
@@ -21,6 +22,8 @@ import { type CodingScope, createProcessList } from "@/shared/lib/computers";
 import {
   assignableBots,
   cleanTaskTitleText,
+  compareWaitingEntries,
+  groupWaitingForMe,
   inferThreadTaskTitle,
   planPlainGroupReady,
   taskBotOwner,
@@ -39,9 +42,11 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { appContextKey } from "../model/appContext";
+import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { maxSeq } from "../model/readState";
+import { threadForEntry } from "../model/threadWaiting";
 import { SubagentPanel } from "./chat/ChatHeader";
 import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
@@ -58,6 +63,8 @@ import {
   isAttachmentSizeError,
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
+import { WaitJumpButton, type WaitJumpSummary } from "./chat/WaitJump";
+import { createWaitCardVisibility } from "./chat/waitVisibility";
 import QuestionDock from "./QuestionDock";
 import "./ThreadView.css";
 
@@ -84,6 +91,15 @@ type ThreadViewProps = ChatViewProps & {
   // from the Group view).
   locateMessage?: { thread: string; message: string; seq: number } | null;
   onLocateMessageHandled?: (seq: number) => void;
+  // A Group-row or attention-list jump into this Thread: reveal the approval
+  // stack entry, then scroll and focus the Card container.
+  focusWait?: {
+    thread: string;
+    id: string;
+    kind: AttentionEntry["kind"];
+    seq: number;
+  } | null;
+  onFocusWaitHandled?: (seq: number) => void;
   // Stacked full-width Thread layout (phone or narrow desktop container):
   // replaces beside-Group chrome (expand/close buttons, inline Track button)
   // with Back navigation and overflow actions, without activating phone-only
@@ -578,11 +594,12 @@ export default function ThreadView(props: ThreadViewProps) {
   // the Thread. Their Message stays in the history as a row, but its inline
   // Card is withheld while the dock owns the answer controls.
   const pendingQuestions = createMemo(() => {
-    if (!canPostGroup(props.group, props.account)) return [];
     return pendingQuestionList().filter(
       (question) =>
-        props.answerableQuestions === undefined ||
-        props.answerableQuestions[question.question] !== undefined,
+        question.can_answer ??
+        (canPostGroup(props.group, props.account) &&
+          (props.answerableQuestions === undefined ||
+            props.answerableQuestions[question.question] !== undefined)),
     );
   });
   const dockQuestion = () => pendingQuestions()[0] ?? null;
@@ -696,9 +713,6 @@ export default function ThreadView(props: ThreadViewProps) {
       get waitingRun() {
         return null;
       },
-      get groupWaitingOn() {
-        return null;
-      },
     },
     identity,
   );
@@ -718,11 +732,141 @@ export default function ThreadView(props: ThreadViewProps) {
   const statusTone = () => (summary()?.status === "failed" ? "failed" : state().tone);
   const statusLabel = () => {
     if (summary()?.status === "failed") return t("chat.failed");
-    // A Thread names a group-level wait, which may belong to another member,
-    // so it keeps the neutral word rather than the Bot row's "on you" line.
-    if (state().tone === "attention") return t("chat.waiting.short");
+    // L1 waits are named by the jump capsule; L2/L3 never draw an isolated
+    // "Waiting" label in the Thread head.
+    if (state().tone === "attention") return null;
     return state().text ?? t("group.threads.status.idle");
   };
+
+  // L1 waits that belong to this Thread. The Thread head names them only when
+  // their Card is off-screen; the Group header counts the whole Group.
+  const threadWaitingEntries = createMemo(() => {
+    const group = props.group;
+    const waiting = groupWaitingForMe(group.id, props.attentionEntries ?? []);
+    if (!waiting) return [];
+    const all = [...props.messages, ...messages()];
+    const questions = threadQuestions();
+    const approvals = threadApprovals();
+    const credentials = threadCredentials();
+    return waiting.entries
+      .filter((entry) => {
+        switch (entry.kind) {
+          case "question":
+            return (
+              questions[entry.question.question] !== undefined ||
+              threadForEntry(entry, group, all) === props.thread
+            );
+          case "approval":
+            return approvals.some((card) => card.approval === entry.approval.approval);
+          case "credential":
+            return credentials.some((request) => request.request === entry.request.request);
+          case "control_request":
+            return threadForEntry(entry, group, all) === props.thread;
+          default:
+            return false;
+        }
+      })
+      .sort(compareWaitingEntries);
+  });
+  const threadWaitIds = createMemo(() => threadWaitingEntries().map((entry) => attentionId(entry)));
+  const threadVisibleWaits = createWaitCardVisibility({
+    // The Question dock sits beside the Thread's scroll container, so the
+    // whole Thread is the visibility surface; clipping ancestors still bound
+    // a scrolled-out card.
+    container: () => threadRoot,
+    ids: threadWaitIds,
+    active: () => props.retiring !== true && !loading(),
+    revision: () =>
+      `${visibleMessages().length}|${messages().length}|${threadApprovals().length}|${pendingQuestionList().length}|${threadCredentials().length}|${loading() ? 1 : 0}|${summary()?.status ?? ""}`,
+  });
+  const threadOffscreenWaits = createMemo(() => {
+    const visible = threadVisibleWaits();
+    return threadWaitingEntries().filter((entry) => !visible.has(attentionId(entry)));
+  });
+  const threadWaitJump = createMemo<WaitJumpSummary | null>(() => {
+    const entries = threadWaitingEntries();
+    const offscreen = threadOffscreenWaits();
+    if (entries.length === 0 || offscreen.length === 0) return null;
+    return {
+      total: entries.length,
+      offscreen: offscreen.length,
+      kind: offscreen[0]?.kind ?? entries[0]?.kind ?? "question",
+    };
+  });
+  function jumpThreadWait() {
+    const target = threadOffscreenWaits()[0] ?? threadWaitingEntries()[0];
+    if (!target) return;
+    const id = attentionId(target);
+    if (target.kind === "approval") {
+      const index = status
+        .waiting()
+        .findIndex((card) => card.approval === target.approval.approval);
+      if (index !== -1) timeline.show(index);
+    }
+    const find = () => {
+      for (const element of threadRoot?.querySelectorAll<HTMLElement>("[data-wait-card]") ?? []) {
+        if (element.dataset.waitCard === id && element.isConnected) return element;
+      }
+      return null;
+    };
+    const focus = (remaining: number) => {
+      if (disposed || props.retiring === true) return;
+      const card = find();
+      if (card) {
+        const reduce =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        card.scrollIntoView?.({
+          block: "center",
+          inline: "nearest",
+          behavior: reduce ? "auto" : "smooth",
+        });
+        card.focus({ preventScroll: true });
+        return;
+      }
+      if (remaining > 0) window.setTimeout(() => focus(remaining - 1), 25);
+    };
+    focus(80);
+  }
+
+  let handledWaitFocusSeq = 0;
+  createEffect(
+    () => {
+      const request = props.focusWait;
+      if (!request || request.thread !== props.thread || !loaded()) return null;
+      return request;
+    },
+    (request) => {
+      if (!request || request.seq === handledWaitFocusSeq) return;
+      handledWaitFocusSeq = request.seq;
+      untrack(() => {
+        if (request.kind === "approval") {
+          const index = status.waiting().findIndex((card) => card.approval === request.id);
+          if (index !== -1) timeline.show(index);
+        }
+        const find = () => {
+          for (const element of threadRoot?.querySelectorAll<HTMLElement>("[data-wait-card]") ??
+            []) {
+            if (element.dataset.waitCard === request.id && element.isConnected) return element;
+          }
+          return null;
+        };
+        const focus = (remaining: number) => {
+          if (disposed || props.retiring === true) return;
+          const card = find();
+          if (card) {
+            card.scrollIntoView?.({ block: "center", inline: "nearest" });
+            card.focus({ preventScroll: true });
+            props.onFocusWaitHandled?.(request.seq);
+            return;
+          }
+          if (remaining > 0) window.setTimeout(() => focus(remaining - 1), 25);
+          else props.onFocusWaitHandled?.(request.seq);
+        };
+        focus(80);
+      });
+    },
+  );
 
   const timeline = createMessageTimeline(
     {
@@ -1127,10 +1271,17 @@ export default function ThreadView(props: ThreadViewProps) {
           </Show>
         </Show>
         <Show when={!props.mobile}>
+          <Show when={threadWaitJump()}>
+            {(summary) => <WaitJumpButton summary={summary()} onJump={jumpThreadWait} />}
+          </Show>
           <Show when={summary()}>
-            <span class={`thread-view__status thread-view__status--${statusTone()}`}>
-              {statusLabel()}
-            </span>
+            <Show when={statusLabel()}>
+              {(label) => (
+                <span class={`thread-view__status thread-view__status--${statusTone()}`}>
+                  {label()}
+                </span>
+              )}
+            </Show>
           </Show>
           {/* The Thread's own processes: the Group container plus this Thread, so
               another Thread's command never shows in this head. */}
@@ -1520,6 +1671,7 @@ export default function ThreadView(props: ThreadViewProps) {
               question.input.text
             }
             authorName={identity.botNameOf(question.bot)}
+            actingName={identity.userNameOf(question.acting)}
             authorPicture={identity.botOf(question.bot)?.picture}
             count={pendingQuestions().length}
             pending={props.decidingQuestion !== null}

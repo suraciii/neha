@@ -224,7 +224,7 @@ fn pending_card_allowed_with(
             }
             state
                 .approval_audience(view, user)
-                .is_some_and(|audience| audience.can_answer)
+                .is_some_and(|audience| audience.can_answer && audience.direct)
         }
         PendingCard::Question { question, .. } => {
             let Some(view) = state.questions.get(question) else {
@@ -239,7 +239,7 @@ fn pending_card_allowed_with(
             if run.status != RunStatus::Waiting || run.question != Some(view.question) {
                 return false;
             }
-            state.question_refusal(view, user).is_none()
+            state.question_audience(view, user).direct
         }
         PendingCard::Credential { request, .. } => {
             if state.container_kind(chat) != Some(ContainerKind::Chat) {
@@ -1309,7 +1309,7 @@ pub(super) fn ready_waiting(
                 .as_ref()
                 .filter(|view| view.approval == *approval)?;
             let audience = state.approval_audience(view, user)?;
-            if !audience.can_answer {
+            if !audience.can_answer || !audience.direct {
                 return None;
             }
             PendingCard::Approval {
@@ -1335,7 +1335,7 @@ pub(super) fn ready_waiting(
             if run.status != RunStatus::Waiting || run.question != Some(view.question) {
                 return None;
             }
-            if state.question_refusal(view, user).is_some() {
+            if !state.question_audience(view, user).direct {
                 return None;
             }
             PendingCard::Question {

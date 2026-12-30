@@ -3114,3 +3114,341 @@ fn group_message_added_projects_authoritative_thread_id_across_all_contexts() {
         "1:1 Chat MessageAdded must stay Unmodified"
     );
 }
+
+#[test]
+fn group_approval_authority_names_local_management_and_orphan_direct_responders() {
+    use neha::record::{ApprovalReason, GroupMemberRef, RunStatus};
+
+    let mut fixture = fixture();
+    let run = fixture
+        .state
+        .hot_mut()
+        .runs
+        .get_mut(&fixture.group_run)
+        .expect("the fixture Run");
+    run.status = RunStatus::Waiting;
+    run.approval = Some(fixture.approval);
+    let view = fixture
+        .state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == fixture.approval)
+        .cloned()
+        .expect("the fixture Approval");
+
+    // Ordinary Group Approval: the Acting User is L1, another Post writer may
+    // answer as L2, and a Read member cannot answer.
+    let acting = fixture
+        .state
+        .hot()
+        .approval_audience(&view, fixture.member)
+        .expect("the acting member reads the card");
+    assert_eq!(acting.waiting_on, fixture.member);
+    assert!(acting.can_answer && acting.direct && !acting.owner_only);
+    let writer = fixture
+        .state
+        .hot()
+        .approval_audience(&view, fixture.admin)
+        .expect("a Post writer reads the card");
+    assert_eq!(writer.waiting_on, fixture.member);
+    assert!(writer.can_answer && !writer.direct);
+    let reader = fixture
+        .state
+        .hot()
+        .approval_audience(&view, fixture.owner)
+        .expect("a Read member reads the card");
+    assert_eq!(reader.waiting_on, fixture.member);
+    assert!(!reader.can_answer && !reader.direct);
+    assert_eq!(
+        fixture.state.hot().approval_direct_recipients(
+            fixture.group,
+            fixture.bot,
+            fixture.member,
+            false,
+            &[],
+        ),
+        vec![fixture.member]
+    );
+
+    // Orphaned ordinary Approval: the acting User leaves the Group, so every
+    // remaining Post writer becomes direct.
+    let mut orphan = view.clone();
+    orphan.acting = fixture.admin;
+    fixture
+        .state
+        .hot_mut()
+        .groups
+        .get_mut(&fixture.group)
+        .unwrap()
+        .members
+        .retain(|member| {
+            !matches!(
+                member.member,
+                GroupMemberRef::User { id } if id == fixture.admin
+            )
+        });
+    let orphan_admin = fixture
+        .state
+        .hot()
+        .approval_audience(&orphan, fixture.admin)
+        .expect("the former actor still reads the audience card");
+    assert!(!orphan_admin.can_answer && !orphan_admin.direct);
+    let orphan_writer = fixture
+        .state
+        .hot()
+        .approval_audience(&orphan, fixture.member)
+        .expect("the Group owner reads the audience card");
+    assert_eq!(orphan_writer.waiting_on, fixture.admin);
+    assert!(orphan_writer.can_answer && orphan_writer.direct);
+    assert_eq!(
+        fixture.state.hot().approval_direct_recipients(
+            fixture.group,
+            fixture.bot,
+            fixture.admin,
+            false,
+            &[],
+        ),
+        vec![fixture.member]
+    );
+
+    // Space management Approval: the acting User and the Bot's owner are both
+    // direct while the actor retains authority; another writer is not.
+    let mut management = view.clone();
+    management.reason = ApprovalReason::SpaceManagement;
+    let mgmt_actor = fixture
+        .state
+        .hot()
+        .approval_audience(&management, fixture.member)
+        .unwrap();
+    assert_eq!(mgmt_actor.waiting_on, fixture.member);
+    assert!(mgmt_actor.can_answer && mgmt_actor.direct);
+    let mgmt_owner = fixture
+        .state
+        .hot()
+        .approval_audience(&management, fixture.owner)
+        .unwrap();
+    assert_eq!(mgmt_owner.waiting_on, fixture.member);
+    assert!(mgmt_owner.can_answer && mgmt_owner.direct);
+    let mut management_recipients = vec![fixture.member, fixture.owner];
+    management_recipients.sort_unstable();
+    assert_eq!(
+        fixture.state.hot().approval_direct_recipients(
+            fixture.group,
+            fixture.bot,
+            fixture.member,
+            true,
+            &[],
+        ),
+        management_recipients
+    );
+    let mgmt_admin = fixture
+        .state
+        .hot()
+        .approval_audience(&management, fixture.admin)
+        .unwrap();
+    assert!(!mgmt_admin.can_answer && !mgmt_admin.direct);
+
+    // Once the acting User loses Space membership, the Bot's owner becomes the
+    // authoritative waiting owner and the acting User is no longer direct.
+    fixture.state.hot_mut().users.remove(&fixture.member);
+    let mgmt_owner_after = fixture
+        .state
+        .hot()
+        .approval_audience(&management, fixture.owner)
+        .unwrap();
+    assert_eq!(mgmt_owner_after.waiting_on, fixture.owner);
+    assert!(mgmt_owner_after.can_answer && mgmt_owner_after.direct);
+    let mgmt_actor_after = fixture
+        .state
+        .hot()
+        .approval_audience(&management, fixture.member)
+        .unwrap();
+    assert_eq!(mgmt_actor_after.waiting_on, fixture.owner);
+    assert!(!mgmt_actor_after.direct);
+    assert_eq!(
+        fixture.state.hot().approval_direct_recipients(
+            fixture.group,
+            fixture.bot,
+            fixture.member,
+            true,
+            &[],
+        ),
+        vec![fixture.owner]
+    );
+
+    // Local Computer Approval: only the machine's owner may answer, and the
+    // audience marks it owner-only even for the acting User.
+    let local = Id::new();
+    fixture.state.hot_mut().computers.insert(
+        local,
+        crate::entities::recorded_computer(
+            local,
+            fixture.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+        )
+        .expect("a Local Computer view"),
+    );
+    for member in &mut fixture
+        .state
+        .hot_mut()
+        .groups
+        .get_mut(&fixture.group)
+        .expect("the Group")
+        .members
+    {
+        if matches!(
+            member.member,
+            neha::record::GroupMemberRef::User { id } if id == fixture.owner
+        ) {
+            member.role = neha::record::GroupRole::Post;
+        }
+    }
+    let mut local_view = view;
+    local_view.computer = local;
+    let local_owner = fixture
+        .state
+        .hot()
+        .approval_audience(&local_view, fixture.owner)
+        .unwrap();
+    assert_eq!(local_owner.waiting_on, fixture.owner);
+    assert!(local_owner.can_answer && local_owner.direct && local_owner.owner_only);
+    let local_actor = fixture
+        .state
+        .hot()
+        .approval_audience(&local_view, fixture.member)
+        .unwrap();
+    assert_eq!(local_actor.waiting_on, fixture.owner);
+    assert!(!local_actor.can_answer && !local_actor.direct && local_actor.owner_only);
+    assert_eq!(
+        fixture.state.hot().approval_direct_recipients(
+            fixture.group,
+            fixture.bot,
+            fixture.member,
+            false,
+            &[fixture.owner],
+        ),
+        vec![fixture.owner]
+    );
+}
+
+#[test]
+fn group_question_authority_escalates_to_writers_when_acting_cannot_answer() {
+    use neha::record::GroupMemberRef;
+
+    let mut fixture = fixture();
+    let mut question = fixture
+        .state
+        .questions
+        .get(&fixture.question)
+        .cloned()
+        .expect("the fixture Question");
+    let shared = Id::new();
+    fixture.state.hot_mut().groups.insert(
+        shared,
+        serde_json::from_value(json!({
+            "id": shared,
+            "owner": fixture.member,
+            "name": "Shared",
+            "members": [
+                {"member": {"kind": "user", "id": fixture.member}, "role": "manage"},
+                {"member": {"kind": "user", "id": fixture.admin}, "role": "post"},
+                {"member": {"kind": "user", "id": fixture.owner}, "role": "read"},
+                {"member": {"kind": "bot", "id": fixture.bot}, "role": "post", "added_by": fixture.member},
+            ],
+        }))
+        .unwrap(),
+    );
+    question.chat = shared;
+
+    let acting = fixture
+        .state
+        .hot()
+        .question_audience(&question, fixture.member);
+    assert!(acting.can_answer && acting.direct);
+    let writer = fixture
+        .state
+        .hot()
+        .question_audience(&question, fixture.admin);
+    assert!(writer.can_answer && !writer.direct);
+    let reader = fixture
+        .state
+        .hot()
+        .question_audience(&question, fixture.owner);
+    assert!(!reader.can_answer && !reader.direct);
+    assert_eq!(
+        fixture
+            .state
+            .hot()
+            .question_direct_recipients(shared, fixture.bot, fixture.member,),
+        vec![fixture.member]
+    );
+
+    // The acting User loses the Group: writers inherit direct responsibility.
+    let mut orphan = question.clone();
+    orphan.acting = fixture.admin;
+    fixture
+        .state
+        .hot_mut()
+        .groups
+        .get_mut(&shared)
+        .unwrap()
+        .members
+        .retain(|member| {
+            !matches!(
+                member.member,
+                GroupMemberRef::User { id } if id == fixture.admin
+            )
+        });
+    let orphan_writer = fixture
+        .state
+        .hot()
+        .question_audience(&orphan, fixture.member);
+    assert!(orphan_writer.can_answer && orphan_writer.direct);
+    let orphan_reader = fixture
+        .state
+        .hot()
+        .question_audience(&orphan, fixture.owner);
+    assert!(!orphan_reader.can_answer && !orphan_reader.direct);
+    assert_eq!(
+        fixture
+            .state
+            .hot()
+            .question_direct_recipients(shared, fixture.bot, fixture.admin,),
+        vec![fixture.member]
+    );
+
+    // A solo private Group keeps its one writer direct with no escalation.
+    let solo = Id::new();
+    fixture.state.hot_mut().groups.insert(
+        solo,
+        serde_json::from_value(json!({
+            "id": solo,
+            "owner": fixture.member,
+            "name": "Solo",
+            "members": [
+                {"member": {"kind": "user", "id": fixture.member}, "role": "manage"},
+                {"member": {"kind": "bot", "id": fixture.bot}, "role": "post", "added_by": fixture.member},
+            ],
+        }))
+        .unwrap(),
+    );
+    let mut solo_question = question;
+    solo_question.chat = solo;
+    let solo_actor = fixture
+        .state
+        .hot()
+        .question_audience(&solo_question, fixture.member);
+    assert!(solo_actor.can_answer && solo_actor.direct);
+    let outsider = fixture
+        .state
+        .hot()
+        .question_audience(&solo_question, fixture.admin);
+    assert!(!outsider.can_answer && !outsider.direct);
+}

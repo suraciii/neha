@@ -38,6 +38,7 @@ function renderDock(initialDraft?: Partial<QuestionDraft>) {
       question={question}
       heading="Plan the release"
       authorName="Scout"
+      actingName="Ada"
       count={2}
       pending={false}
       initialDraft={initialDraft}

@@ -356,9 +356,14 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
             groupCards.get(id) ?? [],
             draft.groupApprovals[id] ?? [],
           );
-          const remaining = merged.filter(
-            (card) => !isWaitingApproval(card) || listedApprovalIds.has(card.approval),
-          );
+          const remaining = merged.filter((card) => {
+            if (!isWaitingApproval(card)) return true;
+            if (listedApprovalIds.has(card.approval)) return true;
+            // `attention_list` names only L1 requests. L2/L3 audience
+            // cards come from the Group's own `approval_list` refresh and
+            // must survive an attention read that does not list them.
+            return isAudienceApproval(card) && card.direct !== true;
+          });
           // A Group the Space's new list no longer names, or one with no card
           // left, keeps no projection at all. A failed Group read names no
           // Group, so it leaves every Card where the attention answer put it.
@@ -383,7 +388,10 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
             knownQuestions.has(id) &&
             !question.decision &&
             !question.expired &&
-            question.closed !== true
+            question.closed !== true &&
+            // A non-direct (L2/L3) Question is not in the L1 attention list;
+            // its lifecycle follows the Group's question_list and events.
+            question.direct !== false
           ) {
             delete draft.questions[id];
           }
@@ -506,7 +514,12 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         }
         draft.attention.approvals = Object.fromEntries(
           approvals
-            .filter((card) => !isAudienceApproval(card) || card.can_answer === true)
+            .filter(
+              (card) =>
+                !isAudienceApproval(card) ||
+                card.direct === true ||
+                (card.direct === undefined && card.can_answer === true),
+            )
             .map((card) => [card.approval, approvalConversation(card)]),
         );
       }

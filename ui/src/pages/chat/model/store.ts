@@ -640,6 +640,9 @@ export function showQuestion(setChat: ChatSetter, question: QuestionView) {
       if (known.call === "") known.call = question.call;
       if (known.acting === "") known.acting = question.acting;
       if (known.expires_at === null) known.expires_at = question.expires_at;
+      if (question.direct !== undefined) known.direct = question.direct;
+      if (question.can_answer !== undefined) known.can_answer = question.can_answer;
+      if (question.waiting_on !== undefined) known.waiting_on = question.waiting_on;
       if (compareSeq(known.seq, question.seq) < 0) known.seq = question.seq;
     }
   });

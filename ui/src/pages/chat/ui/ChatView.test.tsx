@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   Approval,
+  AttentionEntry,
   Bot,
   CatalogVendor,
   Chat,
@@ -309,6 +310,7 @@ interface Overrides {
   messages?: Message[] | Accessor<Message[]>;
   unreadThreads?: Record<string, UnreadThreadSummary>;
   approvals?: Approval[] | Accessor<Approval[]>;
+  groupApprovals?: Parameters<typeof ChatView>[0]["groupApprovals"];
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
   status?: ChatStatus | Accessor<ChatStatus>;
@@ -328,6 +330,7 @@ interface Overrides {
   onDecide?: ChatViewProps["onDecide"];
   credentials?: VaultRequest[];
   questions?: Record<string, QuestionView> | Accessor<Record<string, QuestionView>>;
+  attentionEntries?: AttentionEntry[];
   onDecideQuestion?: ChatViewProps["onDecideQuestion"];
   onSaveCredential?: ChatViewProps["onSaveCredential"];
   onGrantCredential?: ChatViewProps["onGrantCredential"];
@@ -404,6 +407,7 @@ function view(overrides: Overrides = {}) {
     unreadThreads: overrides.unreadThreads,
     files: overrides.files ?? {},
     approvals: overrides.approvals ?? [],
+    groupApprovals: overrides.groupApprovals ?? [],
     approvalSeqs: overrides.approvalSeqs ?? {},
     credentialSeqs: overrides.credentialSeqs ?? {},
     credentials: overrides.credentials ?? [],
@@ -492,6 +496,7 @@ function view(overrides: Overrides = {}) {
           ? overrides.approvals()
           : (overrides.approvals ?? [])
       }
+      groupApprovals={overrides.groupApprovals ?? []}
       status={
         typeof overrides.status === "function" ? overrides.status() : (overrides.status ?? "idle")
       }
@@ -507,6 +512,7 @@ function view(overrides: Overrides = {}) {
           ? overrides.questions()
           : (overrides.questions ?? {})
       }
+      attentionEntries={overrides.attentionEntries ?? []}
       locate={
         typeof overrides.locate === "function" ? overrides.locate() : (overrides.locate ?? null)
       }
@@ -1130,7 +1136,7 @@ describe("ChatView", () => {
       });
       await waitFor(() => expect(screen.container.querySelector(".chat__reply")).toBeTruthy());
       flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__reply")));
-      await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
       const picker = element<HTMLInputElement>(screen.container, ".thread-view input[type=file]");
       flush(() =>
         fireEvent.change(picker, {
@@ -2088,7 +2094,7 @@ describe("ChatView", () => {
     };
     const waiting = view({ status: "idle", credentials: [request] });
     const waitingHead = element<HTMLElement>(waiting.container, ".chat__job-head");
-    expect(waitingHead.textContent).toContain("Waiting for your answer");
+    expect(waitingHead.textContent).toContain("Waiting for a credential");
     expect(waitingHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
   });
 
@@ -2306,13 +2312,30 @@ describe("ChatView", () => {
     // The reference's header carries the identity and the state marks alone;
     // the Computer kind and its online state live in the Bot's details panel
     // and the Computer panel.
-    const screen = view({ status: "waiting", approvals: [firstUse] });
+    const screen = view({
+      status: "waiting",
+      approvals: [firstUse],
+      attentionEntries: [
+        {
+          kind: "approval",
+          approval: { ...firstUse, acting: "u1" } as never,
+          conversation: { id: "h1" } as never,
+          conversationId: "h1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "run",
+          waitingOn: "u1",
+        },
+      ],
+    });
     const header = element(screen.container, ".chat__head").textContent ?? "";
     expect(header).toContain("Scout");
     expect(header).not.toContain("Local Computer");
     expect(header).not.toContain("Online");
     expect(screen.container.querySelector(".chat__sub")).toBeNull();
-    expect(element(screen.container, ".chat__attention").textContent).toContain("Waiting");
+    expect(element(screen.container, ".wait-jump").getAttribute("aria-label")).toContain(
+      "Approval needed",
+    );
   });
 
   it("opens the Bot's details from one identity control", () => {
@@ -5796,8 +5819,40 @@ describe("ChatView Group views", () => {
           seq: "2",
         },
       },
+      attentionEntries: [
+        {
+          kind: "question",
+          question: {
+            question: "q1",
+            answer: null,
+            message: "m1",
+            run: "r1",
+            chat: "g1",
+            bot: "b1",
+            acting: "u1",
+            step: 1,
+            index: 0,
+            call: "ask",
+            input: { text: "Ship it?", options: ["Yes", "No"] },
+            decision: null,
+            expired: false,
+            expires_at: null,
+            closed: false,
+            seq: "2",
+            direct: true,
+            can_answer: true,
+            waiting_on: "u1",
+          },
+          conversation: testGroup(),
+          conversationId: "g1",
+          bot: "b1",
+          botName: "Scout",
+          detail: "Ship it?",
+          waitingOn: "u1",
+        },
+      ],
     });
-    expect(waiting.getByRole("button", { name: "Threads — Waiting" })).toBeTruthy();
+    expect(waiting.getByRole("button", { name: "Threads — Waiting on you" })).toBeTruthy();
   });
 });
 
@@ -8525,5 +8580,195 @@ describe("ChatView Group credit banners and inline Unavailable deduplication", (
     );
     expect(screen.getByRole("button", { name: t("chat.onboarding.openModels") })).toBeTruthy();
     expect(screen.getByRole("link", { name: t("chat.quotaBanner.openBilling") })).toBeTruthy();
+  });
+});
+
+describe("ChatView waiting jump capsule", () => {
+  class TestIntersectionObserver implements IntersectionObserver {
+    static all: TestIntersectionObserver[] = [];
+    readonly root: Element | Document | null;
+    readonly rootMargin = "0px";
+    readonly scrollMargin = "0px";
+    readonly thresholds = [0];
+    readonly elements = new Set<Element>();
+    private readonly callback: IntersectionObserverCallback;
+
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.callback = callback;
+      this.root = options?.root ?? null;
+      TestIntersectionObserver.all.push(this);
+    }
+
+    observe(element: Element) {
+      this.elements.add(element);
+    }
+
+    unobserve(element: Element) {
+      this.elements.delete(element);
+    }
+
+    disconnect() {
+      this.elements.clear();
+    }
+
+    takeRecords() {
+      return [];
+    }
+
+    trigger(intersecting: boolean, ratio: number) {
+      const entries = [...this.elements].map(
+        (target) =>
+          ({
+            target,
+            isIntersecting: intersecting,
+            intersectionRatio: ratio,
+            rootBounds: { width: 600, height: 400 },
+            boundingClientRect: { width: 500, height: 120 },
+          }) as unknown as IntersectionObserverEntry,
+      );
+      this.callback(entries, this);
+    }
+  }
+
+  function approvalEntry(approval: Approval, conversation: Group | Chat): AttentionEntry {
+    return {
+      kind: "approval",
+      approval,
+      conversation,
+      conversationId: conversation.id,
+      bot: approval.bot,
+      botName: "Scout",
+      detail: "Shell command",
+      waitingOn: "u1",
+    };
+  }
+
+  it("hides while the card is fully on screen and jumps to its container without deciding", async () => {
+    TestIntersectionObserver.all = [];
+    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+    const onDecide = vi.fn();
+    const screen = view({
+      status: "waiting",
+      approvals: [firstUse],
+      attentionEntries: [approvalEntry(firstUse, { id: "h1" } as Chat)],
+      onDecide,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-wait-card="a1"]')).toBeTruthy(),
+    );
+    expect(screen.getByRole("button", { name: "Approval needed" })).toBeTruthy();
+    const card = screen.container.querySelector<HTMLElement>('[data-wait-card="a1"]')!;
+    const observer = await waitFor(() => {
+      const found = TestIntersectionObserver.all.find((known) => known.elements.has(card));
+      if (!found) throw new Error("no wait visibility observer");
+      return found;
+    });
+
+    flush(() => observer.trigger(true, 1));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Approval needed" })).toBeNull(),
+    );
+    flush(() => observer.trigger(true, 0.5));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Approval needed" })).toBeTruthy(),
+    );
+
+    const scrolled: Element[] = [];
+    const restore = mockScrollIntoView((target) => scrolled.push(target));
+    try {
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Approval needed" })));
+      await waitFor(() => expect(document.activeElement?.getAttribute("data-approval")).toBe("a1"));
+      expect(scrolled.map((target) => target.getAttribute("data-approval"))).toContain("a1");
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("opens the target Thread and focuses its card container", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const onDecide = vi.fn();
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-thread",
+        chat: "g1",
+        thread: "t1",
+        acting: "u1",
+      };
+      const root = { ...message("Root", "user", "2026-01-01T00:00:00.000Z", "m1"), chat: "g1" };
+      const screen = view({
+        conversationId: "g1",
+        group: testGroup(),
+        messages: [root],
+        commands: threadCommands(),
+        groupApprovals: [approval],
+        attentionEntries: [approvalEntry(approval, testGroup())],
+        onDecide,
+      });
+      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      flush(() => fireEvent.click(jump));
+      await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-approval")).toBe("a-thread"),
+      );
+      expect(document.activeElement?.closest("#thread-pane")).toBeTruthy();
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restoreScroll();
+    }
+  });
+
+  it("shares one phone slot between off-screen L1 and unread Threads", async () => {
+    TestIntersectionObserver.all = [];
+    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+    stubMatchMedia({ width: 390 });
+    const approval: Approval = { ...firstUse, chat: "g1", acting: "u1" };
+    const root = { ...message("Root", "user", "2026-01-01T00:00:00.000Z", "m1"), chat: "g1" };
+    const screen = view({
+      mobile: true,
+      conversationId: "g1",
+      group: testGroup(),
+      messages: [root],
+      commands: threadCommands(),
+      groupApprovals: [approval],
+      attentionEntries: [approvalEntry(approval, testGroup())],
+      unreadThreads: {
+        "t-unread": {
+          thread: "t-unread",
+          root_preview: "Other topic",
+          reply_count: 1,
+          read_seq: "1",
+          latest_seq: "2",
+          latest_at: "2026-01-01T00:05:00.000Z",
+          latest_author: { kind: "bot", id: "b1" },
+          latest_preview: "Reply",
+          latest_file: false,
+          latest_card: false,
+          has_mention: false,
+        },
+      },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-offscreen-wait="true"]')).toBeTruthy(),
+    );
+    expect(screen.container.querySelector('[data-offscreen-unread-threads="true"]')).toBeNull();
+    expect(
+      screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
+    ).toHaveLength(1);
+    expect(screen.container.querySelector('[data-offscreen-wait="true"]')?.textContent).toContain(
+      "Approval needed",
+    );
+    const card = screen.container.querySelector<HTMLElement>('[data-wait-card="a1"]')!;
+    const observer = TestIntersectionObserver.all.find((known) => known.elements.has(card));
+    if (!observer) throw new Error("no wait visibility observer");
+    flush(() => observer.trigger(true, 1));
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-offscreen-unread-threads="true"]')).toBeTruthy(),
+    );
+    expect(screen.container.querySelector('[data-offscreen-wait="true"]')).toBeNull();
+    expect(
+      screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
+    ).toHaveLength(1);
   });
 });

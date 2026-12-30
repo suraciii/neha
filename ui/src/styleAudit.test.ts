@@ -78,7 +78,8 @@ describe("the static style audit", () => {
     // Container queries measure a component's own inline size, not the
     // viewport, so they deliberately sit outside the viewport contract. They
     // are still scanned for syntax and pinned to each local threshold. Only
-    // the picture grid wraps at eight 44px targets, not a viewport boundary.
+    // the picture grid wraps at eight 44px targets, not a viewport boundary;
+    // the Group header gives up padding and controls at 690 and 580.
     const found = new Set<number>();
     const pictureGrid = new Set<number>();
     const groupThreadRow = new Set<number>();
@@ -99,7 +100,7 @@ describe("the static style audit", () => {
     }
     expect(unparsed).toEqual([]);
     expect([...pictureGrid]).toEqual([8 * 44]);
-    expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([350, 430]);
+    expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([350, 430, 580, 690]);
     expect([...found].sort((left, right) => left - right)).toEqual([440, 460, 880]);
   });
 

@@ -12,6 +12,7 @@ interface QuestionDockProps {
   question: QuestionView;
   heading: string;
   authorName: string;
+  actingName: string;
   authorPicture?: BotPicture | null;
   // Pending Questions left in this Thread, including the current one.
   count: number;
@@ -78,7 +79,8 @@ export default function QuestionDock(props: QuestionDockProps) {
           text={props.heading}
           viewer=""
           canAnswer
-          actingName={props.authorName}
+          waitDirect={props.question.direct ?? true}
+          actingName={props.actingName}
           pending={props.pending || confirmSkip()}
           embedded
           initialDraft={props.initialDraft}

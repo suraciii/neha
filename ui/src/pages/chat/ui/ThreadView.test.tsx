@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
+  AttentionEntry,
   Bot,
   CommandResultMap,
   Commands,
@@ -88,6 +89,7 @@ function threadView(
     group?: Group;
     activities?: RunActivity[];
     groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
+    attentionEntries?: AttentionEntry[];
     background?: typeof background;
     credentials?: VaultRequest[];
     processes?: CommandResultMap["background_process_list"]["sessions"];
@@ -176,7 +178,7 @@ function threadView(
     bots: [bot],
     groupApprovals: options.groupApprovals ?? [],
     activities: options.activities ?? [],
-    groupWaitingOn: null,
+    attentionEntries: options.attentionEntries ?? [],
     computer: null,
     localComputerId: null,
     messages: options.parentMessages ?? [],
@@ -423,29 +425,38 @@ describe("ThreadView Subagent panel", () => {
   });
 
   it("names a waiting credential in the Thread header", async () => {
+    const request: VaultRequest = {
+      request: "v1",
+      run: "sub1",
+      chat: "g1",
+      bot: "b1",
+      kind: "secret",
+      name: "site-key",
+      label: "Site key",
+      purpose: "Sign in to the site.",
+      saved: false,
+      declined: false,
+    };
+    const entry: AttentionEntry = {
+      kind: "credential",
+      request,
+      conversation: group,
+      bot: "b1",
+      botName: "Scout",
+      detail: "Site key",
+      waitingOn: "u1",
+    };
     const view = threadView({
-      credentials: [
-        {
-          request: "v1",
-          run: "sub1",
-          chat: "g1",
-          bot: "b1",
-          kind: "secret",
-          name: "site-key",
-          label: "Site key",
-          purpose: "Sign in to the site.",
-          saved: false,
-          declined: false,
-        },
-      ],
+      credentials: [request],
+      attentionEntries: [entry],
     });
 
-    // The Thread's Card asks the User for a value, so its header names the
-    // wait even while the Thread's own projection still reads idle.
+    // The Thread's Card asks the User for a value while off-screen, so its
+    // header carries the same warm jump capsule.
     await waitFor(() => expect(view.container.querySelector(".credential")).toBeTruthy());
-    const status = element(view.container, ".thread-view__status");
-    expect(status.classList.contains("thread-view__status--attention")).toBe(true);
-    expect(status.textContent).toBe("Waiting");
+    const jump = view.getByRole("button", { name: "Credential needed" });
+    expect(jump.textContent).toContain("Credential needed");
+    expect(view.container.textContent).not.toContain("Waiting");
   });
 });
 

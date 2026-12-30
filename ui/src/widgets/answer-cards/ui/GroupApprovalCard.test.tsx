@@ -60,6 +60,81 @@ const destructive: ApprovalAudienceView = {
 };
 
 describe("GroupApprovalCard", () => {
+  it("draws no L1 wait notice and distinguishes cover, owner, manager, and ordinary L3 notices", () => {
+    const base: ApprovalAudienceView = { ...review, waiting_on: "u2", can_answer: true };
+    const direct = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: true }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+        canAnswer
+      />
+    ));
+    expect(direct.container.textContent).not.toContain("Waiting for Grace");
+    expect(direct.getByRole("button", { name: "Allow once" })).toBeTruthy();
+    cleanup();
+
+    const cover = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: false }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+        canAnswer
+      />
+    ));
+    expect(cover.container.textContent).toContain(
+      "Waiting for Grace to approve — you can also respond",
+    );
+    expect(cover.getByRole("button", { name: "Allow once" })).toBeTruthy();
+    cleanup();
+
+    const owner = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: false, can_answer: false, owner_only: true }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+      />
+    ));
+    expect(owner.container.textContent).toContain(
+      "Waiting for Grace to approve (computer owner only)",
+    );
+    expect(owner.queryByRole("button", { name: "Allow once" })).toBeNull();
+    cleanup();
+
+    const manager = render(() => (
+      <GroupApprovalCard
+        approval={{
+          ...base,
+          direct: false,
+          can_answer: false,
+          reason: "space_management",
+        }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+      />
+    ));
+    expect(manager.container.textContent).toContain(
+      "Waiting for Grace to approve (requester or owner only)",
+    );
+    cleanup();
+
+    const waiting = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: false, can_answer: false, reason: "rule" }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+      />
+    ));
+    expect(waiting.container.textContent).toContain("Waiting for Grace to approve");
+    expect(waiting.container.textContent).not.toContain("you can also respond");
+    expect(waiting.container.textContent).not.toContain("only)");
+  });
+
   it("shows a concise fact row and deduplicated detail block", () => {
     const section = render(() => (
       <GroupApprovalCard approval={review} botName="Scout" waitingName="Ada" canAnswer />

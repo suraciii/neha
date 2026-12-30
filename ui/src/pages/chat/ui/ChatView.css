@@ -212,11 +212,6 @@
    line, and wrapped controls take a second line only when they need one. */
 
   @media (max-width: 1280px) {
-    .chat__head--group {
-      flex-wrap: wrap;
-      row-gap: 6px;
-    }
-
     /* The Group's name keeps its natural width: the header wraps before it
      gives up the identity it is named for. */
     .chat--thread .chat__titles {
@@ -225,7 +220,84 @@
   }
 
   .chat--group .chat__titles {
-    min-width: 120px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* The Group header reads its own column width, not the window: a 1024 split
+     gives the Group a 564px column beside its Thread. It never wraps; only the
+     title chain gives up room while controls stay flex:none. */
+  .chat--group .chat__conversation {
+    container-type: inline-size;
+  }
+
+  .chat--group .chat__head--group {
+    flex-wrap: nowrap;
+    min-height: var(--h-head-page);
+    padding: var(--sp-2) var(--sp-4);
+    gap: var(--sp-2);
+  }
+
+  .chat--group .chat__name--group {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .chat--group .chat__name--group .chat__name-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat--group
+    .chat__head--group
+    :is(
+      .chat__group-switch,
+      .chat__background-wrap,
+      .chat__processes-wrap,
+      .wait-jump,
+      .chat__canvas-entry,
+      .chat__screen,
+      .chat__stop,
+      .chat__group-more,
+      .chat__back
+    ) {
+    flex: none;
+  }
+
+  @container (width < 690px) {
+    .chat--group .chat__head--group {
+      padding: 10px var(--sp-3);
+      gap: var(--sp-1);
+    }
+
+    .chat--group .chat__head--group .chat__name--group .member-pictures {
+      display: inline-flex;
+    }
+
+    .chat--group .chat__head--group .chat__name-chev {
+      display: none;
+    }
+
+    .chat--group .chat__head--group .chat__group-switch .segmented__item {
+      padding-inline: var(--sp-2);
+    }
+  }
+
+  @container (width < 580px) {
+    .chat--group .chat__head--group .chat__name--group .member-pictures {
+      display: none;
+    }
+
+    .chat--group .chat__head--group .chat__name-text {
+      font-size: var(--text-md);
+      font-weight: 600;
+    }
+
+    .chat--group .chat__head--group .chat__group-switch .segmented__item {
+      padding-inline: 6px;
+    }
   }
 
   /* A root keeps the ordinary Message row and adds the Space's Thread projection
@@ -386,12 +458,12 @@
 
   @media (hover: hover) {
     .group-threads__row:hover {
-      background: var(--ink-hover-soft);
+      background: var(--sidebar);
     }
   }
 
   .group-threads__row.is-selected {
-    background: var(--accent-wash);
+    background: var(--sidebar);
   }
 
   .group-threads__avatar {
@@ -532,6 +604,7 @@
 
   .group-threads__waiting {
     color: var(--warning);
+    font-size: var(--text-sm);
     font-weight: 500;
   }
 
@@ -1346,10 +1419,10 @@
     max-width: min(100%, var(--chat-read));
     min-height: var(--h-ctl-md);
     padding: 0 14px;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--r-pill);
     background: var(--raised);
-    color: var(--ink);
+    color: var(--ink-2);
     font: inherit;
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -1389,6 +1462,19 @@
     flex: none;
     color: var(--ink-2);
     font-weight: 600;
+  }
+
+  @media (width <= 900px) {
+    .chat__offscreen-threads {
+      box-sizing: border-box;
+      height: 56px;
+      align-items: center;
+      padding: var(--sp-2) var(--chat-gutter);
+    }
+
+    .chat__offscreen-threads-btn {
+      min-height: var(--h-ctl-sm);
+    }
   }
 
   /* A row the Chat retired keeps its Card's frame alive until the app answers the

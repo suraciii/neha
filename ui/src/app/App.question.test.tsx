@@ -121,14 +121,14 @@ describe("App with Questions", () => {
     if (!second) throw new Error("no second Chat");
     fireEvent.click(second);
     await waitFor(() => expect(element(view, '[data-approval="a2"]')).toBeTruthy());
-    expect(element(view, ".chat__head").textContent).not.toContain("Bot has a question");
+    expect(element(view, ".chat__head").textContent).not.toContain("Question for you");
     expect(element(view, ".composer__pending").textContent).not.toContain("answers");
     Object.defineProperty(Element.prototype, "scrollIntoView", {
       configurable: true,
       value: vi.fn(),
     });
     try {
-      fireEvent.click(element<HTMLButtonElement>(view, ".chat__attention"));
+      fireEvent.click(view.getByRole("button", { name: "Approval needed" }));
       await waitFor(() => expect(document.activeElement?.getAttribute("data-approval")).toBe("a2"));
     } finally {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -204,7 +204,7 @@ describe("App with Questions", () => {
       expect(element(view, ".question h2").textContent).toBe("Which environment?"),
     );
     expect(element(view, ".question h2").textContent).toBe("Which environment?");
-    expect(element(view, ".chat__head").textContent).toContain("Bot has a question");
+    expect(element(view, ".chat__head").textContent).toContain("Question for you");
 
     record("neha.question.decided", {
       question: "q1",
@@ -385,7 +385,7 @@ describe("App with Questions", () => {
     await waitFor(() => expect(botState()).toBe("Waiting on you: Bot has a question"));
     const groupState = () =>
       view.container.querySelector(".roster__row--group .roster__state")?.textContent ?? "";
-    await waitFor(() => expect(groupState()).toBe("Waiting for you"));
+    await waitFor(() => expect(groupState()).toBe("Question for you"));
 
     // Answering it clears every one of those marks.
     space.questions = space.questions.map((known) => ({

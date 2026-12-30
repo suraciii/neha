@@ -31,7 +31,7 @@ function renderRow(soloLocal?: boolean, preview?: Preview) {
       active={false}
       status="idle"
       unread={false}
-      waitingOn={undefined}
+      waiting={null}
       onOpen={() => undefined}
     />
   ));
@@ -101,7 +101,7 @@ describe("GroupRow", () => {
           at: "2026-01-01T00:00:00.000Z",
           seq: "1",
         }}
-        waitingOn={undefined}
+        waiting={null}
         onOpen={() => undefined}
       />
     ));
@@ -119,7 +119,7 @@ describe("GroupRow", () => {
         active={false}
         status="idle"
         unread={false}
-        waitingOn={undefined}
+        waiting={null}
         mobile
         draft="Ship the report"
         onOpen={() => undefined}
@@ -138,14 +138,19 @@ describe("GroupRow", () => {
         active={false}
         status="waiting"
         unread={false}
-        waitingOn={account.id}
+        waiting={{
+          count: 1,
+          primaryKind: "approval",
+          targetEntry: {} as never,
+          entries: [],
+        }}
         mobile
         draft="Ship the report"
         onOpen={() => undefined}
       />
     ));
     expect(waiting.container.querySelector("[data-roster-state]")?.textContent).toBe(
-      "Waiting for you",
+      "Approval needed",
     );
     expect(waiting.container.textContent).not.toContain("Draft: Ship the report");
   });
@@ -161,7 +166,7 @@ describe("GroupRow", () => {
         active={false}
         status="working"
         unread={false}
-        waitingOn={undefined}
+        waiting={null}
         mobile
         draft="Ship the report"
         onOpen={() => undefined}
@@ -184,7 +189,7 @@ describe("GroupRow", () => {
         active={false}
         status="working"
         unread={false}
-        waitingOn={undefined}
+        waiting={null}
         preview={preview}
         onOpen={() => undefined}
       />
@@ -202,7 +207,7 @@ describe("GroupRow", () => {
         active={false}
         status="idle"
         unread={false}
-        waitingOn={undefined}
+        waiting={null}
         preview={preview}
         onOpen={() => undefined}
       />
@@ -220,7 +225,7 @@ describe("GroupRow", () => {
         active={false}
         status="idle"
         unread={false}
-        waitingOn={undefined}
+        waiting={null}
         preview={preview}
         onOpen={() => undefined}
       />

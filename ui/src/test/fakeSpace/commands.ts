@@ -60,6 +60,8 @@ import {
   copyPage,
   derivedWorkspaceDir,
   ensureInitialBot,
+  fakeApprovalList,
+  fakeQuestionAudience,
   fakeWaitingCount,
   groupRole,
   installPreview,
@@ -752,26 +754,23 @@ export class FakeCommands {
         // every Chat's when the call names none.
         const asked = args as { chat?: string };
         if (gates.approvalGate) await gates.approvalGate;
-        const chatCards = space.approvals
-          .filter((approval) => asked.chat === undefined || approval.chat === asked.chat)
-          .map((approval) => ({ ...approval }));
-        const groupCards = space.groupApprovals
-          .filter((approval) =>
-            asked.chat === undefined
-              ? true
-              : "conversation" in approval
-                ? approval.conversation === asked.chat
-                : approval.chat === asked.chat,
-          )
-          .map((approval) => ({ ...approval }));
-        return [...chatCards, ...groupCards] satisfies CommandResultMap["approval_list"];
+        return fakeApprovalList(
+          space,
+          account.id,
+          asked.chat,
+        ) satisfies CommandResultMap["approval_list"];
       }
       case "question_list": {
         const asked = args as { conversation: string };
         if (gates.questionGate) await gates.questionGate;
         return JSON.parse(
           JSON.stringify(
-            space.questions.filter((question) => question.chat === asked.conversation),
+            space.questions
+              .filter((question) => question.chat === asked.conversation)
+              .map((question) => ({
+                ...question,
+                ...fakeQuestionAudience(space, question, account.id),
+              })),
           ),
         ) satisfies CommandResultMap["question_list"];
       }
