@@ -496,6 +496,8 @@ function createCompanionShell({ ctx, electron, lib }) {
   let barVisible = false;
   let barDrafting = false;
   let barDictating = false;
+  /** Increments when a call starts so the Bar retires in-bar dictation at once. */
+  let barDictationCancelSeq = 0;
   let barPinned = false;
   let barDodging = false;
   /** @type {{ x: number, y: number } | null} */
@@ -830,6 +832,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       barVisible,
       barDrafting,
       barSubmitting: barSubmitting !== null,
+      barDictationCancelSeq,
       barPinned,
       reply: visibleReplyFor(snapshot),
       history: (snapshot.history ?? []).filter((turn) => turn.botId === activeBotId),
@@ -1589,11 +1592,24 @@ function createCompanionShell({ ctx, electron, lib }) {
     const callBefore = activeVoiceCallState();
     const previous = snapshots.get(spaceKey);
     const wasActive = previous?.voice?.active === true;
+    const raw =
+      rawSnapshot !== null && typeof rawSnapshot === "object"
+        ? /** @type {Record<string, unknown>} */ (rawSnapshot)
+        : null;
+    const startIntent = raw?.voiceStart === true;
     const clean = sanitizeCompanionSnapshot(rawSnapshot);
     snapshots.set(spaceKey, clean);
     const nowActive = clean.voice?.active === true;
-    if (nowActive) {
+    if (startIntent && nowActive) {
+      // A page asked for the microphone before it opens a session. Settle
+      // ownership unconditionally, even when this Space still has an older
+      // active snapshot and another Space holds the current owner.
+      cancelBarDictationForVoiceStart();
+      stopOtherVoiceSpaces(spaceKey);
+      voiceOwnerKey = spaceKey;
+    } else if (nowActive) {
       if (!wasActive) {
+        cancelBarDictationForVoiceStart();
         if (voiceOwnerKey !== spaceKey) {
           // A call started from the Space page itself (not through the Bar)
           // takes ownership; the previous owner is stopped first.
@@ -1683,6 +1699,13 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
   }
 
+  /** Retires an in-bar dictation before a call claims the microphone. */
+  function cancelBarDictationForVoiceStart() {
+    // Always advance: the Bar may have created its recorder before its
+    // setBarDictating IPC reached the main process.
+    barDictationCancelSeq += 1;
+  }
+
   /** @param {string} botId */
   function startVoiceInActiveSpace(botId) {
     const targetKey = activeSpaceKey();
@@ -1692,9 +1715,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     // Only one call may hold the microphone: stop any other Space first and
     // release its background keep-alive before the new call starts.
+    cancelBarDictationForVoiceStart();
     stopOtherVoiceSpaces(targetKey);
     voiceOwnerKey = targetKey;
     syncVoiceKeepAlive();
+    // Tell the Bar to retire its recorder before the Space starts capturing.
+    broadcastCompanionState();
     const sent = dispatchToSpace(targetKey, { type: "startVoice", botId });
     broadcastCompanionState();
     return sent;

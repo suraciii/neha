@@ -19,6 +19,7 @@ import {
   type CompanionPendingKind,
   type CompanionReply,
   type CompanionSnapshotPayload,
+  setDesktopVoicePreflight,
   spacePageBridge,
 } from "@/shared/desktop";
 import {
@@ -192,6 +193,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   // before sign-out from acting in the next session.
   let sessionToken = {};
   let dictationSeq = 0;
+  let lastCompanionSnapshot: CompanionSnapshotPayload | null = null;
   let dictationAbortController: AbortController | null = null;
   const pendingCompanionStarts = new Set<() => void>();
   onCleanup(() => {
@@ -822,6 +824,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     if (command.type === "stopVoice") {
       // Stopping the call leaves the Bot's Run and any waiting Card alone;
       // the Composer closes the Dock through the session's normal onClose.
+      cancelVoicePreflight();
       stopVoiceSession();
     }
   }
@@ -844,6 +847,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       for (const cancel of pendingCompanionStarts) cancel();
       pendingCompanionStarts.clear();
       abortActiveDictation();
+      cancelVoicePreflight();
       stopVoiceSession();
       clearVoiceCallFailure();
       setReply(null);
@@ -859,6 +863,99 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return subscribe((command) => handleCommand(command));
     },
   );
+
+  // Let a Space page ask the shell to settle call ownership before it opens
+  // the microphone: the shell stops the previous Space's call first. A newer
+  // start (or a shell stopVoice) cancels an older pending grant.
+  let pendingVoicePreflight: { resolve: (allowed: boolean) => void } | null = null;
+  let voicePreflightGranted = false;
+  const settleVoicePreflight = (allowed: boolean) => {
+    const pending = pendingVoicePreflight;
+    pendingVoicePreflight = null;
+    if (allowed) voicePreflightGranted = true;
+    pending?.resolve(allowed);
+  };
+  const reportInactiveVoice = () => {
+    if (lastCompanionSnapshot === null || voiceCallSummary().active) return;
+    const bridge = spacePageBridge();
+    const report = bridge?.reportCompanionSnapshot;
+    if (typeof report !== "function") return;
+    const snapshot = cloneForIpc({
+      ...lastCompanionSnapshot,
+      voice: {
+        active: false,
+        botId: null,
+        phase: "idle",
+        muted: false,
+        canVoice: lastCompanionSnapshot.voice?.canVoice ?? true,
+        canDictate: lastCompanionSnapshot.voice?.canDictate ?? true,
+      },
+    });
+    try {
+      void Promise.resolve(report.call(bridge, snapshot)).catch(() => {});
+    } catch {
+      // A synchronous bridge failure must not break a reactive cleanup.
+    }
+  };
+  const cancelVoicePreflight = (reportInactive = true) => {
+    const hadReservation = pendingVoicePreflight !== null || voicePreflightGranted;
+    settleVoicePreflight(false);
+    voicePreflightGranted = false;
+    if (reportInactive && hadReservation) reportInactiveVoice();
+  };
+  const releaseVoicePreflight = () => {
+    cancelVoicePreflight(false);
+    voicePreflightGranted = false;
+    reportInactiveVoice();
+  };
+  setDesktopVoicePreflight(
+    (botId) => {
+      const bridge = spacePageBridge();
+      const report = bridge?.reportCompanionSnapshot;
+      if (typeof report !== "function") return null;
+      if (lastCompanionSnapshot === null) return null;
+      cancelVoicePreflight(false);
+      const base = lastCompanionSnapshot;
+      const snapshot = cloneForIpc({
+        ...base,
+        voiceStart: true,
+        voice: {
+          active: true,
+          botId: botId || base.voice?.botId || null,
+          phase: "starting",
+          muted: false,
+          canVoice: base.voice?.canVoice ?? true,
+          canDictate: base.voice?.canDictate ?? true,
+        },
+      });
+      return new Promise<boolean>((resolve) => {
+        const pending = { resolve };
+        pendingVoicePreflight = pending;
+        const settle = (allowed: boolean) => {
+          if (pendingVoicePreflight !== pending) return;
+          settleVoicePreflight(allowed);
+        };
+        try {
+          Promise.resolve(report.call(bridge, snapshot)).then(
+            () => settle(true),
+            () => {
+              settle(false);
+              reportInactiveVoice();
+            },
+          );
+        } catch {
+          settle(false);
+          reportInactiveVoice();
+        }
+      });
+    },
+    releaseVoicePreflight,
+    cancelVoicePreflight,
+  );
+  onCleanup(() => {
+    cancelVoicePreflight();
+    setDesktopVoicePreflight(null);
+  });
 
   // Push live Bot roster, waiting indicators, voice capabilities, and active
   // companion reply updates to the desktop shell whenever Space state changes.
@@ -927,6 +1024,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return cloneForIpc(snapshot);
     },
     (snapshot) => {
+      lastCompanionSnapshot = snapshot;
+      voicePreflightGranted = false;
       const bridge = spacePageBridge();
       const report = bridge?.reportCompanionSnapshot;
       if (typeof report !== "function") return;

@@ -777,12 +777,8 @@ describe("CompanionBar in-bar dictation", () => {
     // active-call snapshot has arrived yet.
     fireEvent.click(view.getByRole("button", { name: "Start voice chat" }));
     expect(recorderState.cancelCalls).toBe(1);
-    await waitFor(() =>
-      expect(actions).toContainEqual({ type: "startVoice", botId: "b1" }),
-    );
-    await waitFor(() =>
-      expect(actions).toContainEqual({ type: "setBarDictating", active: false }),
-    );
+    await waitFor(() => expect(actions).toContainEqual({ type: "startVoice", botId: "b1" }));
+    await waitFor(() => expect(actions).toContainEqual({ type: "setBarDictating", active: false }));
     expect(view.queryByRole("button", { name: "Finish voice input" })).toBeNull();
   });
 

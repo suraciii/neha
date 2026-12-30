@@ -3000,3 +3000,101 @@ test("companion voice keep-alive follows live snapshots, restores throttling, an
     shell.destroyCompanion();
   }
 });
+
+test("starting a voice call retires bar dictation before the start command", () => {
+  const localKey = selection.LOCAL_KEY;
+  const events = [];
+  const localView = {
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => events.push({ target: "space", channel, payload }),
+    },
+  };
+  const runtime = createPlatformOrbHarness("darwin", {});
+  const { shell, ctx } = runtime;
+  ctx.spaces.get(localKey).view = localView;
+  ctx.showMainWindow = () => {};
+  try {
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+    });
+    shell.openCompanionBar();
+    const bar = runtime.windows.at(-1);
+    bar.webContents.send = (channel, payload) => events.push({ target: "bar", channel, payload });
+    shell.handleCompanionAction({ type: "setBarDictating", active: true });
+    const before = shell.companionStateView().barDictationCancelSeq;
+    events.length = 0;
+    assert.deepEqual(shell.handleCompanionAction({ type: "startVoice", botId: "b1" }), {
+      ok: true,
+    });
+    const seq = shell.companionStateView().barDictationCancelSeq;
+    assert.ok(seq > before, "the cancel sequence advances on every call start");
+    const barIndex = events.findIndex(
+      (event) =>
+        event.target === "bar" &&
+        event.channel === CHANNELS.companionChanged &&
+        event.payload.barDictationCancelSeq === seq,
+    );
+    const startIndex = events.findIndex(
+      (event) =>
+        event.target === "space" &&
+        event.channel === CHANNELS.companionCommand &&
+        event.payload.type === "startVoice",
+    );
+    assert.ok(
+      barIndex >= 0 && startIndex >= 0 && barIndex < startIndex,
+      `the Bar receives the cancel signal before the Space starts: ${JSON.stringify(events)}`,
+    );
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("a renderer start intent takes ownership even when its old active snapshot is still stored", () => {
+  const sent = [];
+  const localKey = selection.LOCAL_KEY;
+  const hostedKey = "https://hosted.example";
+  const makeView = (key) => ({
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ key, channel, payload }),
+    },
+  });
+  const runtime = createPlatformOrbHarness("darwin", {});
+  const { shell, ctx } = runtime;
+  ctx.spaces.get(localKey).view = makeView(localKey);
+  ctx.spaces.set(hostedKey, { key: hostedKey, view: makeView(hostedKey) });
+  ctx.showMainWindow = () => {};
+  try {
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      voice: { active: true, botId: "b1", phase: "listening", muted: false },
+    });
+    // The hosted call took the owner while the local Space's previous active
+    // snapshot was still stored.
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "b2", name: "Scout", primary: true }],
+      voice: { active: true, botId: "b2", phase: "listening", muted: false },
+    });
+    assert.equal(shell.companionStateView().voice?.spaceKey, hostedKey);
+    sent.length = 0;
+
+    shell.updateCompanionSnapshot(localKey, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Neha", primary: true }],
+      voiceStart: true,
+      voice: { active: true, botId: "b1", phase: "starting", muted: false },
+    });
+    assert.equal(shell.companionStateView().voice?.spaceKey, localKey);
+    assert.deepEqual(
+      sent.map(({ key, payload }) => ({ key, payload })),
+      [{ key: hostedKey, payload: { type: "stopVoice" } }],
+      "the previous owner is stopped before the new Space starts",
+    );
+  } finally {
+    shell.destroyCompanion();
+  }
+});

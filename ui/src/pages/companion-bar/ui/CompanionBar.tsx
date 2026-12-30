@@ -207,6 +207,7 @@ export default function CompanionBar() {
   );
   let lastReportedDrafting = false;
   let lastReportedDictating = false;
+  let lastBarDictationCancelSeq = -1;
   let lastSyncedHeight = 0;
   let composingNow = false;
   let cleanupBarDrag: (() => void) | null = null;
@@ -747,6 +748,17 @@ export default function CompanionBar() {
     () => ({ active: voiceActive(), phase: dictationPhase() }),
     ({ active, phase }) => {
       if (active && phase !== "idle") cancelDictation({ notifyMain: true });
+    },
+  );
+
+  // A call started from the Orb or a Space page reaches the Bar before its
+  // active-call snapshot does; retire the in-bar recorder on that signal.
+  createEffect(
+    () => ({ seq: state()?.barDictationCancelSeq ?? 0, phase: dictationPhase() }),
+    ({ seq, phase }) => {
+      if (seq === lastBarDictationCancelSeq) return;
+      lastBarDictationCancelSeq = seq;
+      if (phase !== "idle") cancelDictation({ notifyMain: true });
     },
   );
 

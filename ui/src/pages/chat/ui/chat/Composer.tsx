@@ -15,7 +15,12 @@ import {
 import { BotAvatar } from "@/entities/bot";
 import type { AccountCreditSummary, Bot, ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
-import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
+import {
+  COMPANION_START_DICTATION_EVENT,
+  COMPANION_START_VOICE_EVENT,
+  preflightDesktopVoiceStart,
+  releaseDesktopVoiceStart,
+} from "@/shared/desktop";
 import {
   botVoiceChoice,
   DICTATION_WAVE_BAR_FACTORS,
@@ -403,147 +408,166 @@ export default function Composer(props: ComposerProps) {
     if (!voiceSessionAvailable()) return;
     const chatId = view.team.chat()?.id ?? view.team.bot()?.chat;
     if (!chatId) return;
-    // Read-aloud and a live voice conversation never play together; opening
-    // the dock silences the reader first.
-    stopSpeak();
-    const initialMode = voiceSessionMode();
-    setVoiceMode(initialMode);
-    setVoiceEngine(null);
-    setVoiceScreenControlled(false);
-    screenOpenRequested = false;
-    setVoiceMuted(false);
-    setVoiceWaiting(null);
-    setVoiceError(null);
-    setVoiceLevel({ rms: 0, peak: 0 });
-    setVoiceTranscript(null);
-    setVoiceAecActive(null);
-    setVoicePhase("connecting");
-    const stt = dictationVoiceChoice();
-    const tts = speechVoiceChoice();
     const botId = view.team.bot()?.id ?? view.team.chat()?.bot ?? "";
-    const savedVoice = botId === "" ? null : botVoiceChoice(botId);
-    const voice =
-      savedVoice === null ? null : resolveVoiceForApi(savedVoice, currentTtsApi()) || null;
-    const session = openVoiceSession({
-      chatId,
-      mode: initialMode,
-      locale: locale(),
-      ...(stt === null ? {} : { sttProviderId: stt.providerId, sttModelId: stt.modelId }),
-      ...(tts === null ? {} : { ttsProviderId: tts.providerId, ttsModelId: tts.modelId }),
-      ...(voice === null ? {} : { voice }),
-      callbacks: {
-        onPhase: (phase) => {
-          if (gone()) return;
-          untrack(() => {
-            setVoicePhase(phase);
-            if (phase === "failed" || phase === "closed") {
+    const begin = () => {
+      const currentChat = view.team.chat()?.id ?? view.team.bot()?.chat;
+      const currentBot = view.team.bot()?.id ?? view.team.chat()?.bot ?? "";
+      if (gone() || !voiceSessionAvailable() || currentChat !== chatId || currentBot !== botId) {
+        releaseDesktopVoiceStart();
+        return;
+      }
+      // Read-aloud and a live voice conversation never play together; opening
+      // the dock silences the reader first.
+      stopSpeak();
+      const initialMode = voiceSessionMode();
+      setVoiceMode(initialMode);
+      setVoiceEngine(null);
+      setVoiceScreenControlled(false);
+      screenOpenRequested = false;
+      setVoiceMuted(false);
+      setVoiceWaiting(null);
+      setVoiceError(null);
+      setVoiceLevel({ rms: 0, peak: 0 });
+      setVoiceTranscript(null);
+      setVoiceAecActive(null);
+      setVoicePhase("connecting");
+      const stt = dictationVoiceChoice();
+      const tts = speechVoiceChoice();
+      const savedVoice = botId === "" ? null : botVoiceChoice(botId);
+      const voice =
+        savedVoice === null ? null : resolveVoiceForApi(savedVoice, currentTtsApi()) || null;
+      const session = openVoiceSession({
+        chatId,
+        mode: initialMode,
+        locale: locale(),
+        ...(stt === null ? {} : { sttProviderId: stt.providerId, sttModelId: stt.modelId }),
+        ...(tts === null ? {} : { ttsProviderId: tts.providerId, ttsModelId: tts.modelId }),
+        ...(voice === null ? {} : { voice }),
+        callbacks: {
+          onPhase: (phase) => {
+            if (gone()) return;
+            untrack(() => {
+              setVoicePhase(phase);
+              if (phase === "failed" || phase === "closed") {
+                setVoiceTranscript(null);
+                setVoiceAecActive(null);
+                setVoiceScreenControlled(false);
+                screenOpenRequested = false;
+              }
+              // A transient failure notice clears as soon as the conversation is
+              // live again; terminal failures stay until the reader leaves.
+              if (phase !== "failed" && phase !== "closed") {
+                setVoiceError((current) => (current?.recoverable ? null : current));
+              }
+            });
+          },
+          onTranscript: (transcript) => {
+            if (gone()) return;
+            untrack(() => {
+              // Only the unfinished utterance is a preview; a final transcript is
+              // about to be sent as a Message and leaves the line empty.
+              setVoiceTranscript(transcript.kind === "partial" ? transcript.text : null);
+            });
+          },
+          onTranscriptClear: () => {
+            if (gone()) return;
+            untrack(() => setVoiceTranscript(null));
+          },
+          onAec: (active) => {
+            if (gone()) return;
+            untrack(() => setVoiceAecActive(active));
+          },
+          onWaiting: (waiting) => {
+            if (gone()) return;
+            untrack(() => setVoiceWaiting(waiting));
+          },
+          onError: (failure) => {
+            if (gone()) return;
+            untrack(() => setVoiceError(failure));
+          },
+          onLevel: (level) => {
+            if (gone()) return;
+            untrack(() => setVoiceLevel(level));
+          },
+          onMode: (mode) => {
+            if (gone()) return;
+            untrack(() => setVoiceMode(mode));
+          },
+          onReady: (ready) => {
+            if (gone()) return;
+            untrack(() => setVoiceEngine(ready.engine));
+          },
+          onEngineChanged: (change) => {
+            if (gone()) return;
+            untrack(() => setVoiceEngine(change.engine));
+          },
+          onScreenControl: (control) => {
+            if (gone()) return;
+            untrack(() => {
+              setVoiceScreenControlled(control.controlled);
+              if (!control.controlled) {
+                screenOpenRequested = false;
+                return;
+              }
+              // The Space asked for the Screen when Take control paused the Run;
+              // never toggle an already-open Screen closed, and issue one open
+              // request even if the Space repeats the frame.
+              if (
+                control.openScreen &&
+                !screenOpenRequested &&
+                view.chrome.screenOpen() !== true &&
+                view.chrome.onScreenToggle
+              ) {
+                screenOpenRequested = true;
+                view.chrome.onScreenToggle();
+              }
+            });
+          },
+          onMute: (muted) => {
+            if (gone()) return;
+            untrack(() => setVoiceMuted(muted));
+          },
+          onClose: (close) => {
+            // Every end of the conversation passes here, including one the
+            // shell asked for or a Composer being torn down; the shell's
+            // keep-alive ends with it before anything else.
+            stopListeningForVoiceCallStop();
+            notifyVoiceCallEnded();
+            if (gone()) return;
+            untrack(() => {
               setVoiceTranscript(null);
               setVoiceAecActive(null);
               setVoiceScreenControlled(false);
               screenOpenRequested = false;
-            }
-            // A transient failure notice clears as soon as the conversation is
-            // live again; terminal failures stay until the reader leaves.
-            if (phase !== "failed" && phase !== "closed") {
-              setVoiceError((current) => (current?.recoverable ? null : current));
-            }
-          });
+              if (close.reason === "hangup") {
+                closeVoiceDock();
+                return;
+              }
+              // A failed or unexpectedly closed session stays on screen with its
+              // calm explanation and a way back to the keyboard.
+              setVoicePhase("failed");
+              if (close.failure) setVoiceError(close.failure);
+            });
+          },
         },
-        onTranscript: (transcript) => {
-          if (gone()) return;
-          untrack(() => {
-            // Only the unfinished utterance is a preview; a final transcript is
-            // about to be sent as a Message and leaves the line empty.
-            setVoiceTranscript(transcript.kind === "partial" ? transcript.text : null);
-          });
-        },
-        onTranscriptClear: () => {
-          if (gone()) return;
-          untrack(() => setVoiceTranscript(null));
-        },
-        onAec: (active) => {
-          if (gone()) return;
-          untrack(() => setVoiceAecActive(active));
-        },
-        onWaiting: (waiting) => {
-          if (gone()) return;
-          untrack(() => setVoiceWaiting(waiting));
-        },
-        onError: (failure) => {
-          if (gone()) return;
-          untrack(() => setVoiceError(failure));
-        },
-        onLevel: (level) => {
-          if (gone()) return;
-          untrack(() => setVoiceLevel(level));
-        },
-        onMode: (mode) => {
-          if (gone()) return;
-          untrack(() => setVoiceMode(mode));
-        },
-        onReady: (ready) => {
-          if (gone()) return;
-          untrack(() => setVoiceEngine(ready.engine));
-        },
-        onEngineChanged: (change) => {
-          if (gone()) return;
-          untrack(() => setVoiceEngine(change.engine));
-        },
-        onScreenControl: (control) => {
-          if (gone()) return;
-          untrack(() => {
-            setVoiceScreenControlled(control.controlled);
-            if (!control.controlled) {
-              screenOpenRequested = false;
-              return;
-            }
-            // The Space asked for the Screen when Take control paused the Run;
-            // never toggle an already-open Screen closed, and issue one open
-            // request even if the Space repeats the frame.
-            if (
-              control.openScreen &&
-              !screenOpenRequested &&
-              view.chrome.screenOpen() !== true &&
-              view.chrome.onScreenToggle
-            ) {
-              screenOpenRequested = true;
-              view.chrome.onScreenToggle();
-            }
-          });
-        },
-        onMute: (muted) => {
-          if (gone()) return;
-          untrack(() => setVoiceMuted(muted));
-        },
-        onClose: (close) => {
-          // Every end of the conversation passes here, including one the
-          // shell asked for or a Composer being torn down; the shell's
-          // keep-alive ends with it before anything else.
-          stopListeningForVoiceCallStop();
-          notifyVoiceCallEnded();
-          if (gone()) return;
-          untrack(() => {
-            setVoiceTranscript(null);
-            setVoiceAecActive(null);
-            setVoiceScreenControlled(false);
-            screenOpenRequested = false;
-            if (close.reason === "hangup") {
-              closeVoiceDock();
-              return;
-            }
-            // A failed or unexpectedly closed session stays on screen with its
-            // calm explanation and a way back to the keyboard.
-            setVoicePhase("failed");
-            if (close.failure) setVoiceError(close.failure);
-          });
-        },
-      },
+      });
+      setVoiceSession(session);
+      setVoiceOpen(true);
+      detachVoiceCallStop = listenForVoiceCallStop(stopVoiceSession);
+      notifyVoiceCallStarted();
+      void session.start();
+    };
+    // In the Desktop shell the main process settles call ownership (stopping
+    // another Space's call) before this page opens the microphone. A browser
+    // tab has no shell and starts directly.
+    const pending = preflightDesktopVoiceStart(botId);
+    if (pending === null) {
+      begin();
+      return;
+    }
+    void pending.then((allowed) => {
+      if (allowed && voiceSession() === null) begin();
     });
-    setVoiceSession(session);
-    setVoiceOpen(true);
-    detachVoiceCallStop = listenForVoiceCallStop(stopVoiceSession);
-    notifyVoiceCallStarted();
-    void session.start();
   }
 
   function exitVoiceDock(_reason: "keyboard" | "hangup") {
@@ -920,6 +944,7 @@ export default function Composer(props: ComposerProps) {
         clearPress();
         pendingSelection = undefined;
         setRestore(null);
+        releaseDesktopVoiceStart();
         void dictation.cancel();
         stopVoiceDock();
       });
@@ -930,7 +955,12 @@ export default function Composer(props: ComposerProps) {
   createEffect(
     () => voiceSessionAvailable(),
     (available) => {
-      if (!available) untrack(() => stopVoiceDock());
+      if (!available) {
+        untrack(() => {
+          releaseDesktopVoiceStart();
+          stopVoiceDock();
+        });
+      }
     },
   );
   let wasRetiring: boolean | undefined;
@@ -949,12 +979,14 @@ export default function Composer(props: ComposerProps) {
         clearPress();
         pendingSelection = undefined;
         setRestore(null);
+        releaseDesktopVoiceStart();
         void dictation.cancel();
         stopVoiceDock();
       });
     },
   );
   onCleanup(() => {
+    releaseDesktopVoiceStart();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("neha:window-hidden", onWindowHidden);
     window.removeEventListener("keydown", onShortcutKeyDown);

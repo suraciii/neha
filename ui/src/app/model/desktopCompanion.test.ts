@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ChatState, emptyChatState } from "@/pages/chat";
 import type { Commands } from "@/shared/api";
-import { COMPANION_START_VOICE_EVENT, type CompanionSnapshotPayload } from "@/shared/desktop";
+import {
+  COMPANION_START_VOICE_EVENT,
+  type CompanionSnapshotPayload,
+  preflightDesktopVoiceStart,
+  releaseDesktopVoiceStart,
+} from "@/shared/desktop";
 import { parseScreenContextMessage } from "@/shared/lib/format";
 import { formatCompanionContextsPrompt, installDesktopCompanion } from "./desktopCompanion";
 import { emptyShellState, type ShellState } from "./store";
@@ -1816,6 +1821,7 @@ describe("desktop companion voice state and stopVoice", () => {
   });
 
   it("waits for the newly opened Chat's Composer to mount before firing startVoice", async () => {
+    vi.useFakeTimers();
     const relay: { send: ((command: unknown) => void) | null } = { send: null };
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
@@ -1877,17 +1883,18 @@ describe("desktop companion voice state and stopVoice", () => {
       relay.send?.({ type: "startVoice", botId: "b1" });
       // The first dispatch happens before the newly opened Composer's listener
       // exists; the bounded retry delivers it once the listener mounts.
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await vi.advanceTimersByTimeAsync(10);
       window.addEventListener(COMPANION_START_VOICE_EVENT, listener);
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await vi.advanceTimersByTimeAsync(80);
       expect(openChat).toHaveBeenCalledTimes(1);
       expect(events).toHaveLength(1);
       expect(events[0]?.botId).toBe("b1");
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await vi.advanceTimersByTimeAsync(80);
       expect(events).toHaveLength(1);
     } finally {
       window.removeEventListener(COMPANION_START_VOICE_EVENT, listener);
       dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -2066,4 +2073,99 @@ describe("desktop companion voice state and stopVoice", () => {
       dispose();
     }
   });
-});
+
+  it("asks the shell before a renderer call starts and clears cancelled or released grants", async () => {
+    const snapshots: CompanionSnapshotPayload[] = [];
+    const reportGate: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          snapshots.push(structuredClone(snapshot));
+          return new Promise((resolve) => {
+            reportGate.resolve = resolve;
+          });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [{ id: "b1", name: "Grader", primary: true, chat: "c1" }] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState, setShellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands: {
+          supportsVoiceInput: () => true,
+          supportsVoiceSession: () => true,
+          connectionRevision: () => 0,
+          command: vi.fn(async () => ({})),
+        } as unknown as Commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+    try {
+      flush();
+      snapshots.length = 0;
+
+      // A renderer start sends an active "starting" snapshot and waits for the
+      // shell's acknowledgement before opening the microphone.
+      const pending = preflightDesktopVoiceStart("b1");
+      expect(pending).not.toBeNull();
+      expect(snapshots.at(-1)?.voice).toMatchObject({ active: true, phase: "starting" });
+      reportGate.resolve?.({ ok: true });
+      await expect(pending).resolves.toBe(true);
+
+      // Releasing a granted reservation clears the shell's synthetic call.
+      snapshots.length = 0;
+      releaseDesktopVoiceStart();
+      await Promise.resolve();
+      expect(snapshots.at(-1)?.voice).toMatchObject({ active: false, phase: "idle" });
+
+      // A stopVoice command while the start is still pending denies the grant
+      // and clears the synthetic active snapshot.
+      const waiting = preflightDesktopVoiceStart("b1");
+      expect(waiting).not.toBeNull();
+      snapshots.length = 0;
+      relay.send?.({ type: "stopVoice" });
+      await expect(waiting).resolves.toBe(false);
+      await Promise.resolve();
+      expect(snapshots.some((snapshot) => snapshot.voice?.active === false)).toBe(true);
+
+      // Signing out while a start is pending denies the grant.
+      const signingOut = preflightDesktopVoiceStart("b1");
+      expect(signingOut).not.toBeNull();
+      setShellState((draft) => {
+        draft.account = null;
+      });
+      flush();
+      await expect(signingOut).resolves.toBe(false);
+    } finally {
+      dispose();
+      Reflect.deleteProperty(window, "nehaDesktop");
+    }
+  });
+})
