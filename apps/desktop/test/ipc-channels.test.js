@@ -10,6 +10,19 @@ const { CHANNELS } = require("../src/ipc-channels");
 
 const source = path.join(__dirname, "../src");
 
+function listSourceFiles(dir) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listSourceFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
 test("every IPC channel is named once and the preload names exactly those", () => {
   const declared = Object.values(CHANNELS);
   assert.ok(declared.length > 0, "at least one IPC channel is declared");
@@ -55,13 +68,14 @@ test("every IPC channel is named once and the preload names exactly those", () =
 test("the main process uses every declared channel and nothing else", () => {
   const declared = Object.keys(CHANNELS).sort();
   const used = new Set();
-  for (const name of fs.readdirSync(source)) {
-    if (!name.endsWith(".js") || name.startsWith("preload") || name === "ipc-channels.js") continue;
-    const text = fs.readFileSync(path.join(source, name), "utf8");
+  for (const file of listSourceFiles(source)) {
+    const name = path.basename(file);
+    if (name.startsWith("preload") || name === "ipc-channels.js") continue;
+    const text = fs.readFileSync(file, "utf8");
     assert.deepEqual(
       [...text.matchAll(/"(?:desktop|updater):[a-z-]+"/g)].map((match) => match[0]),
       [],
-      `${name} names channels through CHANNELS`,
+      `${path.relative(source, file)} names channels through CHANNELS`,
     );
     for (const match of text.matchAll(/CHANNELS\.([A-Za-z0-9_]+)/g)) {
       used.add(match[1]);

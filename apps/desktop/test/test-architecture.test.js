@@ -34,9 +34,10 @@ const LEGACY_MONKEYPATCH_FILES = [];
 
 // Every `ctx.<field> = ...` write belongs to one domain module. `main.js`
 // initializes every field and is always allowed; any other file must match the
-// field's owner exactly, or be inside the owner directory when the value ends
-// with `/` (W4-D2 splits `windows.js` into `windows/`). The map is asserted
-// against the scanned write set, so a new field requires an explicit owner.
+// field's owner exactly, or be the one writer inside the owner directory when
+// the value ends with `/` (W4-D2 splits `windows.js` into `windows/`). The map
+// is asserted against the scanned write set, so a new field requires an
+// explicit owner.
 const SHELL_CONTEXT_OWNERS = {
   COMPUTER_CONNECT_TIMEOUT_MS: "main.js",
   COMPUTER_RESTART_BASE_MS: "main.js",
@@ -60,7 +61,7 @@ const SHELL_CONTEXT_OWNERS = {
   SPACE_STOP_TIMEOUT_MS: "main.js",
   START_TIMEOUT_MS: "main.js",
   UI_SCHEME: "main.js",
-  activeKey: "windows.js",
+  activeKey: "windows/",
   appIdentity: "main.js",
   catalogSync: "space-store.js",
   cleanupDone: "lifecycle.js",
@@ -73,11 +74,11 @@ const SHELL_CONTEXT_OWNERS = {
   detectedMachineName: "main.js",
   driverTask: "computer.js",
   driverTasksRunning: "computer.js",
-  errorTarget: "windows.js",
-  errorView: "windows.js",
+  errorTarget: "windows/",
+  errorView: "windows/",
   lastCatalogSync: "space-store.js",
   lastSystemLocale: "space-store.js",
-  launcherView: "windows.js",
+  launcherView: "windows/",
   localListening: "local-space.js",
   localOrigin: "local-space.js",
   localRecoveryTask: "local-space.js",
@@ -85,24 +86,24 @@ const SHELL_CONTEXT_OWNERS = {
   localSpaceRecovery: "local-space.js",
   localSpaceRestoreTask: "local-space-recovery.js",
   localUrl: "local-space.js",
-  mainWindow: "windows.js",
+  mainWindow: "windows/",
   model: "space-store.js",
   officeTask: "computer.js",
   officeTasksRunning: "computer.js",
   pairingSessions: "main.js",
-  pickerAnchor: "windows.js",
-  pickerGeneration: "windows.js",
-  pickerLocale: "windows.js",
-  pickerOpen: "windows.js",
-  pickerView: "windows.js",
+  pickerAnchor: "windows/",
+  pickerGeneration: "windows/",
+  pickerLocale: "windows/",
+  pickerOpen: "windows/",
+  pickerView: "windows/",
   quitting: "lifecycle.js",
   relayReporter: "remote-access.js",
   removingSpaces: "main.js",
-  rootActive: "windows.js",
-  rootLoadError: "windows.js",
-  rootOrigin: "windows.js",
-  rootReturnKey: "windows.js",
-  rootView: "windows.js",
+  rootActive: "windows/",
+  rootLoadError: "windows/",
+  rootOrigin: "windows/",
+  rootReturnKey: "windows/",
+  rootView: "windows/",
   server: "local-space.js",
   sleepBlocker: "remote-access.js",
   spaceMonitor: "main.js",
@@ -136,19 +137,48 @@ function ownerAllows(owner, file) {
 
 /**
  * Returns every ShellContext write that is not owned by its field's module.
+ * A directory owner covers the files inside it, but only one file in that
+ * directory may write the field; two writers are both violations.
  * @param {{ file: string, code: string }[]} entries
  * @param {Record<string, string>} owners
  */
 function shellContextOwnershipViolations(entries, owners = SHELL_CONTEXT_OWNERS) {
-  const violations = [];
+  /** @type {{ file: string, field: string, line: number }[]} */
+  const writes = [];
   for (const { file, code } of entries) {
     if (!file.startsWith("src/")) continue;
-    for (const { field, line } of contextWrites(code)) {
-      const owner = owners[field];
-      if (owner === undefined) {
-        violations.push(`${file}:${line} writes undeclared ctx.${field}`);
-      } else if (file !== "src/main.js" && !ownerAllows(owner, file)) {
-        violations.push(`${file}:${line} writes ctx.${field}, owned by ${owner}`);
+    for (const { field, line } of contextWrites(code)) writes.push({ file, field, line });
+  }
+  /** @type {Map<string, Set<string>>} */
+  const filesByField = new Map();
+  for (const { file, field } of writes) {
+    let files = filesByField.get(field);
+    if (files === undefined) {
+      files = new Set();
+      filesByField.set(field, files);
+    }
+    files.add(file);
+  }
+  const violations = [];
+  for (const { file, field, line } of writes) {
+    const owner = owners[field];
+    if (owner === undefined) {
+      violations.push(`${file}:${line} writes undeclared ctx.${field}`);
+      continue;
+    }
+    if (file === "src/main.js") continue;
+    if (!ownerAllows(owner, file)) {
+      violations.push(`${file}:${line} writes ctx.${field}, owned by ${owner}`);
+      continue;
+    }
+    if (owner.endsWith("/")) {
+      const writers = [...(filesByField.get(field) ?? [])]
+        .filter((candidate) => ownerAllows(owner, candidate))
+        .sort();
+      if (writers.length > 1) {
+        violations.push(
+          `${file}:${line} writes ctx.${field} in ${owner}, which has multiple writers: ${writers.join(", ")}`,
+        );
       }
     }
   }
@@ -612,9 +642,9 @@ test("every ShellContext write has exactly one owning module", () => {
   }
 });
 
-test("ShellContext ownership gate rejects cross-file writes, undeclared fields, and accepts owner directories", () => {
+test("ShellContext ownership gate rejects cross-file writes, undeclared fields, and ambiguous owner directories", () => {
   const owners = {
-    activeKey: "windows.js",
+    activeKey: "windows/state.js",
     model: "space-store.js",
     localOrigin: "local-space.js",
     tray: "tray.js",
@@ -626,7 +656,7 @@ test("ShellContext ownership gate rejects cross-file writes, undeclared fields, 
     shellContextOwnershipViolations(
       [
         { file: "src/main.js", code: "ctx.activeKey = null;" },
-        { file: "src/windows.js", code: "ctx.activeKey = key;" },
+        { file: "src/windows/state.js", code: "ctx.activeKey = key;" },
         { file: "src/windows/show.js", code: "ctx.rootView = view;" },
       ],
       owners,
@@ -643,13 +673,22 @@ test("ShellContext ownership gate rejects cross-file writes, undeclared fields, 
       { file: "src/ipc.js", code: "ctx.count++;" },
       { file: "src/lifecycle.js", code: "delete ctx.tray;" },
     ],
-    { ...owners, result: "windows.js", count: "windows.js" },
+    { ...owners, result: "windows/", count: "windows/" },
   );
   assert.equal(violations.length, 4);
   assert.equal(violations[0].startsWith("src/local-space.js:1 writes ctx.activeKey"), true);
   assert.equal(violations[1].startsWith("src/remote-access.js:1 writes ctx.result"), true);
   assert.equal(violations[2].startsWith("src/ipc.js:1 writes ctx.count"), true);
   assert.equal(violations[3].startsWith("src/lifecycle.js:1 writes ctx.tray"), true);
+
+  // An exact-file owner rejects a sibling in the same directory.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [{ file: "src/windows/shell.js", code: "ctx.activeKey = key;" }],
+      owners,
+    ),
+    ["src/windows/shell.js:1 writes ctx.activeKey, owned by windows/state.js"],
+  );
 
   // A field missing from the table is rejected, never silently allowed.
   assert.deepEqual(
@@ -667,6 +706,26 @@ test("ShellContext ownership gate rejects cross-file writes, undeclared fields, 
       owners,
     ),
     ["src/windows2.js:1 writes ctx.rootView, owned by windows/"],
+  );
+
+  // A directory owner admits exactly one writer file inside it. A second
+  // writer in the same directory is ambiguous and every one of its writes is
+  // reported, not silently folded into the directory owner.
+  const ambiguous = shellContextOwnershipViolations(
+    [
+      { file: "src/windows/views.js", code: "ctx.rootView = view;" },
+      { file: "src/windows/shell.js", code: "ctx.rootView = view;" },
+    ],
+    owners,
+  );
+  assert.equal(ambiguous.length, 2);
+  assert.equal(
+    ambiguous[0],
+    "src/windows/views.js:1 writes ctx.rootView in windows/, which has multiple writers: src/windows/shell.js, src/windows/views.js",
+  );
+  assert.equal(
+    ambiguous[1],
+    "src/windows/shell.js:1 writes ctx.rootView in windows/, which has multiple writers: src/windows/shell.js, src/windows/views.js",
   );
 
   // Reads, comparisons, arrow functions, method calls, comments, and other

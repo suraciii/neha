@@ -41,11 +41,20 @@ const KNOWN_CODES = new Set([...ERROR_KEYS, ...WARNING_KEYS, ...WHITELIST]);
 
 function desktopBridgeCodes() {
   const codes = new Set();
-  for (const name of fs
-    .readdirSync(SRC)
-    .filter((entry) => entry.endsWith(".js"))
-    .sort()) {
-    for (const code of contract.bridgeCodes(path.join(SRC, name))) codes.add(code);
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".js")) {
+        files.push(full);
+      }
+    }
+  };
+  walk(SRC);
+  for (const file of files.sort()) {
+    for (const code of contract.bridgeCodes(file)) codes.add(code);
   }
   return codes;
 }
