@@ -2015,7 +2015,7 @@ async fn wait_for_link(
                         message,
                         MAX_BUFFERED_VIEWER_BYTES,
                     ) {
-                        return LinkWait::ClientClosed;
+                        return LinkWait::Unavailable;
                     }
                 }
             },
@@ -2468,8 +2468,28 @@ mod tests {
         let bot_id = bot.to_string();
         let computer_id = computer.to_string();
 
-        log_viewer_ended(bot, computer, false, "computer_stopped", 46, 0, 9, true, false);
-        log_viewer_ended(bot, computer, false, "client_closed", 4096, 12, 5000, true, true);
+        log_viewer_ended(
+            bot,
+            computer,
+            false,
+            "computer_stopped",
+            46,
+            0,
+            9,
+            true,
+            false,
+        );
+        log_viewer_ended(
+            bot,
+            computer,
+            false,
+            "client_closed",
+            4096,
+            12,
+            5000,
+            true,
+            true,
+        );
 
         let events = events.0.lock().unwrap();
         assert_eq!(events.len(), 2, "{events:?}");
@@ -2520,8 +2540,7 @@ mod tests {
         assert!(!viewer_ended_is_warn("computer_stopped", true, 128));
         assert!(!viewer_ended_is_warn("client_closed", false, 0));
 
-        let frame: serde_json::Value =
-            serde_json::from_str(&screen_disconnected_frame()).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&screen_disconnected_frame()).unwrap();
         assert_eq!(
             frame,
             serde_json::json!({

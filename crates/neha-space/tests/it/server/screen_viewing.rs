@@ -779,11 +779,20 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
     let ended = ended[0];
     assert_eq!(screen_logs::recorded(ended, "level"), Some("WARN"));
     assert_eq!(screen_logs::recorded(ended, "target"), Some("neha::screen"));
-    assert_eq!(screen_logs::recorded(ended, "event"), Some("screen.viewer.ended"));
-    assert_eq!(screen_logs::recorded(ended, "end_reason"), Some("computer_failed"));
+    assert_eq!(
+        screen_logs::recorded(ended, "event"),
+        Some("screen.viewer.ended")
+    );
+    assert_eq!(
+        screen_logs::recorded(ended, "end_reason"),
+        Some("computer_failed")
+    );
     assert_eq!(screen_logs::recorded(ended, "bytes_to_viewer"), Some("3"));
     assert_eq!(screen_logs::recorded(ended, "bytes_to_computer"), Some("2"));
-    assert_eq!(screen_logs::recorded(ended, "had_first_bytes"), Some("true"));
+    assert_eq!(
+        screen_logs::recorded(ended, "had_first_bytes"),
+        Some("true")
+    );
     assert_eq!(screen_logs::recorded(ended, "had_control"), Some("false"));
     assert!(
         screen_logs::recorded(ended, "duration_ms")
@@ -866,17 +875,29 @@ async fn a_short_stopped_watch_logs_warn_and_sends_screen_disconnected() {
     let ended = ended[0];
     assert_eq!(screen_logs::recorded(ended, "level"), Some("WARN"));
     assert_eq!(screen_logs::recorded(ended, "target"), Some("neha::screen"));
-    assert_eq!(screen_logs::recorded(ended, "event"), Some("screen.viewer.ended"));
-    assert_eq!(screen_logs::recorded(ended, "bot_id"), Some(bot_id.as_str()));
+    assert_eq!(
+        screen_logs::recorded(ended, "event"),
+        Some("screen.viewer.ended")
+    );
+    assert_eq!(
+        screen_logs::recorded(ended, "bot_id"),
+        Some(bot_id.as_str())
+    );
     assert_eq!(
         screen_logs::recorded(ended, "computer_id"),
         Some(computer_id.as_str())
     );
     assert_eq!(screen_logs::recorded(ended, "is_local"), Some("false"));
-    assert_eq!(screen_logs::recorded(ended, "end_reason"), Some("computer_stopped"));
+    assert_eq!(
+        screen_logs::recorded(ended, "end_reason"),
+        Some("computer_stopped")
+    );
     assert_eq!(screen_logs::recorded(ended, "bytes_to_viewer"), Some("46"));
     assert_eq!(screen_logs::recorded(ended, "bytes_to_computer"), Some("0"));
-    assert_eq!(screen_logs::recorded(ended, "had_first_bytes"), Some("true"));
+    assert_eq!(
+        screen_logs::recorded(ended, "had_first_bytes"),
+        Some("true")
+    );
     assert_eq!(screen_logs::recorded(ended, "had_control"), Some("false"));
     assert!(
         screen_logs::recorded(ended, "duration_ms")

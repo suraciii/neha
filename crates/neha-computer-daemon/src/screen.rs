@@ -3013,7 +3013,10 @@ pub(crate) mod tests {
             )
             .await
             .expect_err("the replacement browser's closed pipe cannot answer either");
-        assert!(restarted.contains("browser tools are unavailable"), "{restarted}");
+        assert!(
+            restarted.contains("browser tools are unavailable"),
+            "{restarted}"
+        );
         assert_eq!(
             std::fs::read_to_string(&starts)
                 .expect("the browser starts")
@@ -3602,14 +3605,10 @@ while True:
             vnc_socket: socket.clone(),
         };
         let desktops = Desktops::new(root.path(), settings("x"));
-        desktops
-            .inner
-            .lock()
-            .expect("the desktop table")
-            .insert(
-                "bot-1".to_owned(),
-                fake_desktop(address.clone(), std::process::id()),
-            );
+        desktops.inner.lock().expect("the desktop table").insert(
+            "bot-1".to_owned(),
+            fake_desktop(address.clone(), std::process::id()),
+        );
 
         // The hot path checks process and socket existence without touching
         // the VNC endpoint.

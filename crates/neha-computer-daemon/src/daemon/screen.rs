@@ -2298,9 +2298,14 @@ mod tests {
         let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
         let (desktop, _capture) = tokio::io::duplex(128);
         close.send(true).unwrap();
-        let stopped =
-            super::bridge_screen("session", socket, desktop, &mut cancelled, &mut channel_stop)
-                .await;
+        let stopped = super::bridge_screen(
+            "session",
+            socket,
+            desktop,
+            &mut cancelled,
+            &mut channel_stop,
+        )
+        .await;
         assert!(matches!(
             super::screen_finished("session".into(), stopped),
             super::DeviceFrame::ScreenStopped { .. }

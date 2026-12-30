@@ -97,11 +97,8 @@ impl RedactingRuntime<'_> {
             },
             Err(_) => return Some("the Space state is locked".to_owned()),
         };
-        let links: Option<&dyn neha_bot::ports::BotLinksPort> = self
-            .log
-            .as_ref()
-            .map(|log| log.links())
-            .or_else(|| {
+        let links: Option<&dyn neha_bot::ports::BotLinksPort> =
+            self.log.as_ref().map(|log| log.links()).or_else(|| {
                 self.plane
                     .map(|plane| plane.links.as_ref() as &dyn neha_bot::ports::BotLinksPort)
             });
