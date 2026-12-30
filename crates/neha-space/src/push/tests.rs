@@ -3839,3 +3839,31 @@ async fn a_relay_endpoint_delivers_to_the_trusted_internal_url() {
         );
     }
 }
+
+#[test]
+fn cross_runtime_push_payload_goldens_match_the_serialized_wire_shape() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../neha/fixtures/cross-runtime-parity.json"
+    ))
+    .expect("cross-runtime parity fixture must be valid JSON");
+    let payloads = fixture["json_payloads"]["push"]
+        .as_array()
+        .expect("json_payloads.push array");
+    assert!(!payloads.is_empty());
+    for entry in payloads {
+        let golden = entry.as_str().expect("push payload string");
+        let value: serde_json::Value = serde_json::from_str(golden).expect("push payload JSON");
+        let payload = Payload {
+            kind: value["kind"].as_str().expect("kind"),
+            title: value["title"].as_str().expect("title"),
+            url: value["url"].as_str().expect("url"),
+            tag: value["tag"].as_str().expect("tag"),
+            actor: value.get("actor").and_then(serde_json::Value::as_str),
+        };
+        assert_eq!(
+            serde_json::to_value(&payload).expect("serialize payload"),
+            value,
+            "push payload golden drifted: {golden}"
+        );
+    }
+}

@@ -22,6 +22,7 @@ final class SpaceCatalog {
 
     /** The most catalog rows one deployment may return; a larger answer is refused. */
     static final int MAX_ENTRIES = 100;
+    private static final int MAX_JSON_DEPTH = 32;
 
     /** One active Space row from the deployment catalog. */
     static final class Entry {
@@ -44,7 +45,7 @@ final class SpaceCatalog {
     static List<Entry> parse(String json) {
         if (json == null) return null;
         try {
-            Json parser = new Json(json);
+            JsonValues parser = JsonValues.reader(json, MAX_JSON_DEPTH);
             parser.expect('{');
             List<Entry> spaces = null;
             boolean seenSpaces = false;
@@ -56,7 +57,7 @@ final class SpaceCatalog {
                     if ("spaces".equals(key)) {
                         if (seenSpaces) return null;
                         seenSpaces = true;
-                        spaces = parser.spacesArray();
+                        spaces = spacesArray(parser);
                     } else {
                         parser.skipValue(0);
                     }
@@ -182,223 +183,44 @@ final class SpaceCatalog {
     }
 
     /** Minimal strict RFC 8259 JSON reader with value skipping; no org.json needed. */
-    private static final class Json {
-        private final String source;
-        private int offset;
+    private static List<Entry> spacesArray(JsonValues parser) {
+        parser.expect('[');
+        List<Entry> values = new ArrayList<>();
+        parser.whitespace();
+        if (parser.consume(']')) return values;
+        do {
+            values.add(spaceEntry(parser));
+        } while (parser.consume(','));
+        parser.expect(']');
+        return values;
+    }
 
-        Json(String source) {
-            this.source = source;
-        }
-
-        void expect(char expected) {
-            whitespace();
-            if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
-            offset++;
-        }
-
-        boolean consume(char expected) {
-            whitespace();
-            if (offset < source.length() && source.charAt(offset) == expected) {
-                offset++;
-                return true;
-            }
-            return false;
-        }
-
-        void whitespace() {
-            while (offset < source.length()) {
-                char character = source.charAt(offset);
-                if (character != ' ' && character != '\n' && character != '\r' && character != '\t') break;
-                offset++;
-            }
-        }
-
-        String string() {
-            expect('"');
-            StringBuilder value = new StringBuilder();
-            while (offset < source.length()) {
-                char character = source.charAt(offset++);
-                if (character == '"') return value.toString();
-                if (character < 0x20) throw invalid();
-                if (character != '\\') {
-                    value.append(character);
-                    continue;
-                }
-                if (offset >= source.length()) throw invalid();
-                char escaped = source.charAt(offset++);
-                switch (escaped) {
-                    case '"':
-                        value.append('"');
-                        break;
-                    case '\\':
-                        value.append('\\');
-                        break;
-                    case '/':
-                        value.append('/');
-                        break;
-                    case 'b':
-                        value.append('\b');
-                        break;
-                    case 'f':
-                        value.append('\f');
-                        break;
-                    case 'n':
-                        value.append('\n');
-                        break;
-                    case 'r':
-                        value.append('\r');
-                        break;
-                    case 't':
-                        value.append('\t');
-                        break;
-                    case 'u':
-                        if (offset + 4 > source.length()) throw invalid();
-                        String hex = source.substring(offset, offset + 4);
-                        for (int index = 0; index < hex.length(); index++) {
-                            if (!isHex(hex.charAt(index))) throw invalid();
-                        }
-                        value.append((char) Integer.parseInt(hex, 16));
-                        offset += 4;
-                        break;
-                    default:
-                        throw invalid();
-                }
-            }
-            throw invalid();
-        }
-
-        String nullableString() {
-            whitespace();
-            if (offset < source.length() && source.startsWith("null", offset)) {
-                offset += 4;
-                return null;
-            }
-            return string();
-        }
-
-        List<Entry> spacesArray() {
-            expect('[');
-            List<Entry> values = new ArrayList<>();
-            whitespace();
-            if (consume(']')) return values;
+    private static Entry spaceEntry(JsonValues parser) {
+        parser.whitespace();
+        parser.expect('{');
+        String address = null;
+        String name = null;
+        String status = null;
+        String url = null;
+        parser.whitespace();
+        if (!parser.consume('}')) {
             do {
-                values.add(spaceEntry());
-            } while (consume(','));
-            expect(']');
-            return values;
-        }
-
-        private Entry spaceEntry() {
-            whitespace();
-            if (offset >= source.length() || source.charAt(offset) != '{') throw invalid();
-            offset++;
-            String address = null;
-            String name = null;
-            String status = null;
-            String url = null;
-            whitespace();
-            if (!consume('}')) {
-                do {
-                    String key = string();
-                    expect(':');
-                    if ("address".equals(key)) {
-                        address = nullableString();
-                    } else if ("name".equals(key)) {
-                        name = nullableString();
-                    } else if ("status".equals(key)) {
-                        status = nullableString();
-                    } else if ("url".equals(key)) {
-                        url = nullableString();
-                    } else {
-                        skipValue(0);
-                    }
-                } while (consume(','));
-                expect('}');
-            }
-            return new Entry(address, name, status, url);
-        }
-
-        void skipValue(int depth) {
-            if (depth > 32) throw invalid();
-            whitespace();
-            if (offset >= source.length()) throw invalid();
-            char current = source.charAt(offset);
-            if (current == '"') {
-                string();
-            } else if (current == '{') {
-                offset++;
-                whitespace();
-                if (!consume('}')) {
-                    do {
-                        string();
-                        expect(':');
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect('}');
-                }
-            } else if (current == '[') {
-                offset++;
-                whitespace();
-                if (!consume(']')) {
-                    do {
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect(']');
-                }
-            } else if (source.startsWith("true", offset)) {
-                offset += 4;
-            } else if (source.startsWith("false", offset)) {
-                offset += 5;
-            } else if (source.startsWith("null", offset)) {
-                offset += 4;
-            } else if (current == '-' || isDigit(current)) {
-                if (current == '-') offset++;
-                if (offset >= source.length()) throw invalid();
-                char first = source.charAt(offset);
-                if (first == '0') {
-                    offset++;
-                } else if (first >= '1' && first <= '9') {
-                    do {
-                        offset++;
-                    } while (offset < source.length() && isDigit(source.charAt(offset)));
+                String key = parser.string();
+                parser.expect(':');
+                if ("address".equals(key)) {
+                    address = parser.nullableString();
+                } else if ("name".equals(key)) {
+                    name = parser.nullableString();
+                } else if ("status".equals(key)) {
+                    status = parser.nullableString();
+                } else if ("url".equals(key)) {
+                    url = parser.nullableString();
                 } else {
-                    throw invalid();
+                    parser.skipValue(0);
                 }
-                if (offset < source.length() && source.charAt(offset) == '.') {
-                    offset++;
-                    if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-                    while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-                }
-                if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
-                    offset++;
-                    if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) {
-                        offset++;
-                    }
-                    if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-                    while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-                }
-            } else {
-                throw invalid();
-            }
+            } while (parser.consume(','));
+            parser.expect('}');
         }
-
-        void finish() {
-            whitespace();
-            if (offset != source.length()) throw invalid();
-        }
-
-        private static boolean isDigit(char character) {
-            return character >= '0' && character <= '9';
-        }
-
-        private static boolean isHex(char character) {
-            return isDigit(character)
-                || (character >= 'a' && character <= 'f')
-                || (character >= 'A' && character <= 'F');
-        }
-
-        private static IllegalArgumentException invalid() {
-            return new IllegalArgumentException("Invalid catalog JSON.");
-        }
+        return new Entry(address, name, status, url);
     }
 }

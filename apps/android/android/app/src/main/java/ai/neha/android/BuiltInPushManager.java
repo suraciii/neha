@@ -3,13 +3,7 @@ package ai.neha.android;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.webkit.CookieManager;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -49,9 +43,6 @@ final class BuiltInPushManager {
     private static final String KEY_CUSTOM_RELAY_URL = "custom_relay_url";
     private static final String KEY_CUSTOM_RELAY_TOKEN = "custom_relay_token";
     private static final String[] SECRET_FIELDS = {"streamToken", "privateKey", "auth"};
-    private static final int NETWORK_TIMEOUT_MS = 8000;
-    private static final int MAX_STATUS_BYTES = 16 * 1024;
-    private static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
     private static final Object LOCK = new Object();
     private static final ConcurrentHashMap<String, Object> ORIGIN_LOCKS =
         new ConcurrentHashMap<>();
@@ -107,16 +98,6 @@ final class BuiltInPushManager {
         PushFailure(String message, String nextStatus) {
             super(message);
             this.nextStatus = nextStatus;
-        }
-    }
-
-    private static final class HttpResult {
-        final int status;
-        final String body;
-
-        HttpResult(int status, String body) {
-            this.status = status;
-            this.body = body;
         }
     }
 
@@ -424,7 +405,7 @@ final class BuiltInPushManager {
     static void enable(
         Context context,
         String origin,
-        UnifiedPushManager.Transport directTransport
+        PushHttpClient.Transport directTransport
     ) {
         enableInternal(context, origin, false, directTransport);
     }
@@ -433,7 +414,7 @@ final class BuiltInPushManager {
         Context context,
         String origin,
         boolean requireExisting,
-        UnifiedPushManager.Transport directTransport
+        PushHttpClient.Transport directTransport
     ) {
         Context app = context.getApplicationContext();
         String normalized = normalizeOrigin(origin);
@@ -469,7 +450,7 @@ final class BuiltInPushManager {
             }
             String cookies = direct
                 ? directTransport.cookieHeader()
-                : UnifiedPushManager.authCookiesFor(normalized);
+                : PushHttpClient.authCookiesFor(normalized);
             if (cookies == null || cookies.isEmpty()) {
                 fail(
                     app,
@@ -479,16 +460,16 @@ final class BuiltInPushManager {
                     R.string.error_push_signin_required
                 );
             }
-            HttpResult statusResp;
+            PushHttpClient.HttpResult statusResp;
             if (direct) {
                 try {
-                    UnifiedPushManager.HttpResult response = directTransport.get(Endpoints.Space.PUSH);
-                    statusResp = new HttpResult(response.status, response.body);
+                    PushHttpClient.HttpResult response = directTransport.get(Endpoints.Space.PUSH);
+                    statusResp = new PushHttpClient.HttpResult(response.status, response.body);
                 } catch (IOException | RuntimeException failed) {
-                    statusResp = new HttpResult(-1, null);
+                    statusResp = new PushHttpClient.HttpResult(-1, null);
                 }
             } else {
-                statusResp = httpGet(normalized + Endpoints.Space.PUSH, normalized, cookies);
+                statusResp = PushHttpClient.httpGet(normalized + Endpoints.Space.PUSH, normalized, cookies);
             }
             if (statusResp.status == 401 || statusResp.status == 403) {
                 fail(
@@ -587,7 +568,7 @@ final class BuiltInPushManager {
                     }
                 }
             }
-            HttpResult created = httpJson(
+            PushHttpClient.HttpResult created = PushHttpClient.httpJson(
                 "POST",
                 relayUrl + "/channels",
                 relayOrigin,
@@ -661,7 +642,7 @@ final class BuiltInPushManager {
                     subscribedStatus = -1;
                 }
             } else {
-                subscribedStatus = httpJson(
+                subscribedStatus = PushHttpClient.httpJson(
                     "POST",
                     normalized + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                     normalized,
@@ -728,7 +709,7 @@ final class BuiltInPushManager {
                         // The bridge may already be ending.
                     }
                 } else {
-                    httpJson(
+                    PushHttpClient.httpJson(
                         "DELETE",
                         normalized + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                         normalized,
@@ -782,7 +763,7 @@ final class BuiltInPushManager {
     static void disable(
         Context context,
         String origin,
-        UnifiedPushManager.Transport directTransport
+        PushHttpClient.Transport directTransport
     ) {
         cleanupForForget(context, origin, directTransport);
     }
@@ -794,7 +775,7 @@ final class BuiltInPushManager {
     static void cleanupForForget(
         Context context,
         String origin,
-        UnifiedPushManager.Transport directTransport
+        PushHttpClient.Transport directTransport
     ) {
         if (context == null || origin == null) return;
         Context app = context.getApplicationContext();
@@ -818,7 +799,7 @@ final class BuiltInPushManager {
     private static void cleanupRemote(
         Context context,
         Record record,
-        UnifiedPushManager.Transport directTransport
+        PushHttpClient.Transport directTransport
     ) {
         if (record == null) return;
         if (record.pushUrl != null && !record.pushUrl.isEmpty()) {
@@ -830,9 +811,9 @@ final class BuiltInPushManager {
                     // The temporary bridge may be gone; the Space drops a 404/410 endpoint.
                 }
             } else {
-                String cookies = UnifiedPushManager.authCookiesFor(record.origin);
+                String cookies = PushHttpClient.authCookiesFor(record.origin);
                 if (cookies != null) {
-                    httpJson(
+                    PushHttpClient.httpJson(
                         "DELETE",
                         record.origin + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                         record.origin,
@@ -865,7 +846,7 @@ final class BuiltInPushManager {
         String channelId,
         String streamToken
     ) {
-        httpJson(
+        PushHttpClient.httpJson(
             "DELETE",
             relayUrl + "/channels/" + channelId,
             relayOrigin,
@@ -885,7 +866,7 @@ final class BuiltInPushManager {
     static void syncSessionIfNeeded(
         Context context,
         String origin,
-        UnifiedPushManager.Transport directTransport
+        PushHttpClient.Transport directTransport
     ) {
         if (context == null || origin == null) return;
         Context app = context.getApplicationContext();
@@ -915,7 +896,7 @@ final class BuiltInPushManager {
         }
         String cookies = direct
             ? directTransport.cookieHeader()
-            : UnifiedPushManager.authCookiesFor(normalized);
+            : PushHttpClient.authCookiesFor(normalized);
         if (cookies == null || cookies.isEmpty()) return;
         String fingerprint = WebPushCrypto.sha256Hex(cookies);
         if (active && fingerprint.equals(snapshot.sessionFingerprint)) {
@@ -968,7 +949,7 @@ final class BuiltInPushManager {
                                     return;
                                 }
                             } else {
-                                responseStatus = httpJson(
+                                responseStatus = PushHttpClient.httpJson(
                                     "POST",
                                     normalized + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                                     normalized,
@@ -1154,7 +1135,7 @@ final class BuiltInPushManager {
             PushRelayProtocol.isolateGroupAuthError(
                 group,
                 binding ->
-                    httpJson(
+                    PushHttpClient.httpJson(
                         "POST",
                         group.relayUrl + "/poll",
                         relayOrigin,
@@ -1224,7 +1205,7 @@ final class BuiltInPushManager {
     ) {
         String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
         if (relayOrigin == null) return;
-        HttpResult polled = httpJson(
+        PushHttpClient.HttpResult polled = PushHttpClient.httpJson(
             "POST",
             group.relayUrl + "/poll",
             relayOrigin,
@@ -1276,7 +1257,7 @@ final class BuiltInPushManager {
         }
         if (acks.isEmpty()) return;
         for (String body : PushRelayProtocol.buildAckBodies(acks)) {
-            HttpResult acked = httpJson(
+            PushHttpClient.HttpResult acked = PushHttpClient.httpJson(
                 "POST",
                 group.relayUrl + "/ack",
                 relayOrigin,
@@ -1338,7 +1319,7 @@ final class BuiltInPushManager {
         if (spaceOrigin.equals(rootOrigin)) {
             // SingleOrigin: the Host and Space share one origin; send its
             // Space/Host cookies exactly like the Space API calls do.
-            return UnifiedPushManager.authCookiesFor(spaceOrigin);
+            return PushHttpClient.authCookiesFor(spaceOrigin);
         }
         // Subdomain: the Host prefers a Host Session cookie over a Space
         // Session cookie, so send only the Space cookie to bind the relay
@@ -1347,96 +1328,6 @@ final class BuiltInPushManager {
         String space = SpaceBootstrap.spaceCookies(allSpace);
         if (space != null) return space;
         return SpaceBootstrap.hostCookies(cookieString(rootOrigin));
-    }
-
-    private static HttpResult httpGet(
-        String urlString,
-        String origin,
-        String cookieHeader
-    ) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(urlString).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(NETWORK_TIMEOUT_MS);
-            conn.setReadTimeout(NETWORK_TIMEOUT_MS);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Origin", origin);
-            if (cookieHeader != null) conn.setRequestProperty("Cookie", cookieHeader);
-            int status = conn.getResponseCode();
-            if (status < 200 || status >= 300) return new HttpResult(status, null);
-            try (InputStream in = conn.getInputStream()) {
-                return new HttpResult(status, readBounded(in, MAX_STATUS_BYTES));
-            }
-        } catch (IOException | RuntimeException ignored) {
-            return new HttpResult(-1, null);
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private static HttpResult httpJson(
-        String method,
-        String urlString,
-        String origin,
-        String cookieHeader,
-        String jsonBody
-    ) {
-        return httpJson(method, urlString, origin, cookieHeader, jsonBody, null);
-    }
-
-    private static HttpResult httpJson(
-        String method,
-        String urlString,
-        String origin,
-        String cookieHeader,
-        String jsonBody,
-        String authorization
-    ) {
-        HttpURLConnection conn = null;
-        try {
-            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
-            conn = (HttpURLConnection) new URL(urlString).openConnection();
-            conn.setRequestMethod(method);
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(NETWORK_TIMEOUT_MS);
-            conn.setReadTimeout(NETWORK_TIMEOUT_MS);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Origin", origin);
-            if (cookieHeader != null) conn.setRequestProperty("Cookie", cookieHeader);
-            if (authorization != null && !authorization.isEmpty()) {
-                conn.setRequestProperty("Authorization", authorization);
-            }
-            conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(payload.length);
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(payload);
-            }
-            int status = conn.getResponseCode();
-            if (status < 200 || status >= 300) return new HttpResult(status, null);
-            try (InputStream in = conn.getInputStream()) {
-                return new HttpResult(status, readBounded(in, MAX_JSON_BYTES));
-            }
-        } catch (IOException | RuntimeException ignored) {
-            return new HttpResult(-1, null);
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private static String readBounded(InputStream input, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[4096];
-        int total = 0;
-        int read;
-        while ((read = input.read(buffer)) != -1) {
-            total += read;
-            if (total > maxBytes) return null;
-            out.write(buffer, 0, read);
-        }
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static Record copyOf(Record source) {
@@ -1455,126 +1346,97 @@ final class BuiltInPushManager {
         return copy;
     }
 
+    private static final PushRecordStore.Codec<Record> CODEC = new PushRecordStore.Codec<Record>() {
+        @Override
+        public Record newRecord(String origin) {
+            return new Record(origin);
+        }
+
+        @Override
+        public void readFields(JSONObject item, Record record) {
+            record.enabled = item.optBoolean("enabled", false);
+            record.status = item.optString("status", "off");
+            record.relayUrl = optNonEmpty(item, "relayUrl");
+            record.channelId = optNonEmpty(item, "channelId");
+            record.pushUrl = optNonEmpty(item, "pushUrl");
+            record.p256dh = optNonEmpty(item, "p256dh");
+            record.sessionFingerprint = optNonEmpty(item, "sessionFingerprint");
+            record.customRelay = item.optBoolean("customRelay", false);
+        }
+
+        @Override
+        public void writeFields(JSONObject item, Record record) throws JSONException {
+            item.put("enabled", record.enabled);
+            item.put("status", record.status == null ? "off" : record.status);
+            if (record.relayUrl != null) item.put("relayUrl", record.relayUrl);
+            if (record.channelId != null) item.put("channelId", record.channelId);
+            if (record.pushUrl != null) item.put("pushUrl", record.pushUrl);
+            if (record.p256dh != null) item.put("p256dh", record.p256dh);
+            if (record.sessionFingerprint != null) {
+                item.put("sessionFingerprint", record.sessionFingerprint);
+            }
+            if (record.customRelay) {
+                item.put("customRelay", true);
+            }
+        }
+
+        @Override
+        public String[] secretFieldNames() {
+            return SECRET_FIELDS;
+        }
+
+        @Override
+        public Map<String, String> secretFields(Record record) {
+            Map<String, String> fields = new HashMap<>();
+            fields.put("streamToken", record.streamToken);
+            fields.put("privateKey", record.privateKey);
+            fields.put("auth", record.auth);
+            return fields;
+        }
+
+        @Override
+        public void applySecrets(Record record, Map<String, String> values) {
+            record.streamToken = values.get("streamToken");
+            record.privateKey = values.get("privateKey");
+            record.auth = values.get("auth");
+        }
+
+        @Override
+        public void failClosed(Record record) {
+            // Fail closed: clear this unreadable channel and keep the Space
+            // enabled so the next sync re-registers cleanly.
+            if (STATUS_ACTIVE.equals(record.status)) {
+                record.status = STATUS_RECONNECT;
+            }
+            record.relayUrl = null;
+            record.channelId = null;
+            record.pushUrl = null;
+            record.p256dh = null;
+            record.sessionFingerprint = null;
+        }
+
+        @Override
+        public boolean enabled(Record record) {
+            return record.enabled;
+        }
+    };
+
     private static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
     }
 
-    /**
-     * Loads and decrypts records. Returns {@code null} while the key store is
-     * temporarily unavailable so callers leave all stored state untouched.
-     * Callers must hold {@link #LOCK}.
-     */
+    private static PushRecordStore<Record> store(Context context) {
+        return new PushRecordStore<>(context, PREFS_FILE, KEY_RECORDS, CODEC);
+    }
+
+    /** Loads and decrypts records; null leaves all stored state untouched. */
     private static Map<String, Record> loadRecords(Context context) {
-        Map<String, Record> result = new HashMap<>();
-        String raw = prefs(context).getString(KEY_RECORDS, null);
-        if (raw == null || raw.isEmpty()) return result;
-        boolean rewrite = false;
-        try {
-            JSONObject root = new JSONObject(raw);
-            Iterator<String> keys = root.keys();
-            while (keys.hasNext()) {
-                String origin = keys.next();
-                JSONObject item = root.optJSONObject(origin);
-                if (item == null) continue;
-                Record record = new Record(origin);
-                record.enabled = item.optBoolean("enabled", false);
-                record.status = item.optString("status", "off");
-                record.relayUrl = optNonEmpty(item, "relayUrl");
-                record.channelId = optNonEmpty(item, "channelId");
-                record.pushUrl = optNonEmpty(item, "pushUrl");
-                record.p256dh = optNonEmpty(item, "p256dh");
-                record.sessionFingerprint = optNonEmpty(item, "sessionFingerprint");
-                record.customRelay = item.optBoolean("customRelay", false);
-                PushSecretStore.Decoded decoded = PushSecretKey.decode(
-                    storedSecretFields(item)
-                );
-                if (decoded.unavailable) return null;
-                if (decoded.unreadable) {
-                    rewrite = true;
-                    if (!record.enabled) continue;
-                    // Fail closed: clear this unreadable channel and keep the Space
-                    // enabled so the next sync re-registers cleanly.
-                    if (STATUS_ACTIVE.equals(record.status)) {
-                        record.status = STATUS_RECONNECT;
-                    }
-                    record.relayUrl = null;
-                    record.channelId = null;
-                    record.pushUrl = null;
-                    record.p256dh = null;
-                    record.sessionFingerprint = null;
-                } else {
-                    record.streamToken = decoded.values.get("streamToken");
-                    record.privateKey = decoded.values.get("privateKey");
-                    record.auth = decoded.values.get("auth");
-                    rewrite |= decoded.needsMigration;
-                }
-                result.put(origin, record);
-            }
-        } catch (JSONException ignored) {
-            // Unparseable storage is not empty storage; keep the raw value untouched.
-            return null;
-        }
-        if (rewrite) {
-            // Best effort: if encryption is temporarily unavailable the legacy or
-            // unreadable stored value stays untouched for the next read.
-            saveRecords(context, result);
-        }
-        return result;
+        return store(context).load();
     }
 
-    private static Map<String, String> storedSecretFields(JSONObject item) {
-        Map<String, String> fields = new HashMap<>();
-        for (String field : SECRET_FIELDS) {
-            fields.put(field, optNonEmpty(item, field));
-        }
-        return fields;
-    }
-
-    private static Map<String, String> plainSecretFields(Record record) {
-        Map<String, String> fields = new HashMap<>();
-        fields.put("streamToken", record.streamToken);
-        fields.put("privateKey", record.privateKey);
-        fields.put("auth", record.auth);
-        return fields;
-    }
-
-    /**
-     * Encrypts and stores the records. Returns {@code false} without writing
-     * anything when encryption is temporarily unavailable; callers must not
-     * report the change as saved. Callers must hold {@link #LOCK}.
-     */
+    /** Encrypts and stores the records; false means nothing was written. */
     private static boolean saveRecords(Context context, Map<String, Record> records) {
-        JSONObject root = new JSONObject();
-        try {
-            for (Map.Entry<String, Record> entry : records.entrySet()) {
-                Record r = entry.getValue();
-                JSONObject item = new JSONObject();
-                item.put("enabled", r.enabled);
-                item.put("status", r.status == null ? "off" : r.status);
-                if (r.relayUrl != null) item.put("relayUrl", r.relayUrl);
-                if (r.channelId != null) item.put("channelId", r.channelId);
-                Map<String, String> encrypted = PushSecretKey.protect(
-                    plainSecretFields(r)
-                );
-                if (encrypted == null) return false;
-                for (Map.Entry<String, String> secret : encrypted.entrySet()) {
-                    item.put(secret.getKey(), secret.getValue());
-                }
-                if (r.pushUrl != null) item.put("pushUrl", r.pushUrl);
-                if (r.p256dh != null) item.put("p256dh", r.p256dh);
-                if (r.sessionFingerprint != null) {
-                    item.put("sessionFingerprint", r.sessionFingerprint);
-                }
-                if (r.customRelay) {
-                    item.put("customRelay", true);
-                }
-                root.put(entry.getKey(), item);
-            }
-        } catch (JSONException ignored) {
-            return false;
-        }
-        prefs(context).edit().putString(KEY_RECORDS, root.toString()).apply();
-        return true;
+        return store(context).save(records);
     }
 
     private static String optNonEmpty(JSONObject obj, String key) {
