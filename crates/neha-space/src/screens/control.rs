@@ -285,6 +285,17 @@ impl Inner {
         })
     }
 
+    /// Drops a control-only session once its lease ends or moves away.
+    fn remove_control_only_session(&mut self, session: &str) {
+        if self
+            .sessions
+            .get(session)
+            .is_some_and(|entry| entry.control_only)
+        {
+            self.sessions.remove(session);
+        }
+    }
+
     /// Takes back the control a screen's account holds.
     ///
     /// One implementation for both ways a control ends by the User's choice:
@@ -292,6 +303,7 @@ impl Inner {
     fn release_control(&mut self, computer: Id, bot: Id, account: Id) -> Option<ControlChange> {
         let change = self.pending_release(computer, bot, account)?;
         self.controls.remove(&(computer, bot));
+        self.remove_control_only_session(change.session());
         Some(change)
     }
 
@@ -423,6 +435,35 @@ impl Screens {
             .unwrap_or(false)
     }
 
+    /// Returns the Bot whose screen `account` holds on `computer`, preferring
+    /// `bot` and falling back to any other Bot on a shared Local Computer.
+    #[must_use]
+    pub(crate) fn held_bot_for(
+        &self,
+        computer: Id,
+        bot: Id,
+        account: Id,
+        shared: bool,
+    ) -> Option<Id> {
+        let inner = self.inner.lock().ok()?;
+        if inner
+            .controls
+            .get(&(computer, bot))
+            .is_some_and(|control| control.account == account)
+        {
+            return Some(bot);
+        }
+        if !shared {
+            return None;
+        }
+        inner
+            .controls
+            .iter()
+            .filter(|((machine, _), control)| *machine == computer && control.account == account)
+            .map(|((_, held_bot), _)| *held_bot)
+            .min()
+    }
+
     /// Returns whether any account holds any screen of one Computer.
     #[must_use]
     pub(crate) fn computer_held(&self, computer: Id) -> bool {
@@ -538,13 +579,21 @@ impl Screens {
                 control.session = Some(session.to_owned());
                 control.last_session = session.to_owned();
                 control.deadline = None;
+                inner.remove_control_only_session(&previous);
                 ControlClaim::TakenOver { previous }
             }
             ClaimState::OtherAccount => return Err(ControlRefusal::Taken),
         };
         for change in &releases {
-            if let ControlChange::Released { computer, bot, .. } = change {
+            if let ControlChange::Released {
+                session: released_session,
+                computer,
+                bot,
+                ..
+            } = change
+            {
                 inner.controls.remove(&(*computer, *bot));
+                inner.remove_control_only_session(released_session);
             }
         }
         Ok(merge_migration(releases, target))
@@ -901,6 +950,7 @@ impl Screens {
         };
         let change = Self::pending_expire(&inner, computer, bot, controller, now)?;
         inner.controls.remove(&(computer, bot));
+        inner.remove_control_only_session(change.session());
         Some(change)
     }
 

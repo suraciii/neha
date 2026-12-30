@@ -388,11 +388,6 @@ impl RealtimeDialogSession for RealtimeDialogConnection {
     }
 
     fn truncate(&self, item_id: &str, content_index: u32, audio_end_ms: u64) {
-        if self.dialect == DialogDialect::QwenOmni {
-            // Qwen-Omni documents no truncate event; the caller cancels and
-            // marks its own output truncated.
-            return;
-        }
         self.queue_lossy(DialogControl::Truncate {
             item_id: item_id.to_owned(),
             content_index,
@@ -1223,13 +1218,14 @@ async fn handle_control(
             content_index,
             audio_end_ms,
         } => {
+            // The user interrupted: a queued response must not answer the
+            // context over the user's speech, even on dialects without a
+            // wire truncate event.
+            state.pending_response = None;
             if state.dialect == DialogDialect::QwenOmni {
                 // Qwen-Omni documents no truncate event.
                 return Ok(Step::Continue);
             }
-            // The user interrupted: a queued response must not answer the
-            // context over the user's speech.
-            state.pending_response = None;
             send_client_json(
                 writer,
                 state.dialect,

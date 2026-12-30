@@ -9735,3 +9735,168 @@ async fn native_qwen_without_realtime_pricing_stays_on_cascade() {
     voice.close().await;
     shutdown(fixture).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_qwen_injected_context_response_refuses_tool_calls_without_followup() {
+    let mut fixture = native_qwen_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["Bot finished work."]);
+    // When the Bot Run finishes, the Talker injects its conclusion with
+    // `speak = true`. Script the Qwen-Omni mock to emit a `delegate_to_bot`
+    // tool call during that injected context response.
+    fixture.upstream.script_dialog(
+        Vec::new(),
+        vec![dialog_tool(
+            "inj_tool_1",
+            "call_injected",
+            "delegate_to_bot",
+            json!({"instruction": "should never run"}),
+        )],
+    );
+    let (mut voice, _) = open_native_qwen_voice(running, &fixture.token, chat).await;
+
+    let _ = send_chat_message(&mut fixture.socket, chat, "trigger run").await;
+    wait_until(|| !fixture.upstream.dialog_tool_outputs().is_empty()).await;
+    let outputs = fixture.upstream.dialog_tool_outputs();
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    assert_eq!(outputs[0]["call_id"], json!("call_injected"), "{outputs:?}");
+    let output: Value =
+        serde_json::from_str(outputs[0]["output"].as_str().unwrap()).expect("tool output JSON");
+    assert_eq!(output["status"], json!("error"), "{output}");
+    assert_eq!(output["code"], json!("tools_disabled"), "{output}");
+
+    // Ensure the Talker stays healthy and did not request a follow-up response.
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+    assert_eq!(
+        fixture.upstream.dialog_response_creates(),
+        1,
+        "only the injected context requested a response; refused tool output sent respond=false"
+    );
+
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["trigger run", "Bot finished work."],
+        "refused delegate_to_bot wrote no second Message or Run"
+    );
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_switch_to_cascade_hydrates_screen_control_and_isolates_foreign_disconnect() {
+    let (_directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    set_voice_live_talker(&mut socket, Some(true)).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("unused");
+    add_speech_models(&mut socket, &upstream.base_url, &["whisper-1", "tts-1"]).await;
+    add_speech_models_priced(
+        &mut socket,
+        &upstream.base_url,
+        &["gpt-realtime"],
+        realtime_image_pricing(),
+        false,
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![text("unused")]).await;
+    let (bot, chat, device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await;
+
+    // A second user opens their own Chat with the shared Bot.
+    let joined = join(&running, &invite, "Member", "pw").await;
+    let member_token = joined["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    set_voice_realtime(&mut member_socket, Some(true)).await;
+    set_voice_live_talker(&mut member_socket, Some(true)).await;
+    let opened = command(&mut member_socket, Id::new(), CommandCall::ChatOpen { bot }).await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+
+    upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "take over the screen",
+            Some(dialog_tool(
+                "tool_1",
+                "call_1",
+                "pause_or_stop_work",
+                json!({"action": "pause_screen"}),
+            )),
+        )],
+        vec![dialog_message("item_2", "You have control now.", 80)],
+    );
+    let (mut voice, _) = open_native_voice(&running, &token, chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("take over the screen"));
+    let (control, _) = voice.until("screen_control").await;
+    assert_eq!(control["controlled"], json!(true), "{control}");
+    assert_eq!(control["open_screen"], json!(true), "{control}");
+    voice.until("done").await;
+
+    let owner = neha_space::test_support::server::authenticated(&running, &token)
+        .await
+        .account
+        .id;
+    let computer = running.test_fields().state.read().unwrap().bots[&bot].computer;
+    assert!(running.test_fields().screens.holds(computer, bot, owner));
+
+    // A foreign user connecting and disconnecting a voice session on the same
+    // Bot neither sees `screen_control { controlled: true }` nor drops the
+    // owner's active voice control lease into grace.
+    let (mut member_voice, _) = open_native_voice(&running, &member_token, member_chat).await;
+    member_voice.send(json!({"type": "ping"})).await;
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, member_voice.next())
+            .await
+            .expect("member pong");
+        assert_ne!(
+            frame.kind(),
+            "screen_control",
+            "foreign user must not receive owner's screen_control state: {:?}",
+            frame.text()
+        );
+        if frame.kind() == "pong" {
+            break;
+        }
+    }
+    member_voice.close().await;
+    let held = running
+        .test_fields()
+        .screens
+        .held_screen(computer, bot)
+        .expect("owner lease remains held after foreign disconnect");
+    assert!(
+        !held.in_grace(),
+        "foreign disconnect must not end owner's live voice control session"
+    );
+
+    // Switching the owner from Native to Cascade while voice screen control is
+    // active re-emits `ScreenControl { controlled: true, open_screen: false }`
+    // right after `EngineChanged`.
+    set_voice_live_talker(&mut socket, Some(false)).await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    let (hydrated, _) = voice.until("screen_control").await;
+    assert_eq!(hydrated["controlled"], json!(true), "{hydrated}");
+    assert_eq!(hydrated["open_screen"], json!(false), "{hydrated}");
+
+    voice.close().await;
+    member_socket.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+    drop(_directory);
+}

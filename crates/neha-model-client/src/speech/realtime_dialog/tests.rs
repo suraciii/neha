@@ -3118,6 +3118,126 @@ async fn qwen_omni_context_injections_use_a_plain_response_create() {
     assert!(seen.closed);
 }
 
+#[tokio::test]
+async fn qwen_omni_truncate_drops_deferred_response_without_wire_frame() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        // Start an active response so a spoken context injection is deferred.
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_active"}}),
+        )
+        .await;
+        // Receive the injected context item (its response.create is deferred).
+        let context = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            without_event_id(context),
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": "deferred context"}],
+                },
+            })
+        );
+        // Send an output item and audio delta so the client sees the response is
+        // still live, then wait for the post-truncate marker before finishing.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_active",
+                "output_index": 0,
+                "item": {"id": "item_active", "type": "message", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.audio.delta",
+                "response_id": "resp_active",
+                "item_id": "item_active",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": STANDARD.encode([1_u8, 2]),
+            }),
+        )
+        .await;
+        // Complete the active response after receiving the client's follow-up
+        // context item (which orders after Truncate on the control channel).
+        let marker = next_json(&mut socket, &seen).await;
+        assert_eq!(marker["type"], "conversation.item.create");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_active", "status": "completed"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseStarted { .. }
+    ));
+    session
+        .inject_context("deferred context".to_owned(), true)
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::OutputStarted { .. }
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::OutputAudio { .. }
+    ));
+    // Truncate on Qwen-Omni must clear the deferred pending_response without
+    // writing a conversation.item.truncate wire frame.
+    session.truncate("item_active", 0, 100);
+    // Queue a silent context item as a synchronization barrier after Truncate.
+    session.inject_context("sync".to_owned(), false).unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseFinished { .. }
+    ));
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    let frame_types: Vec<&str> = seen
+        .frames
+        .iter()
+        .filter_map(|frame| frame.get("type").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        frame_types,
+        vec![
+            "session.update",
+            "conversation.item.create",
+            "conversation.item.create",
+        ],
+        "Qwen truncate drops the deferred response.create without sending conversation.item.truncate"
+    );
+    assert!(seen.closed);
+}
+
 #[test]
 fn qwen_omni_rejects_image_tool_output_parts() {
     let (audio, _audio_rx) = mpsc::channel(1);
