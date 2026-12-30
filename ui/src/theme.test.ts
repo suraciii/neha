@@ -690,10 +690,11 @@ describe("the theme's palette", () => {
     // The desktop shell paints its window before the page does, in the same
     // launch colours: the OS theme picks the light or dark ground. The window
     // lives in the shell's window module; main.js composes it.
-    const desktopWindows = readDesktop("src", "windows.js");
-    expect(desktopWindows).toContain(`const LIGHT_WINDOW_GROUND = "${light["--ground"]}";`);
-    expect(desktopWindows).toContain(`const DARK_WINDOW_GROUND = "${dark["--ground"]}";`);
-    expect(desktopWindows).toContain(
+    const desktopPolicies = readDesktop("src", "windows", "policies.js");
+    const desktopShell = readDesktop("src", "windows", "shell.js");
+    expect(desktopPolicies).toContain(`const LIGHT_WINDOW_GROUND = "${light["--ground"]}";`);
+    expect(desktopPolicies).toContain(`const DARK_WINDOW_GROUND = "${dark["--ground"]}";`);
+    expect(desktopShell).toContain(
       "backgroundColor: nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND",
     );
   });
