@@ -3,6 +3,8 @@
 export type DesktopUpdateStatus =
   "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "upToDate" | "error";
 
+export type DesktopUpdateTrack = "release" | "nightly";
+
 export type DesktopUpdateReason =
   | "development"
   | "nightly"
@@ -28,7 +30,11 @@ export interface DesktopUpdateState {
   releaseUrl: string;
   supported: boolean;
   reason: DesktopUpdateReason;
-  /** The persisted choice from the shell; Beta builds default to true. */
+  /** Release builds update from GitHub Releases; Nightly builds from the official Nightly feed. */
+  track: DesktopUpdateTrack;
+  /** The Nightly run number shown in copy, or null for Release/development builds. */
+  nightlyRun: number | null;
+  /** Legacy persisted Beta preference from the shell; the footer no longer shows a Beta switch. */
   receiveBeta: boolean;
 }
 

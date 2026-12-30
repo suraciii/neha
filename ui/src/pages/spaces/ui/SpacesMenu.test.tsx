@@ -744,6 +744,8 @@ describe("the Spaces picker", () => {
         releaseUrl: "https://github.com/suraciii/neha/releases/tag/v0.2.1",
         supported: true,
         reason: null,
+        track: "release",
+        nightlyRun: null,
       }),
       check: async () => ({ ok: true }),
       download: async () => ({ ok: true }),

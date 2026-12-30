@@ -64,23 +64,14 @@
     line-height: 1.45;
   }
 
-  /* The Beta choice belongs to this shell, not to a Space's Settings: only the
-     two trusted pages receive updater IPC. */
-  .desktop-update__toggle {
+  /* The Nightly info disclosure belongs to this shell, not to a Space's
+     Settings: only the two trusted pages receive updater IPC. */
+  .desktop-update__info {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    gap: var(--sp-2);
     min-height: var(--h-ctl-md);
-  }
-
-  .desktop-update__toggle label {
-    display: flex;
-    align-items: center;
-    min-height: var(--h-ctl-md);
-    cursor: pointer;
-  }
-
-  .desktop-update__toggle .switch {
-    margin-left: auto;
   }
 
   .desktop-update__hint {
@@ -91,9 +82,8 @@
     text-wrap: pretty;
   }
 
-  .desktop-update__hint code {
-    display: block;
-    margin-top: var(--sp-1);
-    color: var(--ink-2);
+  .desktop-update__info .desktop-update__hint {
+    flex-basis: 100%;
+    margin: 0;
   }
 }
