@@ -2580,6 +2580,8 @@ mod tests {
             "ALTER TABLE background_processes DROP COLUMN agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
             "DROP TABLE IF EXISTS memory_tombstones",
+            "ALTER TABLE tasks DROP COLUMN state_reason",
+            "ALTER TABLE tasks DROP COLUMN state_history_json",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -4305,7 +4307,7 @@ mod tests {
         assert!(
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error.to_string().contains(
-                    "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80 objects"
+                    "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81 objects"
                 )
                 && contract_error
                     .to_string()
@@ -6041,7 +6043,7 @@ mod tests {
             .expect_err("contract must refuse a schema 77 Space");
         assert!(
             matches!(contract_err, PostgresError::Config(_))
-                && contract_err.to_string().contains("Space 78 through 80")
+                && contract_err.to_string().contains("Space 78 through 81")
                 && contract_err
                     .to_string()
                     .contains("migrate-schema --offline"),
