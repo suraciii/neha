@@ -76,7 +76,9 @@ export function parseFile(path: string, source: string): TsxFile {
         const init = declaration.init as AstNode | null | undefined;
         if (id?.type !== "Identifier" || !init) continue;
         const name = id.name as string;
-        constants.set(name, [...(constants.get(name) ?? []), init]);
+        const existing = constants.get(name);
+        if (existing) existing.push(init);
+        else constants.set(name, [init]);
       }
     } else if (node.type === "JSXOpeningElement") {
       elements.push(readJsxElement(node));
@@ -87,10 +89,13 @@ export function parseFile(path: string, source: string): TsxFile {
   return { path, source, program, constants, jsxElements: elements, assignments };
 }
 
-export function readProduction(
-  extension = ".tsx",
-  accept: (path: string) => boolean = () => true,
-): TsxFile[] {
+const defaultProductionCache = new Map<string, TsxFile[]>();
+
+export function readProduction(extension = ".tsx", accept?: (path: string) => boolean): TsxFile[] {
+  if (accept === undefined) {
+    const cached = defaultProductionCache.get(extension);
+    if (cached) return [...cached];
+  }
   const paths: string[] = [];
   const visit = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -99,12 +104,19 @@ export function readProduction(
         if (!TEST_DIRECTORIES.has(entry.name)) visit(full);
       } else if (entry.isFile() && entry.name.endsWith(extension) && !TEST_FILE.test(entry.name)) {
         const path = relative(srcRoot, full).split(sep).join("/");
-        if (accept(path)) paths.push(path);
+        if (!accept || accept(path)) paths.push(path);
       }
     }
   };
   visit(srcRoot);
-  return paths.sort().map((path) => parseFile(path, readFileSync(resolve(srcRoot, path), "utf8")));
+  const files = paths
+    .sort()
+    .map((path) => parseFile(path, readFileSync(resolve(srcRoot, path), "utf8")));
+  if (accept === undefined) {
+    defaultProductionCache.set(extension, files);
+    return [...files];
+  }
+  return files;
 }
 
 function jsxName(node: unknown): string {

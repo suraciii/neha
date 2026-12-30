@@ -456,6 +456,8 @@ pub struct Screens {
     grace_expiry_backoff_ms: AtomicU64,
     /// Cap on grace-expiry append retry waits (ms).
     grace_expiry_max_backoff_ms: AtomicU64,
+    /// Minimum interval between two screenshot captures of one conversation (ms).
+    inspect_min_interval_ms: AtomicU64,
     /// The in-flight screenshot captures one Bot's voice conversation started.
     ///
     /// The Talker runs one capture per conversation at a time; this gate also
@@ -518,6 +520,7 @@ impl Default for Screens {
             grace_expiry_max_backoff_ms: AtomicU64::new(
                 control::DEFAULT_GRACE_EXPIRY_MAX_BACKOFF.as_millis() as u64,
             ),
+            inspect_min_interval_ms: AtomicU64::new(INSPECT_MIN_INTERVAL.as_millis() as u64),
             inspect: Mutex::new(InspectGate::default()),
         }
     }
@@ -601,6 +604,15 @@ impl Screens {
         self.grace_expiry_backoff_ms.store(5, Ordering::Relaxed);
         self.grace_expiry_max_backoff_ms
             .store(50, Ordering::Relaxed);
+    }
+
+    /// Overrides the minimum interval between two screenshot captures of one
+    /// conversation on this instance, for targeted cooldown tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_inspect_min_interval(&self, interval: Duration) {
+        let millis = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
+        self.inspect_min_interval_ms
+            .store(millis, Ordering::Relaxed);
     }
     /// Opens a session for one viewer and returns its name and ends.
     ///
@@ -769,10 +781,12 @@ impl Screens {
         if gate.in_flight.contains(&key) || gate.global >= MAX_INSPECT_IN_FLIGHT {
             return None;
         }
+        let min_interval =
+            Duration::from_millis(self.inspect_min_interval_ms.load(Ordering::Relaxed));
         if gate
             .last
             .get(&key)
-            .is_some_and(|at| at.elapsed() < INSPECT_MIN_INTERVAL)
+            .is_some_and(|at| at.elapsed() < min_interval)
         {
             return None;
         }

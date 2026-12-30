@@ -592,21 +592,48 @@ pub(crate) fn spawn_relay_grant_renewal(
     client: Weak<P2pClient>,
     bridge_url: String,
     gate_cookie: String,
-    mut target: DirectTarget,
+    target: DirectTarget,
     bearer_token: String,
     persist: impl Fn(&DirectTarget) -> Result<()> + Send + Sync + 'static,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_relay_grant_renewal_with_clock(
+        client,
+        bridge_url,
+        gate_cookie,
+        target,
+        bearer_token,
+        persist,
+        now_unix,
+        neha_p2p::sleep::sleep_until_wall_clock,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_relay_grant_renewal_with_clock<F, Fut>(
+    client: Weak<P2pClient>,
+    bridge_url: String,
+    gate_cookie: String,
+    mut target: DirectTarget,
+    bearer_token: String,
+    persist: impl Fn(&DirectTarget) -> Result<()> + Send + Sync + 'static,
+    now_secs: impl Fn() -> u64 + Send + 'static,
+    sleep_until: F,
+) -> tokio::task::JoinHandle<()>
+where
+    F: Fn(u64) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     tokio::spawn(async move {
         let mut retry_at = None;
         loop {
             let Some(grant) = relay_grant(target.relay_token.as_deref()) else {
                 return;
             };
-            let now = now_unix();
+            let now = now_secs();
             let due_at = grant.exp.saturating_sub(GRANT_RENEW_MARGIN_SECS);
             let wake_at = retry_at.take().unwrap_or(due_at);
             if now < wake_at {
-                neha_p2p::sleep::sleep_until_wall_clock(wake_at).await;
+                sleep_until(wake_at).await;
                 continue;
             }
             let Some(current) = client.upgrade() else {
@@ -627,7 +654,7 @@ pub(crate) fn spawn_relay_grant_renewal(
                 Ok(_) => return,
                 Err(error) => {
                     tracing::debug!(%error, "the relay grant was not renewed; retrying later");
-                    retry_at = Some(now_unix().saturating_add(GRANT_RENEW_RETRY_SECS));
+                    retry_at = Some(now_secs().saturating_add(GRANT_RENEW_RETRY_SECS));
                 }
             }
             drop(current);
@@ -811,8 +838,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        DirectTarget, EndpointOptions, GRANT_RENEW_MARGIN_SECS, P2pClient, now_unix,
-        relay_grant_due, request_grant_renewal, spawn_relay_grant_renewal,
+        DirectTarget, EndpointOptions, GRANT_RENEW_MARGIN_SECS, P2pClient, relay_grant_due,
+        request_grant_renewal, spawn_relay_grant_renewal_with_clock,
     };
     use neha_p2p::codec::{AdminBootstrapTicket, PeerGrant};
     use neha_p2p::identity::P2pIdentity;
@@ -956,17 +983,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_running_bridge_renews_when_the_calendar_crosses_the_margin() {
-        let now = now_unix();
+        let now = NOW;
         let old = PeerGrant::issue_until(
             &P2pIdentity::from_bytes([7; 32]).secret_key(),
             now + GRANT_RENEW_MARGIN_SECS + 3,
             [2; 16],
         )
         .encode_token();
-        let fresh = grant(now + 30 * DAY);
+        let fresh_exp = now + 30 * DAY;
+        let fresh = grant(fresh_exp);
         let (base, seen, server) = renewing_space((
             reqwest::StatusCode::OK,
-            serde_json::json!({"relay_token": fresh, "expires_at": now + 30 * DAY}),
+            serde_json::json!({"relay_token": fresh, "expires_at": fresh_exp}),
         ))
         .await;
         let client = Arc::new(
@@ -989,11 +1017,14 @@ mod tests {
             space_address: None,
             space_name: None,
         };
+        let (clock_tx, clock_rx) = tokio::sync::watch::channel(now);
+        let (slept_tx, mut slept_rx) = tokio::sync::mpsc::unbounded_channel();
         let renewed = Arc::new(Mutex::new(None::<String>));
         let changed = Arc::new(tokio::sync::Notify::new());
         let saved = Arc::clone(&renewed);
         let wake = Arc::clone(&changed);
-        let task = spawn_relay_grant_renewal(
+        let now_clock = clock_rx.clone();
+        let task = spawn_relay_grant_renewal_with_clock(
             Arc::downgrade(&client),
             base,
             "_neha_bridge_gate=gate-secret".to_owned(),
@@ -1004,12 +1035,37 @@ mod tests {
                 wake.notify_one();
                 Ok(())
             },
+            move || *now_clock.borrow(),
+            move |wake_at| {
+                let mut rx = clock_rx.clone();
+                let slept_tx = slept_tx.clone();
+                async move {
+                    let _ = slept_tx.send(wake_at);
+                    let _ = rx.wait_for(|current| *current >= wake_at).await;
+                }
+            },
         );
-        tokio::time::timeout(Duration::from_secs(8), changed.notified())
+        let first_wake = tokio::time::timeout(Duration::from_secs(5), slept_rx.recv())
+            .await
+            .expect("the renewal loop schedules a wait before the margin")
+            .expect("a scheduled wake timestamp");
+        assert_eq!(first_wake, now + 3);
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the bridge does not renew before the calendar crosses the margin"
+        );
+
+        clock_tx.send_replace(now + 3);
+        tokio::time::timeout(Duration::from_secs(5), changed.notified())
             .await
             .expect("the renewal threshold wakes the running bridge");
         assert_eq!(renewed.lock().unwrap().as_deref(), Some(fresh.as_str()));
         assert_eq!(seen.lock().unwrap().len(), 1);
+        let next_wake = tokio::time::timeout(Duration::from_secs(5), slept_rx.recv())
+            .await
+            .expect("the renewal loop reschedules for the fresh grant")
+            .expect("a rescheduled wake timestamp");
+        assert_eq!(next_wake, fresh_exp - GRANT_RENEW_MARGIN_SECS);
         task.abort();
         client.close().await;
         server.abort();

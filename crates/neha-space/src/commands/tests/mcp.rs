@@ -1271,10 +1271,39 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
 
 #[tokio::test]
 async fn a_failed_credential_rotation_keeps_the_working_token() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let space = TestSpace::open().await;
     let admin = account(true);
-    let (url, log, server_task) =
-        fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(300))).await;
+    let gate_once = std::sync::Arc::new(AtomicBool::new(true));
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let gate_flag = std::sync::Arc::clone(&gate_once);
+    let gate_arrived = std::sync::Arc::clone(&arrived);
+    let gate_release = std::sync::Arc::clone(&release);
+    let mcp_server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("fake")
+        .on_tools_list_async(move || {
+            let gate_flag = std::sync::Arc::clone(&gate_flag);
+            let gate_arrived = std::sync::Arc::clone(&gate_arrived);
+            let gate_release = std::sync::Arc::clone(&gate_release);
+            async move {
+                if gate_flag.swap(false, Ordering::SeqCst) {
+                    gate_arrived.notify_one();
+                    gate_release.notified().await;
+                }
+                vec![json!({
+                    "name": "search",
+                    "description": "Search.",
+                    "inputSchema": {"type": "object"},
+                })]
+            }
+        })
+        .start()
+        .await;
+    let url = mcp_server.url().to_owned();
+    let log = mcp_server.requests_arc();
+    let server_task = mcp_server.into_task();
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
         .plane
@@ -1291,9 +1320,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     // probe and the working token stays intact after the failure.
     let command = Id::new();
     let collision = async {
-        while log.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
+        arrived.notified().await;
         assert_eq!(
             space
                 .plane
@@ -1324,6 +1351,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
                 json!({}),
             )
             .await;
+        release.notify_one();
     };
     let rotate = async {
         super::super::mcp_add(

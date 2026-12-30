@@ -1405,6 +1405,7 @@ impl SpaceServer {
             channel_stopping,
             outbound_flushed,
             tool_timeout,
+            voice_timings: super::voice_session::VoiceSessionTimings::default(),
             event_retention_policy,
             pairs: Mutex::new(PairLimiter::default()),
             pair_polls: Mutex::new(PairLimiter::default()),
