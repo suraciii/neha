@@ -5425,16 +5425,19 @@ mod postgres_tests {
             .append(AppendRequest::new(
                 Id::new(),
                 "in-progress".to_owned(),
-                vec![EventDraft::new(
-                    EventKind::TaskStateChanged,
-                    Author::Bot(Id::new()),
-                    json!({
-                        "task": task,
-                        "state": "in_progress",
-                        "by": owner,
-                        "source": "runtime",
-                    }),
-                )],
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(Id::new()),
+                        json!({
+                            "task": task,
+                            "state": "in_progress",
+                            "by": owner,
+                            "source": "runtime",
+                        }),
+                    )
+                    .acting(owner),
+                ],
             ))
             .await
             .expect_err("schema 80 readers cannot decode in_progress");
@@ -5456,16 +5459,19 @@ mod postgres_tests {
             .append(AppendRequest::new(
                 Id::new(),
                 "in-progress-after-contract".to_owned(),
-                vec![EventDraft::new(
-                    EventKind::TaskStateChanged,
-                    Author::Bot(Id::new()),
-                    json!({
-                        "task": task,
-                        "state": "in_progress",
-                        "by": owner,
-                        "source": "runtime",
-                    }),
-                )],
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(Id::new()),
+                        json!({
+                            "task": task,
+                            "state": "in_progress",
+                            "by": owner,
+                            "source": "runtime",
+                        }),
+                    )
+                    .acting(owner),
+                ],
             ))
             .await
             .unwrap();
