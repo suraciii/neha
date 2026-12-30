@@ -4332,6 +4332,23 @@ fn webhook_url(running: &Running, work: Id) -> String {
     format!("{}/hooks/v1/{work}", running.url())
 }
 
+async fn post_webhook(
+    client: &reqwest::Client,
+    url: &str,
+    secret: &str,
+    key: &str,
+) -> reqwest::Response {
+    client
+        .post(url)
+        .header("Authorization", format!("Bearer {secret}"))
+        .header("Content-Type", "text/plain")
+        .header("Idempotency-Key", key)
+        .body(key.to_owned())
+        .send()
+        .await
+        .unwrap()
+}
+
 struct WebhookSigner {
     id: String,
     timestamp: i64,
@@ -5133,6 +5150,412 @@ async fn a_sixth_delivery_in_the_minute_is_rate_limited_with_retry_after() {
                 == 5
         })
         .await;
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_webhook_auth_mode_clears_before_listing_and_remove_clears_immediately() {
+    let fixture = fixture(vec![text("test reply")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let old_bearer = issue_webhook_secret(&mut socket, work).await;
+    assert!(old_bearer.starts_with("nht_"));
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationUpdate(AutomationUpdate {
+            work,
+            name: None,
+            trigger: Some(AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::StandardWebhooks,
+            })),
+            prompt: None,
+            paused: None,
+        }),
+    )
+    .await;
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["work"] == json!(work))
+        .unwrap_or_else(|| panic!("the Webhook row is listed: {listed}"));
+    assert_eq!(row["webhook_secret_configured"], json!(false), "{listed}");
+    let issued = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate {
+            work,
+            rotate: false,
+        }),
+    )
+    .await;
+    let standard = issued["secret"].as_str().unwrap();
+    assert!(standard.starts_with("whsec_"), "{issued}");
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationUpdate(AutomationUpdate {
+            work,
+            name: None,
+            trigger: Some(AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::Bearer,
+            })),
+            prompt: None,
+            paused: None,
+        }),
+    )
+    .await;
+    let old_token = post_webhook(
+        &reqwest::Client::new(),
+        &webhook_url(&fixture.running, work),
+        &old_bearer,
+        "old-token",
+    )
+    .await;
+    assert_eq!(
+        old_token.status(),
+        401,
+        "the old Bearer token stays invalid after switching back"
+    );
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["work"] == json!(work))
+        .unwrap_or_else(|| panic!("the Webhook row is listed: {listed}"));
+    assert_eq!(row["webhook_secret_configured"], json!(false), "{listed}");
+    let issued = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate {
+            work,
+            rotate: false,
+        }),
+    )
+    .await;
+    assert!(
+        issued["secret"].as_str().unwrap().starts_with("nht_"),
+        "{issued}"
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookTest(AutomationWebhookTest {
+            work,
+            payload: "payload".to_owned(),
+            content_type: None,
+        }),
+    )
+    .await;
+    fixture
+        .wait_for_full("the tested Webhook Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let credential = format!("automation-webhook:{work}:credential");
+    let state_name = format!("automation-webhook:{work}:state");
+    {
+        let store = fixture.running.test_fields().store;
+        assert!(store.secret(&credential).await.unwrap().is_some());
+        assert!(store.secret(&state_name).await.unwrap().is_some());
+    }
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationRemove { work },
+    )
+    .await;
+    let store = fixture.running.test_fields().store;
+    assert!(
+        store.secret(&credential).await.unwrap().is_none(),
+        "remove clears the credential synchronously"
+    );
+    assert!(
+        store.secret(&state_name).await.unwrap().is_none(),
+        "remove clears the Webhook state synchronously"
+    );
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabling_webhook_triggers_refuses_run_now_but_keeps_rows_and_history_readable() {
+    let fixture = fixture(vec![text("test reply")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookTest(AutomationWebhookTest {
+            work,
+            payload: "payload".to_owned(),
+            content_type: None,
+        }),
+    )
+    .await;
+    fixture
+        .wait_for_full("the tested Webhook Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let runs_before = fixture
+        .full_state()
+        .await
+        .all_runs()
+        .filter(|run| run.automation == Some(work))
+        .count();
+    let history_before = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationHistory { work, limit: None },
+    )
+    .await;
+    assert_eq!(
+        history_before.as_array().unwrap().len(),
+        1,
+        "{history_before}"
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::LabsSet(LabsSet {
+            key: "webhook_triggers".to_owned(),
+            enabled: Some(false),
+        }),
+    )
+    .await;
+    let refused = try_command(&mut socket, Id::new(), CommandCall::AutomationRun { work }).await;
+    let (code, message) = refused.expect_err("Run now is refused while the Webhook flag is off");
+    assert_eq!(code, neha::error::ErrorCode::Forbidden, "{message}");
+    assert!(
+        message.contains("experimental feature is not enabled"),
+        "{message}"
+    );
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["work"] == json!(work)),
+        "the row stays readable while the flag is off: {listed}"
+    );
+    let history_after = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationHistory { work, limit: None },
+    )
+    .await;
+    assert_eq!(
+        history_after.as_array().unwrap().len(),
+        history_before.as_array().unwrap().len(),
+        "history stays readable and gains no firing: {history_after}"
+    );
+    let runs_after = fixture
+        .full_state()
+        .await
+        .all_runs()
+        .filter(|run| run.automation == Some(work))
+        .count();
+    assert_eq!(runs_after, runs_before, "no Run was queued");
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_namespace_fallbacks_are_json_404_and_wrong_method_is_json_405() {
+    let fixture = fixture(vec![]).await;
+    let client = reqwest::Client::new();
+    let base = fixture.running.url();
+    for (method, path) in [
+        ("POST", "/hooks/v1/"),
+        ("POST", "/hooks/v1/not/a/hook"),
+        ("GET", "/hooks/v1/a/b"),
+        ("GET", "/hooks/v1/"),
+    ] {
+        let url = format!("{base}{path}");
+        let response = if method == "POST" {
+            client.post(&url).send().await.unwrap()
+        } else {
+            client.get(&url).send().await.unwrap()
+        };
+        assert_eq!(response.status(), 404, "{method} {path}");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "{method} {path}"
+        );
+        assert!(response.headers().get("set-cookie").is_none());
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "not_found", "{method} {path}: {body}");
+    }
+
+    let valid = Id::new();
+    let valid_url = format!("{base}/hooks/v1/{valid}");
+    let wrong_method = client.get(&valid_url).send().await.unwrap();
+    assert_eq!(wrong_method.status(), 405);
+    assert_eq!(
+        wrong_method
+            .headers()
+            .get("allow")
+            .and_then(|value| value.to_str().ok()),
+        Some("POST")
+    );
+    assert_eq!(
+        wrong_method
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let body: Value = wrong_method.json().await.unwrap();
+    assert_eq!(body["error"], "method_not_allowed", "{body}");
+    let unknown = client.post(&valid_url).send().await.unwrap();
+    assert_eq!(unknown.status(), 404);
+    let body: Value = unknown.json().await.unwrap();
+    assert_eq!(body["error"], "not_found", "{body}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_tool_auth_mode_change_clears_the_secret_synchronously() {
+    let mut fixture = fixture(vec![tool("automation_update", json!({})), text("updated")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let _ = issue_webhook_secret(&mut socket, work).await;
+    {
+        let mut script = fixture.script.lock().unwrap();
+        for reply in script.iter_mut() {
+            if let ScriptedReply::Tool { name, arguments } = reply
+                && name.as_str() == "automation_update"
+            {
+                *arguments = json!({
+                    "work": work,
+                    "trigger": {"kind": "webhook", "auth_mode": "standard_webhooks"}
+                });
+            }
+        }
+    }
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "switch the webhook auth mode",
+    )
+    .await;
+    fixture
+        .wait_for_full("the Bot tool update run", |state| {
+            state
+                .run_record(run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["work"] == json!(work))
+        .unwrap_or_else(|| panic!("the Webhook row is listed: {listed}"));
+    assert_eq!(row["webhook_secret_configured"], json!(false), "{listed}");
+    let issued = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate {
+            work,
+            rotate: false,
+        }),
+    )
+    .await;
+    assert!(
+        issued["secret"].as_str().unwrap().starts_with("whsec_"),
+        "{issued}"
+    );
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_tool_remove_clears_the_webhook_credential_synchronously() {
+    let mut fixture = fixture(vec![tool("automation_delete", json!({})), text("removed")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let _ = issue_webhook_secret(&mut socket, work).await;
+    {
+        let mut script = fixture.script.lock().unwrap();
+        for reply in script.iter_mut() {
+            if let ScriptedReply::Tool { name, arguments } = reply
+                && name.as_str() == "automation_delete"
+            {
+                *arguments = json!({"work": work});
+            }
+        }
+    }
+    let credential = format!("automation-webhook:{work}:credential");
+    {
+        let store = fixture.running.test_fields().store;
+        assert!(store.secret(&credential).await.unwrap().is_some());
+    }
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "remove the webhook automation",
+    )
+    .await;
+    fixture
+        .wait_for_full("the Bot tool remove run", |state| {
+            state
+                .run_record(run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let store = fixture.running.test_fields().store;
+    assert!(
+        store.secret(&credential).await.unwrap().is_none(),
+        "the Bot tool removal clears the credential before replying"
+    );
     let _ = socket.close(None).await;
     fixture.shutdown().await;
 }

@@ -623,6 +623,7 @@ describe("AutomationsPage webhook setup", () => {
     expect(view.container.textContent).toContain("When an authenticated external request arrives");
     expect(view.container.textContent).toContain("Secret ready · 2 queued");
     expect(view.queryByRole("button", { name: "Webhook setup" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Run now" })).toBeNull();
 
     // The row's menu and firing history stay readable.
     fireEvent.click(
@@ -647,6 +648,7 @@ describe("AutomationsPage webhook setup", () => {
 
     await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
     expect(view.container.textContent).toContain("Secret needed");
+    expect(view.getByRole("button", { name: "Run now" })).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
     await waitFor(() =>
       expect(view.container.textContent).toContain("https://space.example.com/hooks/v1/w1"),

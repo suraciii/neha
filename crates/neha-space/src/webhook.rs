@@ -611,6 +611,7 @@ pub(crate) async fn clear_automation(secrets: &Secrets, work: Id) -> Result<(), 
 }
 
 /// Returns whether one Automation has an issued credential, without opening it.
+#[cfg(test)]
 pub(crate) async fn has_credential(secrets: &Secrets, work: Id) -> Result<bool, SecretsError> {
     secrets.has_named_secret(&credential_name(work)).await
 }

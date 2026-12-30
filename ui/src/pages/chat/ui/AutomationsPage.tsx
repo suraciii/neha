@@ -296,7 +296,7 @@ function AutomationRow(props: AutomationRowProps) {
             ariaLabel={pauseLabel(props.work)}
             onChange={(on) => props.onPause(props.work, !on)}
           />
-          <Show when={!props.work.paused}>
+          <Show when={!props.work.paused && (!isWebhook() || props.webhookEnabled)}>
             <Tooltip content={t("automations.runPaused")} disabled={!props.spacePaused}>
               <Button
                 variant="quiet"

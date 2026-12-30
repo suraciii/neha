@@ -546,6 +546,16 @@ pub(crate) async fn admit(
     }
 
     if let Err(retry_after_seconds) = space_state.check_rate(now) {
+        if state_dirty {
+            webhook::save_state(secrets, work, &state)
+                .await
+                .map_err(|_| Refusal::Internal)?;
+        }
+        if space_dirty {
+            webhook::save_space_state(secrets, &space_state)
+                .await
+                .map_err(|_| Refusal::Internal)?;
+        }
         return Err(Refusal::RateLimited {
             retry_after_seconds,
         });
@@ -1066,6 +1076,59 @@ pub(crate) async fn discard(env: &WebhookEnv<'_>, work: Id) {
     let _ = webhook::clear_automation(env.secrets, work).await;
 }
 
+/// Drops one Automation's sealed Webhook state through the Bot secrets port.
+///
+/// Bot tools run behind the Bot domain's secrets port rather than the Space's
+/// secret store, so synchronous trigger/removal cleanup mirrors
+/// [`crate::webhook::clear_automation`] over that port.
+pub(crate) async fn discard_bot(
+    secrets: &dyn neha_bot::ports::BotSecrets,
+    work: Id,
+) -> Result<(), ApiError> {
+    let unavailable = || ApiError::internal("the Webhook state could not be cleared");
+    secrets
+        .delete_named_secret(&crate::webhook::credential_name(work))
+        .await
+        .map_err(|_| unavailable())?;
+    secrets
+        .delete_named_secret(&crate::webhook::state_name(work))
+        .await
+        .map_err(|_| unavailable())?;
+    let space_name = crate::webhook::space_name();
+    let Some(text) = secrets
+        .get_named_secret(&space_name)
+        .await
+        .map_err(|_| unavailable())?
+    else {
+        return Ok(());
+    };
+    let mut space: crate::webhook::WebhookSpaceState =
+        serde_json::from_str(&text).map_err(|_| unavailable())?;
+    if space.queued.remove(&work) {
+        let encoded = serde_json::to_string(&space).map_err(|_| unavailable())?;
+        secrets
+            .put_named_secret(&space_name, encoded.as_bytes())
+            .await
+            .map_err(|_| unavailable())?;
+    }
+    Ok(())
+}
+
+/// Whether a trigger update invalidates the existing Webhook credential and
+/// state: only a same-mode Webhook-to-Webhook update keeps them.
+pub(crate) fn update_invalidates_webhook(
+    previous: Option<&AutomationTrigger>,
+    next: &AutomationTrigger,
+) -> bool {
+    !matches!(
+        (previous, next),
+        (
+            Some(AutomationTrigger::Webhook(previous)),
+            AutomationTrigger::Webhook(next),
+        ) if previous.auth_mode == next.auth_mode
+    )
+}
+
 /// Builds the structured result of a local fire/test command.
 pub(crate) fn command_result(user: Id, work: Id, admission: &WebhookAdmission) -> Value {
     match admission.status {
@@ -1106,4 +1169,159 @@ pub(crate) async fn record_result(
         .record_command_result(command, fingerprint.to_owned(), user, result.clone())
         .await
         .map_err(|_| ApiError::internal("the Webhook command result could not be recorded"))
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::flags::LabsScope;
+    use neha::id::Id;
+    use neha::record::{
+        Author, AutomationTrigger, AutomationWebhook, EventDraft, EventKind, WebhookAuthMode,
+    };
+    use neha::time::Timestamp;
+    use neha_record::state::{LabsOverrideRecord, StateCollections};
+    use serde_json::json;
+
+    use super::*;
+    use crate::commands::fixtures::{TestSpace, account};
+    use crate::webhook::{QueuedDelivery, WebhookSpaceState, WebhookState};
+
+    #[tokio::test]
+    async fn a_space_rate_refusal_still_persists_pruned_expired_queue_state() {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "webhook-f5-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        {
+            let mut state = space.state.write().unwrap();
+            state.insert_labs_override(
+                (LabsScope::Space, None, "webhook_triggers".to_owned()),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let ops = space.plane.automation_ops();
+        let work = ops
+            .create(
+                Id::new(),
+                "webhook-f5-create".to_owned(),
+                bot,
+                chat,
+                owner.id,
+                "External event".to_owned(),
+                AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                "Summarize the event.".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap()
+            .work;
+        let now = Timestamp::now();
+        let expired_at =
+            Timestamp::from_microseconds(now.as_microseconds() - 25 * 60 * 60 * 1_000_000).unwrap();
+        let mut state = WebhookState::default();
+        assert!(state.enqueue(QueuedDelivery {
+            scheduled_at: expired_at,
+            firing_id: neha_bot::automation::webhook_run_id(work, expired_at),
+            payload: Some("expired payload".to_owned()),
+            content_type: Some("text/plain".to_owned()),
+            delivery_id: Some("expired-key".to_owned()),
+            accepted_at: expired_at,
+        }));
+        crate::webhook::save_state(&space.plane.secrets, work, &state)
+            .await
+            .unwrap();
+        let mut space_state = WebhookSpaceState {
+            requests: vec![now; crate::webhook::WEBHOOK_SPACE_RATE_PER_MINUTE],
+            ..WebhookSpaceState::default()
+        };
+        space_state.mark_queued(work);
+        crate::webhook::save_space_state(&space.plane.secrets, &space_state)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::webhook::load_state(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .queued_count(),
+            1
+        );
+
+        let env = WebhookEnv::from_plane(&space.plane);
+        let refused = admit(
+            &env,
+            &ops,
+            work,
+            Some("new payload"),
+            Some("text/plain"),
+            None,
+            Owner::External,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(Refusal::RateLimited { .. })),
+            "the full Space window refused the delivery: {refused:?}"
+        );
+        assert_eq!(
+            crate::webhook::load_state(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .queued_count(),
+            0,
+            "the pruned expired queue entry was persisted before returning 429"
+        );
+        assert!(
+            !crate::webhook::load_space_state(&space.plane.secrets)
+                .await
+                .unwrap()
+                .queued_works()
+                .contains(&work),
+            "the pruned work also left the Space queue index"
+        );
+    }
 }

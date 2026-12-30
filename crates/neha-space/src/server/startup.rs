@@ -2042,11 +2042,9 @@ impl SpaceServer {
             // The external Webhook ingress sits outside `/api` on purpose:
             // its caller is another server authenticating with its own
             // credential, so the guard skips the browser Origin rule for it.
-            .route(
-                ep::HOOKS_BY_AUTOMATION_ID,
-                post(crate::server::webhook::trigger),
-            )
             .route("/hooks/v1", any(crate::server::webhook::missing))
+            .route("/hooks/v1/", any(crate::server::webhook::missing))
+            .route("/hooks/v1/{*rest}", any(crate::server::webhook::trigger))
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
