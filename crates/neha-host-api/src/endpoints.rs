@@ -91,6 +91,8 @@ macro_rules! with_host_endpoints {
             PASSWORD_CHANGE => "/api/host/password/change";
             PASSWORD_REQUEST => "/api/host/password/request";
             PASSWORD_RESET => "/api/host/password/reset";
+            // The Push Relay lives on the Host control plane in every topology.
+            PUSH_RELAY => "/api/push-relay";
             REGISTER => "/api/host/register";
             SESSION_BROWSER_HANDOFF => "/api/host/session/browser-handoff";
             SESSION_BROWSER_HANDOFF_REDEEM => "/api/host/session/browser-handoff/redeem";
@@ -122,3 +124,13 @@ macro_rules! with_host_endpoints {
 
 use neha::define_api_endpoints;
 with_host_endpoints!(define_api_endpoints);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_relay_matches_the_shared_routing_constant() {
+        assert_eq!(PUSH_RELAY, neha::routing::PUSH_RELAY_PATH);
+    }
+}

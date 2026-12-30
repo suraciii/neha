@@ -263,7 +263,7 @@ final class UnifiedPushManager {
         String cookieHeader = transport.cookieHeader();
         HttpResult statusResp;
         try {
-            statusResp = transport.get("/api/push");
+            statusResp = transport.get(Endpoints.Space.PUSH);
         } catch (IOException | RuntimeException failed) {
             throw new IllegalStateException(context.getString(R.string.error_push_unavailable));
         }
@@ -322,7 +322,7 @@ final class UnifiedPushManager {
             try {
                 transport.json(
                     "DELETE",
-                    "/api/push/subscriptions",
+                    Endpoints.Space.PUSH_SUBSCRIPTIONS,
                     PushPayload.buildUnsubscribeBody(previousEndpoint)
                 );
             } catch (IOException | RuntimeException ignored) {
@@ -378,7 +378,7 @@ final class UnifiedPushManager {
                 try {
                     transport.json(
                         "DELETE",
-                        "/api/push/subscriptions",
+                        Endpoints.Space.PUSH_SUBSCRIPTIONS,
                         PushPayload.buildUnsubscribeBody(removed.endpoint)
                     );
                 } catch (IOException | RuntimeException ignored) {
@@ -442,7 +442,7 @@ final class UnifiedPushManager {
                         try {
                             int status = transport.json(
                                 "POST",
-                                "/api/push/subscriptions",
+                                Endpoints.Space.PUSH_SUBSCRIPTIONS,
                                 PushPayload.buildSubscribeBody(
                                     snapshot.endpoint,
                                     snapshot.p256dh,
@@ -654,13 +654,13 @@ final class UnifiedPushManager {
         String cookieHeader
     ) {
         String body = PushPayload.buildSubscribeBody(endpoint, p256dh, auth);
-        int status = httpJson("POST", origin + "/api/push/subscriptions", origin, cookieHeader, body);
+        int status = httpJson("POST", origin + Endpoints.Space.PUSH_SUBSCRIPTIONS, origin, cookieHeader, body);
         return status >= 200 && status < 300;
     }
 
     private static void unsubscribeOnSpace(String origin, String endpoint, String cookieHeader) {
         String body = PushPayload.buildUnsubscribeBody(endpoint);
-        httpJson("DELETE", origin + "/api/push/subscriptions", origin, cookieHeader, body);
+        httpJson("DELETE", origin + Endpoints.Space.PUSH_SUBSCRIPTIONS, origin, cookieHeader, body);
     }
 
     /** A transport for one short-lived direct bridge; its cookie never leaves the shell. */

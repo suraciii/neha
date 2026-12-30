@@ -45,6 +45,7 @@ JAVA_SOURCES = (
     "DirectRecord.java",
     "DirectTarget.java",
     "DownloadName.java",
+    "Endpoints.java",
     "ExportDownload.java",
     "InstallSessionRecord.java",
     "JsonValues.java",

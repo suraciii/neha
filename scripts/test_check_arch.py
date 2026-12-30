@@ -2653,6 +2653,7 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
                 "/api/screens/{bot}", get(screen))
         ''')
         write(root, "ui/src/test/fixture.ts", 'const fake = "/api/me";')
+        write(root, "ui/src/test/fixture.test.ts", 'const fake = "/api/me";')
         write(root, "ui/src/generated/endpoints.ts", 'const me = "/api/me";')
         write(
             root,
@@ -2663,7 +2664,9 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
             'const ws = `wss://${host}/api/screens/${bot}`;\n'
             'const base_url = `${base}/api/me`;\n'
             'const absolute = "https://neha.example/api/me";\n'
-            "// `/api/commented`\n",
+            "// `/api/commented`\n"
+            "const node = <div>text</div>; // `/api/commented-jsx`\n"
+            "const split = `${host\n}/api/split`;\n",
         )
         write(
             root,
@@ -2682,14 +2685,16 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
             'pub fn hint() -> String { format!("/api/host/config returned HTTP 500") }\n',
         )
         errors = check_arch.check_endpoint_paths(root)
-        assert len(errors) == 7, errors
+        assert len(errors) == 9, errors
         assert errors[0].startswith(f"{router}:5:"), errors
         assert errors[1].startswith("ui/src/client.tsx:2:"), errors
         assert errors[2].startswith("ui/src/client.tsx:4:"), errors
         assert errors[3].startswith("ui/src/client.tsx:5:"), errors
         assert errors[4].startswith("ui/src/client.tsx:6:"), errors
-        assert errors[5].startswith("crates/neha-app/src/host.rs:1:"), errors
-        assert errors[6].startswith("crates/neha-app/src/host.rs:7:"), errors
+        assert errors[5].startswith("ui/src/client.tsx:9:"), errors
+        assert errors[6].startswith("ui/src/test/fixture.ts:1:"), errors
+        assert errors[7].startswith("crates/neha-app/src/host.rs:1:"), errors
+        assert errors[8].startswith("crates/neha-app/src/host.rs:7:"), errors
 
 
 def test_command_domain_fence_allowlist_only_shrinks() -> None:

@@ -136,7 +136,7 @@ final class PushRelayProtocol {
      */
     static String pinnedDeploymentRelayUrl(String relayUrl, String rootOrigin) {
         if (relayUrl == null || rootOrigin == null) return null;
-        if (!relayUrl.equals(rootOrigin + "/api/push-relay")) return null;
+        if (!relayUrl.equals(rootOrigin + Endpoints.Host.PUSH_RELAY)) return null;
         if (!rootOrigin.equals(relayOrigin(relayUrl))) return null;
         return relayUrl;
     }
@@ -171,7 +171,7 @@ final class PushRelayProtocol {
         String path = uri.getRawPath();
         if (path == null) path = "";
         while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
-        if (!path.isEmpty() && !"/api/push-relay".equals(path)) return null;
+        if (!path.isEmpty() && !Endpoints.Host.PUSH_RELAY.equals(path)) return null;
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         int port = uri.getPort();
         if (port == 443) port = -1;
@@ -179,7 +179,7 @@ final class PushRelayProtocol {
             "https://"
                 + host
                 + (port == -1 ? "" : ":" + port)
-                + "/api/push-relay"
+                + Endpoints.Host.PUSH_RELAY
         );
     }
 

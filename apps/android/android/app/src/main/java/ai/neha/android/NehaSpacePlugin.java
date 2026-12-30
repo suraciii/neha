@@ -1412,7 +1412,7 @@ public class NehaSpacePlugin extends Plugin {
         }
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(rootOrigin + "/api/host/space-domain?host=" + encoded);
+            URL url = new URL(rootOrigin + Endpoints.Host.SPACE_DOMAIN + "?host=" + encoded);
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setInstanceFollowRedirects(false);
@@ -1429,7 +1429,7 @@ public class NehaSpacePlugin extends Plugin {
     /** Discovers and validates a Space's address mode and optional root origin. */
     static SpaceBootstrap fetchBootstrap(String origin) {
         if (origin == null) return null;
-        FetchResult result = fetchJson(origin, "/api/space/bootstrap");
+        FetchResult result = fetchJson(origin, Endpoints.Space.SPACE_BOOTSTRAP);
         if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
             return null;
         }
@@ -1481,7 +1481,7 @@ public class NehaSpacePlugin extends Plugin {
      */
     static AddressKind classifyAddress(String origin) {
         if (origin == null) return null;
-        FetchResult bootstrap = fetchJson(origin, "/api/space/bootstrap");
+        FetchResult bootstrap = fetchJson(origin, Endpoints.Space.SPACE_BOOTSTRAP);
         if (bootstrap.networkError) return null;
         if (bootstrap.status >= 200 && bootstrap.status < 300 && bootstrap.body != null) {
             SpaceBootstrap space = bootstrapFrom(origin, bootstrap.body);
@@ -1504,7 +1504,7 @@ public class NehaSpacePlugin extends Plugin {
      */
     static String fetchDeploymentRoot(String origin) {
         if (origin == null) return null;
-        FetchResult result = fetchJson(origin, "/api/host/config");
+        FetchResult result = fetchJson(origin, Endpoints.Host.CONFIG);
         if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
             return null;
         }
@@ -1576,7 +1576,7 @@ public class NehaSpacePlugin extends Plugin {
     private static FetchResult fetchCatalog(String origin, String cookieHeader) {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(origin + "/api/host/spaces");
+            URL url = new URL(origin + Endpoints.Host.SPACES);
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setInstanceFollowRedirects(false);
@@ -1611,7 +1611,7 @@ public class NehaSpacePlugin extends Plugin {
 
         String spaceCookieHeader = SpaceBootstrap.spaceCookies(allCookies);
         if (spaceCookieHeader != null) {
-            boolean confirmed = postLogout(origin, "/api/logout/space", spaceCookieHeader);
+            boolean confirmed = postLogout(origin, Endpoints.Space.LOGOUT_SPACE, spaceCookieHeader);
             expireCookies(origin, spaceCookieHeader, false);
             return confirmed;
         }
@@ -1621,7 +1621,7 @@ public class NehaSpacePlugin extends Plugin {
 
         SingleOriginCheck mode = confirmSingleOriginForSignOut(origin, savedAddressMode);
         if (mode == SingleOriginCheck.SINGLE_ORIGIN) {
-            boolean confirmed = postLogout(origin, "/api/host/logout", hostCookieHeader);
+            boolean confirmed = postLogout(origin, Endpoints.Host.LOGOUT, hostCookieHeader);
             expireCookies(origin, hostCookieHeader, true);
             return confirmed;
         }
@@ -1636,7 +1636,7 @@ public class NehaSpacePlugin extends Plugin {
         String origin,
         String savedAddressMode
     ) {
-        FetchResult bootstrap = fetchJson(origin, "/api/space/bootstrap");
+        FetchResult bootstrap = fetchJson(origin, Endpoints.Space.SPACE_BOOTSTRAP);
         if (bootstrap.networkError) {
             return SpaceBootstrap.MODE_SINGLE_ORIGIN.equals(savedAddressMode)
                 ? SingleOriginCheck.SINGLE_ORIGIN
@@ -1646,7 +1646,7 @@ public class NehaSpacePlugin extends Plugin {
             return classifyBootstrap(origin, bootstrap.body);
         }
         if (bootstrap.status == 404 || bootstrap.status == 503) {
-            FetchResult config = fetchJson(origin, "/api/host/config");
+            FetchResult config = fetchJson(origin, Endpoints.Host.CONFIG);
             if (config.networkError || config.status == 503) {
                 return SpaceBootstrap.MODE_SINGLE_ORIGIN.equals(savedAddressMode)
                     ? SingleOriginCheck.SINGLE_ORIGIN

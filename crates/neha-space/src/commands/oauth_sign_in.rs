@@ -60,7 +60,7 @@ pub(crate) const MAX_PENDING_SIGN_INS: usize = 64;
 /// The OAuth client appends `/{issuer_key}/callback` to this base, and the
 /// Client ID Metadata Document this Space serves names the same callback, so
 /// the sign-in plan and the metadata document share one path.
-pub(crate) const SIGN_IN_CALLBACK_PATH: &str = "/api/mcp/signin";
+pub(crate) const SIGN_IN_CALLBACK_PATH: &str = ep::MCP_SIGNIN;
 
 /// A browser sign-in the Space is waiting on.
 pub(crate) struct PendingSignIn {

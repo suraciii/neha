@@ -6,6 +6,7 @@
 // and shutdown orchestration.
 const { createHash } = require("node:crypto");
 const { renameWithRetry } = require("./rename-file");
+const { spaceEndpoints } = require("./generated/endpoints");
 const FIRST_CHECK_MS = 20_000;
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CLEANUP_TIMEOUT_MS = 15_000;
@@ -230,7 +231,9 @@ function isPlainRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const DESKTOP_FEED_PATH = "/api/computer/update/desktop";
+// The Desktop feed is the `{filename}` route's base; electron-updater appends
+// each channel and installer name to it.
+const DESKTOP_FEED_PATH = spaceEndpoints.computerUpdateDesktopByFilename("");
 
 /**
  * The Space proxy feed URL for a Space origin, or null when the origin is not

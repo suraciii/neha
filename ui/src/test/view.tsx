@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import App from "@/app/App";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type {
   Account,
   Author,
@@ -138,7 +139,7 @@ export function renderApp(
     const baseFetch = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url === "/api/space/invitations/received-count") {
+      if (url === spaceEndpoints.spaceInvitationsReceivedCount) {
         return Promise.resolve(
           new Response(JSON.stringify({ pending_count: 0 }), {
             status: 200,

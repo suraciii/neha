@@ -495,6 +495,30 @@ describe("record subscription", () => {
     await commands.close();
   });
 
+  it("drops malformed event and snapshot frames before handing them to handlers", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onSnapshot = vi.fn();
+    const onEvent = vi.fn();
+    const onCursor = vi.fn();
+    const commands = new Commands();
+
+    await commands.subscribe({ onSnapshot, onEvent, onCursor });
+    await Promise.resolve();
+    const socket = FakeSocket.instances[0]!;
+    expect(onSnapshot).toHaveBeenCalledWith([], "5", false);
+    onSnapshot.mockClear();
+
+    socket.message({ type: "event", event: { seq: "6" } });
+    socket.message({ type: "snapshot", cursor: "7", events: [{ seq: "8" }] });
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onSnapshot).not.toHaveBeenCalled();
+
+    socket.message({ type: "snapshot", cursor: "7", events: [] });
+    expect(onSnapshot).toHaveBeenCalledWith([], "7", false);
+    expect(onCursor).toHaveBeenLastCalledWith("7");
+    await commands.close();
+  });
+
   it("reports an ephemeral Computer change without moving the record cursor", async () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const onComputerChanged = vi.fn();

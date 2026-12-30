@@ -13,7 +13,7 @@
 
 import { createSignal, untrack } from "solid-js";
 import { spaceEndpoints } from "@/generated/endpoints";
-import type { VoiceClientFrame } from "@/generated/voice";
+import type { VoiceClientFrame, VoiceServerFrame } from "@/generated/voice";
 import { setVoiceMicDeviceId, type VoiceSessionMode, voiceMicDeviceId } from "@/shared/dictation";
 import { claimAudioChannel } from "./coordinator";
 import { LoopbackAec } from "./loopbackAec";
@@ -656,7 +656,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     callbacks.onScreenControl?.({ controlled: false, openScreen: false });
   }
 
-  function handleScreenControl(frame: Record<string, unknown>): void {
+  function handleScreenControl(frame: Extract<VoiceServerFrame, { type: "screen_control" }>): void {
     if (closed || typeof frame.controlled !== "boolean") return;
     screenControlled = frame.controlled;
     callbacks.onScreenControl?.({
@@ -1048,7 +1048,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     flushHeldPcm();
   }
 
-  function handleAudioFormat(frame: Record<string, unknown>): void {
+  function handleAudioFormat(frame: Extract<VoiceServerFrame, { type: "audio_format" }>): void {
     // A format announcement is session-wide, not bound to the cancelled audio:
     // barge-in still drops the old reply's binary frames, but the next reply
     // must be read in the format the Space just announced.
@@ -1400,7 +1400,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     callbacks.onTranscript?.({ kind, text });
   }
 
-  function handleWaitingFrame(frame: Record<string, unknown>): void {
+  function handleWaitingFrame(frame: Extract<VoiceServerFrame, { type: "waiting" }>): void {
     const kind = asWaitKind(frame.kind);
     if (kind === null) return;
     const summary = typeof frame.summary === "string" ? frame.summary : "";
@@ -1410,7 +1410,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (!closed) setPhase("waiting");
   }
 
-  function handleStateFrame(frame: Record<string, unknown>): void {
+  function handleStateFrame(frame: Extract<VoiceServerFrame, { type: "state" }>): void {
     const state = asState(frame.state);
     if (state === null) return;
     const detail =
@@ -1455,7 +1455,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     callbacks.onState?.(state, detail);
   }
 
-  function handleSpeaking(frame: Record<string, unknown>): void {
+  function handleSpeaking(frame: Extract<VoiceServerFrame, { type: "speaking" }>): void {
     if (bargePending) return;
     const seq = numberValue(frame.seq);
     if (seq === null) return;
@@ -1470,7 +1470,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     playbackCarrySeq = seq;
   }
 
-  function handleAudioEnd(frame: Record<string, unknown>): void {
+  function handleAudioEnd(frame: Extract<VoiceServerFrame, { type: "audio_end" }>): void {
     if (bargePending) return;
     const seq = numberValue(frame.seq);
     if (seq === null) return;
@@ -1521,7 +1521,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (!closed) setPhase(waiting !== null ? "waiting" : "listening");
   }
 
-  function handleErrorFrame(frame: Record<string, unknown>): void {
+  function handleErrorFrame(frame: Extract<VoiceServerFrame, { type: "error" }>): void {
     const code = typeof frame.code === "string" ? frame.code : "internal";
     // A streaming transcription failure ends server-driven turn detection for
     // this session; the Space usually sends TurnDetection first, but a lost
@@ -1655,7 +1655,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     clearPlayback();
   }
 
-  function handleEngineChanged(frame: Record<string, unknown>): void {
+  function handleEngineChanged(frame: Extract<VoiceServerFrame, { type: "engine_changed" }>): void {
     if (closed) return;
     const next = asEngine(frame.engine);
     if (next === null) return;
@@ -1677,8 +1677,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     } catch {
       return;
     }
-    if (typeof parsed !== "object" || parsed === null) return;
-    const frame = parsed as Record<string, unknown>;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
+    const { type } = parsed as { type?: unknown };
+    if (typeof type !== "string") return;
+    // The generated union names every frame the Space sends; the fields it
+    // marks `string` are still narrowed at each read site, and optional fields
+    // stay optional so an older Space that omits them keeps working.
+    const frame = parsed as VoiceServerFrame;
     switch (frame.type) {
       case "ready":
         handleReady(frame);
@@ -1754,7 +1759,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (bytes !== null && !closed) handleBinary(bytes);
   }
 
-  function handleReady(frame: Record<string, unknown>): void {
+  function handleReady(frame: Extract<VoiceServerFrame, { type: "ready" }>): void {
     if (closed || ready !== null) return;
     clearHandshake();
     const readyMode = asMode(frame.mode);

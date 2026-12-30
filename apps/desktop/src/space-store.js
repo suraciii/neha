@@ -5,6 +5,7 @@
 // composition root hands this module the shared shell context.
 
 const { CHANNELS } = require("./ipc-channels");
+const { hostEndpoints, spaceEndpoints } = require("./generated/endpoints");
 const {
   detectSystemTimeZone,
   messages: desktopMessages,
@@ -513,7 +514,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     let changed = false;
     for (const root of selection.catalogRoots(ctx.model)) {
       try {
-        const response = await session.defaultSession.fetch(`${root}/api/host/spaces`, {
+        const response = await session.defaultSession.fetch(`${root}${hostEndpoints.spaces}`, {
           redirect: "error",
           signal: AbortSignal.timeout(4_000),
         });
@@ -645,7 +646,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     try {
       const answer = await sendSpaceRequest(rootOrigin, {
         method: "GET",
-        path: `/api/host/space-domain?host=${encodeURIComponent(host)}`,
+        path: `${hostEndpoints.spaceDomain}?host=${encodeURIComponent(host)}`,
         headers: { accept: "application/json" },
         timeout: 5_000,
       });
@@ -670,7 +671,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     try {
       const info = await sendSpaceRequest(key, {
         method: "GET",
-        path: "/api/space/bootstrap",
+        path: spaceEndpoints.spaceBootstrap,
         headers: { accept: "application/json" },
         timeout: 5_000,
       });
@@ -716,7 +717,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       try {
         return await sendSpaceRequest(targetOrigin, {
           method: "GET",
-          path: "/api/host/config",
+          path: hostEndpoints.config,
           headers: { accept: "application/json" },
           timeout: 5_000,
         });
@@ -738,7 +739,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         }
         if (
           redirected !== null &&
-          redirected.pathname === "/api/host/config" &&
+          redirected.pathname === hostEndpoints.config &&
           redirected.search === "" &&
           redirected.hash === ""
         ) {
@@ -916,7 +917,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
           cookieName = candidates[0].name;
           const response = await send(origin, {
             method: "POST",
-            path: "/api/logout/space",
+            path: spaceEndpoints.logoutSpace,
             headers: {
               cookie: `${cookieName}=${candidates[0].value}`,
               accept: "application/json",
@@ -944,7 +945,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
               hostCookieName = hosts[0].name;
               const response = await sendSpaceRequest(origin, {
                 method: "POST",
-                path: "/api/host/logout",
+                path: hostEndpoints.logout,
                 headers: { accept: "application/json", cookie, "content-type": "application/json" },
                 body: "{}",
                 timeout: 5_000,

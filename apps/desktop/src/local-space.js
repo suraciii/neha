@@ -9,6 +9,7 @@ const defaultPath = require("node:path");
 const selection = require("./selection");
 const { messages: desktopMessages } = require("./i18n");
 const { startPagePreviews } = require("./page-preview");
+const { hostEndpoints, spaceEndpoints } = require("./generated/endpoints");
 
 /** @typedef {import("node:child_process").ChildProcess} SpaceChild */
 /** @typedef {{ name: string, value: string, secure?: boolean, maxAge?: number | null, [key: string]: any }} SessionCookie */
@@ -1039,7 +1040,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     if (ticket === null) return false;
     let response;
     try {
-      response = await desktopAuthRequest(origin, "/api/host/session/desktop", { ticket });
+      response = await desktopAuthRequest(origin, hostEndpoints.sessionDesktop, { ticket });
     } catch (error) {
       ctx.log(
         "the Local Space desktop session could not be restored:",
@@ -1152,7 +1153,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     if (spaceName !== null) payload.space_name = spaceName;
     let response;
     try {
-      response = await desktopAuthRequest(origin, "/api/host/setup/desktop", payload);
+      response = await desktopAuthRequest(origin, hostEndpoints.setupDesktop, payload);
     } catch (error) {
       ctx.log(
         "the Local Space desktop account could not be set up:",
@@ -1211,15 +1212,25 @@ function createLocalSpace({ ctx, electron, lib }) {
     } catch {}
   }
 
-  /** The session-probe routes whose 401 may mean the Local Host Session expired. */
-  const SESSION_PROBE_PATHS = new Set(["/api/me", "/api/host/me", "/api/space/bootstrap"]);
+  /**
+   * The session-probe routes whose 401 may mean the Local Host Session expired.
+   * @type {Set<string>}
+   */
+  const SESSION_PROBE_PATHS = new Set([
+    spaceEndpoints.me,
+    hostEndpoints.me,
+    spaceEndpoints.spaceBootstrap,
+  ]);
 
-  /** The Local sign-in routes whose 2xx response may establish a Host Session. */
+  /**
+   * The Local sign-in routes whose 2xx response may establish a Host Session.
+   * @type {Set<string>}
+   */
   const SIGN_IN_PATHS = new Set([
-    "/api/host/login",
-    "/api/host/login/authenticator",
-    "/api/host/setup",
-    "/api/host/passkeys/login/finish",
+    hostEndpoints.login,
+    hostEndpoints.loginAuthenticator,
+    hostEndpoints.setup,
+    hostEndpoints.passkeysLoginFinish,
   ]);
 
   /**
@@ -1241,7 +1252,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     const method = String(details?.method ?? "").toUpperCase();
     if (
       method === "POST" &&
-      pathname === "/api/host/logout" &&
+      pathname === hostEndpoints.logout &&
       typeof status === "number" &&
       status >= 200 &&
       status < 300

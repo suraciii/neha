@@ -33,6 +33,13 @@ final class OidcHandoff {
     private static final Pattern DNS_LABEL = Pattern.compile("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
     private static final int MAX_JSON_CHARS = 64 * 1024;
     private static final int MAX_JSON_DEPTH = 32;
+    // The route template is the one source of truth for the intercepted path;
+    // the fixed pieces around its single `{provider}` segment come from it.
+    private static final String OAUTH_START_TEMPLATE = Endpoints.Host.OAUTH_BY_PROVIDER_START;
+    private static final String OAUTH_START_PREFIX =
+            OAUTH_START_TEMPLATE.substring(0, OAUTH_START_TEMPLATE.indexOf('{'));
+    private static final String OAUTH_START_SUFFIX =
+            OAUTH_START_TEMPLATE.substring(OAUTH_START_TEMPLATE.indexOf('}') + 1);
 
     private OidcHandoff() {}
 
@@ -85,10 +92,14 @@ final class OidcHandoff {
         URI uri = parseUri(url.trim());
         if (uri == null || uri.isOpaque()) return null;
         String path = uri.getRawPath();
-        if (path == null || !path.startsWith("/api/host/oauth/") || !path.endsWith("/start")) {
+        if (path == null
+                || !path.startsWith(OAUTH_START_PREFIX)
+                || !path.endsWith(OAUTH_START_SUFFIX)) {
             return null;
         }
-        String middle = path.substring("/api/host/oauth/".length(), path.length() - "/start".length());
+        String middle =
+                path.substring(
+                        OAUTH_START_PREFIX.length(), path.length() - OAUTH_START_SUFFIX.length());
         if (middle.isEmpty() || middle.indexOf('/') >= 0 || middle.contains("..")) return null;
         return PROVIDER_ID.matcher(middle).matches() ? middle : null;
     }
@@ -148,9 +159,8 @@ final class OidcHandoff {
         if (normalizedOrigin == null) return null;
         String returnTo = "/device?code=" + urlEncode(formatted);
         return normalizedOrigin
-            + "/api/host/oauth/"
-            + provider
-            + "/start?return_to="
+            + Endpoints.Host.oauthByProviderStart(provider)
+            + "?return_to="
             + urlEncode(returnTo);
     }
 

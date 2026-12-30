@@ -42,10 +42,11 @@ fix: ui-deps desktop-deps android-deps
     pnpm --dir apps/desktop exec biome check --write .
     pnpm --dir apps/android exec biome check --write .
 
-# Regenerate committed TypeScript wire types and desktop preload channels.
+# Regenerate committed TypeScript wire types, cross-stack endpoint paths, and
+# desktop preload channels.
 [group('dev')]
 codegen:
-    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; TS_RS_EXPORT_DIR="$tmp" cargo run --locked -q -p neha-wire --bin neha-wire && rm -rf ui/src/generated && cp -R "$tmp" ui/src/generated
+    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; mkdir -p "$tmp/ui"; NEHA_WIRE_ROOT="$tmp" TS_RS_EXPORT_DIR="$tmp/ui" cargo run --locked -q -p neha-wire --bin neha-wire && rm -rf ui/src/generated && cp -R "$tmp/ui" ui/src/generated && cp "$tmp/apps/desktop/src/generated/endpoints.js" apps/desktop/src/generated/endpoints.js && cp "$tmp/apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java" apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java
     pnpm --dir apps/desktop run channels
 
 # Build `neha` and the browser client, then run the server-only end-to-end smoke gate.
@@ -112,13 +113,13 @@ clippy-default-features:
         fi
     cargo clippy --locked --workspace -- -D warnings
 
-# Regenerate the client's wire types from the Rust definitions and fail when
-# the committed files differ. The export runs in one process into a fresh
-# directory, so the comparison also catches a removed type's stale file and a
-# generated file nobody committed.
+# Regenerate the client's wire types and cross-stack endpoint paths from the
+# Rust definitions and fail when the committed files differ. The export runs
+# in one process into a fresh directory, so the comparison also catches a
+# removed type's stale file and a generated file nobody committed.
 [group('check')]
 wire-types:
-    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; TS_RS_EXPORT_DIR="$tmp" cargo run --locked -q -p neha-wire --bin neha-wire; diff -ru ui/src/generated "$tmp"
+    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; mkdir -p "$tmp/ui"; NEHA_WIRE_ROOT="$tmp" TS_RS_EXPORT_DIR="$tmp/ui" cargo run --locked -q -p neha-wire --bin neha-wire && diff -ru ui/src/generated "$tmp/ui" && diff -u apps/desktop/src/generated/endpoints.js "$tmp/apps/desktop/src/generated/endpoints.js" && diff -u apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java "$tmp/apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java"
 
 # Install the browser client's locked dependencies.
 [group('check')]

@@ -57,9 +57,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "spaces.remove.local": "spaces.remove.local",
   "spaces.remove.not_saved": "spaces.remove.notSaved",
   "spaces.remove.cleanup_failed": "spaces.remove.cleanupFailed",
-  "spaces.remove.failed": "spaces.remove.failed",
   "spaces.rename.local": "spaces.rename.local",
-  "spaces.rename.failed": "spaces.rename.failed",
   "spaces.root.missing": "spaces.root.missing",
   "spaces.root.open_failed": "spaces.add.yourSpacesFailed",
   // `local.start_failed` is intentionally absent: the recovery page and the
@@ -76,7 +74,6 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "local_recovery.scope_changed": "desktop.recovery.scopeChanged",
   "local_recovery.forbidden": "desktop.recovery.failed",
   "local_recovery.logs_failed": "desktop.recovery.logsFailed",
-  "spaces.sync.failed": "spaces.sync.failed",
 };
 
 const WARNING_KEYS: Record<string, MessageKey> = {
