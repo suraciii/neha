@@ -503,9 +503,9 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
     match click {
         WireAction::Screen {
             command:
-                neha_computer::screen_driver::ScreenCommand::Pointer {
+                neha::computer::ScreenCommand::Pointer {
                     pointer:
-                        neha_computer::screen_driver::Pointer::Click {
+                        neha::computer::Pointer::Click {
                             x: 10,
                             y: 20,
                             button: 1,
@@ -520,7 +520,7 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
         matches!(
             typed,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Type { ref text },
+                command: neha::computer::ScreenCommand::Type { ref text },
             } if text == "hello"
         ),
         "the batch types next: {typed:?}"
@@ -530,7 +530,7 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
         matches!(
             key,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Key { ref keys },
+                command: neha::computer::ScreenCommand::Key { ref keys },
             } if keys == "Return"
         ),
         "the batch presses the key third: {key:?}"
@@ -540,7 +540,7 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
         matches!(
             cursor,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::CursorPosition,
+                command: neha::computer::ScreenCommand::CursorPosition,
             }
         ),
         "the batch reads the pointer last: {cursor:?}"
@@ -551,7 +551,7 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
         matches!(
             shot,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the batch takes its trailing picture last: {shot:?}"
@@ -626,7 +626,7 @@ async fn a_failed_screen_act_stops_without_a_trailing_picture() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Type { .. },
+                command: neha::computer::ScreenCommand::Type { .. },
             }
         ),
         "the batch types second: {action:?}"

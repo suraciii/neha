@@ -1952,7 +1952,7 @@ SQL
 if [[ ${SKIP_BUILD:-0} != 1 ]]; then
   unset CARGO_TARGET_DIR
   cargo build --locked -p neha-app --features postgres
-  cargo build --locked -p neha-computer --bin neha-worker --features daemon
+  cargo build --locked -p neha-computer-daemon --bin neha-worker
   cargo build --locked -p neha-supervisor-k8s
 fi
 binary="$repo/target/debug/neha"

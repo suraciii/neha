@@ -33,7 +33,6 @@ pub(crate) const MAX_TRANSCRIPT_READ_BYTES: usize = 8 * 1024 * 1024;
 /// The most decompressed text one DSH read accepts.
 const MAX_TRANSCRIPT_DECOMPRESSED_BYTES: usize = 8 * 1024 * 1024;
 /// The most bytes one historical transcript file may occupy.
-#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 const MAX_HISTORICAL_TRANSCRIPT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// The most bytes one transcript header probe reads.
 const MAX_TRANSCRIPT_HEAD_BYTES: usize = 256 * 1024;
@@ -884,7 +883,6 @@ impl LocalRuntime {
 }
 
 /// Reads one historical transcript slice for the read-only RPC.
-#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 pub(crate) async fn read_historical_slice(
     runtime: &LocalRuntime,
     tool: CodingAgentKind,
@@ -1046,7 +1044,6 @@ fn system_time_to_timestamp(time: SystemTime) -> Option<Timestamp> {
 enum LocateOutcome {
     Found(PathBuf),
     Missing,
-    #[cfg_attr(not(feature = "daemon"), allow(dead_code))]
     Unsafe(String),
 }
 
@@ -1784,7 +1781,6 @@ struct BoundedRead {
     truncated: bool,
 }
 
-#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 struct HistoricalRead {
     bytes: Vec<u8>,
     truncated: bool,
@@ -1861,7 +1857,6 @@ fn read_transcript_bytes(
     Ok(Some(read))
 }
 
-#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 fn read_historical_bytes(
     context: &TranscriptContext,
     kind: CodingAgentKind,

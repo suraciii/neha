@@ -18,6 +18,7 @@ test-support = [
     "neha-net/test-support",
     "neha-space/test-support",
     "neha-computer/test-support",
+    "neha-computer-daemon/test-support",
     "neha-record/test-support",
     "neha-record-sql/test-support",
 ]
@@ -57,7 +58,8 @@ hyper-util = { workspace = true, features = ["tokio"] }
 jiff.workspace = true
 libc.workspace = true
 neha = { path = "../neha" }
-neha-computer = { path = "../neha-computer", features = ["daemon"] }
+neha-computer = { path = "../neha-computer" }
+neha-computer-daemon = { path = "../neha-computer-daemon" }
 neha-crypto = { path = "../neha-crypto" }
 neha-deployment = { path = "../neha-deployment" }
 neha-gateway = { path = "../neha-gateway", optional = true }

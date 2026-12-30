@@ -13,7 +13,7 @@ use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, ServerFrame};
-use neha_computer::daemon::bot::open_upload_body;
+use neha_computer_daemon::daemon::bot::open_upload_body;
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
@@ -340,7 +340,7 @@ pub(crate) fn restrict(_path: &Path, _mode: u32) -> Result<()> {
 
 /// Returns an HTTP client targeting `url`, pinning `*.localhost` to loopback.
 fn space_http_client(url: &str) -> Result<reqwest::Client> {
-    neha_computer::daemon::resolve_localhost_subdomain(
+    neha_computer_daemon::daemon::resolve_localhost_subdomain(
         crate::direct::with_gate_cookie(reqwest::Client::builder(), url),
         url,
     )
@@ -412,7 +412,7 @@ struct ChannelPatchBody<'a> {
 
 /// Returns a request client whose deadline bounds one channel API exchange.
 fn channel_client(url: &str, timeout: Duration) -> Result<reqwest::Client> {
-    neha_computer::daemon::resolve_localhost_subdomain(
+    neha_computer_daemon::daemon::resolve_localhost_subdomain(
         crate::direct::with_gate_cookie(reqwest::Client::builder().timeout(timeout), url),
         url,
     )
@@ -661,7 +661,7 @@ pub struct PairedComputer {
 /// plain `http://` on a loopback host with no ambient HTTP proxy (redirects are
 /// disabled so TLS can never be negotiated).
 pub(crate) fn no_redirect_http_builder(url: &str) -> reqwest::ClientBuilder {
-    let builder = neha_computer::daemon::resolve_localhost_subdomain(
+    let builder = neha_computer_daemon::daemon::resolve_localhost_subdomain(
         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
         url,
     );
@@ -669,7 +669,7 @@ pub(crate) fn no_redirect_http_builder(url: &str) -> reqwest::ClientBuilder {
         parsed.scheme() == "http"
             && parsed
                 .host_str()
-                .is_some_and(neha_computer::daemon::is_loopback_host)
+                .is_some_and(neha_computer_daemon::daemon::is_loopback_host)
     });
     let has_http_proxy =
         std::env::var_os("HTTP_PROXY").is_some() || std::env::var_os("http_proxy").is_some();
@@ -1100,7 +1100,7 @@ pub struct BotSession {
     /// The public Host an internal Space origin needs.
     host: Option<String>,
     /// The local bridge capability a direct daemon handed this shell.
-    bridge: Option<neha_computer::daemon::BotBridge>,
+    bridge: Option<neha_computer_daemon::daemon::BotBridge>,
     /// Bot credentials never travel through an environment proxy.
     client: reqwest::Client,
 }
@@ -1201,10 +1201,10 @@ impl BotSession {
         // A direct Local Computer's daemon hands its Bot shells the local
         // bridge origin and its gate cookie. Both bind to the exact bridge
         // origin; the bridge expects its own Host, not the public one.
-        let bridge = neha_computer::daemon::BotBridge::from_env(&url);
+        let bridge = neha_computer_daemon::daemon::BotBridge::from_env(&url);
         let host = if bridge.is_some() { None } else { host };
 
-        let client = neha_computer::daemon::resolve_localhost_subdomain(
+        let client = neha_computer_daemon::daemon::resolve_localhost_subdomain(
             reqwest::Client::builder().no_proxy(),
             &url,
         )
@@ -2122,7 +2122,7 @@ async fn accepted_session(response: reqwest::Response) -> Result<reqwest::Respon
 /// retrying the same credential cannot help; a network failure stays what it
 /// is, because the Space may come back.
 fn session_refused(error: &anyhow::Error) -> Option<anyhow::Error> {
-    match neha_computer::daemon::http_status(error)? {
+    match neha_computer_daemon::daemon::http_status(error)? {
         status if status == tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED => {
             Some(anyhow::anyhow!(SESSION_ENDED))
         }
@@ -2149,7 +2149,7 @@ pub(crate) async fn connect(credential: &Credential) -> Result<Socket> {
                 .context("the bridge gate cookie is not usable")?,
         );
     }
-    let (mut socket, _) = neha_computer::daemon::connect_websocket(request, None, false)
+    let (mut socket, _) = neha_computer_daemon::daemon::connect_websocket(request, None, false)
         .await
         .map_err(|error| {
             let error = anyhow::Error::new(error);
@@ -2490,7 +2490,7 @@ mod tests {
             token: "bot-token".to_owned(),
             chat: None,
             host: None,
-            bridge: Some(neha_computer::daemon::BotBridge::new(
+            bridge: Some(neha_computer_daemon::daemon::BotBridge::new(
                 origin,
                 "_neha_bridge_gate=gate-secret",
             )),

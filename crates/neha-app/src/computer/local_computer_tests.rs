@@ -8,16 +8,16 @@ use std::time::Duration;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::id::Id;
 use neha_computer::channel::AccessFrame;
-use neha_computer::daemon::test_support as daemon_fixtures;
-use neha_computer::daemon::{
-    Config, config_directory_from, is_loopback_space_url, normalized_any_space_url,
-    normalized_space_url, standard_config_directory,
-};
-use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{
     Action, ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DeviceFrame, HostFrame,
     LocalRuntime, ToolOutput, WireAction,
 };
+use neha_computer_daemon::daemon::test_support as daemon_fixtures;
+use neha_computer_daemon::daemon::{
+    Config, config_directory_from, is_loopback_space_url, normalized_any_space_url,
+    normalized_space_url, standard_config_directory,
+};
+use neha_computer_daemon::screen_driver::{Pointer, ScreenCommand};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::pairing::{

@@ -1498,7 +1498,7 @@ async fn a_two_call_reply_never_clicks_from_the_picture_it_took() {
         matches!(
             click,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the later decision's click reaches the Computer: {click:?}"
@@ -1698,7 +1698,7 @@ async fn a_takeover_during_a_batch_stops_its_trailing_picture() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Wait { .. }
+                command: neha::computer::ScreenCommand::Wait { .. }
             }
         ),
         "{action:?}"
@@ -1767,7 +1767,7 @@ async fn a_first_reply_with_no_handoff_clicks_as_before() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the click reaches the Computer: {action:?}"
@@ -1861,7 +1861,7 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the next action to reach the Computer is the fresh look: {look:?}"
@@ -1952,7 +1952,7 @@ async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::CursorPosition,
+                command: neha::computer::ScreenCommand::CursorPosition,
             }
         ),
         "the batch reads the pointer first: {action:?}"
@@ -2031,7 +2031,7 @@ async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the run observes the screen before any later input: {look:?}"
@@ -2055,7 +2055,7 @@ async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the click from the fresh picture runs: {action:?}"
@@ -2242,7 +2242,7 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
         matches!(
             look,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ),
         "the resumed run looks again before its next input: {look:?}"
@@ -2263,7 +2263,7 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
         matches!(
             action,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the click from the fresh picture runs: {action:?}"
@@ -2381,7 +2381,7 @@ async fn a_delayed_screenshot_result_is_not_fresher_than_its_picture() {
         matches!(
             click,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the later decision's click reaches the Computer: {click:?}"
@@ -2443,7 +2443,7 @@ async fn a_run_with_no_control_activity_never_stands_aside() {
         matches!(
             click,
             WireAction::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer { .. },
+                command: neha::computer::ScreenCommand::Pointer { .. },
             }
         ),
         "the click from the fresh picture runs: {click:?}"

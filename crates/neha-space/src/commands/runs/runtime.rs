@@ -13,10 +13,10 @@ use base64::Engine as _;
 use std::time::Duration;
 
 use neha::computer::SecretText;
+use neha::computer::{Pointer, ScreenCommand};
 use neha::id::Id;
 use neha::record::EventKind;
 use neha::vault::SecretString;
-use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
 use neha_loop::model::ReasoningCapture;
 use neha_loop::run::Runtime;

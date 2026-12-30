@@ -50,7 +50,7 @@ final-status-level = "slow"
 failure-output = "immediate-final"
 
 [[profile.ci.overrides]]
-filter = 'package(neha-computer) & kind(test) & test(/^(screen::chromium_|screen::the_hosted_browser_)/)'
+filter = 'package(neha-computer-daemon) & kind(test) & test(/^(screen::chromium_|screen::the_hosted_browser_)/)'
 test-group = "hosted-browser"
 threads-required = 4
 

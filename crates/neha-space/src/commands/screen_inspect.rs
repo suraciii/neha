@@ -8,10 +8,10 @@
 
 use std::time::Duration;
 
+use neha::computer::ScreenCommand;
 use neha::id::Id;
 use neha::record::{LocalExecutionPolicy, RuleEffect, RunWaitReason};
 use neha_computer::picture::encode_vision;
-use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{Action, ActionStatus, ComputerRuntime as _, Picture};
 use neha_record::state::{RuleView, RunStatus, State, StateAccess as _};
 

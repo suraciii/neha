@@ -218,9 +218,9 @@ struct HostInner {
     /// The test-only rendezvous points installed on this host.
     #[cfg(test)]
     test_hooks: HostTestHooks,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     tasks_spawned: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     tasks_reaped: std::sync::atomic::AtomicUsize,
 }
 
@@ -494,9 +494,9 @@ impl McpHost {
                 next_slot_id: AtomicU64::new(next_slot_id),
                 #[cfg(test)]
                 test_hooks: HostTestHooks::default(),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 tasks_spawned: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 tasks_reaped: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
@@ -518,27 +518,27 @@ impl McpHost {
                 next_slot_id: AtomicU64::new(0),
                 #[cfg(test)]
                 test_hooks: HostTestHooks::default(),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 tasks_spawned: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 tasks_reaped: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_task_spawned(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_task_spawned(&self) {
         self.inner.tasks_spawned.fetch_add(1, Ordering::SeqCst);
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_task_reaped(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_task_reaped(&self) {
         self.inner.tasks_reaped.fetch_add(1, Ordering::SeqCst);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(not(all(unix, feature = "test-support")), allow(dead_code))]
-    pub(crate) fn task_counts_for_test(&self) -> (usize, usize) {
+    pub fn task_counts_for_test(&self) -> (usize, usize) {
         (
             self.inner.tasks_spawned.load(Ordering::SeqCst),
             self.inner.tasks_reaped.load(Ordering::SeqCst),

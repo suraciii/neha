@@ -3068,7 +3068,7 @@ async fn ephemeral_only_otp_request_types_blindly_without_second_approval_and_cl
                 id,
                 action:
                     WireAction::Screen {
-                        command: neha_computer::screen_driver::ScreenCommand::TypeSecret { text },
+                        command: neha::computer::ScreenCommand::TypeSecret { text },
                         ..
                     },
                 ..
@@ -3248,7 +3248,7 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
                 id,
                 action:
                     WireAction::Screen {
-                        command: neha_computer::screen_driver::ScreenCommand::TypeSecret { text },
+                        command: neha::computer::ScreenCommand::TypeSecret { text },
                         ..
                     },
                 ..
@@ -3430,7 +3430,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                 id,
                 action:
                     WireAction::Screen {
-                        command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. },
+                        command: neha::computer::ScreenCommand::AppWindows { .. },
                         ..
                     },
                 ..
@@ -3473,8 +3473,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                 id,
                 action:
                     WireAction::Screen {
-                        command:
-                            neha_computer::screen_driver::ScreenCommand::AppTypeSecret { target, text },
+                        command: neha::computer::ScreenCommand::AppTypeSecret { target, text },
                         ..
                     },
                 ..

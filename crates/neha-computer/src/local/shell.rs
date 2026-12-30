@@ -39,8 +39,7 @@ use super::{ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest};
 
 mod env;
 pub(super) use env::is_neha_env_key;
-#[cfg(feature = "daemon")]
-pub(crate) use env::worker_tool_capabilities;
+pub use env::worker_tool_capabilities;
 #[cfg(all(test, unix))]
 mod env_tests;
 mod sandbox;

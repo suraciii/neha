@@ -181,7 +181,7 @@ fn resolve_directory(
             )
         });
     }
-    neha_computer::daemon::config_directory()
+    neha_computer_daemon::daemon::config_directory()
 }
 
 /// The Neha desktop app's Electron user data directory, when it can be found.

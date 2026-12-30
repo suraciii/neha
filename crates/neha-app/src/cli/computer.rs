@@ -594,7 +594,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             None => computer_runtime::pairings()?,
         },
         ComputerCommand::Unpair { space } => computer_runtime::unpair(&space)?,
-        ComputerCommand::Worker => neha_computer::daemon::worker().await?,
+        ComputerCommand::Worker => neha_computer_daemon::daemon::worker().await?,
         ComputerCommand::ProbeScreen
         | ComputerCommand::CaptureScreen
         | ComputerCommand::PickDesktop => {

@@ -624,9 +624,9 @@ fn decode_tail_lossy(bytes: &[u8]) -> String {
 /// Only the tests use it, in place of a filesystem such as `/proc`: a
 /// platform without it would answer "gone" for every process, and a test
 /// that relies on the file would prove nothing there.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(unsafe_code)]
-pub(crate) fn process_alive(pid: u32) -> bool {
+pub fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: signal zero checks that the process exists and changes
@@ -666,8 +666,8 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 ///
 /// Only the tests use it. A command creates its pid file before it writes the
 /// id, so a test that only waits for the file to exist can read it empty.
-#[cfg(test)]
-pub(crate) async fn wait_for_pid(path: &std::path::Path) -> u32 {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn wait_for_pid(path: &std::path::Path) -> u32 {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if let Ok(text) = std::fs::read_to_string(path)
@@ -684,8 +684,8 @@ pub(crate) async fn wait_for_pid(path: &std::path::Path) -> u32 {
 }
 
 /// Waits until no process has this id any more. Only the tests use it.
-#[cfg(test)]
-pub(crate) async fn wait_for_exit(pid: u32) {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn wait_for_exit(pid: u32) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     while process_alive(pid) {
         assert!(

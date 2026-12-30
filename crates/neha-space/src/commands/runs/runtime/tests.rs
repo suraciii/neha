@@ -1409,7 +1409,7 @@ async fn vault_delivery_follows_the_action_not_the_selection() {
     // A screen action receives none either.
     let (shot, ()) = tokio::join!(
         runtime.execute(Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+            command: neha::computer::ScreenCommand::Screenshot,
         }),
         async {
             let neha_computer::channel::HostFrame::Action {

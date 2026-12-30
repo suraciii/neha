@@ -565,9 +565,9 @@ test-bwrap:
     export NEHA_TEST_BWRAP=1
     export RUST_MIN_STACK=8388608
     cargo nextest run --locked \
-        -p neha-computer -p neha-sandbox -p neha-app \
+        -p neha-computer -p neha-computer-daemon -p neha-sandbox -p neha-app \
         --all-features --no-fail-fast \
-        -E 'package(neha-computer) | package(neha-sandbox) | (package(neha-app) & binary(it) & test(/cli::local_computers|cli::approvals|cli::groups|cli::files_access|cli::local_stop|an_owner_revokes_a_local_computer_and_its_daemon_stops/))'
+        -E 'package(neha-computer) | package(neha-computer-daemon) | package(neha-sandbox) | (package(neha-app) & binary(it) & test(/cli::local_computers|cli::approvals|cli::groups|cli::files_access|cli::local_stop|an_owner_revokes_a_local_computer_and_its_daemon_stops/))'
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]

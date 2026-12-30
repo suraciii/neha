@@ -8,117 +8,40 @@ publish.workspace = true
 
 [package.metadata.arch]
 layer = "infra"
+base = true
 
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
-# turns it on; a production build does not compile it. It also lets the
-# `neha-worker` binary honor the test-only archive path, size-limit, and
-# termination-log environment overrides; without it a production build always
-# uses `/workspace`, the fixed 4.8 GB limit, and `/dev/termination-log`.
+# turns it on; a production build does not compile it.
 test-support = []
 
-# The channel to a Space, the Worker daemon, the internal archive transfer
-# commands, and the `neha-worker` multicall binary. It stays off by default so
-# `neha-space` never links the WebSocket/TLS client stack a daemon needs.
-# The loop crate depends only on the `neha::computer` vocabulary.
-daemon = [
-    "dep:anyhow",
-    "dep:futures-util",
-    "dep:json-subscriber",
-    "dep:neha-crypto",
-    "dep:opentelemetry",
-    "dep:opentelemetry_sdk",
-    "dep:rand",
-    "dep:reqwest",
-    "dep:rustls",
-    "dep:socket2",
-    "dep:tar",
-    "dep:tokio-tungstenite",
-    "dep:tracing-opentelemetry",
-    "dep:tracing-subscriber",
-    "dep:zstd",
-    "tokio/io-std",
-    "tokio/rt-multi-thread",
-]
-
 [dependencies]
-anyhow = { workspace = true, optional = true }
 base64.workspace = true
 flate2.workspace = true
-futures-util = { workspace = true, optional = true }
-json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"], optional = true }
+image.workspace = true
 neha = { path = "../neha" }
-# The self-update engine verifies release manifests with the shared Ed25519
-# module; nothing else in this crate needs the crypto crate.
-neha-crypto = { path = "../neha-crypto", optional = true }
 neha-sandbox = { path = "../neha-sandbox" }
-opentelemetry = { workspace = true, optional = true }
-opentelemetry_sdk = { workspace = true, optional = true }
-rand = { workspace = true, optional = true }
-reqwest = { workspace = true, features = ["json", "query", "rustls", "stream"], optional = true }
-rustls = { workspace = true, features = ["aws-lc-rs"], optional = true }
 ruzstd.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-socket2 = { workspace = true, optional = true }
-tar = { workspace = true, optional = true }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"], optional = true }
 tracing.workspace = true
-tracing-opentelemetry = { workspace = true, optional = true }
-tracing-subscriber = { workspace = true, optional = true }
 zeroize.workspace = true
-zstd = { version = "0.13", default-features = false, optional = true }
 
-# The screen: pixels and JPEG on every machine the desktop runs on, input only
-# on a machine with an X server to inject into.
-image.workspace = true
 vt100 = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["process"] }
-# `randr` moves a Hosted desktop to another tier while its X server runs.
-x11rb = { workspace = true, features = ["randr"] }
-# A Wayland Local screen reads screenshots and injects input through the
-# desktop portal; it does not link the PipeWire client libraries.
-ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screenshot", "screencast", "remote_desktop"] }
-# The Hosted desktop's in-process IBus engine talks to the private ibus-daemon
-# over zbus, the same D-Bus stack ashpd already brings in.
-zbus = { version = "6", default-features = false, features = ["service", "tokio"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-core-graphics = { version = "0.25", features = ["elcapitan", "highsierra"] }
-screencapturekit = { version = "12.0.1", features = ["macos_14_0"] }
-
 [target.'cfg(windows)'.dependencies]
-scopeguard = "1"
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))'.dependencies]
-sysinfo.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
 base64.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "test-util"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-sysinfo.workspace = true
-
-# The Worker image's multicall binary: the Computer daemon and the three Bot
-# CLI commands. The daemon feature is required, so a default build stays slim.
-[[bin]]
-name = "neha-worker"
-path = "src/bin/neha-worker.rs"
-required-features = ["daemon"]
-doc = false
 
 # The integration tests live in one binary and need the `test-support` feature.
 [[test]]
@@ -132,7 +55,7 @@ required-features = ["test-support"]
 # skill script's verified bytes, and keeping the verified Bot folder descriptor
 # open across the sandbox exec so bubblewrap binds that object instead of a
 # path it can no longer trust. Windows and macOS allow it locally in their
-# filesystem, screen, and process FFI modules; the Job Object wrapper lives in
+# filesystem and process FFI modules; the Job Object wrapper lives in
 # `neha-sandbox`.
 [lints.rust]
 unsafe_code = "deny"

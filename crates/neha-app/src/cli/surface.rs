@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 use clap::Command;
-use neha_computer::daemon::bot::{BOT_CLI_SYNTAX_LINES, BotCliFamily, find_bot_cli_family};
+use neha_computer_daemon::daemon::bot::{BOT_CLI_SYNTAX_LINES, BotCliFamily, find_bot_cli_family};
 
 use super::{Top, audio, board, chats, pages};
 
@@ -754,7 +754,7 @@ mod tests {
     use std::ffi::OsString;
 
     use clap::{CommandFactory as _, Parser as _};
-    use neha_computer::daemon::bot::{BOT_CLI_FAMILIES, BOT_CLI_SYNTAX_LINES};
+    use neha_computer_daemon::daemon::bot::{BOT_CLI_FAMILIES, BOT_CLI_SYNTAX_LINES};
 
     use super::{
         COMPUTER_COMMAND_GROUPS, PreParseAction, TOP_COMMAND_GROUPS,

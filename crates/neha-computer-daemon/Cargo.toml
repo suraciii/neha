@@ -1,0 +1,106 @@
+[package]
+name = "neha-computer-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "infra"
+
+[features]
+# What the integration tests need from inside the crate. `cargo test --all-features`
+# turns it on; a production build does not compile it. It also lets the
+# `neha-worker` binary honor the test-only archive path, size-limit, and
+# termination-log environment overrides; without it a production build always
+# uses `/workspace`, the fixed 4.8 GB limit, and `/dev/termination-log`.
+test-support = ["neha-computer/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+image.workspace = true
+json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"] }
+neha = { path = "../neha" }
+# The self-update engine verifies release manifests with the shared Ed25519
+# module; nothing else in this crate needs the crypto crate.
+neha-computer = { path = "../neha-computer" }
+neha-crypto = { path = "../neha-crypto" }
+# The Windows screen driver contains its child driver in a Job Object.
+neha-sandbox = { path = "../neha-sandbox" }
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+rand.workspace = true
+reqwest = { workspace = true, features = ["json", "query", "rustls", "stream"] }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+# `randr` moves a Hosted desktop to another tier while its X server runs.
+x11rb = { workspace = true, features = ["randr"] }
+# A Wayland Local screen reads screenshots and injects input through the
+# desktop portal; it does not link the PipeWire client libraries.
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screenshot", "screencast", "remote_desktop"] }
+# The Hosted desktop's in-process IBus engine talks to the private ibus-daemon
+# over zbus, the same D-Bus stack ashpd already brings in.
+zbus = { version = "6", default-features = false, features = ["service", "tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = { version = "0.25", features = ["elcapitan", "highsierra"] }
+screencapturekit = { version = "12.0.1", features = ["macos_14_0"] }
+
+[target.'cfg(windows)'.dependencies]
+scopeguard = "1"
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))'.dependencies]
+sysinfo.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+neha-computer = { path = "../neha-computer", features = ["test-support"] }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+sysinfo.workspace = true
+
+# The Worker image's multicall binary: the Computer daemon and the three Bot
+# CLI commands.
+[[bin]]
+name = "neha-worker"
+path = "src/bin/neha-worker.rs"
+doc = false
+
+# The integration tests live in one binary and need the `test-support` feature.
+[[test]]
+name = "it"
+required-features = ["test-support"]
+
+# The workspace forbids unsafe code; this crate denies it too, and only the
+# OS FFI leaf modules and narrow syscall helpers allow it locally: killing a
+# shell's whole process group, writing through directory file descriptors so no
+# symlink or hard link is followed, and the platform screen and input FFI.
+[lints.rust]
+unsafe_code = "deny"

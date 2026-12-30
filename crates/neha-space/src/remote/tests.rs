@@ -289,7 +289,7 @@ async fn only_a_shell_or_skill_script_carries_vault_delivery() {
         async move {
             runtime
                 .execute(Action::Screen {
-                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                    command: neha::computer::ScreenCommand::Screenshot,
                 })
                 .await
         }
@@ -909,7 +909,7 @@ async fn screenshot(
     let waiting = tokio::spawn(async move {
         runtime
             .execute(Action::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             })
             .await
     });
@@ -918,7 +918,7 @@ async fn screenshot(
             && matches!(
                 action,
                 neha_computer::channel::WireAction::Screen {
-                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                    command: neha::computer::ScreenCommand::Screenshot,
                 }
             )
         {
@@ -1135,7 +1135,7 @@ async fn a_document_result_for_another_action_is_refused_and_its_pictures_never_
         ),
         (
             Action::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             },
             "a screenshot",
         ),
