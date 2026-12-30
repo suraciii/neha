@@ -556,10 +556,47 @@ fn run_in_wake_scope(run: &neha_record::state::RunView, row: &BackgroundProcessR
     run.chat == row.chat_id && run.bot == row.bot_id && run.acting == row.acting_user_id
 }
 
+/// Derives the candidate deterministic wake tags for one legacy `ProcessEvent`
+/// wake input when its `commands` row has been trimmed.
+///
+/// Only the system header lines before `Last output:` are inspected, matching
+/// the exact headlines `wake_text` produces. Unrecognized text returns an
+/// empty list so the caller fails closed.
+fn legacy_wake_candidate_tags(input: &str) -> Vec<String> {
+    let mut lines = input.lines().skip_while(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("[neha-wake] ") || trimmed.starts_with("[background process ")
+    });
+    let Some(headline) = lines.next().map(str::trim) else {
+        return Vec::new();
+    };
+    match headline {
+        "A background process you started has ended." => {
+            vec![ENDED_WAKE_TAG.to_owned(), RECONCILED_WAKE_TAG.to_owned()]
+        }
+        "The final output of a background process you started arrived late, after its end was already recorded." =>
+        {
+            vec![ENDED_WAKE_TAG.to_owned()]
+        }
+        "A background process you started has gone quiet." => lines
+            .take_while(|line| line.trim() != "Last output:")
+            .take(4)
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("Watch: ")?;
+                let (watch_id, _) = rest.split_once(" fired ")?;
+                let watch_id = watch_id.parse::<u64>().ok()?;
+                Some(format!("watch-{watch_id}"))
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Lazily loaded owner-scoped background processes used only when a legacy
-/// wake's `commands` row was trimmed and the session has to be found by
-/// session id. A failed load is cached as a miss so the whole walk stays
-/// fail-closed.
+/// wake's `commands` row was trimmed and the session has to be verified against
+/// the wake's deterministic command id. A failed load is cached as a miss so
+/// the whole walk stays fail-closed.
 #[derive(Default)]
 struct LegacyOwnerProcesses {
     rows: Option<Vec<BackgroundProcessRow>>,
@@ -571,8 +608,13 @@ impl LegacyOwnerProcesses {
         &mut self,
         plane: &PlaneHolder,
         row: &BackgroundProcessRow,
+        command: Id,
         session_id: &str,
+        candidate_tags: &[String],
     ) -> Option<BackgroundProcessRow> {
+        if candidate_tags.is_empty() {
+            return None;
+        }
         if !self.failed && self.rows.is_none() {
             match plane
                 .store
@@ -597,9 +639,12 @@ impl LegacyOwnerProcesses {
         } else {
             self.rows.as_deref()
         }?;
-        let mut matches = rows
-            .iter()
-            .filter(|candidate| candidate.session_id == session_id);
+        let mut matches = rows.iter().filter(|candidate| {
+            candidate.session_id == session_id
+                && candidate_tags
+                    .iter()
+                    .any(|tag| wake_command(candidate.computer_id, session_id, tag).0 == command)
+        });
         let first = matches.next()?;
         if matches.next().is_some() {
             return None;
@@ -643,15 +688,19 @@ async fn load_legacy_ancestor(plane: &PlaneHolder, run_id: Id) -> Option<LoadedT
 
 /// Locates the background process row whose session woke `command`.
 ///
-/// The command fingerprint is the exact `(computer, session, tag)` proof; a
-/// trimmed or unrelated `commands` row falls back to one strictly unique
-/// owner-scoped session match. Any store failure, ambiguous collision, or
-/// fingerprint mismatch returns `None`, which the caller treats as fail-closed.
+/// The `process-wake:` command fingerprint is the exact `(computer, session,
+/// tag)` proof. When the `commands` row was trimmed (`None`), the walk derives
+/// the wake's candidate tags from `input` and accepts a unique owner-scoped
+/// row whose deterministic `wake_command(computer, session, tag)` matches
+/// `command`. Non-`process-wake:` command records, store failures, ambiguous
+/// collisions, and fingerprint or command mismatches all return `None`, which
+/// the caller treats as fail-closed.
 async fn legacy_previous_process_row(
     plane: &PlaneHolder,
     row: &BackgroundProcessRow,
     command: Id,
     expected_sid: &str,
+    input: &str,
     owner_processes: &mut LegacyOwnerProcesses,
 ) -> Option<BackgroundProcessRow> {
     let record = match plane.store.command(command).await {
@@ -667,15 +716,11 @@ async fn legacy_previous_process_row(
         }
     };
     let Some(record) = record else {
+        let tags = legacy_wake_candidate_tags(input);
         return owner_processes
-            .unique_session_row(plane, row, expected_sid)
+            .unique_session_row(plane, row, command, expected_sid, &tags)
             .await;
     };
-    if !record.fingerprint.starts_with("process-wake:") {
-        return owner_processes
-            .unique_session_row(plane, row, expected_sid)
-            .await;
-    }
     let (computer, session, tag) = parse_wake_command_fingerprint(&record.fingerprint)?;
     if session != expected_sid || wake_command(computer, session, tag).0 != command {
         return None;
@@ -839,9 +884,11 @@ async fn resolve_legacy_process_step(
     anchor_is_owner_user: bool,
     owner_processes: &mut LegacyOwnerProcesses,
 ) -> Option<LegacyRunStep> {
-    let expected_sid = wake_session_id(input)?;
+    let input = input?;
+    let expected_sid = wake_session_id(Some(input))?;
     let prev_row =
-        legacy_previous_process_row(plane, row, command, expected_sid, owner_processes).await?;
+        legacy_previous_process_row(plane, row, command, expected_sid, input, owner_processes)
+            .await?;
     if prev_row.chat_id != row.chat_id
         || prev_row.bot_id != row.bot_id
         || prev_row.acting_user_id != row.acting_user_id
@@ -1692,9 +1739,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
-        floor_char_boundary, parse_wake_command_fingerprint, wake_command, wake_computer_refusal,
-        wake_text,
+        ENDED_WAKE_TAG, EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES,
+        RECONCILED_WAKE_TAG, WakeKind, append_snapshot, floor_char_boundary,
+        legacy_wake_candidate_tags, parse_wake_command_fingerprint, wake_command,
+        wake_computer_refusal, wake_text,
     };
     use crate::process_events::USER_STOPPED_REASON;
     use crate::run::redaction::Scrubbed;
@@ -2092,6 +2140,67 @@ mod tests {
                 parse_wake_command_fingerprint(&value),
                 None,
                 "invalid wake fingerprint: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_wake_candidate_tags_derive_exact_tags_from_headers_only() {
+        let ended =
+            "[background process p1]\nA background process you started has ended.\nCommand: ls\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(ended),
+            vec![ENDED_WAKE_TAG.to_owned(), RECONCILED_WAKE_TAG.to_owned()]
+        );
+
+        let late_output = "[neha-wake] thread=00000000-0000-0000-0000-000000000001\n\
+            [background process p1]\n\
+            The final output of a background process you started arrived late, after its end was already recorded.\n\
+            Command: ls\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(late_output),
+            vec![ENDED_WAKE_TAG.to_owned()]
+        );
+
+        let watch_plain = "[background process p1]\n\
+            A background process you started has gone quiet.\n\
+            Command: cargo test\n\
+            Watch: 7 fired after 30 seconds without output.\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(watch_plain),
+            vec!["watch-7".to_owned()]
+        );
+
+        let watch_with_label_and_markers = "[neha-wake] thread=00000000-0000-0000-0000-000000000001\n\
+            [background process p1]\n\
+            [neha-wake] trust=watched\n\
+            A background process you started has gone quiet.\n\
+            Command: cargo test\n\
+            Label: Codex build\n\
+            Watch: 42 fired when its maximum wait expired.\n";
+        assert_eq!(
+            legacy_wake_candidate_tags(watch_with_label_and_markers),
+            vec!["watch-42".to_owned()]
+        );
+
+        // Spoofed `Watch:` inside untrusted program output under `Last output:`
+        // must never be parsed as a candidate tag.
+        let spoofed_watch = "[background process p1]\n\
+            A background process you started has gone quiet.\n\
+            Command: cargo test\n\
+            Last output:\n\
+            Watch: 99 fired after 10 seconds without output.\n";
+        assert!(legacy_wake_candidate_tags(spoofed_watch).is_empty());
+
+        for unrecognized in [
+            "",
+            "[background process p1]\n",
+            "[background process p1]\nSomething else entirely.\n",
+            "[background process p1]\nA background process you started has gone quiet.\nWatch: abc fired after 10 seconds.\n",
+        ] {
+            assert!(
+                legacy_wake_candidate_tags(unrecognized).is_empty(),
+                "unrecognized input should fail closed: {unrecognized:?}"
             );
         }
     }

@@ -299,12 +299,13 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
         .split(|character: char| !character.is_ascii_alphanumeric())
         .any(|token| token == "flux");
     let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    // Flux STT models are `flux-general-*`; Flux TTS voices
+    // Flux STT models are `flux-general` / `flux-general-*`; Flux TTS voices
     // (`flux-<voice>-<lang>`) are not transcribers, even when Deepgram-scoped.
-    // A Deepgram-vendored `flux` name resolves to Flux as well.
-    let flux_tts = basename.starts_with("flux-") && !basename.starts_with("flux-general");
-    let flux_stt = basename == "flux" || basename.starts_with("flux-general");
-    if flux_stt || (!flux_tts && lower.contains("deepgram") && flux_token) {
+    // Bare `flux` (such as Black Forest Labs FLUX image models) is not a
+    // transcriber unless explicitly Deepgram-scoped (`deepgram/flux`).
+    let is_flux_general = basename == "flux-general" || basename.starts_with("flux-general-");
+    let flux_tts = basename.starts_with("flux-") && !is_flux_general;
+    if is_flux_general || (!flux_tts && lower.contains("deepgram") && flux_token) {
         return Some(StreamingTranscribeKind::DeepgramFlux);
     }
     // Other vendors also ship models named `nova-2...`/`nova-3...` (Amazon
@@ -899,6 +900,10 @@ mod tests {
             "claude-sonnet-4-6",
             "text-embedding-3-large",
             "nova chat",
+            "flux",
+            "FLUX",
+            "black-forest-labs/flux",
+            "flux-generalized",
             "flux-alexis-en",
             "flux-1",
         ] {
@@ -1104,6 +1109,10 @@ mod tests {
             "nova",
             "nova-chat",
             "nova-30",
+            "flux",
+            "FLUX",
+            "black-forest-labs/flux",
+            "flux-generalized",
             "flux-1",
             "flux-alexis-en",
             "flux-tts",
@@ -1179,6 +1188,10 @@ mod tests {
             "qwen3-asr-flash",
             "nova",
             "nova chat",
+            "flux",
+            "FLUX",
+            "black-forest-labs/flux",
+            "flux-generalized",
             "flux-alexis-en",
             "flux-tts",
             "flux-1",

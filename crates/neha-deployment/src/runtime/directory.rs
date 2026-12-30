@@ -1092,6 +1092,11 @@ fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
         HostingError::DirectoryUnavailable => {
             SpaceDirectoryError::unavailable("the Space directory is unavailable; try again")
         }
+        HostingError::SpaceRefused { .. } => SpaceDirectoryError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "space_store_refused",
+            "the Space cannot be opened safely; restore it from a backup",
+        ),
         HostingError::Unavailable(ref message) => {
             tracing::warn!(
                 target: "neha::hosting",

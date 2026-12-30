@@ -3553,10 +3553,18 @@ struct LegacyWakeSpec<'a> {
 }
 
 fn legacy_wake_events(spec: LegacyWakeSpec<'_>) -> Vec<EventDraft> {
+    let input = format!(
+        "[background process {}]\nA background process you started has ended.\n",
+        spec.session
+    );
+    legacy_wake_events_with_input(spec, input)
+}
+
+fn legacy_wake_events_with_input(spec: LegacyWakeSpec<'_>, input: String) -> Vec<EventDraft> {
     let LegacyWakeSpec {
         run,
         command,
-        session,
+        session: _,
         message,
         bot,
         chat,
@@ -3571,9 +3579,7 @@ fn legacy_wake_events(spec: LegacyWakeSpec<'_>) -> Vec<EventDraft> {
         "command": command,
         "message": message,
         "origin": RunOrigin::ProcessEvent,
-        "input": format!(
-            "[background process {session}]\nA background process you started has ended.\n"
-        ),
+        "input": input,
     });
     let mut finished = json!({
         "run": run,
@@ -4042,8 +4048,8 @@ async fn legacy_process_wake_lineage_crosses_hosted_and_granted_local_without_se
         )
         .await;
 
-    // An unrelated fingerprint at the wake command falls back to owner rows,
-    // where two "181" sessions collide and must fail closed.
+    // A non-`process-wake:` fingerprint at the wake command fails closed
+    // directly rather than falling back to owner rows.
     let collision_wake = Id::new();
     let collision_cmd = wake_command(local, "181", ENDED_WAKE_TAG).0;
     space
@@ -4284,7 +4290,7 @@ async fn legacy_process_wake_lineage_refuses_watcher_webhook_and_schedule_ancest
         ];
         drafts.extend(legacy_wake_events(LegacyWakeSpec {
             run: legacy_wake,
-            command: Id::new(),
+            command: wake_command(hosted, &p1, ENDED_WAKE_TAG).0,
             session: &p1,
             message: clean_msg,
             bot,
@@ -4555,7 +4561,7 @@ async fn legacy_process_wake_lineage_refuses_bot_handoff_ancestor() {
             "legacy-handoff-wake",
             legacy_wake_events(LegacyWakeSpec {
                 run: legacy_wake,
-                command: Id::new(),
+                command: wake_command(hosted, "handoff-p1", ENDED_WAKE_TAG).0,
                 session: "handoff-p1",
                 message: handoff_msg,
                 bot: bot_b,
@@ -4722,7 +4728,7 @@ async fn legacy_process_wake_lineage_refuses_ssh_and_foreign_local_ancestors() {
     let foreign_wake = Id::new();
     let mut wake_drafts = legacy_wake_events(LegacyWakeSpec {
         run: ssh_wake,
-        command: Id::new(),
+        command: wake_command(ssh, "ssh-p1", ENDED_WAKE_TAG).0,
         session: "ssh-p1",
         message: clean_msg,
         bot,
@@ -4733,7 +4739,7 @@ async fn legacy_process_wake_lineage_refuses_ssh_and_foreign_local_ancestors() {
     });
     wake_drafts.extend(legacy_wake_events(LegacyWakeSpec {
         run: foreign_wake,
-        command: Id::new(),
+        command: wake_command(foreign_local, "foreign-p1", ENDED_WAKE_TAG).0,
         session: "foreign-p1",
         message: clean_msg,
         bot,
@@ -4855,7 +4861,7 @@ async fn legacy_process_wake_lineage_fails_closed_for_missing_and_old_rows() {
     let pointed_wake = Id::new();
     let mut wake_drafts = legacy_wake_events(LegacyWakeSpec {
         run: missing_wake,
-        command: Id::new(),
+        command: wake_command(hosted, "missing-p1", ENDED_WAKE_TAG).0,
         session: "missing-p1",
         message: clean_msg,
         bot,
@@ -4866,7 +4872,7 @@ async fn legacy_process_wake_lineage_fails_closed_for_missing_and_old_rows() {
     });
     wake_drafts.extend(legacy_wake_events(LegacyWakeSpec {
         run: old_wake,
-        command: Id::new(),
+        command: wake_command(hosted, "old-p1", ENDED_WAKE_TAG).0,
         session: "old-p1",
         message: clean_msg,
         bot,
@@ -5005,7 +5011,7 @@ async fn legacy_process_wake_lineage_rejects_cycles_and_walks_at_most_32_hops() 
     let cycle_b = Id::new();
     drafts.extend(legacy_wake_events(LegacyWakeSpec {
         run: cycle_a,
-        command: Id::new(),
+        command: wake_command(hosted, "cycle-a", ENDED_WAKE_TAG).0,
         session: "cycle-a",
         message: clean_msg,
         bot,
@@ -5016,7 +5022,7 @@ async fn legacy_process_wake_lineage_rejects_cycles_and_walks_at_most_32_hops() 
     }));
     drafts.extend(legacy_wake_events(LegacyWakeSpec {
         run: cycle_b,
-        command: Id::new(),
+        command: wake_command(hosted, "cycle-b", ENDED_WAKE_TAG).0,
         session: "cycle-b",
         message: clean_msg,
         bot,
@@ -5041,7 +5047,7 @@ async fn legacy_process_wake_lineage_rejects_cycles_and_walks_at_most_32_hops() 
             let session = format!("{prefix}-{index}");
             drafts.extend(legacy_wake_events(LegacyWakeSpec {
                 run: wake_run,
-                command: Id::new(),
+                command: wake_command(hosted, &session, ENDED_WAKE_TAG).0,
                 session: &session,
                 message: clean_msg,
                 bot,
@@ -5274,5 +5280,213 @@ async fn legacy_process_wake_lineage_traverses_subagent_ancestors() {
         process_wake_for_session(&state, "sub-p1"),
         true,
         "legacy lineage through a cold Subagent",
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_trimmed_fallback_prevents_aliasing_and_verifies_wake_tags() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let other_computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+
+    let mut base = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "build and watch"}),
+        ),
+    ];
+    base.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+    space
+        .record(Id::new(), "legacy-trimmed-hardening-setup", base, json!({}))
+        .await;
+
+    // (a) A non-`process-wake:` command record fails closed even when `hosted`
+    // owns the unique owner-scoped session row matching `nonwake-1`.
+    let nonwake_run = Id::new();
+    let nonwake_cmd = wake_command(hosted, "nonwake-1", ENDED_WAKE_TAG).0;
+    space
+        .record(
+            nonwake_cmd,
+            "not-a-process-wake",
+            legacy_wake_events(LegacyWakeSpec {
+                run: nonwake_run,
+                command: nonwake_cmd,
+                session: "nonwake-1",
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: true,
+            }),
+            json!({}),
+        )
+        .await;
+
+    // (b) A trimmed `commands` row whose command id was derived for another
+    // Computer must not alias onto `hosted`'s unique `"alias-1"` row.
+    let alias_run = Id::new();
+    let alias_cmd = wake_command(other_computer, "alias-1", ENDED_WAKE_TAG).0;
+    // (c) Trimmed `commands` rows for a valid WatchFired wake (`watch-7`) and
+    // a reconciled exit wake (`ended-reconciled`) self-heal when their
+    // deterministic command ids match `hosted`.
+    let watch_run = Id::new();
+    let watch_cmd = wake_command(hosted, "watch-1", "watch-7").0;
+    let reconciled_run = Id::new();
+    let reconciled_cmd = wake_command(hosted, "reconciled-1", "ended-reconciled").0;
+
+    let mut trimmed_drafts = legacy_wake_events(LegacyWakeSpec {
+        run: alias_run,
+        command: alias_cmd,
+        session: "alias-1",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    });
+    trimmed_drafts.extend(legacy_wake_events_with_input(
+        LegacyWakeSpec {
+            run: watch_run,
+            command: watch_cmd,
+            session: "watch-1",
+            message: clean_msg,
+            bot,
+            chat,
+            owner,
+            external_taint: None,
+            finish: true,
+        },
+        "[background process watch-1]\n\
+         A background process you started has gone quiet.\n\
+         Command: cargo test\n\
+         Watch: 7 fired after 30 seconds without output.\n"
+            .to_owned(),
+    ));
+    trimmed_drafts.extend(legacy_wake_events(LegacyWakeSpec {
+        run: reconciled_run,
+        command: reconciled_cmd,
+        session: "reconciled-1",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    }));
+    space
+        .record(
+            Id::new(),
+            "legacy-trimmed-hardening-wakes",
+            trimmed_drafts,
+            json!({}),
+        )
+        .await;
+
+    for (session, origin_run_id) in [
+        ("nonwake-1", Some(origin_run)),
+        ("nonwake-current", Some(nonwake_run)),
+        ("alias-1", Some(origin_run)),
+        ("alias-current", Some(alias_run)),
+        ("watch-1", Some(origin_run)),
+        ("watch-current", Some(watch_run)),
+        ("reconciled-1", Some(origin_run)),
+        ("reconciled-current", Some(reconciled_run)),
+    ] {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: origin_run_id,
+                externally_tainted: false,
+            },
+        )
+        .await;
+    }
+
+    for session in [
+        "nonwake-current",
+        "alias-current",
+        "watch-current",
+        "reconciled-current",
+    ] {
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), hosted, session, ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{session}: wake admits"
+        );
+    }
+
+    let state = space.state.read().unwrap();
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "nonwake-current"),
+        "non-process-wake command record with unique owner session row",
+    );
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "alias-current"),
+        "trimmed command for another Computer aliasing hosted session id",
+    );
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "watch-current"),
+        true,
+        "trimmed WatchFired wake with matching watch-7 command id",
+    );
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "reconciled-current"),
+        true,
+        "trimmed reconciled exit wake with matching ended-reconciled command id",
     );
 }
