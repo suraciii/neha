@@ -967,7 +967,9 @@ mod channel_inbound_route_tests {
     async fn hosting_with_space(
         directory: &std::path::Path,
     ) -> (Arc<DeploymentRuntime>, HostSpace) {
-        let store = HostStore::open(directory).await.expect("the Host store");
+        let store = HostStore::open_fast_for_test(directory)
+            .await
+            .expect("the Host store");
         let hosting = Hosting::for_test(config(directory), store);
         let owner = hosting
             .cp
@@ -1155,7 +1157,9 @@ mod computer_peer_router_tests {
     /// channel's own routes answer from it, while every refused path never
     /// gets that far.
     async fn local_hosting(directory: &std::path::Path) -> Arc<DeploymentRuntime> {
-        let store = HostStore::open(directory).await.expect("the Host store");
+        let store = HostStore::open_fast_for_test(directory)
+            .await
+            .expect("the Host store");
         Hosting::for_test(
             Config {
                 root: directory.to_path_buf(),
@@ -1330,7 +1334,9 @@ mod public_pages_route_tests {
         address: &str,
         token: &str,
     ) -> (Arc<DeploymentRuntime>, HostSpace) {
-        let store = HostStore::open(directory).await.expect("the Host store");
+        let store = HostStore::open_fast_for_test(directory)
+            .await
+            .expect("the Host store");
         let policy =
             DeploymentPolicy::resolve(deployment, multi_space, Some(DOMAIN), false, false, None)
                 .expect("the deployment policy");

@@ -311,6 +311,151 @@ pub async fn open_sqlite(root: &Path) -> Result<SqlitePool, HostError> {
     Ok(pool)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+struct TempSqliteFiles(std::path::PathBuf);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for TempSqliteFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let base = self.0.as_os_str().to_string_lossy();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{base}{suffix}"));
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn build_sqlite_template_bytes() -> Result<Vec<u8>, HostError> {
+    let temp_path = std::env::temp_dir().join(format!(
+        "neha-host-sqlite-template-{}-{}.db",
+        std::process::id(),
+        neha::id::Id::new()
+    ));
+    let _cleanup = TempSqliteFiles(temp_path.clone());
+    let options = SqliteConnectOptions::new()
+        .filename(&temp_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Off)
+        .busy_timeout(Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    initialize_sqlite(&pool).await?;
+    let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(&pool)
+        .await?;
+    pool.close().await;
+    if busy != 0 {
+        return Err(HostError::Invalid(
+            "failed to checkpoint Host SQLite template".to_owned(),
+        ));
+    }
+    let wal_path = std::path::PathBuf::from(format!("{}-wal", temp_path.display()));
+    if wal_path.exists() {
+        return Err(HostError::Invalid(
+            "Host SQLite template left an uncheckpointed WAL sidecar".to_owned(),
+        ));
+    }
+    Ok(std::fs::read(&temp_path)?)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn sqlite_template_bytes() -> Option<&'static [u8]> {
+    static TEMPLATE_BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    if let Some(bytes) = TEMPLATE_BYTES.get() {
+        return Some(bytes.as_slice());
+    }
+    let bytes = build_sqlite_template_bytes().await.ok()?;
+    let _ = TEMPLATE_BYTES.set(bytes);
+    TEMPLATE_BYTES.get().map(Vec::as_slice)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn copy_template_if_missing(db_path: &Path, bytes: &[u8]) -> bool {
+    use std::io::Write as _;
+
+    if db_path.exists() {
+        return false;
+    }
+    let temp_path = db_path.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        DATABASE_FILE,
+        std::process::id(),
+        neha::id::Id::new()
+    ));
+    let _cleanup = TempSqliteFiles(temp_path.clone());
+    if std::fs::write(&temp_path, bytes).is_err() {
+        return false;
+    }
+    match std::fs::hard_link(&temp_path, db_path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(_) => {
+            // Fall back to atomic create_new when the filesystem disallows hard links.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(db_path)
+            {
+                Ok(mut file) => {
+                    if file.write_all(bytes).is_ok() {
+                        true
+                    } else {
+                        let _ = std::fs::remove_file(db_path);
+                        false
+                    }
+                }
+                Err(_) => false,
+            }
+        }
+    }
+}
+
+/// Opens and initializes a disposable test SQLite Control Plane database under
+/// `root/host` using a pre-migrated schema template and `PRAGMA synchronous = OFF`.
+///
+/// Pre-existing databases are never overwritten: they open directly with fast
+/// synchronous mode and run [`initialize_sqlite`] so upgrade and corruption
+/// checks still execute.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn open_sqlite_fast_for_test(root: &Path) -> Result<SqlitePool, HostError> {
+    let directory = root.join("host");
+    std::fs::create_dir_all(&directory)?;
+    let db_path = directory.join(DATABASE_FILE);
+    let copied_template = if db_path.exists() {
+        false
+    } else if let Some(bytes) = sqlite_template_bytes().await {
+        copy_template_if_missing(&db_path, bytes)
+    } else {
+        false
+    };
+    let options = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Off)
+        .busy_timeout(Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(options)
+        .await?;
+    if copied_template {
+        let version: Option<i64> = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_optional(&pool)
+            .await
+            .ok()
+            .flatten();
+        if version == Some(SCHEMA_VERSION) {
+            return Ok(pool);
+        }
+    }
+    initialize_sqlite(&pool).await?;
+    Ok(pool)
+}
+
 /// Opens an existing SQLite Control Plane database without creating or migrating it.
 pub(crate) async fn open_sqlite_offline(root: &Path) -> Result<(SqlitePool, i64), HostError> {
     let path = root.join("host").join(DATABASE_FILE);
@@ -1876,5 +2021,69 @@ mod tests {
         let reloaded = upgraded.deployment_config().await.expect("reload config");
         assert_eq!(reloaded.catalog_credits_per_usd, 720);
         assert!(reloaded.catalog_credits_per_usd_configured);
+    }
+
+    #[tokio::test]
+    async fn open_sqlite_fast_for_test_matches_durable_schema_and_preserves_existing_db() {
+        use super::{SCHEMA_VERSION, open_sqlite, open_sqlite_fast_for_test};
+
+        let durable_dir = tempfile::tempdir().expect("durable tempdir");
+        let fast_dir = tempfile::tempdir().expect("fast tempdir");
+
+        let durable = open_sqlite(durable_dir.path()).await.expect("durable open");
+        let fast = open_sqlite_fast_for_test(fast_dir.path())
+            .await
+            .expect("fast open");
+
+        let durable_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&durable)
+            .await
+            .unwrap();
+        let fast_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&fast)
+            .await
+            .unwrap();
+        assert_eq!(durable_sync, 1, "durable open keeps synchronous = NORMAL");
+        assert_eq!(fast_sync, 0, "fast open uses synchronous = OFF");
+
+        let schema_objects = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT type, name FROM sqlite_master \
+                 WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' \
+                 ORDER BY type, name",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let fast_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&fast)
+            .await
+            .unwrap();
+        assert_eq!(fast_version, SCHEMA_VERSION);
+        assert_eq!(
+            schema_objects(durable.clone()).await,
+            schema_objects(fast.clone()).await,
+            "fast template schema must match cold durable open"
+        );
+
+        // Reopening an existing database preserves rows instead of overwriting with the template.
+        sqlx::query("INSERT INTO sealed_addresses (address, sealed_at) VALUES ('keep-me', 42)")
+            .execute(&fast)
+            .await
+            .unwrap();
+        fast.close().await;
+        durable.close().await;
+
+        let reopened = open_sqlite_fast_for_test(fast_dir.path())
+            .await
+            .expect("fast reopen");
+        let preserved: Option<i64> =
+            sqlx::query_scalar("SELECT sealed_at FROM sealed_addresses WHERE address = 'keep-me'")
+                .fetch_optional(&reopened)
+                .await
+                .unwrap();
+        assert_eq!(preserved, Some(42));
+        reopened.close().await;
     }
 }

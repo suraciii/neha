@@ -98,6 +98,16 @@ impl MockInternal {
         Self { base, state, task }
     }
 
+    async fn start_blocked(
+        responder: impl Fn(&str, Option<&str>) -> StatusCode + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_with(responder, true).await
+    }
+
+    fn authority(&self) -> String {
+        self.base.strip_prefix("http://").unwrap().to_owned()
+    }
+
     fn calls(&self) -> Vec<Captured> {
         self.state.calls.lock().unwrap().clone()
     }
@@ -166,7 +176,9 @@ fn local_config(root: &std::path::Path, multi_space: bool) -> Config {
 
 async fn local_hosting(multi_space: bool) -> (tempfile::TempDir, Arc<Hosting>) {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(local_config(directory.path(), multi_space), store);
     (directory, hosting)
 }
@@ -191,7 +203,9 @@ async fn cluster_space_hosting(
     neha_host::store::HostAccount,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(local_config(directory.path(), multi_space), store);
     let owner = create_owner(&hosting, "entry-owner@example.com").await;
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
@@ -296,7 +310,9 @@ async fn host_space_responses_never_expose_the_compute_pool_and_read_absent_as_d
 #[tokio::test]
 async fn the_single_origin_default_space_is_always_in_the_default_pool() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(local_config(directory.path(), false), store);
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         // Even when the allocation list names another pool, the SingleOrigin
@@ -767,7 +783,9 @@ async fn a_wrong_pool_space_gets_a_bare_421_on_every_space_entry() {
 async fn a_wrong_pool_single_origin_space_gets_a_bare_421() {
     let supervisor = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(local_config(directory.path(), false), store);
     let owner = create_owner(&hosting, "single-owner@example.com").await;
     let space = Id::new();
@@ -899,7 +917,9 @@ async fn a_space_pod_with_only_its_own_pool_wakes_and_takes_channel_inbound_loca
 async fn a_wrong_pool_single_origin_space_answers_421_in_every_state() {
     for state in ["active", "creating", "disabled", "deleted"] {
         let directory = tempfile::tempdir().unwrap();
-        let store = HostStore::open(directory.path()).await.unwrap();
+        let store = HostStore::open_fast_for_test(directory.path())
+            .await
+            .unwrap();
         let mut hosting = Hosting::for_test(local_config(directory.path(), false), store);
         let owner = create_owner(&hosting, "single-state-owner@example.com").await;
         let space = Id::new();
@@ -1092,6 +1112,516 @@ async fn failed_least_loaded_reservation_leaves_no_space_row() {
         .await
         .unwrap_err();
     assert!(matches!(invalid, HostError::Invalid(_)), "{invalid}");
+}
+
+// -------------------------------------------------------------------------
+// Rollout-gate predicate, gateway routing, and cross-pool timeout tests
+// -------------------------------------------------------------------------
+
+/// Builds a Cluster Host-role fixture over fast SQLite with two compute pools
+/// (`pool-a` local, `pool-b` remote) and an installed test Gateway secret.
+async fn cluster_host_sqlite_hosting() -> (
+    tempfile::TempDir,
+    Arc<Hosting>,
+    neha_host::store::HostAccount,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
+    let mut hosting = Hosting::for_test(local_config(directory.path(), true), store);
+    let owner = create_owner(&hosting, "cluster-host-owner@example.com").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Host);
+        runtime.compute_pool = "pool-a".to_owned();
+        runtime.compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
+        runtime.local_compute_pools = vec!["pool-a".to_owned()];
+        runtime.workers = neha_space::config::WorkerPlan::Disabled;
+    });
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.proxy = ProxyConfig::cluster_for_test(MOCK_SECRET, "127.0.0.1/32").unwrap();
+    });
+    (directory, hosting, owner)
+}
+
+#[test]
+fn non_default_pool_allocation_gate_enforces_schema_contract_and_pod_labels() {
+    let space_baseline = neha::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
+    let host_baseline = neha_host::COMPUTE_POOLS_HOST_SCHEMA_VERSION;
+    let current_space = neha_record_sql::schema::SCHEMA_VERSION;
+    let current_host = neha_host::HOST_SCHEMA_VERSION;
+    let current_label = neha_record_sql::schema::schema_build_label();
+
+    // Ready contract with current or no live Pods allows allocation.
+    assert_eq!(
+        HostStore::evaluate_compute_pool_allocation_blocker(
+            Some(current_space),
+            Some(current_space),
+            Some(current_host),
+            Some(current_host),
+            &[Some(current_label.clone())],
+        ),
+        None
+    );
+
+    // Same-schema patch Pods coexist at the fixed 46/15 baseline.
+    assert_eq!(
+        HostStore::evaluate_compute_pool_allocation_blocker(
+            Some(space_baseline),
+            Some(space_baseline),
+            Some(host_baseline),
+            Some(host_baseline),
+            &[
+                Some(format!("2026.12.1-schema{space_baseline}")),
+                Some(format!("2026.12.2-schema{space_baseline}")),
+            ],
+        ),
+        None,
+        "same-schema patch Pods may coexist"
+    );
+
+    // Future schema rollout mixes baseline and baseline+1 Pods cleanly.
+    assert_eq!(
+        HostStore::evaluate_compute_pool_allocation_blocker(
+            Some(space_baseline + 1),
+            Some(space_baseline),
+            Some(host_baseline + 1),
+            Some(host_baseline),
+            &[
+                Some(format!("2026.12.1-schema{space_baseline}")),
+                Some(format!("2026.12.2-schema{}", space_baseline + 1)),
+            ],
+        ),
+        None,
+        "schema N and N+1 Pods above the baseline may coexist during a rollout"
+    );
+
+    // Missing, old, or unparseable live Pod labels block non-default pools and
+    // map to the sanitized 503 space_creation_unavailable payload.
+    for label in [
+        None,
+        Some(format!("2026.12.0-schema{}", space_baseline - 1)),
+        Some(format!("-schema{space_baseline}")),
+        Some("garbage".to_owned()),
+        Some("2026.12.1-schema0".to_owned()),
+    ] {
+        let reason = HostStore::evaluate_compute_pool_allocation_blocker(
+            Some(space_baseline),
+            Some(space_baseline),
+            Some(host_baseline),
+            Some(host_baseline),
+            &[Some(current_label.clone()), label.clone()],
+        )
+        .unwrap_or_else(|| panic!("a live Pod with {label:?} must block non-default pools"));
+        assert!(
+            reason.contains("previous Space Pods"),
+            "unexpected blocker for {label:?}: {reason}"
+        );
+        let (status, body) = neha_host::control_plane::routes::HostApiError::from(
+            HostingError::ComputePoolUnavailable(reason),
+        )
+        .into_test_body();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{label:?}");
+        assert_eq!(
+            body["code"],
+            serde_json::json!("space_creation_unavailable"),
+            "{label:?}"
+        );
+        assert_eq!(
+            body["message"],
+            serde_json::json!("Space creation is temporarily unavailable; retry later"),
+            "{label:?}"
+        );
+    }
+
+    // Incomplete Space or Host schema contracts (or missing rows) block
+    // non-default pools and map to the same sanitized 503 payload.
+    for (space_v, space_min, host_v, host_min) in [
+        (
+            Some(current_space),
+            Some(space_baseline - 1),
+            Some(current_host),
+            Some(current_host),
+        ),
+        (
+            Some(space_baseline - 1),
+            Some(space_baseline - 1),
+            Some(current_host),
+            Some(current_host),
+        ),
+        (
+            Some(current_space),
+            Some(current_space),
+            Some(current_host),
+            Some(host_baseline - 1),
+        ),
+        (
+            Some(space_baseline),
+            Some(space_baseline - 1),
+            Some(host_baseline),
+            Some(host_baseline),
+        ),
+        (
+            Some(space_baseline),
+            Some(space_baseline),
+            Some(host_baseline),
+            Some(host_baseline - 1),
+        ),
+        (None, None, Some(host_baseline), Some(host_baseline)),
+        (Some(space_baseline), Some(space_baseline), None, None),
+    ] {
+        let reason = HostStore::evaluate_compute_pool_allocation_blocker(
+            space_v,
+            space_min,
+            host_v,
+            host_min,
+            &[],
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "incomplete contract ({space_v:?}/{space_min:?}, {host_v:?}/{host_min:?}) must block"
+            )
+        });
+        assert!(
+            reason.contains("contract"),
+            "unexpected contract blocker: {reason}"
+        );
+        let (status, body) = neha_host::control_plane::routes::HostApiError::from(
+            HostingError::ComputePoolUnavailable(reason),
+        )
+        .into_test_body();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["code"],
+            serde_json::json!("space_creation_unavailable")
+        );
+        assert_eq!(
+            body["message"],
+            serde_json::json!("Space creation is temporarily unavailable; retry later")
+        );
+    }
+}
+
+#[tokio::test]
+async fn wake_space_classifies_gateway_refusals_and_transient_failures() {
+    let (_directory, hosting, owner) = cluster_host_sqlite_hosting().await;
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(space, "wake-status", "Wake Status", owner.id, "pool-b")
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(403));
+    let responder = Arc::clone(&status);
+    let gateway = MockInternal::start(move |_, _| {
+        StatusCode::from_u16(responder.load(std::sync::atomic::Ordering::SeqCst)).unwrap()
+    })
+    .await;
+    hosting.gateway_url.set(gateway.base.clone()).unwrap();
+    for (code, transient) in [
+        (400, false),
+        (401, false),
+        (403, false),
+        (404, false),
+        (408, true),
+        (429, true),
+        (502, true),
+        (503, true),
+    ] {
+        status.store(code, std::sync::atomic::Ordering::SeqCst);
+        let error = hosting.wake_space(space).await.unwrap_err();
+        if transient {
+            assert!(
+                matches!(error, HostingError::Message(_)),
+                "{code} must be retryable: {error:?}"
+            );
+        } else {
+            assert!(
+                matches!(error, HostingError::WakeRejected(_)),
+                "{code} must surface as a refusal: {error:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn wake_space_surfaces_a_misconfigured_gateway_origin_as_a_refusal() {
+    let (_directory, hosting, owner) = cluster_host_sqlite_hosting().await;
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(space, "wake-config", "Wake Config", owner.id, "pool-b")
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    hosting
+        .gateway_url
+        .set("http://127.0.0.1:1/prefix".to_owned())
+        .unwrap();
+    let error = hosting.wake_space(space).await.unwrap_err();
+    assert!(
+        matches!(error, HostingError::WakeRejected(_)),
+        "a malformed Gateway origin must surface: {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_url_path_prefix_fails_closed_instead_of_signing_a_prefixed_route() {
+    let (_directory, hosting, owner) = cluster_host_sqlite_hosting().await;
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(
+            space,
+            "prefix-control",
+            "Prefix Control",
+            owner.id,
+            "pool-b",
+        )
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    let pod = uuid::Uuid::new_v4();
+    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    hosting
+        .gateway_url
+        .set(format!("{}/edge", gateway.base))
+        .unwrap();
+    let request = control::ControlRequest::SessionRevoke {
+        space_id: space,
+        account_id: owner.id,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    assert!(
+        hosting
+            .deliver_control_to(
+                request,
+                control::Owner::Remote {
+                    pod_id: pod,
+                    address: "10.9.9.9:9999".to_owned(),
+                },
+                true,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        gateway.calls().is_empty(),
+        "a Gateway path prefix is refused before any request is signed or sent"
+    );
+    assert_eq!(hosting.control_retries.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_cross_gateway_control_uses_the_injectable_five_second_timeout() {
+    let (_directory, mut hosting, owner) = cluster_host_sqlite_hosting().await;
+    assert_eq!(hosting.gateway_control_timeout, Duration::from_secs(5));
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.gateway_control_timeout = Duration::from_millis(50);
+    });
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(space, "slow-gateway", "Slow Gateway", owner.id, "pool-b")
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    let pod = uuid::Uuid::new_v4();
+    let gateway = MockInternal::start_blocked(|_, _| StatusCode::NO_CONTENT).await;
+    hosting.gateway_url.set(gateway.base.clone()).unwrap();
+    let request = control::ControlRequest::SessionRevoke {
+        space_id: space,
+        account_id: owner.id,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        hosting.deliver_control_to(
+            request,
+            control::Owner::Remote {
+                pod_id: pod,
+                address: "10.9.9.9:9999".to_owned(),
+            },
+            true,
+        ),
+    )
+    .await
+    .expect("the injected short timeout bounds the request");
+    assert!(result.is_err());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    tokio::time::timeout(Duration::from_secs(2), gateway.state.reached.notified())
+        .await
+        .expect("the Gateway received the request");
+}
+
+#[tokio::test]
+async fn a_cross_pool_unfreeze_uses_the_longer_unfreeze_timeout() {
+    let (_directory, mut hosting, owner) = cluster_host_sqlite_hosting().await;
+    assert_eq!(
+        hosting.unfreeze_timeout,
+        Duration::from_secs(5),
+        "a test runtime injects a bounded unfreeze budget"
+    );
+    assert_eq!(hosting.gateway_control_timeout, Duration::from_secs(5));
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.unfreeze_timeout = Duration::from_millis(250);
+        runtime.gateway_control_timeout = Duration::from_millis(40);
+    });
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(space, "slow-unfreeze", "Slow Unfreeze", owner.id, "pool-b")
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    let gateway = MockInternal::start_blocked(|_, _| StatusCode::NO_CONTENT).await;
+    hosting.gateway_url.set(gateway.base.clone()).unwrap();
+    let started = tokio::time::Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        hosting.unfreeze_space_through_gateway(space),
+    )
+    .await
+    .expect("the unfreeze has its own bounded timeout")
+    .unwrap_err();
+    assert!(error.to_string().contains("unfreeze"), "{error}");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "a cross-pool unfreeze waits for unfreeze_timeout, not the shorter \
+         gateway_control_timeout: {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_host_role_label_outside_the_local_list_is_remote() {
+    let (_directory, mut hosting, owner) = cluster_host_sqlite_hosting().await;
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(
+            space,
+            "host-label-remote",
+            "Host Label Remote",
+            owner.id,
+            "pool-b",
+        )
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    let pod = uuid::Uuid::new_v4();
+    let pod_mock = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Host);
+        runtime.compute_pool = "pool-b".to_owned();
+        runtime.local_compute_pools = vec!["default".to_owned()];
+    });
+    hosting.gateway_url.set(gateway.base.clone()).unwrap();
+    assert!(
+        !hosting.owner_pool_is_addressable(Some("pool-b")),
+        "a stateless Host never names an owner Pod outside its local pools"
+    );
+    assert!(!hosting.compute_pool_is_local("pool-b"));
+    let request = control::ControlRequest::SessionRevoke {
+        space_id: space,
+        account_id: owner.id,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    assert_eq!(
+        hosting
+            .deliver_control_to(
+                request,
+                control::Owner::Remote {
+                    pod_id: pod,
+                    address: pod_mock.authority(),
+                },
+                true,
+            )
+            .await
+            .unwrap(),
+        control::ControlDelivery::Completed
+    );
+    assert!(
+        pod_mock.calls().is_empty(),
+        "the Host must not dial the remote pool's Pod address directly"
+    );
+    let calls = gateway.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].query.as_deref(),
+        Some(format!("target_pod={pod}").as_str())
+    );
+    assert!(calls[0].signature_valid);
+}
+
+#[tokio::test]
+async fn a_space_pod_with_another_pool_in_its_local_list_still_answers_bare_421() {
+    let pod_mock = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    let (_directory, mut hosting, owner) =
+        cluster_space_hosting(true, "pool-a", &pod_mock.base).await;
+    let space = Id::new();
+    hosting
+        .cp
+        .store()
+        .insert_space_in_pool(
+            space,
+            "local-list-foreign",
+            "Local List Foreign",
+            owner.id,
+            "pool-b",
+        )
+        .await
+        .unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
+        runtime.compute_pool = "pool-a".to_owned();
+        runtime.local_compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
+    });
+    // The local list names pool-b, but this Space-hosting process only hosts
+    // pool-a: the misrouted pool-b Space must get a bare 421.
+    assert!(
+        !hosting.owner_pool_is_addressable(Some("pool-b")),
+        "a Space Pod never names another pool's owner even when it is locally reachable"
+    );
+    let response = send(
+        &hosting,
+        "local-list-foreign.neha.example.com",
+        Method::GET,
+        "/",
+        false,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert!(
+        response
+            .headers()
+            .get(neha::cluster::OWNER_ADDR_HEADER)
+            .is_none()
+    );
+    let path = format!("/internal/spaces/{space}/wake");
+    let response = send(&hosting, "neha.example.com", Method::POST, &path, true, "").await;
+    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert!(
+        response
+            .headers()
+            .get(neha::cluster::OWNER_ADDR_HEADER)
+            .is_none()
+    );
+    assert!(pod_mock.calls().is_empty());
 }
 
 #[cfg(feature = "postgres")]

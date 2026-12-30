@@ -98,7 +98,7 @@ pub struct CatalogStore {
     fetching: tokio::sync::Mutex<()>,
     /// Opts a test fixture into parsing the full shipped models.dev seed
     /// instead of the small single-vendor test seed.
-    #[cfg(all(feature = "test-support", not(test)))]
+    #[cfg(any(test, feature = "test-support"))]
     use_full_seed: std::sync::atomic::AtomicBool,
 }
 
@@ -139,7 +139,7 @@ impl CatalogStore {
             http: None,
             loaded: Mutex::new(None),
             fetching: tokio::sync::Mutex::new(()),
-            #[cfg(all(feature = "test-support", not(test)))]
+            #[cfg(any(test, feature = "test-support"))]
             use_full_seed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -159,7 +159,7 @@ impl CatalogStore {
             http: Some(http),
             loaded: Mutex::new(None),
             fetching: tokio::sync::Mutex::new(()),
-            #[cfg(all(feature = "test-support", not(test)))]
+            #[cfg(any(test, feature = "test-support"))]
             use_full_seed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -171,17 +171,14 @@ impl CatalogStore {
     /// own store instance; other tests keep the small built-in seed.
     #[cfg(any(test, feature = "test-support"))]
     pub fn use_full_seed_for_test(&self) {
-        #[cfg(all(feature = "test-support", not(test)))]
-        {
-            self.use_full_seed
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            let mut loaded = self
-                .loaded
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if loaded.as_ref().is_some_and(|entry| entry.cache.is_none()) {
-                *loaded = None;
-            }
+        self.use_full_seed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut loaded = self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if loaded.as_ref().is_some_and(|entry| entry.cache.is_none()) {
+            *loaded = None;
         }
     }
 
@@ -451,9 +448,9 @@ impl CatalogStore {
     /// blocking worker so they never hold a Tokio worker thread.
     async fn load(&self) -> Loaded {
         let cache = self.cache.clone();
-        #[cfg(all(feature = "test-support", not(test)))]
+        #[cfg(any(test, feature = "test-support"))]
         let use_full_seed = self.use_full_seed.load(std::sync::atomic::Ordering::SeqCst);
-        #[cfg(not(all(feature = "test-support", not(test))))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let use_full_seed = true;
         match tokio::task::spawn_blocking(move || match read_cache(&cache) {
             Some((catalog, metadata)) => Loaded {
@@ -1600,7 +1597,7 @@ fn catalog_error_kind(error: &CatalogError) -> &'static str {
 /// fixture and need one connectable vendor; tests that assert the shipped
 /// catalog's contents opt their [`CatalogStore`] into the full seed with
 /// [`CatalogStore::use_full_seed_for_test`].
-#[cfg(all(feature = "test-support", not(test)))]
+#[cfg(any(test, feature = "test-support"))]
 mod test_seed {
     use std::sync::OnceLock;
 
@@ -1644,7 +1641,7 @@ mod test_seed {
 
 /// Returns the seed catalog, parsed once per process.
 fn seed(use_full: bool) -> Arc<Catalog> {
-    #[cfg(all(feature = "test-support", not(test)))]
+    #[cfg(any(test, feature = "test-support"))]
     if !use_full {
         return test_seed::minimal();
     }

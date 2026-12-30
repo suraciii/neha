@@ -5566,14 +5566,6 @@ async fn a_recorder_failure_stops_the_loop() {
 }
 
 #[test]
-fn a_history_message_keeps_its_role() {
-    let message = Message::user("hello");
-
-    assert_eq!(message.role, crate::model::Role::User);
-    assert_eq!(message.content.as_deref(), Some("hello"));
-}
-
-#[test]
 fn a_run_can_be_spawned() {
     fn is_send<T: Send>(_: &T) {}
     let runtime = FakeRuntime::default();

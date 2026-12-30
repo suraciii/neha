@@ -553,3 +553,104 @@ test("onAddComputerRequest and onOpenPhoneConnect buffer cold-start events until
   assert.equal(phoneCount, 1);
   stopPhone();
 });
+
+test("a companion command before the Space listens is buffered for cold start", () => {
+  const page = load("space");
+  const onCommand = page.listeners.get("desktop:companion-command");
+  onCommand({}, { type: "clearHistory" });
+  const received = [];
+  const stop = page.exposed.nehaDesktop.onCompanionCommand((command) => received.push(command));
+  onCommand({}, { type: "send", text: "next" });
+  stop();
+  assert.deepEqual(received, [{ type: "clearHistory" }, { type: "send", text: "next" }]);
+});
+
+test("the trusted setRemoteAccess preload does not force an undefined proxy list to empty", async () => {
+  const page = load("trusted", "neha:");
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+  });
+  const implicit = page.calls.at(-1)[1];
+  assert.equal(Object.hasOwn(implicit, "trustedProxies"), true);
+  assert.equal(implicit.trustedProxies, undefined, "the saved list stays in place");
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "",
+  });
+  assert.equal(page.calls.at(-1)[1].trustedProxies, "", "an empty list is a real choice");
+});
+
+test("setRemoteAccess passes mode, relayUrl, and a string relayToken only", async () => {
+  const page = load("trusted", "neha:");
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    relayToken: "secret-token",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls.at(-1)[1])), {
+    enabled: true,
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    relayToken: "secret-token",
+  });
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    mode: "proxy",
+    relayUrl: "",
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7443,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    relayToken: 42,
+  });
+  const payload = page.calls.at(-1)[1];
+  assert.equal("relayToken" in payload, false, "a non-string token never crosses");
+  assert.equal(payload.mode, "proxy");
+  assert.equal(payload.relayUrl, "");
+
+  // Clearing the saved token is a write-only boolean request that crosses
+  // only when explicitly true.
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: false,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    clearRelayToken: true,
+  });
+  const cleared = page.calls.at(-1)[1];
+  assert.equal(cleared.clearRelayToken, true);
+  assert.equal("relayToken" in cleared, false);
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    clearRelayToken: false,
+  });
+  const kept = page.calls.at(-1)[1];
+  assert.equal("clearRelayToken" in kept, false, "a false clear request never crosses");
+});

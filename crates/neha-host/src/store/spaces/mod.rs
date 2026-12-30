@@ -821,6 +821,57 @@ impl HostStore {
         Ok(())
     }
 
+    /// Evaluates whether the Cluster rolling-upgrade schema contract and live
+    /// Pod build labels allow allocating new Spaces into non-default compute
+    /// pools.
+    ///
+    /// Returns `None` when both schemas meet the fixed compute-pool baselines
+    /// and every live Pod reports a parseable build label at or above the
+    /// compute-pool Space schema baseline, or `Some(reason)` describing the
+    /// blocking condition.
+    #[must_use]
+    pub fn evaluate_compute_pool_allocation_blocker(
+        space_version: Option<i64>,
+        space_min_reader: Option<i64>,
+        host_version: Option<i64>,
+        host_min_reader: Option<i64>,
+        live_pod_labels: &[Option<String>],
+    ) -> Option<String> {
+        let space_schema = neha::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
+        let host_schema = crate::COMPUTE_POOLS_HOST_SCHEMA_VERSION;
+        if !space_version.is_some_and(|version| version >= space_schema)
+            || !space_min_reader.is_some_and(|version| version >= space_schema)
+        {
+            return Some(format!(
+                "the Space schema contract is incomplete ({space_version:?}/{space_min_reader:?}, \
+                 expected at least {space_schema}/{space_schema}); finish the rolling-upgrade contract \
+                 before enabling non-default compute pools"
+            ));
+        }
+        if !host_version.is_some_and(|version| version >= host_schema)
+            || !host_min_reader.is_some_and(|version| version >= host_schema)
+        {
+            return Some(format!(
+                "the Host schema contract is incomplete ({host_version:?}/{host_min_reader:?}, \
+                 expected at least {host_schema}/{host_schema}); finish the rolling-upgrade contract \
+                 before enabling non-default compute pools"
+            ));
+        }
+        if live_pod_labels.iter().any(|label| {
+            label
+                .as_deref()
+                .and_then(neha::schema::parse_schema_build_label)
+                .is_none_or(|version| version < space_schema)
+        }) {
+            return Some(
+                "live previous-build Cluster Pods remain; wait for all previous Space Pods to \
+                 finish before enabling non-default compute pools"
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
     /// Returns why a non-default compute pool cannot take a new Space yet.
     ///
     /// `None` means the rollout is ready: every live Cluster Pod reports a
@@ -838,8 +889,6 @@ impl HostStore {
         let StorePool::Postgres { pool, .. } = &self.pool else {
             return Ok(None);
         };
-        let space_schema = neha::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
-        let host_schema = crate::COMPUTE_POOLS_HOST_SCHEMA_VERSION;
         let sql = "SELECT \
                (SELECT version FROM neha_schema LIMIT 1) AS space_version, \
                (SELECT min_reader_version FROM neha_schema LIMIT 1) AS space_min_reader, \
@@ -867,23 +916,14 @@ impl HostStore {
         let space_min_reader: Option<i64> = row.try_get("space_min_reader").ok().flatten();
         let host_version_row: Option<i64> = row.try_get("host_version").ok().flatten();
         let host_min_reader: Option<i64> = row.try_get("host_min_reader").ok().flatten();
-        if !space_version_row.is_some_and(|version| version >= space_schema)
-            || !space_min_reader.is_some_and(|version| version >= space_schema)
-        {
-            return Ok(Some(format!(
-                "the Space schema contract is incomplete ({space_version_row:?}/{space_min_reader:?}, \
-                 expected at least {space_schema}/{space_schema}); finish the rolling-upgrade contract \
-                 before enabling non-default compute pools"
-            )));
-        }
-        if !host_version_row.is_some_and(|version| version >= host_schema)
-            || !host_min_reader.is_some_and(|version| version >= host_schema)
-        {
-            return Ok(Some(format!(
-                "the Host schema contract is incomplete ({host_version_row:?}/{host_min_reader:?}, \
-                 expected at least {host_schema}/{host_schema}); finish the rolling-upgrade contract \
-                 before enabling non-default compute pools"
-            )));
+        if let Some(reason) = Self::evaluate_compute_pool_allocation_blocker(
+            space_version_row,
+            space_min_reader,
+            host_version_row,
+            host_min_reader,
+            &[],
+        ) {
+            return Ok(Some(reason));
         }
         let sql = format!(
             "SELECT DISTINCT app_version FROM cluster_nodes \
@@ -903,19 +943,13 @@ impl HostStore {
                     )));
                 }
             };
-        if labels.iter().any(|label| {
-            label
-                .as_deref()
-                .and_then(neha::schema::parse_schema_build_label)
-                .is_none_or(|version| version < space_schema)
-        }) {
-            return Ok(Some(
-                "live previous-build Cluster Pods remain; wait for all previous Space Pods to \
-                 finish before enabling non-default compute pools"
-                    .to_owned(),
-            ));
-        }
-        Ok(None)
+        Ok(Self::evaluate_compute_pool_allocation_blocker(
+            space_version_row,
+            space_min_reader,
+            host_version_row,
+            host_min_reader,
+            &labels,
+        ))
     }
 
     /// A Local or Standalone backend has no Cluster contract to gate on.

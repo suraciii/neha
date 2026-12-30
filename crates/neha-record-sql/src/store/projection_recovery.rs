@@ -23,7 +23,7 @@ fn sqlite_db_path(directory: &Path) -> PathBuf {
 async fn sqlite_fixture() -> (tempfile::TempDir, PathBuf, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     (directory, db, record, projected)
 }
@@ -1724,7 +1724,7 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
         // The empty Space must not be certified Fresh over a missing baseline
         // table such as file_scopes, so no serve and no manifest signature is
         // possible.
-        let record = Arc::new(Store::open(&home).await.unwrap());
+        let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
         let error = match record.open_projected().await {
             Ok(_) => panic!("a missing {table} projection table was served"),
             Err(error) => error,
@@ -1929,7 +1929,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         ),
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
-        let record = Arc::new(Store::open(&home).await.unwrap());
+        let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
         let metadata = record.projection_metadata().await.unwrap();
         assert!(
             matches!(
@@ -1968,7 +1968,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     neha_record::entities::verify_hot_state_parity(
         &projected.shared_state().read().unwrap(),
@@ -1983,7 +1983,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         .execute(&pool)
         .await
         .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     assert!(record.open_projected().await.is_err());
     drop(record);
 
@@ -1993,7 +1993,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         .await
         .unwrap();
     let before = sqlite_dump(&pool).await;
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let error = record.open_projected().await.err();
     assert!(
         matches!(error, Some(StoreError::Refused(_))),
@@ -2191,7 +2191,7 @@ async fn sqlite_expiry_commit_cold_reads_the_bound_task_and_reclaims_it() {
     close_sqlite(record, projected).await;
 
     // The reclaim is persisted in the projection row across a cold reopen.
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     assert_eq!(
         reopened
@@ -2225,7 +2225,7 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_and_stray_rows_refuse() {
         .execute(&pool)
         .await
         .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     assert_eq!(projected.seq(), Seq::ZERO);
     assert_eq!(
@@ -2248,7 +2248,7 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_and_stray_rows_refuse() {
     .execute(&pool)
     .await
     .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     assert!(record.open_projected().await.is_err());
     Arc::try_unwrap(record)
         .ok()
@@ -2281,7 +2281,7 @@ async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missin
 
     // Hot startup verifies O(1) bounds (no full-table COUNT(*) scan on events)
     // and trusts the intact projection at seq=3.
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     assert_eq!(
         projected.last_seq().await.unwrap(),
@@ -2667,7 +2667,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         append_hot_hydration_edge_cases(&projected).await;
     close_sqlite(record, projected).await;
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(),
@@ -2732,7 +2732,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         .unwrap();
     close_sqlite(record, reopened).await;
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(),
@@ -2908,7 +2908,7 @@ async fn sqlite_deleted_groups_after_failed_runs_clear_chat_runs_and_pass_truste
     }
     close_sqlite(record, projected).await;
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(),
@@ -2936,7 +2936,7 @@ async fn sqlite_corrupt_hot_rows_refuse_open_without_clearing_tables() {
         .await
         .unwrap();
     let before = sqlite_dump(&pool).await;
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let error = record.open_projected().await.err();
     assert!(
         matches!(error, Some(StoreError::Refused(_))),
@@ -3100,7 +3100,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
 
     // 1. Cold reopen: terminal Run is evicted from Hot State, pending Approval
     //    stays hydrated via approvals.
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(),
@@ -3144,7 +3144,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     // 3. Second cold reopen must hydrate the revived active Run from runs
     //    with `step.skipped`, `action.finished`, and `action.shell` intact and
     //    100% identical to full event replay.
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(),
@@ -3330,7 +3330,7 @@ async fn a_restart_does_not_revive_a_revoked_persistent_grant() {
     let (owner, bot, run, entry) = append_vault_grant_case(&projected, true).await;
     close_sqlite(record, projected).await;
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     let state = projected.shared_state().read().unwrap().clone();
     assert!(
@@ -3354,7 +3354,7 @@ async fn a_restart_keeps_a_one_off_grant_for_its_run() {
     let (owner, bot, run, entry) = append_vault_grant_case(&projected, false).await;
     close_sqlite(record, projected).await;
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     let state = projected.shared_state().read().unwrap().clone();
     assert!(
@@ -3407,7 +3407,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .await
         .unwrap();
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let err = match record.open_projected().await {
         Ok(_) => panic!("opening a pruned Space without projection_seq must fail closed"),
         Err(error) => error,
@@ -3713,7 +3713,7 @@ async fn sqlite_event_retention_and_commands_ttl_preserve_idempotency_and_active
 async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let directory = tempdir().unwrap();
     let home = directory.path().join("space.db");
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
 
     let now = Timestamp::now();
@@ -3763,7 +3763,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let older_fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - 2 * day_us).unwrap();
     let dir_zero = tempdir().unwrap();
     let home_zero = dir_zero.path().join("space.db");
-    let rec_zero = Arc::new(Store::open(&home_zero).await.unwrap());
+    let rec_zero = Arc::new(Store::open_fast_for_test(&home_zero).await.unwrap());
     let proj_zero = rec_zero.open_projected().await.unwrap();
     for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
         proj_zero
@@ -3794,7 +3794,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     // Prove multi-step convergence across > PRUNE_FLOOR_STEP (5,000) rows.
     let dir_multi = tempdir().unwrap();
     let home_multi = dir_multi.path().join("space.db");
-    let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
+    let rec_multi = Arc::new(Store::open_fast_for_test(&home_multi).await.unwrap());
     let proj_multi = rec_multi.open_projected().await.unwrap();
     let seed_user = Id::new();
     proj_multi
@@ -3836,7 +3836,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
             .unwrap();
         pool_multi.close().await;
     }
-    let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
+    let rec_multi = Arc::new(Store::open_fast_for_test(&home_multi).await.unwrap());
     let proj_multi = rec_multi.open_projected().await.unwrap();
     let multi_report = proj_multi.prune_events(7, 2, now).await.unwrap();
     assert_eq!(multi_report.floor_seq, Seq::from_i64(5101).unwrap());
@@ -3962,7 +3962,7 @@ fn orphan_quiet_standing_drafts(sched: Timestamp, quiet_count: usize) -> Vec<Eve
 async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_removal() {
     let directory = tempdir().unwrap();
     let home = directory.path().join("space.db");
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let projected = record.open_projected().await.unwrap();
 
     let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
@@ -3981,7 +3981,7 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
         .unwrap();
     close_sqlite(record, projected).await;
 
-    let reopened_record = Arc::new(Store::open(&home).await.unwrap());
+    let reopened_record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let reopened = reopened_record.open_projected().await.expect(
         "cold reopen must succeed even when >256 quiet runs remain after AutomationRemoved",
     );
@@ -4320,7 +4320,7 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
         .unwrap();
     close_sqlite(record, projected).await;
 
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(),
@@ -4432,7 +4432,7 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
 async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_sql_and_wakeup() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("record.sqlite");
-    let record = Arc::new(Store::open(&db_path).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
     let projected = record.open_projected().await.unwrap();
 
     let (owner, computer, bot, chat, msg, run) = (

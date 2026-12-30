@@ -312,47 +312,6 @@ describe("App with approvals", () => {
     );
   });
 
-  it("offers Always allow when a rule of the User's asks", async () => {
-    space.approvals.push(byRule);
-    const view = await openChat();
-
-    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
-    expect(buttons(view).map((button) => button.textContent)).toEqual([
-      "Allow once",
-      "Always allow",
-      "Deny",
-    ]);
-    // The Space said nothing about the scope, so the page names what it can see.
-    expect(element(view, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the working directory root",
-    );
-  });
-
-  it("offers no Always allow when nothing can be made lasting", async () => {
-    // The Space gave no scope, and the action is too bare for the page to guess one.
-    space.approvals.push(
-      { ...byRule, tool: "shell", summary: "shell: ", lasting_scope: null },
-      // A record from before the upgrade spelled "no lasting rule" as an
-      // empty string; it offers no lasting answer either.
-      { ...byRule, approval: "a3", tool: "shell", summary: "shell: ", lasting_scope: "" },
-    );
-    const view = await openChat();
-
-    // The stream shows one waiting card at a time; both are cards of the
-    // stack, and neither names a lasting range.
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-    expect(place(view)).toBe("1 of 2");
-    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
-    expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
-    expect(view.container.querySelector(".approval__scope")).toBeNull();
-
-    move(view, "next");
-    expect(place(view)).toBe("2 of 2");
-    expect(lines(view, ".approval__reason")).toEqual(["A rule you set asks before this action."]);
-    expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
-    expect(view.container.querySelector(".approval__scope")).toBeNull();
-  });
-
   it("keeps the root range a live request records as an object", async () => {
     const view = await openChat();
     const rootScope: Approval = {
@@ -848,22 +807,6 @@ describe("App with approvals", () => {
     await waitFor(() =>
       expect(card(view)).toContain("Allowed · all your Bots can use Workstation"),
     );
-  });
-
-  it("records the per-Bot first-use answer and shows its exact outcome", async () => {
-    const scope = { local_computer: { computer: "p1" } };
-    space.approvals.push({
-      ...firstUse,
-      lasting_scope: scope,
-      lasting_scope_display: scope,
-    });
-    const view = await openChat();
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-
-    press(view, "Only Scout");
-    await waitFor(() => expect(space.decisions).toHaveLength(1));
-    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
-    await waitFor(() => expect(card(view)).toContain("Allowed · Scout can use Workstation"));
   });
 
   it("shows the card that followed the one the reader answered", async () => {

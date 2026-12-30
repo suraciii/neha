@@ -7140,6 +7140,10 @@ mod journal {
         let seq_before = neha::seq::Seq::ZERO;
 
         let baseline_receivers = space.plane.events.receiver_count();
+        // Hold the Bot's main pump so the providerless test fixture cannot race
+        // to execute and fail the queued SubagentDelivery before we inspect the
+        // event log (which would trigger a second reconciliation delivery).
+        let _pause = neha_bot::run::pause_work_for_test(bot);
         let deps = space.deps().clone();
         let enqueue = tokio::spawn(async move {
             neha_bot::run::enqueue_delivery_for_test(&deps, bot, &child_view).await

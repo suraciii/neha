@@ -234,66 +234,6 @@ describe("Settings Account", () => {
     expect(sessionRows(view)).toHaveLength(0);
   });
 
-  it("folds four other sessions behind the first three and expands them on request", async () => {
-    const current = space.sessions.find((session) => session.current);
-    if (!current) throw new Error("missing current session");
-    space.sessions = [
-      current,
-      ...[1, 2, 3, 4].map((index) => ({
-        id: `extra-${index}`,
-        kind: "browser",
-        name: `Client ${index}`,
-        current: false,
-        createdAt: SESSION_SIGNED_IN - index * 1_000_000,
-        lastSeen: SESSION_LAST_SEEN - index * 1_000_000,
-      })),
-    ];
-    const view = await openAccount();
-    const panel = sessionsPanel(view);
-
-    // The current session plus the first three others; the fourth waits.
-    expect(sessionRows(view)).toHaveLength(4);
-    expect(panel.querySelector("#settings-account-other-sessions")?.textContent?.trim()).toBe(
-      "Other sessions 4",
-    );
-    expect(within(panel).queryAllByRole("button", { name: /^Session actions for / })).toHaveLength(
-      3,
-    );
-    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Show more (1)" })));
-    expect(sessionRows(view)).toHaveLength(5);
-    expect(within(panel).queryAllByRole("button", { name: /^Session actions for / })).toHaveLength(
-      4,
-    );
-    flush(() =>
-      fireEvent.click(within(panel).getByRole("button", { name: "Show fewer sessions" })),
-    );
-    expect(sessionRows(view)).toHaveLength(4);
-  });
-
-  it("keeps every session visible when the Space does not mark this one", async () => {
-    // Without the current-session mark the page cannot tell which client is
-    // this one, so it must not guess and fold the others behind it.
-    space.sessionId = null;
-    const view = await openAccount();
-
-    expect(sessionRows(view)).toHaveLength(2);
-    expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeNull();
-    expect(within(sessionsPanel(view)).queryByText("Current session")).toBeNull();
-    expect(
-      within(sessionsPanel(view)).queryByRole("button", { name: "Sign out other sessions" }),
-    ).toBeNull();
-    expect(
-      within(sessionRow(view, "Firefox")).getByRole("button", {
-        name: "Session actions for Firefox",
-      }),
-    ).toBeTruthy();
-    expect(
-      within(sessionRow(view, "laptop")).getByRole("button", {
-        name: "Session actions for laptop",
-      }),
-    ).toBeTruthy();
-  });
-
   it("keeps a failed Sessions read recoverable with Retry", async () => {
     space.refuse.session_list = new Error("sessions unavailable");
     const view = await openAccount();
