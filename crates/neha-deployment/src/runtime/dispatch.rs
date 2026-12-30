@@ -57,9 +57,8 @@ impl DeploymentRuntime {
         if let Some(router) = cached {
             return router;
         }
-        // Build under the write lock so a teardown that clears the cache and
-        // a request that builds one cannot interleave into a cache entry no
-        // clear ever observed.
+        // Build under the write lock so concurrent first requests share one
+        // cached router instance.
         let mut slot = self
             .host_router
             .write()

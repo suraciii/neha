@@ -1443,6 +1443,61 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     followGroupFoot(stream);
   }
 
+  const rowStream: MessageRowStream = {
+    chat,
+    get identity() {
+      return props.identity;
+    },
+    get status() {
+      return props.status;
+    },
+    get timeline() {
+      return props.timeline;
+    },
+    visibleRows,
+    rowPositions,
+    firstUnreadMessageId,
+    cardsBefore,
+    summaries,
+    waitingThreadMap,
+    activityIndex,
+    activities,
+    heldAnchorId,
+    anchoredHeld,
+    expandedActivityRun,
+    documentGroups,
+    docContinuation,
+    foldController,
+    skillSaveCards,
+    groupStream,
+    groupPhone,
+    phoneBubbleSheet,
+    compactActions,
+    groupAvatar,
+    groupMentionBots,
+    replyLabel,
+    templateLinkStateFor,
+    templateCardState,
+    activityRow,
+    canAnswerQuestion,
+    canPostCard,
+    canSendCard,
+    sendFromCard,
+    cardConversation,
+    messageMenuAnchor,
+    bubbleMenu,
+    setBubbleMenu,
+    ephemeralSubmitted,
+    setOpenCredentialId,
+    setCredentialTrigger: (trigger) => {
+      credentialTrigger = trigger;
+    },
+    retryingRun,
+    setRetryingRun,
+    unavailable,
+    singleChat,
+  };
+
   const Stream = () => (
     <div
       class={`chat__stream${chat.session.conversationLoaded() ? "" : " chat__stream--loading"}${
@@ -1520,54 +1575,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               index={index}
               view={props.view}
               actions={props.actions}
-              stream={{
-                chat,
-                identity: props.identity,
-                status: props.status,
-                timeline: props.timeline,
-                visibleRows,
-                rowPositions,
-                firstUnreadMessageId,
-                cardsBefore,
-                summaries,
-                waitingThreadMap,
-                activityIndex,
-                activities,
-                heldAnchorId,
-                anchoredHeld,
-                expandedActivityRun,
-                documentGroups,
-                docContinuation,
-                foldController,
-                skillSaveCards,
-                groupStream,
-                groupPhone,
-                phoneBubbleSheet,
-                compactActions,
-                groupAvatar,
-                groupMentionBots,
-                replyLabel,
-                templateLinkStateFor,
-                templateCardState,
-                activityRow,
-                canAnswerQuestion,
-                canPostCard,
-                canSendCard,
-                sendFromCard,
-                cardConversation,
-                messageMenuAnchor,
-                bubbleMenu,
-                setBubbleMenu,
-                ephemeralSubmitted,
-                setOpenCredentialId,
-                setCredentialTrigger: (trigger) => {
-                  credentialTrigger = trigger;
-                },
-                retryingRun,
-                setRetryingRun,
-                unavailable,
-                singleChat,
-              }}
+              stream={rowStream}
             />
           )}
         </For>
@@ -1922,8 +1930,3 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </>
   );
 }
-
-// The boundary a Chat's compaction left. The mark starts closed and shows no
-// summary; choosing it opens the summary the Model reads in place of the
-// compacted span. A record that carries no summary keeps the plain mark: there
-// is nothing to disclose, so the mark offers no control.

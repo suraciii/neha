@@ -17,8 +17,7 @@ mod summary;
 
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
-pub(crate) use self::execution::{finish_quiet_run, finish_run};
-pub(crate) use self::mcp::discover_tools;
+pub(crate) use self::execution::{finish_quiet_run, finish_run, offered_tools};
 #[cfg(test)]
 pub(crate) use self::mcp::{
     append_recorded_space_management, discover_computer_mcp, run_may_manage_space,
@@ -36,9 +35,9 @@ pub(crate) use self::recovery::{
 };
 #[cfg(feature = "test-support")]
 pub(crate) use self::runtime::pause_process_dispatch_for_test;
+pub(crate) use self::runtime::self_containers;
 #[cfg(test)]
 pub(crate) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
-pub(crate) use self::runtime::{bot_template, self_containers, skill_save};
 #[cfg(test)]
 pub(crate) use self::runtime::{computer_mcp_action_result, computer_mcp_denial};
 #[cfg(any(test, feature = "test-support"))]

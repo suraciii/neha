@@ -248,6 +248,30 @@ mod tests {
         ]
     }
 
+    fn golden_variant_tag(event: &DesktopControlEvent) -> &'static str {
+        // Exhaustive match so adding a variant to DesktopControlEvent,
+        // ScreenChange, or ActionPhase fails to compile until golden_events()
+        // and tests/fixtures/desktop-control-events.jsonl cover it.
+        match event {
+            DesktopControlEvent::Connected => "connected",
+            DesktopControlEvent::Disconnected => "disconnected",
+            DesktopControlEvent::Screen { change, .. } => match change {
+                ScreenChange::Opened => "screen.opened",
+                ScreenChange::Closed => "screen.closed",
+                ScreenChange::ControlChanged => "screen.control_changed",
+            },
+            DesktopControlEvent::Action { phase, .. } => match phase {
+                ActionPhase::Started => "action.started",
+                ActionPhase::Finished => "action.finished",
+                ActionPhase::Cancelled => "action.cancelled",
+            },
+            DesktopControlEvent::ConnectFailed { .. } => "connect_failed",
+            DesktopControlEvent::UpdateRequired { .. } => "update_required",
+            DesktopControlEvent::UpdateAvailable => "update_available",
+            DesktopControlEvent::DesktopUpdate { .. } => "desktop_update",
+        }
+    }
+
     #[test]
     fn every_control_event_serializes_to_the_shared_golden_jsonl() {
         let golden: Vec<&str> = GOLDEN.lines().filter(|line| !line.is_empty()).collect();
@@ -256,6 +280,26 @@ mod tests {
             golden.len(),
             events.len(),
             "the fixture lists one line per control event"
+        );
+        let tags: std::collections::BTreeSet<&str> =
+            events.iter().map(golden_variant_tag).collect();
+        assert_eq!(
+            tags,
+            std::collections::BTreeSet::from([
+                "connected",
+                "disconnected",
+                "screen.opened",
+                "screen.closed",
+                "screen.control_changed",
+                "action.started",
+                "action.finished",
+                "action.cancelled",
+                "connect_failed",
+                "update_required",
+                "update_available",
+                "desktop_update",
+            ]),
+            "golden_events() must exercise every DesktopControlEvent variant"
         );
         for (line, event) in golden.iter().zip(&events) {
             assert_eq!(serde_json::to_string(event).unwrap(), *line, "{event:?}");

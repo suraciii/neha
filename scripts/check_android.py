@@ -86,6 +86,7 @@ JAVA_TESTS = (
     "DirectPushStateTest.java",
     "DirectTargetTest.java",
     "DownloadNameTest.java",
+    "EndpointsTest.java",
     "ExportDownloadTest.java",
     "InstallSessionRecordTest.java",
     "JsonPayloadContractTest.java",

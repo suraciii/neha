@@ -70,7 +70,10 @@ import { ChatViewProvider } from "./chat/context";
 import DigestCard from "./chat/DigestCard";
 import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
-import MessageTimeline, { type MessageTimelineView } from "./chat/MessageTimeline";
+import MessageTimeline, {
+  type MessageTimelineActions,
+  type MessageTimelineView,
+} from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import { useChatModelQuota } from "./chat/useChatModelQuota";
@@ -1518,41 +1521,7 @@ export default function ChatView(props: ChatViewProps) {
         identity={identity}
         status={status}
         view={timelineView}
-        actions={{
-          onSend: sendFromView,
-          onOpenPage: showPage,
-          onSuggest: (text) => {
-            composer.edit(text);
-            composer.focus();
-          },
-          onPrompt: composer.appendPrompt,
-          onQuoteSelection:
-            !ports.team.group() && !unavailable() && ports.session.onQuote
-              ? composer.quoteSelection
-              : undefined,
-          onReply: (message) => {
-            if (ports.team.group()) openThread(message.thread_id ?? message.id, true);
-            else composer.replyTo(message);
-          },
-          onOpenThread: openThread,
-          onPromoteTask: (root) => {
-            if (ports.team.group()) void quickPromoteGroupRoot(root);
-            else setTaskForm({ mode: "create-from-chat", root });
-          },
-          onEditTask: (task, options) =>
-            setTaskForm({
-              mode: "edit",
-              task,
-              ...(options?.thenSetReady ? { thenSetReady: true } : {}),
-            }),
-          onTaskChanged: () => {
-            const group = ports.team.group();
-            if (group) {
-              void loadTasks(group.id);
-              void loadThreads(group.id);
-            }
-          },
-        }}
+        actions={timelineActions}
       />
       <Show when={ports.chrome.digest()}>
         {(digest) => (
@@ -1854,6 +1823,45 @@ export default function ChatView(props: ChatViewProps) {
     },
     get activities() {
       return ports.team.group() ? streamActivities() : ports.session.activities();
+    },
+  };
+
+  // The stream's action port as one stable object so reading an unrelated
+  // callback never re-allocates or subscribes to group/availability signals.
+  const timelineActions: MessageTimelineActions = {
+    onSend: sendFromView,
+    onOpenPage: showPage,
+    onSuggest: (text) => {
+      composer.edit(text);
+      composer.focus();
+    },
+    onPrompt: composer.appendPrompt,
+    get onQuoteSelection() {
+      return !ports.team.group() && !unavailable() && ports.session.onQuote
+        ? composer.quoteSelection
+        : undefined;
+    },
+    onReply: (message) => {
+      if (ports.team.group()) openThread(message.thread_id ?? message.id, true);
+      else composer.replyTo(message);
+    },
+    onOpenThread: openThread,
+    onPromoteTask: (root) => {
+      if (ports.team.group()) void quickPromoteGroupRoot(root);
+      else setTaskForm({ mode: "create-from-chat", root });
+    },
+    onEditTask: (task, options) =>
+      setTaskForm({
+        mode: "edit",
+        task,
+        ...(options?.thenSetReady ? { thenSetReady: true } : {}),
+      }),
+    onTaskChanged: () => {
+      const group = ports.team.group();
+      if (group) {
+        void loadTasks(group.id);
+        void loadThreads(group.id);
+      }
     },
   };
 

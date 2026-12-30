@@ -114,18 +114,38 @@ const SHELL_CONTEXT_OWNERS = {
   voiceSleepBlocker: "companion.js",
 };
 
-// Assignment, compound assignment, `++`/`--`, and `delete` on a ctx field.
-// The lookbehind rejects `object.ctx.field` and identifiers ending in `ctx`.
+// Assignment, compound assignment (including bitwise), prefix/postfix `++`/`--`,
+// and `delete` on a direct ctx field (nested mutations like `++ctx.nested.count`
+// or `delete ctx.nested.prop` do not reassign `ctx.nested`). Horizontal-only
+// whitespace around `++`/`--` prevents ASI line breaks from false-matching.
 const SHELL_CONTEXT_WRITE_PATTERN =
-  /(?<![A-Za-z0-9_$.])(?:(?:\+\+|--)\s*)?ctx\.([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\+\+|--|\+=|-=|\*=|\/=|%=|\*\*=|&&=|\|\|=|\?\?=|=)(?![=>])|(?<![A-Za-z0-9_$.])delete\s+ctx\.([A-Za-z_$][A-Za-z0-9_$]*)/g;
+  /(?<![A-Za-z0-9_$.\]+-])(?:\+\+|--)[ \t]*ctx\.([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$]|\s*(?:\.|\[))|(?<![A-Za-z0-9_$.])ctx\.([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*(?:\+\+|--)|(?<![A-Za-z0-9_$.])ctx\.([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\+=|-=|\*=|\/=|%=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>=|&=|\|=|\^=|=)(?![=>])|(?<![A-Za-z0-9_$.])delete\s+ctx\.([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$]|\s*(?:\.|\[))/g;
+
+// Indirect mutations of `ctx` itself that bypass dot-property syntax
+// (`Object.assign(ctx, ...)`, `Object.defineProperty(ctx, ...)`,
+// `Reflect.set(ctx, ...)`, `Reflect.deleteProperty(ctx, ...)`, computed
+// `ctx[key] = ...`, `++ctx[key]`, `ctx[key]++`, `delete ctx[key]`). Only
+// `src/main.js` may compose `ctx` with `Object.assign`.
+const SHELL_CONTEXT_INDIRECT_WRITE_PATTERN =
+  /(?<![A-Za-z0-9_$.])(?:Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|deleteProperty))\s*\(\s*ctx(?![A-Za-z0-9_$.[])|(?<![A-Za-z0-9_$.\]+-])(?:\+\+|--)[ \t]*ctx\s*\[[^\]\n]+\](?!\s*(?:\.|\[))|(?<![A-Za-z0-9_$.])delete\s+ctx\s*\[[^\]\n]+\](?!\s*(?:\.|\[))|(?<![A-Za-z0-9_$.])ctx\s*\[[^\]\n]+\][ \t]*(?:\+\+|--)|(?<![A-Za-z0-9_$.])ctx\s*\[[^\]\n]+\]\s*(?:\+=|-=|\*=|\/=|%=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>=|&=|\|=|\^=|=)(?![=>])/g;
 
 function contextWrites(code) {
   const writes = [];
   SHELL_CONTEXT_WRITE_PATTERN.lastIndex = 0;
   for (const match of code.matchAll(SHELL_CONTEXT_WRITE_PATTERN)) {
-    const field = match[1] ?? match[2];
+    const field = match[1] ?? match[2] ?? match[3] ?? match[4];
     const line = code.slice(0, match.index).split("\n").length;
     writes.push({ field, line });
+  }
+  return writes;
+}
+
+function indirectContextWrites(code) {
+  const writes = [];
+  SHELL_CONTEXT_INDIRECT_WRITE_PATTERN.lastIndex = 0;
+  for (const match of code.matchAll(SHELL_CONTEXT_INDIRECT_WRITE_PATTERN)) {
+    const line = code.slice(0, match.index).split("\n").length;
+    writes.push({ line, snippet: match[0].trim() });
   }
   return writes;
 }
@@ -160,6 +180,12 @@ function shellContextOwnershipViolations(entries, owners = SHELL_CONTEXT_OWNERS)
     files.add(file);
   }
   const violations = [];
+  for (const { file, code } of entries) {
+    if (!file.startsWith("src/") || file === "src/main.js") continue;
+    for (const { line, snippet } of indirectContextWrites(code)) {
+      violations.push(`${file}:${line} mutates ctx indirectly (${snippet})`);
+    }
+  }
   for (const { file, field, line } of writes) {
     const owner = owners[field];
     if (owner === undefined) {
@@ -664,22 +690,66 @@ test("ShellContext ownership gate rejects cross-file writes, undeclared fields, 
     [],
   );
 
-  // A write from another module fails, including compound assignment, update
-  // expressions, and delete.
+  // A write from another module fails, including compound assignment, prefix
+  // and postfix update expressions, bitwise assignment, delete, and indirect
+  // mutations outside main.js.
   const violations = shellContextOwnershipViolations(
     [
       { file: "src/local-space.js", code: "ctx.activeKey = null;" },
       { file: "src/remote-access.js", code: "ctx.result += 1;" },
       { file: "src/ipc.js", code: "ctx.count++;" },
+      { file: "src/ipc.js", code: "++ctx.count;" },
+      { file: "src/ipc.js", code: "--ctx.count;" },
+      { file: "src/ipc.js", code: "ctx.flags |= 1;" },
       { file: "src/lifecycle.js", code: "delete ctx.tray;" },
+      { file: "src/ipc.js", code: "Object.assign(ctx, { activeKey: null });" },
+      { file: "src/ipc.js", code: 'ctx["activeKey"] = null;' },
+      { file: "src/ipc.js", code: 'Reflect.set(ctx, "activeKey", null);' },
     ],
-    { ...owners, result: "windows/", count: "windows/" },
+    { ...owners, result: "windows/", count: "windows/", flags: "windows/" },
   );
-  assert.equal(violations.length, 4);
-  assert.equal(violations[0].startsWith("src/local-space.js:1 writes ctx.activeKey"), true);
-  assert.equal(violations[1].startsWith("src/remote-access.js:1 writes ctx.result"), true);
-  assert.equal(violations[2].startsWith("src/ipc.js:1 writes ctx.count"), true);
-  assert.equal(violations[3].startsWith("src/lifecycle.js:1 writes ctx.tray"), true);
+  assert.equal(violations.length, 10);
+  assert.equal(
+    violations.some((v) => v.startsWith("src/local-space.js:1 writes ctx.activeKey")),
+    true,
+  );
+  assert.equal(
+    violations.some((v) => v.startsWith("src/remote-access.js:1 writes ctx.result")),
+    true,
+  );
+  assert.equal(violations.filter((v) => v.startsWith("src/ipc.js:1 writes ctx.count")).length, 3);
+  assert.equal(
+    violations.some((v) => v.startsWith("src/ipc.js:1 writes ctx.flags")),
+    true,
+  );
+  assert.equal(
+    violations.some((v) => v.startsWith("src/lifecycle.js:1 writes ctx.tray")),
+    true,
+  );
+  assert.equal(
+    violations.filter((v) => v.startsWith("src/ipc.js:1 mutates ctx indirectly")).length,
+    3,
+  );
+
+  // Composition in main.js, nested mutations on a ctx sub-object, ASI line
+  // breaks, and computed reads like Number(ctx[name]) stay legal.
+  assert.deepEqual(
+    shellContextOwnershipViolations(
+      [
+        { file: "src/main.js", code: "Object.assign(ctx, windows);" },
+        { file: "src/direct.js", code: "const n = Number(ctx[name]);" },
+        { file: "src/ipc.js", code: "Object.assign(ctx.state, patch);" },
+        { file: "src/ipc.js", code: "Object.defineProperty(ctx.obj, 'k', {});" },
+        { file: "src/ipc.js", code: "++ctx.nested.count;\ndelete ctx.nested.prop;" },
+        {
+          file: "src/ipc.js",
+          code: "arr[i]++\nctx.activeKey.toString();\nconst x = ctx.model\n++bar;",
+        },
+      ],
+      owners,
+    ),
+    [],
+  );
 
   // An exact-file owner rejects a sibling in the same directory.
   assert.deepEqual(

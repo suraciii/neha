@@ -385,7 +385,6 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "mcp_discovery",
     "mcp_url_plugin",
     "member_leave",
-    "official_install",
     "plane",
     "public_links",
     "remote_mcp_url",
@@ -399,7 +398,9 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
 # a shared support module or the orchestration root instead. Remove a pair in
 # the PR that removes its last import (stale entries fail).
 COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("approvals", "runs"),
     ("automation", "chats"),
+    ("bots", "plugins"),
     ("chats", "board"),
     ("runs", "automation"),
     ("runs", "skill"),
@@ -445,6 +446,13 @@ NEHA_APP_API_PATH_RE = re.compile(
     r"""["']/api/|\}/api/|(?:https?|wss?)://[^"'\s]*/api/"""
 )
 
+# Raw API paths in Android Java sources must use the generated `Endpoints`
+# constants and path builders; match bare, format-prefixed, and absolute URL
+# literals.
+JAVA_API_PATH_RE = re.compile(
+    r'"/api/|%(?:\d+\$)?s/api/|(?:https?|wss?)://[^"\s]*/api/'
+)
+
 # Shrinking ratchet of documented migration/diagnostic exceptions to the
 # production `information_schema.` ban. Entries are workspace-relative file
 # paths; stale entries fail. Never add an entry for a startup or read probe:
@@ -473,9 +481,8 @@ NORMAL_SQLX_ALLOWED_CRATES = frozenset({
 SQLX_TOKEN_RE = re.compile(r"\bsqlx\b")
 
 # Production modules that own the ordered event stream, fanout, pruning,
-# projection metadata/recovery, offline migration, or the rolling-upgrade
-# fallbacks still needed while a pre-77 Pod may serve. A new event read stays
-# out of every other module: materialize the fact in its canonical table.
+# projection metadata/recovery, or offline migration/backfill. A new event read
+# stays out of every other module: materialize the fact in its canonical table.
 EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-record-sql/src/postgres/schema/security.rs",
     "crates/neha-record-sql/src/migration.rs",
@@ -3001,12 +3008,50 @@ def strip_ts_comments(src: str) -> str:
     return "".join(out)
 
 
+def strip_java_comments(src: str) -> str:
+    """Blank `//` and `/* ... */` comments in Java source while preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            end = src.find("\n", i + 2)
+            end = n if end == -1 else end
+            out.append(" " * (end - i))
+            i = end
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            out.append("".join("\n" if ch == "\n" else " " for ch in src[i:end]))
+            i = end
+            continue
+        if c in ('"', "'"):
+            quote = c
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def check_endpoint_paths(root: Path) -> list[str]:
     """Keep public API routes on the same declarations as their clients.
 
-    Routers register `ep::` constants; the UI must not hard-code `/api/` paths
-    (including prefixed template or absolute URL forms); and the `neha-app`
-    request builders must not embed raw `/api/` strings.
+    Routers register `ep::` constants; the UI, Desktop shell, Android app,
+    `neha-app` request builders, and Computer daemon must not embed raw `/api/`
+    strings outside their generated endpoint declarations.
     """
     problems: list[str] = []
     for router in (
@@ -3042,6 +3087,37 @@ def check_endpoint_paths(root: Path) -> list[str]:
             problems.append(
                 f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints"
             )
+    desktop = root / "apps/desktop/src"
+    if not desktop.is_dir():
+        problems.append("apps/desktop/src: missing Desktop source directory for endpoint scan")
+    else:
+        for path in sorted(desktop.rglob("*.js")):
+            rel = path.relative_to(desktop)
+            if rel.parts[0] == "generated":
+                continue
+            source = strip_ts_comments(path.read_text(encoding="utf-8"))
+            for match in UI_API_PATH_RE.finditer(source):
+                number = source.count("\n", 0, match.start()) + 1
+                problems.append(
+                    f"apps/desktop/src/{rel.as_posix()}:{number}: use generated/endpoints.js constants"
+                )
+    android = root / "apps/android/android/app/src/main/java"
+    if not android.is_dir():
+        problems.append(
+            "apps/android/android/app/src/main/java: missing Android source directory for endpoint scan"
+        )
+    else:
+        for path in sorted(android.rglob("*.java")):
+            rel = path.relative_to(android)
+            if rel.as_posix() == "ai/neha/android/Endpoints.java":
+                continue
+            source = strip_java_comments(path.read_text(encoding="utf-8"))
+            for match in JAVA_API_PATH_RE.finditer(source):
+                number = source.count("\n", 0, match.start()) + 1
+                problems.append(
+                    f"apps/android/android/app/src/main/java/{rel.as_posix()}:{number}: "
+                    "use Endpoints constants"
+                )
     for relative in NEHA_APP_REQUEST_FILES:
         path = root / relative
         if not path.is_file():
@@ -3059,7 +3135,11 @@ def check_endpoint_paths(root: Path) -> list[str]:
                     f"{relative}:{number}: use host_api or space_api endpoint constants"
                 )
     daemon = root / "crates/neha-computer-daemon/src/daemon"
-    if daemon.is_dir():
+    if not daemon.is_dir():
+        problems.append(
+            "crates/neha-computer-daemon/src/daemon: missing Computer daemon directory for endpoint scan"
+        )
+    else:
         for path in sorted(daemon.rglob("*.rs")):
             relative = path.relative_to(root).as_posix()
             source = strip_comments_and_strings(
