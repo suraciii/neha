@@ -183,7 +183,8 @@ function isNoPublishedRelease(error) {
   const code = String(failure.code ?? "");
   if (
     code === "ERR_UPDATER_LATEST_VERSION_NOT_FOUND" ||
-    code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS"
+    code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS" ||
+    code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND"
   ) {
     return true;
   }
@@ -309,7 +310,11 @@ function buildSupport(app, env, identity = null, options = {}) {
   // Nightly builds carry 0.0.<run>-ci.g<sha7>. They auto-update only when the
   // packaged app ships a generic https app-update.yml; an unsigned macOS
   // build, a github-provider fallback, or an unpackaged run fails closed.
-  if (channel === "nightly" || parseNightlyVersion(version) !== null) {
+  const nightlyVersion = parseNightlyVersion(version);
+  if (channel === "nightly" || nightlyVersion !== null) {
+    if (nightlyVersion === null) {
+      return { supported: false, reason: "nightly" };
+    }
     const filesystem = options.fs ?? require("node:fs");
     const pathModule = options.path ?? require("node:path");
     const resourcesPath = options.resourcesPath ?? process.resourcesPath;
@@ -1752,7 +1757,7 @@ function createUpdater(options) {
     if (autoUpdater) {
       autoUpdater.allowPrerelease = nightlyTrack ? false : next;
       autoUpdater.allowDowngrade = false;
-      autoUpdater.autoDownload = nightlyTrack ? true : !next;
+      if (activeTask === null) autoUpdater.autoDownload = nightlyTrack ? true : !next;
     }
     if (!next && state.availableVersion && isPrereleaseVersion(state.availableVersion)) {
       pendingSpaceFeed = null;

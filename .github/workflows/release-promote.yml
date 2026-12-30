@@ -248,22 +248,63 @@ jobs:
                   f"manifest.json identity mismatch: expected version={version!r} build_id={build_id!r}, "
                   f"got version={manifest.get('version')!r} build_id={manifest.get('build_id')!r}"
               )
-          for key in (
-              "x86_64-unknown-linux-gnu/cli",
-              "aarch64-unknown-linux-gnu/cli",
-              "aarch64-apple-darwin/cli",
-              "x86_64-pc-windows-msvc/cli",
-              "desktop/latest.yml",
-              f"desktop/Neha-Setup-{version}.exe",
-              f"desktop/Neha-Setup-{version}.exe.blockmap",
-              "desktop/latest-mac.yml",
-              f"desktop/Neha-{version}-mac-arm64.zip",
-              f"desktop/Neha-{version}-mac-arm64.zip.blockmap",
-              "client/macos-arm64",
-              "client/android",
-          ):
-              if key not in manifest.get("artifacts", {}):
+          artifacts = manifest.get("artifacts")
+          if not isinstance(artifacts, dict) or not artifacts:
+              raise SystemExit("manifest.json has no artifacts map")
+          required_artifacts = {
+              "x86_64-unknown-linux-gnu/cli": f"neha-v{version}-linux-x86_64.tar.gz",
+              "aarch64-unknown-linux-gnu/cli": f"neha-v{version}-linux-aarch64.tar.gz",
+              "aarch64-apple-darwin/cli": f"neha-v{version}-darwin-arm64.tar.gz",
+              "x86_64-pc-windows-msvc/cli": f"neha-v{version}-windows-x86_64.tar.gz",
+              "desktop/latest.yml": "latest.yml",
+              f"desktop/Neha-Setup-{version}.exe": f"Neha-Setup-{version}.exe",
+              f"desktop/Neha-Setup-{version}.exe.blockmap": f"Neha-Setup-{version}.exe.blockmap",
+              "desktop/latest-mac.yml": "latest-mac.yml",
+              f"desktop/Neha-{version}-mac-arm64.zip": f"Neha-{version}-mac-arm64.zip",
+              f"desktop/Neha-{version}-mac-arm64.zip.blockmap": f"Neha-{version}-mac-arm64.zip.blockmap",
+              "client/macos-arm64": f"Neha-{version}-mac-arm64.dmg",
+              "client/android": f"Neha-{version}-release.apk",
+          }
+          for key, expected_filename in required_artifacts.items():
+              entry = artifacts.get(key)
+              if not isinstance(entry, dict):
                   raise SystemExit(f"manifest.json is missing the {key} artifact")
+              if entry.get("filename") != expected_filename:
+                  raise SystemExit(
+                      f"manifest.json artifact {key} names {entry.get('filename')!r}, "
+                      f"expected {expected_filename!r}"
+                  )
+          for key, entry in artifacts.items():
+              if not isinstance(entry, dict):
+                  raise SystemExit(f"manifest.json artifact {key} is not an object")
+              filename = entry.get("filename")
+              if not isinstance(filename, str) or filename not in assets:
+                  raise SystemExit(
+                      f"manifest.json artifact {key} references missing draft asset {filename!r}"
+                  )
+              asset = assets[filename]
+              expected_size = entry.get("size")
+              actual_size = asset.get("size")
+              if (
+                  type(expected_size) is not int
+                  or type(actual_size) is not int
+                  or actual_size != expected_size
+              ):
+                  raise SystemExit(
+                      f"draft asset {filename} size mismatch for {key}: "
+                      f"draft={actual_size!r}, manifest={expected_size!r}"
+                  )
+              expected_sha256 = entry.get("sha256")
+              actual_digest = asset.get("digest")
+              if (
+                  not isinstance(expected_sha256, str)
+                  or not isinstance(actual_digest, str)
+                  or actual_digest.lower() != f"sha256:{expected_sha256.lower()}"
+              ):
+                  raise SystemExit(
+                      f"draft asset {filename} digest mismatch for {key}: "
+                      f"draft={actual_digest!r}, manifest=sha256:{expected_sha256!r}"
+                  )
           body = release.get("body") or ""
           if expected_prerelease and "neha deployment backup" not in body:
               raise SystemExit(
