@@ -550,6 +550,83 @@ fn picture_for_action(run: &RunView, action: Id) -> Option<String> {
         .and_then(|view| view.image.clone())
 }
 
+/// Serves one process-local application window picture.
+///
+/// Unlike a recorded action image this route has no Blob digest, ETag, Range,
+/// or 304 representation. The opaque preview id is readable only by the User
+/// the Run acts for, and a terminal Run additionally follows its Conversation's
+/// current container access.
+pub(super) async fn run_window_preview(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    PathParams((run, preview)): PathParams<(String, String)>,
+) -> Result<Response, ApiError> {
+    let run = run
+        .parse()
+        .map_err(|_| ApiError::not_found("no such picture"))?;
+    let preview = preview
+        .parse()
+        .map_err(|_| ApiError::not_found("no such picture"))?;
+    let selected = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&run).cloned()
+    };
+    let selected = match selected {
+        Some(selected) => selected,
+        None => server
+            .store
+            .reader()
+            .run_snapshot(run)
+            .await
+            .map_err(|_| ApiError::internal("the run could not be read"))?
+            .map(|snapshot| snapshot.run)
+            .filter(|run| run.status.is_terminal())
+            .ok_or_else(|| ApiError::not_found("no such picture"))?,
+    };
+    if selected.acting != account.id {
+        return Err(ApiError::not_found("no such picture"));
+    }
+    if !selected.status.is_active() {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(selected.chat, account.id) {
+            return Err(ApiError::not_found("no such picture"));
+        }
+    }
+    // Clone the Arc while holding the cache lock, then release it before Hyper
+    // writes the body. A concurrent eviction cannot invalidate this response.
+    let picture = server
+        .plane
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::not_found("no such picture"))?
+        .window_previews
+        .picture(run, preview)
+        .ok_or_else(|| ApiError::not_found("no such picture"))?;
+    let length = picture.len();
+    let bytes = Bytes::from_owner(SharedWindowJpeg(picture));
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    Ok(response)
+}
+
+/// A cache-held JPEG buffer as a `Bytes` owner, avoiding a picture copy.
+struct SharedWindowJpeg(Arc<[u8]>);
+
+impl AsRef<[u8]> for SharedWindowJpeg {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
 /// Returns the binding of the request's Bot run token along with the raw
 /// bearer token string so write endpoints can scrub it from recorded content.
 pub(super) async fn bot_bearer(

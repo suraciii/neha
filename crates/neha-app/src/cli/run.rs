@@ -1621,6 +1621,7 @@ mod tests {
             waiting: None,
             position: None,
             busy_elsewhere: None,
+            window_previews: Vec::new(),
             truncated: None,
         }
     }

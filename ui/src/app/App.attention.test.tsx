@@ -537,8 +537,45 @@ describe("the Space-wide waiting sheet", () => {
       expect(view.baseElement.querySelector('[data-settled-item="q2"]')).toBeTruthy(),
     );
     expect(element(view, ".board-requests-sheet")).toBeTruthy();
-    expect(element(view, ".chat__name").textContent).toContain("Scout");
+    expect(view.baseElement.textContent).toContain("Scout");
     expect(screens.opened).toEqual([]);
+  });
+
+  it("settles Local assistance in the sheet without opening the Bot's Chat", async () => {
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = space.computer.id;
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "control_request",
+      text: "Sign in to Notes, then tell me.",
+      answer: null,
+      request: "q2",
+    };
+    space.controlRequestReply = {
+      status: "declined",
+      run_status: "running",
+      waiting: null,
+    };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+
+    await waitFor(() => expect(item(view, "q2").textContent).toContain("Needs your help"));
+    expect(item(view, "q2").textContent).not.toContain("Use a remote client");
+    flush(() => fireEvent.click(buttonIn(item(view, "q2"), "I've handled it, continue")));
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r2", request: "q2", take_control: true }]),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-settled-item="q2"]')).toBeTruthy(),
+    );
+    expect(element(view, ".chat__name").textContent).toContain("Scout");
+    expect(space.chatOpens).not.toContain("b2");
+    expect(screens.opened).toEqual([]);
+    expect(screens.claims).toEqual([]);
   });
 
   it("closes the sheet, opens the Bot's Chat, and claims the screen on Take control", async () => {

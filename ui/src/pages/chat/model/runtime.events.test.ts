@@ -121,6 +121,7 @@ function runtime(
   return {
     value,
     command,
+    commands,
     readComputers,
     chatState,
     handlers: () => handlers,
@@ -796,6 +797,15 @@ describe("the runtime's run_show restore", () => {
         },
       ],
       plan: [{ title: "整理结果", state: "doing" }],
+      window_previews: [
+        {
+          id: "w1",
+          app_name: "Notes",
+          window_title: "Inbox",
+          state: "observing",
+          updated_at: "2026-01-01T00:00:02.000Z",
+        },
+      ],
     } as unknown as RunView;
     const { value, record } = runtime({ state: { chats: [chat] }, runShow });
     await value.selectChat(chat);
@@ -815,6 +825,15 @@ describe("the runtime's run_show restore", () => {
       summary: "/tmp",
       resultHint: "2 entries",
     });
+    expect(restored?.windowPreviews).toEqual([
+      {
+        id: "w1",
+        appName: "Notes",
+        windowTitle: "Inbox",
+        state: "observing",
+        updatedAt: "2026-01-01T00:00:02.000Z",
+      },
+    ]);
 
     record().handleRecordEvent(
       event(
@@ -863,6 +882,76 @@ describe("the runtime's run_show restore", () => {
     );
     flush();
     expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
+  });
+
+  it("keeps newer live window metadata when an older run_show snapshot restores", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+      full_access: false,
+      grants: [],
+      read_grants: [],
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [],
+      window_previews: [
+        {
+          id: "w1",
+          app_name: "Notes",
+          window_title: "Old",
+          state: "observing",
+          updated_at: "2026-01-01T00:00:01.000Z",
+        },
+      ],
+    } as unknown as RunView;
+    const { value, commands } = runtime({ state: { chats: [chat] }, runShow });
+    await value.selectChat(chat);
+    await vi.waitFor(() => expect(value.shownActivity()?.windowPreviews).toHaveLength(1));
+
+    commands.onWindowPreviewsChanged?.("r1", [
+      {
+        id: "w1",
+        appName: "Notes",
+        windowTitle: "Live",
+        state: "acted",
+        updatedAt: "2026-01-01T00:00:05.000Z",
+      },
+    ]);
+    flush();
+    expect(value.shownActivity()?.windowPreviews?.[0]?.windowTitle).toBe("Live");
+
+    await value.refreshConversation();
+    expect(value.shownActivity()?.windowPreviews?.[0]).toMatchObject({
+      id: "w1",
+      windowTitle: "Live",
+      updatedAt: "2026-01-01T00:00:05.000Z",
+    });
   });
 });
 

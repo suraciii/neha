@@ -2041,7 +2041,7 @@ fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
     assert!(!protocol_version_supported(29, 27, 28));
 
     // This build ships a closed window: only its own version is accepted.
-    assert_eq!(PROTOCOL_VERSION, 51);
+    assert_eq!(PROTOCOL_VERSION, 52);
     assert!(protocol_version_supported(
         MIN_PROTOCOL_VERSION,
         MIN_PROTOCOL_VERSION,

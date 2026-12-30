@@ -1180,6 +1180,12 @@ pub enum DeviceFrame {
         /// picture says the action failed instead.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         picture: Option<WirePicture>,
+        /// A bounded preview for the Space's window strip, when requested.
+        ///
+        /// This is a side channel for the User, never Model input. Absent from
+        /// older daemons and from every non-preview result.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ui_preview: Option<neha::computer::WindowPreview>,
     },
     /// Returns the result of a document action with its rendered pictures.
     ///
@@ -1576,7 +1582,7 @@ mod tests {
         WirePicture,
     };
     use crate::action::{Action, ActionStatus, ToolOutput};
-    use neha::computer::DocumentOperation;
+    use neha::computer::{DocumentOperation, WindowPreview};
     use neha::record::ScreenGeometry;
 
     fn output() -> ToolOutput {
@@ -3089,6 +3095,7 @@ mod tests {
                     status: ActionStatus::Succeeded,
                     output: output(),
                     picture: None,
+                    ui_preview: None,
                 },
                 json!({
                     "type": "result",
@@ -3110,6 +3117,7 @@ mod tests {
                         display_width: 1280,
                         display_height: 800,
                     }),
+                    ui_preview: None,
                 },
                 json!({
                     "type": "result",
@@ -3337,6 +3345,50 @@ mod tests {
                 frame
             );
         }
+    }
+
+    #[test]
+    fn a_result_preview_round_trips_and_an_older_result_defaults_to_none() {
+        let preview = WindowPreview {
+            window_id: "w1".to_owned(),
+            app_name: "Notes".to_owned(),
+            window_title: Some("Doc".to_owned()),
+            picture: WirePicture {
+                media_type: "image/jpeg".to_owned(),
+                bytes: "AAEC/w".to_owned(),
+                width: 640,
+                height: 400,
+                display_width: 1280,
+                display_height: 800,
+            },
+        };
+        let frame = DeviceFrame::Result {
+            id: 7,
+            status: ActionStatus::Succeeded,
+            output: output(),
+            picture: None,
+            ui_preview: Some(preview),
+        };
+        let value = serde_json::to_value(&frame).unwrap();
+        assert_eq!(value["ui_preview"]["window_id"], "w1");
+        assert_eq!(serde_json::from_value::<DeviceFrame>(value).unwrap(), frame);
+
+        let old = json!({
+            "type": "result",
+            "id": 7,
+            "status": "succeeded",
+            "output": { "text": "done", "truncated": false, "omitted_bytes": 0 },
+        });
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(old).unwrap(),
+            DeviceFrame::Result {
+                id: 7,
+                status: ActionStatus::Succeeded,
+                output: output(),
+                picture: None,
+                ui_preview: None,
+            }
+        );
     }
 
     #[test]

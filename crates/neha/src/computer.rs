@@ -755,6 +755,10 @@ pub enum ScreenCommand {
         include_menus: bool,
         #[serde(default)]
         screenshot: bool,
+        /// Whether the Space also wants a bounded preview for its window strip.
+        /// Older Spaces omit this and keep the Model-only behavior.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preview: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_elements: Option<u32>,
         /// The canonical application identity the Space authorized for this
@@ -782,6 +786,10 @@ pub enum ScreenCommand {
         /// so an older Space keeps its previous behavior.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_foreground: bool,
+        /// Whether the Space also wants a bounded preview after a successful
+        /// action. Older Spaces omit this and keep the Model-only behavior.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preview: bool,
     },
     /// Reads the screen as the JPEG a Model reads.
     Screenshot,
@@ -1051,6 +1059,7 @@ impl std::fmt::Debug for ScreenCommand {
                 show_diff,
                 include_menus,
                 screenshot,
+                preview,
                 max_elements,
                 authorized_app_id,
             } => f
@@ -1061,6 +1070,7 @@ impl std::fmt::Debug for ScreenCommand {
                 .field("show_diff", show_diff)
                 .field("include_menus", include_menus)
                 .field("screenshot", screenshot)
+                .field("preview", preview)
                 .field("max_elements", max_elements)
                 .field("authorized_app_id", authorized_app_id)
                 .finish(),
@@ -1070,6 +1080,7 @@ impl std::fmt::Debug for ScreenCommand {
                 action,
                 authorized_app_id,
                 allow_foreground,
+                preview,
             } => f
                 .debug_struct("AppAct")
                 .field("app", app)
@@ -1077,6 +1088,7 @@ impl std::fmt::Debug for ScreenCommand {
                 .field("action", action)
                 .field("authorized_app_id", authorized_app_id)
                 .field("allow_foreground", allow_foreground)
+                .field("preview", preview)
                 .finish(),
             Self::BrowserNavigate { url } => {
                 f.debug_struct("BrowserNavigate").field("url", url).finish()
@@ -2798,6 +2810,24 @@ pub struct WirePicture {
     pub display_height: u32,
 }
 
+/// One bounded window preview for the Space's in-memory window strip.
+///
+/// This travels beside the Model's [`WirePicture`], never inside it: previews
+/// are not model input and are not persisted. The title is absent when the
+/// native window has none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPreview {
+    /// The native window identifier, stable across previews of that window.
+    pub window_id: String,
+    /// The application's human-readable name.
+    pub app_name: String,
+    /// The window title, when the native window reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
+    /// The small JPEG preview, within the preview byte and edge budgets.
+    pub picture: WirePicture,
+}
+
 /// One tool a Computer-local MCP server offers.
 ///
 /// Only the tool's declaration crosses the channel; its command, arguments,
@@ -3475,12 +3505,14 @@ mod tests {
             show_diff: true,
             include_menus: false,
             screenshot: true,
+            preview: true,
             max_elements: Some(100),
             authorized_app_id: Some("com.apple.notes".to_owned()),
         };
         let encoded = serde_json::to_value(&observe).unwrap();
         assert_eq!(encoded["kind"], "app_observe");
         assert_eq!(encoded["authorized_app_id"], "com.apple.notes");
+        assert_eq!(encoded["preview"], true);
         assert_eq!(
             serde_json::from_value::<ScreenCommand>(encoded).unwrap(),
             observe
@@ -3501,11 +3533,13 @@ mod tests {
             },
             authorized_app_id: Some("com.apple.notes".to_owned()),
             allow_foreground: true,
+            preview: true,
         };
         assert!(act.is_app() && act.is_input());
         let act_encoded = serde_json::to_value(&act).unwrap();
         assert_eq!(act_encoded["authorized_app_id"], "com.apple.notes");
         assert_eq!(act_encoded["allow_foreground"], true);
+        assert_eq!(act_encoded["preview"], true);
         assert_eq!(
             serde_json::from_value::<ScreenCommand>(act_encoded).unwrap(),
             act
@@ -3516,6 +3550,7 @@ mod tests {
             action: AppAction::Wait { ms: 10 },
             authorized_app_id: None,
             allow_foreground: false,
+            preview: false,
         };
         assert!(wait.is_app() && !wait.is_input());
         let elapsed = ScreenCommand::AppAct {
@@ -3524,6 +3559,7 @@ mod tests {
             action: AppAction::Show,
             authorized_app_id: None,
             allow_foreground: false,
+            preview: false,
         };
         assert!(elapsed.is_input());
 
@@ -3549,8 +3585,13 @@ mod tests {
         .unwrap();
         match observe {
             ScreenCommand::AppObserve {
-                authorized_app_id, ..
-            } => assert_eq!(authorized_app_id, None),
+                authorized_app_id,
+                preview,
+                ..
+            } => {
+                assert_eq!(authorized_app_id, None);
+                assert!(!preview);
+            }
             other => panic!("expected app_observe, got {other:?}"),
         }
         let act: ScreenCommand = serde_json::from_str(
@@ -3561,10 +3602,12 @@ mod tests {
             ScreenCommand::AppAct {
                 authorized_app_id,
                 allow_foreground,
+                preview,
                 ..
             } => {
                 assert_eq!(authorized_app_id, None);
                 assert!(!allow_foreground);
+                assert!(!preview);
             }
             other => panic!("expected app_act, got {other:?}"),
         }
@@ -3587,21 +3630,70 @@ mod tests {
             show_diff: false,
             include_menus: false,
             screenshot: false,
+            preview: false,
             max_elements: None,
             authorized_app_id: None,
         };
         let encoded = serde_json::to_value(&old_observe).unwrap();
         assert!(encoded.get("authorized_app_id").is_none(), "{encoded}");
+        assert!(encoded.get("preview").is_none(), "{encoded}");
         let old_act = ScreenCommand::AppAct {
             app: None,
             window: None,
             action: AppAction::Wait { ms: 1 },
             authorized_app_id: None,
             allow_foreground: false,
+            preview: false,
         };
         let encoded = serde_json::to_value(&old_act).unwrap();
         assert!(encoded.get("authorized_app_id").is_none(), "{encoded}");
         assert!(encoded.get("allow_foreground").is_none(), "{encoded}");
+        assert!(encoded.get("preview").is_none(), "{encoded}");
+    }
+
+    #[test]
+    fn a_window_preview_round_trips_and_an_absent_title_defaults_to_none() {
+        use super::WindowPreview;
+        let preview = WindowPreview {
+            window_id: "w1".to_owned(),
+            app_name: "Notes".to_owned(),
+            window_title: Some("Doc".to_owned()),
+            picture: super::WirePicture {
+                media_type: "image/jpeg".to_owned(),
+                bytes: "AAEC/w".to_owned(),
+                width: 640,
+                height: 400,
+                display_width: 1280,
+                display_height: 800,
+            },
+        };
+        let encoded = serde_json::to_value(&preview).unwrap();
+        assert_eq!(encoded["window_title"], "Doc");
+        assert_eq!(
+            serde_json::from_value::<WindowPreview>(encoded).unwrap(),
+            preview
+        );
+
+        let old = serde_json::json!({
+            "window_id": "w1",
+            "app_name": "Notes",
+            "picture": {
+                "media_type": "image/jpeg",
+                "bytes": "AAEC/w",
+                "width": 640,
+                "height": 400,
+                "display_width": 1280,
+                "display_height": 800,
+            },
+        });
+        let decoded: WindowPreview = serde_json::from_value(old).unwrap();
+        assert_eq!(decoded.window_title, None);
+        assert!(
+            serde_json::to_value(decoded)
+                .unwrap()
+                .get("window_title")
+                .is_none()
+        );
     }
 
     #[test]

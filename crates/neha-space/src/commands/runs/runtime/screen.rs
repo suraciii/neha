@@ -534,6 +534,10 @@ impl RedactingRuntime<'_> {
                                 action: action.clone(),
                                 authorized_app_id: None,
                                 allow_foreground: false,
+                                // Only the final command asks for a preview;
+                                // earlier steps must not spend the daemon's
+                                // per-window throttle or lose intermediate UX.
+                                preview: index + 1 == total && !batch.observe,
                             },
                         },
                     )
@@ -589,6 +593,7 @@ impl RedactingRuntime<'_> {
                             screenshot: false,
                             max_elements: None,
                             authorized_app_id: None,
+                            preview: false,
                         },
                     },
                 )

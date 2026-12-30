@@ -166,7 +166,7 @@ export interface ChatSessionPort {
   onClaimed: () => void;
   // The User answered a takeover request; the page sends it.
   controlRequestPending: Accessor<boolean>;
-  onControlRequest: (run: string, takeControl: boolean) => void;
+  onControlRequest: (run: string, takeControl: boolean, localAssistance?: boolean) => void;
   // The approval whose answer is on its way to the Space.
   deciding: Accessor<string | null>;
   // The credential request whose answer is on its way to the Space.

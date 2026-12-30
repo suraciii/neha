@@ -9,6 +9,42 @@ use crate::usage::Usage;
 
 use super::ThinkingLevel;
 
+/// What the Computer was doing when it last reported one application window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum WindowPreviewState {
+    /// The Bot looked at the application without acting on it.
+    Observing,
+    /// The Bot acted on the application.
+    Acted,
+}
+
+/// One process-local application window preview.
+///
+/// The picture is deliberately absent: clients fetch its opaque identifier
+/// through the authenticated window-preview route. A metadata-only update has
+/// no identifier, so the client can still name the application without showing
+/// a broken image.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct WindowPreviewView {
+    /// The opaque picture identifier, when this update carries a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub id: Option<Id>,
+    /// The cleaned application display name.
+    pub app_name: String,
+    /// The cleaned window title, when the Computer reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub window_title: Option<String>,
+    /// Whether the Bot was observing or acting.
+    pub state: WindowPreviewState,
+    /// When this window last changed.
+    pub updated_at: Timestamp,
+}
+
 /// The parameters of `run_list`.
 ///
 /// A Run is listed only when the caller acts for it and still reads its

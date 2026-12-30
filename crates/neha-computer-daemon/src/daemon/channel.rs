@@ -3355,6 +3355,7 @@ fn update_busy_refusal(frame: &HostFrame) -> DeviceFrame {
             status: ActionStatus::Failed,
             output: ToolOutput::full(MESSAGE),
             picture: None,
+            ui_preview: None,
         },
         _ => frame
             .request_id()
@@ -3906,6 +3907,7 @@ async fn queue_answer(
                     status: ActionStatus::Failed,
                     output: ToolOutput::full(PICTURE_NOT_SENT),
                     picture: None,
+                    ui_preview: None,
                 },
                 DeviceFrame::DocumentResult { id, pictures, .. } if !pictures.is_empty() => {
                     DeviceFrame::DocumentResult {
@@ -4096,6 +4098,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                         "a Hosted Worker has no Local permission guide; the Worker's permissions are managed with the worker deployment",
                     ),
                     picture: None,
+                    ui_preview: None,
                 }
             } else {
                 match context
@@ -4108,12 +4111,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full(message),
                         picture: None,
+                        ui_preview: None,
                     },
                     Err(reason) => DeviceFrame::Result {
                         id,
                         status: ActionStatus::Failed,
                         output: ToolOutput::full(reason),
                         picture: None,
+                        ui_preview: None,
                     },
                 }
             }
@@ -4225,6 +4230,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                                 status: ActionStatus::Failed,
                                 output: ToolOutput::full(message),
                                 picture: None,
+                                ui_preview: None,
                             };
                         }
                     };
@@ -4333,6 +4339,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     status,
                     output,
                     picture,
+                    ui_preview: None,
                 }
             }
         }
@@ -4529,6 +4536,7 @@ fn write_receipt_with_note(
         status: ActionStatus::Succeeded,
         output: ToolOutput::full(text),
         picture: None,
+        ui_preview: None,
     }
 }
 
@@ -4868,6 +4876,7 @@ mod tests {
             status,
             ref output,
             picture: Some(ref wire),
+            ui_preview: None,
         } = answer
         else {
             panic!("the image read returned no picture: {answer:?}");
@@ -4923,6 +4932,7 @@ mod tests {
                 display_width: 1,
                 display_height: 1,
             }),
+            ui_preview: None,
         }
     }
 
@@ -4933,6 +4943,7 @@ mod tests {
             status: ActionStatus::Failed,
             output: ToolOutput::full(PICTURE_NOT_SENT),
             picture: None,
+            ui_preview: None,
         }
     }
 
@@ -8926,6 +8937,7 @@ mod permission_tests {
             status,
             output,
             picture,
+            ..
         } = answer
         else {
             panic!("permission request answers a Result");
@@ -8948,12 +8960,14 @@ mod permission_tests {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("ok"),
             picture: None,
+            ui_preview: None,
         };
         let failed = DeviceFrame::Result {
             id: 1,
             status: ActionStatus::Failed,
             output: ToolOutput::full("no"),
             picture: None,
+            ui_preview: None,
         };
         let snapshot = DeviceFrame::Permissions {
             permissions: permissions("denied"),
@@ -8974,6 +8988,7 @@ mod permission_tests {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("opened the permission guide"),
             picture: None,
+            ui_preview: None,
         };
         assert!(queue_answer(&answers, &outbound, result.clone()).await);
 
@@ -9043,6 +9058,7 @@ mod permission_tests {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("opened the permission guide"),
             picture: None,
+            ui_preview: None,
         };
         assert!(queue_answer(&answers, &outbound, result.clone()).await);
         let (_stop, stop) = watch::channel(false);

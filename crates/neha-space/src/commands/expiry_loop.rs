@@ -15,6 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::commands::plane::CommandPlane;
+use crate::state::window_preview::PreviewRunLifetime;
 use neha_bot::expiry::{
     Deadline, DueRequest, RUN_STALE_AFTER, expire_request, initial_deadlines_with, next_backoff,
     pending_expiries_with, schedule_request_with, stale_candidate, take_due, timestamp_after,
@@ -239,6 +240,34 @@ pub(crate) async fn spawn_with_halt(
             }
             if !startup_stopped(&server, halt.as_ref()) && now >= next_stale_scan {
                 fail_stale_runs(&server, &deps, halt.as_ref()).await;
+                let lifetimes = server.state.read().map(|state| {
+                    state
+                        .runs
+                        .iter()
+                        .map(|(id, run)| {
+                            (
+                                *id,
+                                if run.status.is_active() {
+                                    PreviewRunLifetime::Active
+                                } else {
+                                    run.finished_at.map_or(PreviewRunLifetime::Unknown, |at| {
+                                        PreviewRunLifetime::Finished(at)
+                                    })
+                                },
+                            )
+                        })
+                        .collect::<std::collections::HashMap<_, _>>()
+                });
+                if let Ok(lifetimes) = lifetimes
+                    && let Ok(mut runtime) = server.runtime.lock()
+                {
+                    runtime.window_previews.prune(now, |run| {
+                        lifetimes
+                            .get(&run)
+                            .copied()
+                            .unwrap_or(PreviewRunLifetime::Unknown)
+                    });
+                }
                 next_stale_scan = timestamp_after(now, STALE_SCAN_INTERVAL);
             }
             if failed {

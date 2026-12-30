@@ -742,8 +742,12 @@ fn compact_action(action: &Value) -> Value {
 fn bounded_run(
     run: &neha_record::state::RunView,
     charms: &[summary::Charms],
+    window_previews: Vec<neha::surface::WindowPreviewView>,
 ) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(run).map_err(json_error)?;
+    if !window_previews.is_empty() {
+        value["window_previews"] = serde_json::to_value(window_previews).map_err(json_error)?;
+    }
     if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
         for (action, charm) in actions.iter_mut().zip(charms) {
             if let Some(summary) = &charm.summary {
@@ -882,11 +886,19 @@ pub(crate) async fn run_show(
             .runs
             .executing_main_count(selected.bot, Some(selected.id))
             >= context.core.effective_max_concurrent_runs_per_bot() as usize;
+    let window_previews = context
+        .computers
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .window_previews
+        .list(run);
     Ok(run_outcome(show_run_value(
         &selected,
         position,
         busy_elsewhere,
         &charms,
+        window_previews,
     )?))
 }
 
@@ -947,8 +959,9 @@ fn show_run_value(
     position: Option<u32>,
     busy_elsewhere: bool,
     charms: &[summary::Charms],
+    window_previews: Vec<neha::surface::WindowPreviewView>,
 ) -> Result<Value, ApiError> {
-    let mut value = bounded_run(run, charms)?;
+    let mut value = bounded_run(run, charms, window_previews)?;
     if let Some(position) = position {
         value["position"] = json!(position);
     }
@@ -968,6 +981,16 @@ mod tests {
 
     use super::*;
     use neha_record::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
+
+    fn window_preview(id: Option<Id>) -> neha::surface::WindowPreviewView {
+        neha::surface::WindowPreviewView {
+            id,
+            app_name: "Notes".to_owned(),
+            window_title: Some("Inbox".to_owned()),
+            state: neha::surface::WindowPreviewState::Acted,
+            updated_at: neha::time::Timestamp::now(),
+        }
+    }
 
     #[test]
     fn a_compact_action_keeps_a_recorded_target_and_omits_a_missing_one() {
@@ -1257,6 +1280,33 @@ mod tests {
             assert!(state.memory_answers.is_empty());
         }
 
+        space.plane.runtime.lock().unwrap().window_previews.upsert(
+            run.id,
+            Id::new(),
+            crate::state::window_preview::WindowPreviewUpdate {
+                app_id: "com.apple.notes".to_owned(),
+                app_name: "Notes".to_owned(),
+                window_title: Some("Inbox".to_owned()),
+                window_id: Some("native-window".to_owned()),
+                fallback_key: "com.apple.notes".to_owned(),
+                state: neha::surface::WindowPreviewState::Acted,
+                picture: Some(std::sync::Arc::from([0xff, 0xd8, 0xff, 0xd9])),
+            },
+            neha::time::Timestamp::now(),
+            crate::state::window_preview::PreviewRunLifetime::Finished(
+                neha::time::Timestamp::now(),
+            ),
+        );
+        let cached_preview_id = space
+            .plane
+            .runtime
+            .lock()
+            .unwrap()
+            .window_previews
+            .list(run.id)
+            .pop()
+            .and_then(|preview| preview.id)
+            .expect("the cached picture has an id");
         let account = crate::identity::Account {
             id: run.acting,
             ..crate::commands::fixtures::account(false)
@@ -1280,6 +1330,8 @@ mod tests {
         assert_eq!(shown_action, recorded);
         assert_eq!(shown["steps"], json!(run.steps));
         assert_eq!(shown["plan"], json!(run.plan));
+        assert_eq!(shown["window_previews"][0]["id"], json!(cached_preview_id));
+        assert_eq!(shown["window_previews"][0]["app_name"], json!("Notes"));
         // The declared answer keeps the action's arguments the wire carries.
         let typed: neha_space_api::responses::RunShowResult =
             serde_json::from_value(shown.clone()).expect("the run_show answer fits its type");
@@ -1336,7 +1388,8 @@ mod tests {
             .collect();
 
         let projected = serde_json::to_value(&run).unwrap();
-        let value = bounded_run(&run, &[]).unwrap();
+        let preview = window_preview(Some(Id::new()));
+        let value = bounded_run(&run, &[], vec![preview.clone()]).unwrap();
         assert_eq!(value["truncated"], true);
         assert_eq!(value["actions"], json!([]));
         assert_eq!(value["steps"], json!([]));
@@ -1344,6 +1397,7 @@ mod tests {
         assert_eq!(value["usage"], json!(run.usage));
         assert_eq!(value["quiet"], true);
         assert_eq!(value["origin"], "automation");
+        assert_eq!(value["window_previews"], json!([preview]));
         assert!(
             serde_json::to_vec(&value).unwrap().len() <= RUN_SHOW_BYTES,
             "the fallback stays inside the command-frame budget"
@@ -1388,10 +1442,11 @@ mod tests {
             summary: Some("run check".to_owned()),
             result_hint: Some("exit 2".to_owned()),
         }];
-        let value = bounded_run(&run, &charms).unwrap();
+        let value = bounded_run(&run, &charms, Vec::new()).unwrap();
         assert_eq!(value["truncated"], true);
         assert_eq!(value["actions"][0]["summary"], json!("run check"));
         assert_eq!(value["actions"][0]["result_hint"], json!("exit 2"));
+        assert!(value.get("window_previews").is_none());
     }
 
     #[tokio::test]

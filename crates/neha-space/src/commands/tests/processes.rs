@@ -1087,6 +1087,7 @@ async fn answer_peek(
         Answer::ActionResult {
             result: ActionResult::succeeded(ToolOutput::full(text)),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -5926,6 +5927,7 @@ async fn remote_backfill_uses_the_transcript_capability_frame() {
             Answer::ActionResult {
                 result: ActionResult::succeeded(ToolOutput::full(text)),
                 picture: None,
+                ui_preview: None,
             },
         );
     };

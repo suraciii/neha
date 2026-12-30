@@ -2073,6 +2073,155 @@ async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_con
     running.shutdown().await;
 }
 
+// A daemon preview stays beside the action result: the acting User sees the
+// same bytes through WS metadata, run_show, and HTTP, while the Model, Record,
+// and Blob store never receive them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_act_preview_reaches_only_the_window_preview_surfaces() {
+    use base64::Engine as _;
+
+    fn blob_snapshot(running: &Running) -> std::collections::BTreeSet<std::path::PathBuf> {
+        fn visit(
+            root: &std::path::Path,
+            path: &std::path::Path,
+            files: &mut std::collections::BTreeSet<std::path::PathBuf>,
+        ) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(root, &path, files);
+                } else if path.strip_prefix(root).is_ok() {
+                    files.insert(path);
+                }
+            }
+        }
+
+        let root = running.test_fields().home.blobs_dir();
+        let mut files = std::collections::BTreeSet::new();
+        visit(&root, &root, &mut files);
+        files
+    }
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "app_act",
+            json!({
+                "app": "app-1",
+                "window": "w1",
+                "actions": [
+                    {"kind": "click", "target": "@obs-1:e4"},
+                    {"kind": "click", "target": "@obs-1:e5"},
+                ],
+            }),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+    seed_local_app_target(&running, computer, bot, "Notes", "com.apple.notes");
+    let mut preview_socket = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::WINDOW_PREVIEWS_CAPABILITY],
+    )
+    .await;
+    let blobs_before = blob_snapshot(&running);
+    let run = run_of(&submit(&mut socket, chat, "click Save in Notes", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, true).await;
+    let (first_id, first_command) = next_screen_command(&mut device).await;
+    assert!(matches!(
+        first_command,
+        ScreenCommand::AppAct { preview: false, .. }
+    ));
+    reply_action(&mut device, first_id, ActionStatus::Succeeded, "done").await;
+    let (id, sent) =
+        tokio::time::timeout(Duration::from_secs(10), next_screen_command(&mut device))
+            .await
+            .expect("the second batch action arrives");
+    assert!(matches!(sent, ScreenCommand::AppAct { preview: true, .. }));
+    let picture = worker_picture();
+    let jpeg = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&picture.bytes)
+        .unwrap();
+    let frame = DeviceFrame::Result {
+        id,
+        status: ActionStatus::Succeeded,
+        output: ToolOutput::full("done"),
+        picture: None,
+        ui_preview: Some(neha::computer::WindowPreview {
+            window_id: "native-notes-window".to_owned(),
+            app_name: "Notes".to_owned(),
+            window_title: Some("Inbox".to_owned()),
+            picture,
+        }),
+    };
+    device
+        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .await
+        .unwrap();
+    let previews = loop {
+        match next_frame(&mut preview_socket, Some(Duration::from_secs(10))).await {
+            ServerFrame::WindowPreviewsChanged {
+                run: changed_run,
+                window_previews,
+            } if changed_run == run
+                && window_previews.iter().any(|preview| preview.id.is_some()) =>
+            {
+                break window_previews;
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].app_name, "Notes");
+    assert_eq!(previews[0].state, neha::surface::WindowPreviewState::Acted);
+    let preview = previews[0].id.expect("the picture has an opaque id");
+    let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
+    assert_eq!(shown["window_previews"][0]["id"], json!(preview));
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{}/api/runs/{run}/window-previews/{preview}",
+            running.url()
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/jpeg");
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    assert_eq!(response.bytes().await.unwrap(), jpeg);
+    let done = wait_run(&mut socket, run).await;
+    assert_eq!(done["status"], "succeeded");
+    assert!(done["actions"][0].get("ui_preview").is_none());
+    assert!(done["actions"][0].get("picture").is_none());
+    assert!(done["actions"][0].get("image").is_none());
+    assert_eq!(blob_snapshot(&running), blobs_before);
+    let model_turn = {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one tool turn and one final answer");
+        requests[1].to_string()
+    };
+    assert!(!model_turn.contains("image/jpeg"), "{model_turn}");
+    assert!(!model_turn.contains("image_url"), "{model_turn}");
+
+    preview_socket.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
 // The first failed action stops an app_act batch and reports how far it got;
 // the trailing observe does not run and no later step reaches the daemon.
 #[tokio::test(flavor = "multi_thread")]
@@ -3101,6 +3250,7 @@ async fn granted_local_app_control_respects_approval_screenshot_mid_batch_revoke
         status: ActionStatus::Succeeded,
         output: ToolOutput::full("@obs-1:e1 button \"OK\""),
         picture: Some(worker_picture()),
+        ui_preview: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))

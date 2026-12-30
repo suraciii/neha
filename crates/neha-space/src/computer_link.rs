@@ -291,6 +291,8 @@ pub enum Answer {
         result: ActionResult,
         /// The picture a screenshot result carried, if it carried one.
         picture: Option<PictureBytes>,
+        /// The User's window preview, kept separate from Model pictures.
+        ui_preview: Option<neha::computer::WindowPreview>,
     },
     /// An action finished with one or more pictures, as a document render does.
     DocumentResult {
@@ -357,6 +359,9 @@ pub enum McpResultBlock {
 /// A frame that entered the queue may still run on the Computer, so its
 /// request is never sent twice.
 #[derive(Debug)]
+// The answer is matched immediately by the caller; boxing it would add an
+// allocation to every channel round trip without reducing live state.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RequestAttempt {
     /// The frame entered the writer's queue; the request ended with this.
     Answered(Answer),
@@ -2705,6 +2710,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
             status,
             output,
             picture,
+            ui_preview,
         } => {
             let error = match status {
                 ActionStatus::Succeeded => None,
@@ -2725,6 +2731,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
                         usage: Box::new(neha::usage::Usage::default()),
                     },
                     picture: picture.and_then(decode_picture),
+                    ui_preview,
                 },
             ))
         }
@@ -4661,11 +4668,14 @@ mod tests {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("done"),
             picture: None,
+            ui_preview: None,
         })
         .unwrap();
         assert_eq!(id, 7);
         match result {
-            Answer::ActionResult { result, picture } => {
+            Answer::ActionResult {
+                result, picture, ..
+            } => {
                 assert_eq!(result.status, ActionStatus::Succeeded);
                 assert_eq!(result.output.text, "done");
                 assert!(result.error.is_none());
@@ -4688,10 +4698,13 @@ mod tests {
                 display_width: 1280,
                 display_height: 800,
             }),
+            ui_preview: None,
         })
         .unwrap();
         match with_picture {
-            Answer::ActionResult { result, picture } => {
+            Answer::ActionResult {
+                result, picture, ..
+            } => {
                 assert_eq!(result.status, ActionStatus::Succeeded);
                 let picture = picture.expect("the result carried a picture");
                 assert_eq!(picture.media_type, "image/jpeg");
@@ -4706,6 +4719,7 @@ mod tests {
             status: ActionStatus::Failed,
             output: ToolOutput::full("the Computer refused"),
             picture: None,
+            ui_preview: None,
         })
         .unwrap();
         assert!(
@@ -4841,6 +4855,7 @@ mod tests {
             Answer::ActionResult {
                 result: neha_computer::ActionResult::succeeded(ToolOutput::full("/bot")),
                 picture: None,
+                ui_preview: None,
             },
         );
         assert!(matches!(
@@ -5497,6 +5512,7 @@ mod tests {
                     show_diff: false,
                     include_menus: false,
                     screenshot: false,
+                    preview: false,
                     max_elements: None,
                     authorized_app_id: None,
                 },
@@ -5514,6 +5530,7 @@ mod tests {
                     action: AppAction::Activate,
                     authorized_app_id: None,
                     allow_foreground: false,
+                    preview: false,
                 },
             )
             .expect("an activation command resolves its observation target");
@@ -7876,6 +7893,7 @@ mod tests {
                     usage: Box::new(neha::usage::Usage::default()),
                 },
                 picture: None,
+                ui_preview: None,
             },
         );
         assert!(listing.await.is_none(), "a refusal lists nothing");
@@ -7900,6 +7918,7 @@ mod tests {
                     usage: Box::new(neha::usage::Usage::default()),
                 },
                 picture: None,
+                ui_preview: None,
             },
         );
         assert_eq!(
@@ -7966,6 +7985,7 @@ mod tests {
                     usage: Box::new(neha::usage::Usage::default()),
                 },
                 picture: None,
+                ui_preview: None,
             },
         );
         assert!(matches!(request.await, Some(Answer::ActionResult { .. })));

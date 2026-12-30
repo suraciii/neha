@@ -1338,6 +1338,7 @@ fn answer(text: &str) -> Answer {
     Answer::ActionResult {
         result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(text)),
         picture: None,
+        ui_preview: None,
     }
 }
 
@@ -1345,6 +1346,7 @@ fn failed_answer(reason: &str) -> Answer {
     Answer::ActionResult {
         result: neha_computer::ActionResult::failed(reason),
         picture: None,
+        ui_preview: None,
     }
 }
 
@@ -4129,6 +4131,7 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
                         ),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
             (outgoing, watch_idle_secs, watch_max_secs)
@@ -4189,6 +4192,7 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
                         ),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
             let disarm_frame = outgoing
@@ -4213,6 +4217,7 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
                         ),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
             (outgoing, watch_max_secs, disarm_idle, disarm_max)
@@ -4278,6 +4283,7 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
                         ),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
             watch_max_secs
@@ -4528,6 +4534,7 @@ async fn background_process_write_marks_external_taint_on_input_and_signal() {
                             neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
                         ),
                         picture: None,
+                        ui_preview: None,
                     },
                 );
             }
@@ -4922,6 +4929,7 @@ fn app_observe_command(app: &str) -> neha::computer::ScreenCommand {
         show_diff: false,
         include_menus: false,
         screenshot: false,
+        preview: false,
         max_elements: None,
         authorized_app_id: None,
     }
@@ -4934,6 +4942,7 @@ fn app_act_command(action: neha::computer::AppAction) -> neha::computer::ScreenC
         action,
         authorized_app_id: None,
         allow_foreground: false,
+        preview: false,
     }
 }
 
@@ -4950,8 +4959,25 @@ async fn dispatch_app_command(
     command: neha::computer::ScreenCommand,
     response: &str,
 ) -> (neha_computer::ActionResult, neha::computer::ScreenCommand) {
+    dispatch_app_answer(fixture, command, answer(response)).await
+}
+
+async fn dispatch_app_answer(
+    fixture: &AppPolicyFixture,
+    command: neha::computer::ScreenCommand,
+    response: Answer,
+) -> (neha_computer::ActionResult, neha::computer::ScreenCommand) {
     let groups = GroupLocks::default();
     let runtime = app_policy_runtime(fixture, &groups);
+    dispatch_app_answer_with_runtime(&runtime, fixture, command, response).await
+}
+
+async fn dispatch_app_answer_with_runtime(
+    runtime: &RedactingRuntime<'_>,
+    fixture: &AppPolicyFixture,
+    command: neha::computer::ScreenCommand,
+    response: Answer,
+) -> (neha_computer::ActionResult, neha::computer::ScreenCommand) {
     let (result, frame) = tokio::join!(
         runtime.run_action_inner(
             Some(fixture.computer),
@@ -4972,11 +4998,207 @@ async fn dispatch_app_command(
             else {
                 panic!("expected a screen action frame, got {frame:?}");
             };
-            fixture.link.deliver(id, answer(response));
+            fixture.link.deliver(id, response);
             sent
         }
     );
     (result, frame)
+}
+
+fn window_preview_answer() -> Answer {
+    use base64::Engine as _;
+
+    Answer::ActionResult {
+        result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full("done")),
+        picture: None,
+        ui_preview: Some(neha::computer::WindowPreview {
+            window_id: "native-window-1".to_owned(),
+            app_name: "Notes\u{202e}".to_owned(),
+            window_title: Some("Inbox\nprivate".to_owned()),
+            picture: neha::computer::WirePicture {
+                media_type: "image/jpeg".to_owned(),
+                bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode([0xff, 0xd8, 0xff, 0xd9]),
+                width: 640,
+                height: 400,
+                display_width: 1280,
+                display_height: 800,
+            },
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_preview_title_containing_a_run_secret_is_dropped_whole() {
+    let fixture = app_policy_fixture(
+        neha_computer::channel::CHANNEL_VERSION,
+        "Notes",
+        "com.apple.notes",
+        Some(true),
+        Some(true),
+    )
+    .await;
+    let groups = GroupLocks::default();
+    let mut runtime = app_policy_runtime(&fixture, &groups);
+    runtime.secret = Some("very-secret".to_owned());
+    let mut response = window_preview_answer();
+    if let Answer::ActionResult {
+        ui_preview: Some(preview),
+        ..
+    } = &mut response
+    {
+        preview.window_title = Some("Inbox very-secret".to_owned());
+    }
+    let _ = dispatch_app_answer_with_runtime(
+        &runtime,
+        &fixture,
+        app_observe_command("app-1"),
+        response,
+    )
+    .await;
+    let previews = fixture
+        .space
+        .plane
+        .runtime
+        .lock()
+        .unwrap()
+        .window_previews
+        .list(fixture.run);
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].app_name, "Notes");
+    assert_eq!(previews[0].window_title, None);
+}
+
+#[tokio::test]
+async fn app_previews_are_side_channel_metadata_and_user_active_still_names_the_app() {
+    let fixture = app_policy_fixture(
+        neha_computer::channel::CHANNEL_VERSION,
+        "Notes",
+        "com.apple.notes",
+        Some(true),
+        Some(true),
+    )
+    .await;
+    let (result, sent) = dispatch_app_answer(
+        &fixture,
+        app_observe_command("app-1"),
+        window_preview_answer(),
+    )
+    .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(matches!(
+        sent,
+        neha::computer::ScreenCommand::AppObserve { preview: true, .. }
+    ));
+    assert!(
+        fixture.inner.take_ui_preview().is_none(),
+        "the side channel was consumed"
+    );
+    let previews = fixture
+        .space
+        .plane
+        .runtime
+        .lock()
+        .unwrap()
+        .window_previews
+        .list(fixture.run);
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].app_name, "Notes");
+    assert_eq!(previews[0].window_title.as_deref(), Some("Inbox private"));
+    assert_eq!(
+        previews[0].state,
+        neha::surface::WindowPreviewState::Observing
+    );
+    let id = previews[0].id.expect("the JPEG has an opaque id");
+    assert_eq!(
+        fixture
+            .space
+            .plane
+            .runtime
+            .lock()
+            .unwrap()
+            .window_previews
+            .picture(fixture.run, id),
+        Some(std::sync::Arc::from([0xff, 0xd8, 0xff, 0xd9]))
+    );
+    assert!(!result.output.text.contains("native-window-1"));
+
+    // A successful observation without a picture degrades to an app chip and
+    // replaces the same window rather than creating a duplicate.
+    let (result, _) =
+        dispatch_app_command(&fixture, app_observe_command("app-1"), "observed").await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let previews = fixture
+        .space
+        .plane
+        .runtime
+        .lock()
+        .unwrap()
+        .window_previews
+        .list(fixture.run);
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].id, None);
+
+    // USER_ACTIVE is an ordinary failed action, but its app identity still
+    // reaches the neutral UX state without a picture.
+    let (result, _) = dispatch_app_answer(
+        &fixture,
+        app_act_command(neha::computer::AppAction::Show),
+        failed_answer("USER_ACTIVE: the User is using Notes"),
+    )
+    .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+    let previews = fixture
+        .space
+        .plane
+        .runtime
+        .lock()
+        .unwrap()
+        .window_previews
+        .list(fixture.run);
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].id, None);
+    assert_eq!(previews[0].state, neha::surface::WindowPreviewState::Acted);
+}
+
+#[tokio::test]
+async fn failed_or_truncated_app_results_do_not_create_previews() {
+    let mut truncated_output = neha_computer::ToolOutput::full("partial");
+    truncated_output.truncated = true;
+    for response in [
+        failed_answer("the application is closed"),
+        Answer::ActionResult {
+            result: neha_computer::ActionResult {
+                status: neha_computer::ActionStatus::Succeeded,
+                output: truncated_output.clone(),
+                error: None,
+                usage: Box::new(neha::usage::Usage::default()),
+            },
+            picture: None,
+            ui_preview: None,
+        },
+    ] {
+        let fixture = app_policy_fixture(
+            neha_computer::channel::CHANNEL_VERSION,
+            "Notes",
+            "com.apple.notes",
+            Some(true),
+            Some(true),
+        )
+        .await;
+        let _ = dispatch_app_answer(&fixture, app_observe_command("app-1"), response).await;
+        assert!(
+            fixture
+                .space
+                .plane
+                .runtime
+                .lock()
+                .unwrap()
+                .window_previews
+                .list(fixture.run)
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
@@ -5275,6 +5497,7 @@ async fn app_windows_filters_protected_records_before_returning_and_caching() {
                     show_diff: false,
                     include_menus: false,
                     screenshot: false,
+                    preview: false,
                     max_elements: None,
                     authorized_app_id: None,
                 },

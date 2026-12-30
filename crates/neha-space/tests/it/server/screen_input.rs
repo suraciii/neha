@@ -1250,6 +1250,7 @@ async fn a_non_screenshot_result_never_reaches_a_text_only_run_as_a_picture() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("done"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;
@@ -1784,6 +1785,7 @@ async fn a_first_reply_with_no_handoff_clicks_as_before() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("clicked"),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -2072,6 +2074,7 @@ async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("clicked"),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -2284,6 +2287,7 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("clicked"),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -2370,6 +2374,7 @@ async fn a_delayed_screenshot_result_is_not_fresher_than_its_picture() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;

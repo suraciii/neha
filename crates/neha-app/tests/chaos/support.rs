@@ -341,6 +341,7 @@ impl CommandClient {
                     | ServerFrame::Heartbeat { .. }
                     | ServerFrame::ComputerChanged { .. }
                     | ServerFrame::BackgroundProcessesChanged { .. }
+                    | ServerFrame::WindowPreviewsChanged { .. }
                     | ServerFrame::ReadStateChanged { .. } => {}
                 }
             }
@@ -387,6 +388,7 @@ impl CommandClient {
                     | ServerFrame::Heartbeat { .. }
                     | ServerFrame::ComputerChanged { .. }
                     | ServerFrame::BackgroundProcessesChanged { .. }
+                    | ServerFrame::WindowPreviewsChanged { .. }
                     | ServerFrame::ReadStateChanged { .. } => {}
                 }
             }

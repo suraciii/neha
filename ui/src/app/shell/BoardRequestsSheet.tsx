@@ -472,7 +472,11 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     }
   }
 
-  async function decideControlRequest(entry: AttentionEntry, takeControl: boolean) {
+  async function decideControlRequest(
+    entry: AttentionEntry,
+    takeControl: boolean,
+    localAssistance = false,
+  ) {
     if (entry.kind !== "control_request") return;
     const wait = entry.wait;
     const key = attentionId(entry);
@@ -499,7 +503,11 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         request,
         take_control: takeControl,
       });
-      if (takeControl) {
+      if (localAssistance && takeControl && decision.status !== "declined") {
+        const stale = decision.status === "stale_request" || decision.status === "already_resolved";
+        throw new Error(t(stale ? "chat.controlRequest.stale" : "chat.controlRequest.unavailable"));
+      }
+      if (takeControl && !localAssistance) {
         if (!props.onControlRequest) throw new Error(t("chat.controlRequest.unavailable"));
         // Taking control is a real handoff: the page validates the Space's
         // decision, opens the Bot's Chat, and enters the same screen-claim
@@ -581,6 +589,16 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     const bot = props.bots?.find((known) => known.id === entry.bot) ?? null;
     const computer = computers()?.find((known) => known.id === bot?.computer) ?? null;
     return computerCanControl(computer, bot, props.account.id, localComputer());
+  }
+
+  function localAssistanceTakeover(entry: AttentionEntry): boolean {
+    const bot = props.bots?.find((known) => known.id === entry.bot) ?? null;
+    const computer = computers()?.find((known) => known.id === bot?.computer) ?? null;
+    return (
+      computer?.kind === "local" &&
+      !canControlTakeover(entry) &&
+      computer.supports_local_control !== true
+    );
   }
 
   // The desktop shell opens and saves Space Files itself; a browser keeps
@@ -1011,8 +1029,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                               accepted={wait().answer === "take_control"}
                               pending={pending()}
                               canControl={canControlTakeover(entry)}
-                              onDecide={(takeControl) =>
-                                void decideControlRequest(entry, takeControl)
+                              localAssistance={localAssistanceTakeover(entry)}
+                              onDecide={(takeControl, assistance) =>
+                                void decideControlRequest(entry, takeControl, assistance)
                               }
                             />
                           )}

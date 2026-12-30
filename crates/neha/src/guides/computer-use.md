@@ -69,8 +69,8 @@ after all steps succeed. `wait` sleeps 1–25000 ms.
 - `WINDOW_OBSCURED`: another window covers the point. Use an element action,
   pick another window, or report the obstruction; do not retry `activate` in
   a loop.
-- `USER_ACTIVE`: a person or another program touched a window since your last
-  look. Stop, observe again, and reconsider the next step.
+- `USER_ACTIVE`: the User or another program is using the window. This is not
+  a failure. Call `app_observe` again, then continue when the window is free.
 - `STALE_SNAPSHOT`: the observation, window, or app handle expired. Call
   `app_windows` and `app_observe` again.
 - `SCREENSHOT_REQUIRED`: absolute coordinates need an `app_observe` with
@@ -82,6 +82,11 @@ after all steps succeed. `wait` sleeps 1–25000 ms.
   the message and ask the User rather than repeating the action.
 - `INPUT_CLEANUP_UNCONFIRMED`: stop input and ask the User to check the
   Screen for stuck keys or buttons.
+
+## Human help
+
+For a login, verification code, or QR scan, call `request_control`. In `reason`,
+name the app and the exact step the User must complete. Wait for their answer.
 
 ## Old drivers
 

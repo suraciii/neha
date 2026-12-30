@@ -17,7 +17,7 @@ import type {
   VaultList,
   WebActivityStep,
 } from "@/shared/api";
-import { isGroup } from "@/shared/api";
+import { isGroup, windowPreviewsOf } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { hasUsage } from "@/shared/lib/usage";
@@ -85,6 +85,11 @@ export interface RunDeps {
   noteWaiting?: (run: string) => void;
   // The start time already held for one Run, when the page saw it start.
   startedAtOf?: (run: string) => string | null;
+  // Merges a run_show snapshot without replacing newer live window metadata.
+  restoreWindowPreviews?: (
+    run: string,
+    previews: NonNullable<RunActivity["windowPreviews"]>,
+  ) => void;
   setActivity: Setter<RunActivity | null>;
   setStoppedActivity: Setter<RunActivity | null>;
   activity(): RunActivity | null;
@@ -544,6 +549,9 @@ export function createRunRuntime(deps: RunDeps) {
     }
     const restoredProcessLabels = new Map<string, string>();
     const unfinished = isUnfinished(view.status);
+    if (unfinished) {
+      deps.restoreWindowPreviews?.(view.id, windowPreviewsOf(view.window_previews));
+    }
     for (const action of view.actions ?? []) {
       if (
         (action.server ?? null) === null &&

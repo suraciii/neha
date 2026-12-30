@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentConfig } from "@/generated/host";
-import { consoleUrl, isSoloLocal } from "./wire";
+import { consoleUrl, isSoloLocal, windowPreviewsOf, windowPreviewUrl } from "./wire";
 
 interface ParityFixture {
   subdomain_labels: Array<{ label: string; valid: boolean }>;
@@ -127,5 +127,49 @@ describe("consoleUrl", () => {
         expected,
       );
     }
+  });
+});
+
+describe("window previews", () => {
+  it("maps the wire shape, deduplicates by window, sorts, and bounds the list", () => {
+    const raw = [
+      {
+        id: "w1",
+        app_name: "Notes",
+        window_title: "Inbox",
+        state: "acted",
+        updated_at: "2026-01-01T00:00:03.000Z",
+      },
+      {
+        id: "w1",
+        app_name: "Notes",
+        window_title: "Older",
+        state: "observing",
+        updated_at: "2026-01-01T00:00:01.000Z",
+      },
+      {
+        app_name: "Safari",
+        state: "observing",
+        updated_at: "2026-01-01T00:00:04.000Z",
+      },
+      { app_name: "Mail", state: "acted", updated_at: "2026-01-01T00:00:05.000Z" },
+      { app_name: "Calendar", state: "observing", updated_at: "2026-01-01T00:00:06.000Z" },
+      { app_name: "Maps", state: "observing", updated_at: "2026-01-01T00:00:07.000Z" },
+      { app_name: "", state: "observing", updated_at: "2026-01-01T00:00:08.000Z" },
+      { app_name: "Bad date", state: "observing", updated_at: "not-a-date" },
+    ];
+    expect(windowPreviewsOf(raw)).toEqual([
+      { appName: "Maps", state: "observing", updatedAt: "2026-01-01T00:00:07.000Z" },
+      { appName: "Calendar", state: "observing", updatedAt: "2026-01-01T00:00:06.000Z" },
+      { appName: "Mail", state: "acted", updatedAt: "2026-01-01T00:00:05.000Z" },
+      { appName: "Safari", state: "observing", updatedAt: "2026-01-01T00:00:04.000Z" },
+    ]);
+    expect(windowPreviewsOf({ nope: true })).toEqual([]);
+  });
+
+  it("builds an authenticated same-origin route without query credentials", () => {
+    expect(windowPreviewUrl("run/1", "preview 2")).toBe(
+      "/api/runs/run%2F1/window-previews/preview%202",
+    );
   });
 });

@@ -3,7 +3,11 @@
 // `FakeCommands` to the client in place of its WebSocket. The domain fixtures,
 // state, and command slices live under `./fakeSpace/`.
 
-export { emitComputerChanged, FakeCommands } from "./fakeSpace/commands";
+export {
+  emitComputerChanged,
+  emitWindowPreviewsChanged,
+  FakeCommands,
+} from "./fakeSpace/commands";
 export {
   accountOf,
   appCard,

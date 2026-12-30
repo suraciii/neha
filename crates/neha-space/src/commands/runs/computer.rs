@@ -270,6 +270,17 @@ impl RunRuntime {
             Self::Ssh(_) => {}
         }
     }
+
+    /// Takes the side-channel window preview from the last Remote action.
+    ///
+    /// This is independent of the Model picture slot. Managed and SSH Computers
+    /// do not produce application window previews.
+    pub(crate) fn take_ui_preview(&self) -> Option<neha::computer::WindowPreview> {
+        match self {
+            Self::Remote(runtime) => runtime.take_ui_preview(),
+            Self::Managed(_) | Self::Ssh(_) => None,
+        }
+    }
 }
 
 impl RunRuntime {

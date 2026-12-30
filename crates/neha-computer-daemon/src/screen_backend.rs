@@ -268,6 +268,9 @@ pub enum ScreenOutput {
         text: String,
         /// The bounded JPEG the same observation produced, when available.
         picture: Option<Picture>,
+        /// The User's bounded window preview, when one was requested and
+        /// available. This never enters the Model's picture slot.
+        preview: Option<neha::computer::WindowPreview>,
     },
 }
 

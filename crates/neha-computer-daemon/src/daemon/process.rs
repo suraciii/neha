@@ -674,6 +674,7 @@ async fn serve(
                     status: ActionStatus::Succeeded,
                     output: ToolOutput::full(text),
                     picture: None,
+                    ui_preview: None,
                 },
                 Err(error) => DeviceFrame::Failed {
                     id,
@@ -728,6 +729,7 @@ async fn serve(
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full(text),
                         picture: None,
+                        ui_preview: None,
                     },
                     Err(error) => DeviceFrame::Failed {
                         id,
@@ -817,6 +819,7 @@ fn session_answer(id: u64, result: Result<crate::ProcessReply, String>) -> Devic
                 status: ActionStatus::Succeeded,
                 output: ToolOutput::full(text),
                 picture: None,
+                ui_preview: None,
             },
             Err(error) => DeviceFrame::Failed {
                 id,

@@ -880,8 +880,16 @@ export default function ChatPage(props: ChatPageProps) {
                 setControlRequestClaim(false);
               },
               controlRequestPending,
-              onControlRequest: (run, takeControl) => {
-                if (!retiring()) void decideControlRequest(run, takeControl, localComputerId());
+              onControlRequest: (run, takeControl, localAssistance) => {
+                if (!retiring()) {
+                  void decideControlRequest(
+                    run,
+                    takeControl,
+                    localComputerId(),
+                    false,
+                    localAssistance,
+                  );
+                }
               },
               deciding,
               answering,

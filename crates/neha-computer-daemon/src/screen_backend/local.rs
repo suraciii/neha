@@ -639,6 +639,7 @@ impl LocalApps {
                 show_diff,
                 include_menus,
                 screenshot,
+                preview: _,
                 max_elements,
                 authorized_app_id,
             } => {
@@ -797,6 +798,7 @@ impl LocalApps {
                 action,
                 authorized_app_id,
                 allow_foreground,
+                preview: _,
             } => {
                 use neha::computer::{AppAction, AppMouseButton};
                 let target = match action {

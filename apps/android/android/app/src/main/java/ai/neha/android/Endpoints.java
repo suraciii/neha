@@ -347,6 +347,7 @@ final class Endpoints {
         static final String PUSH = "/api/push";
         static final String PUSH_SUBSCRIPTIONS = "/api/push/subscriptions";
         static final String RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE = "/api/runs/{run}/actions/{action}/image";
+        static final String RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW = "/api/runs/{run}/window-previews/{preview}";
         static final String SCREENS_BY_BOT = "/api/screens/{bot}";
         static final String SHELL = "/api/shell";
         static final String SOCKET = "/api/socket";
@@ -492,6 +493,11 @@ final class Endpoints {
         /** Builds the {@code RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE} route from raw path segments. */
         static String runsByRunActionsByActionImage(String run, String action) {
             return "/api/runs/" + encodePathSegment(run) + "/actions/" + encodePathSegment(action) + "/image";
+        }
+
+        /** Builds the {@code RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW} route from raw path segments. */
+        static String runsByRunWindowPreviewsByPreview(String run, String preview) {
+            return "/api/runs/" + encodePathSegment(run) + "/window-previews/" + encodePathSegment(preview);
         }
 
         /** Builds the {@code SCREENS_BY_BOT} route from raw path segments. */

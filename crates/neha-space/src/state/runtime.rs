@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 
+use super::window_preview::WindowPreviewCache;
+
 /// The runtime state shared by commands, Run pumps, and background workers.
 pub(crate) type SharedRuntime = Arc<Mutex<RuntimeEphemeralState>>;
 
@@ -23,6 +25,9 @@ const MAX_FAILED_RESET_COMMANDS: usize = 256;
 /// The Space values that are deliberately absent from `State` and snapshots.
 #[derive(Default)]
 pub(crate) struct RuntimeEphemeralState {
+    /// Process-local application window pictures. These never enter State,
+    /// snapshots, the record, Blobs, or Model context.
+    pub window_previews: WindowPreviewCache,
     /// The address this Space answers at, once it is bound.
     pub url: Option<String>,
     /// Hosted Computers whose Workspaces are being reset.

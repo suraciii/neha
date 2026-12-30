@@ -835,6 +835,10 @@ export default function TaskThread(props: TaskThreadProps) {
   };
   const canControl = () =>
     computerCanControl(taskComputer(), taskBot(), props.account.id, localComputerId());
+  const localAssistance = () => {
+    const computer = taskComputer();
+    return computer?.kind === "local" && !canControl() && computer.supports_local_control !== true;
+  };
   const waitingCards = () =>
     waitingApprovals().length +
       waitingQuestions().length +
@@ -1045,18 +1049,24 @@ export default function TaskThread(props: TaskThreadProps) {
     }
   }
 
-  async function decideControlRequest(takeControl: boolean): Promise<void> {
+  async function decideControlRequest(
+    takeControl: boolean,
+    localAssistance = false,
+  ): Promise<void> {
     const current = takeover();
     if (current === null || busyTakeover()) return;
     const visit = visitGeneration;
     setBusyControlRequest(true);
     setCardError(null);
     try {
-      await props.commands.command("control_decide", {
+      const decision = await props.commands.command("control_decide", {
         run: current.run,
         request: current.request,
         take_control: takeControl,
       });
+      if (localAssistance && takeControl && decision.status === "taking_control") {
+        throw new Error(t("chat.controlRequest.unavailable"));
+      }
       if (visit !== visitGeneration) return;
       await loadCards(props.containerId, props.task.active_run, props.commands);
       if (visit === visitGeneration) props.onChanged();
@@ -1470,10 +1480,15 @@ export default function TaskThread(props: TaskThreadProps) {
                         accepted={current().accepted}
                         pending={busyTakeover()}
                         canControl={canControl()}
+                        localAssistance={localAssistance()}
                         readOnly={archived()}
-                        onDecide={(takeControl) => void decideControlRequest(takeControl)}
+                        onDecide={(takeControl, assistance) =>
+                          void decideControlRequest(takeControl, assistance)
+                        }
                       />
-                      <p class="task-dialog__note">{t("boards.thread.controlScreen")}</p>
+                      <Show when={!localAssistance()}>
+                        <p class="task-dialog__note">{t("boards.thread.controlScreen")}</p>
+                      </Show>
                       <Show when={taskBot()}>
                         {(bot) => (
                           <Button

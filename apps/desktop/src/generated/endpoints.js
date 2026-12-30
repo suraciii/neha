@@ -236,6 +236,11 @@ const spaceEndpoints = Object.freeze({
    * @param {string} action
    */
   runsByRunActionsByActionImage: (run, action) => `/api/runs/${encodeURIComponent(run)}/actions/${encodeURIComponent(action)}/image`,
+  /**
+   * @param {string} run
+   * @param {string} preview
+   */
+  runsByRunWindowPreviewsByPreview: (run, preview) => `/api/runs/${encodeURIComponent(run)}/window-previews/${encodeURIComponent(preview)}`,
   /** @param {string} bot */
   screensByBot: (bot) => `/api/screens/${encodeURIComponent(bot)}`,
   shell: "/api/shell",

@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -32,6 +33,20 @@ impl FakeHelper {
     where
         F: Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static,
     {
+        Self::start_with_screenshot_delay(handler, None).await
+    }
+
+    /// Starts a helper whose screenshot replies arrive after `delay`.
+    ///
+    /// The delay lives in the fake transport, not in production behavior, so a
+    /// preview timeout test exercises the real request deadline and reconnect.
+    pub(crate) async fn start_with_screenshot_delay<F>(
+        handler: F,
+        screenshot_delay: Option<Duration>,
+    ) -> Self
+    where
+        F: Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static,
+    {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -45,8 +60,9 @@ impl FakeHelper {
                 };
                 let recorded = Arc::clone(&recorded);
                 let handler = Arc::clone(&handler);
+                let screenshot_delay = screenshot_delay;
                 tokio::spawn(async move {
-                    let _ = serve_connection(stream, handler, recorded).await;
+                    let _ = serve_connection(stream, handler, recorded, screenshot_delay).await;
                 });
             }
         });
@@ -84,6 +100,7 @@ async fn serve_connection(
     stream: UnixStream,
     handler: Arc<Handler>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
+    screenshot_delay: Option<Duration>,
 ) -> std::io::Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
@@ -120,6 +137,11 @@ async fn serve_connection(
             Ok(result) => json!({"id": id, "result": result}),
             Err((code, message)) => json!({"id": id, "error": {"code": code, "message": message}}),
         };
+        if method == "screenshot"
+            && let Some(delay) = screenshot_delay
+        {
+            tokio::time::sleep(delay).await;
+        }
         writer.write_all(format!("{}\n", frame).as_bytes()).await?;
         writer.flush().await?;
     }
