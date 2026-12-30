@@ -9,9 +9,15 @@ const { renameWithRetry } = require("./rename-file");
 const { spaceEndpoints } = require("./generated/endpoints");
 const FIRST_CHECK_MS = 20_000;
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const NIGHTLY_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CLEANUP_TIMEOUT_MS = 15_000;
 const INSTALL_WATCHDOG_MS = 15_000;
 const RELEASES_URL = "https://github.com/suraciii/neha/releases";
+const NIGHTLY_COMMITS_URL = "https://github.com/suraciii/neha/commits/main";
+// Unsigned Nightly builds carry no app-update.yml feed URL, so their fallback
+// link points at the documented release-channels section instead.
+const NIGHTLY_CHANNEL_URL =
+  "https://github.com/suraciii/neha/blob/main/docs/install.md#release-channels";
 const UPDATE_FILE = "desktop-update.json";
 const BACKUP_META_FILE = "backup-meta.json";
 // Space directories are named by their stable id. Import staging directories
@@ -19,7 +25,7 @@ const BACKUP_META_FILE = "backup-meta.json";
 const SPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** @typedef {number[]} VersionParts */
-/** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} UpdaterState */
+/** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} UpdaterState */
 /** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, downloadedFile: string | null, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
 /** @typedef {{ failure: Promise<unknown>, fail: (error: unknown) => void, installStarted: boolean, watchdogTimer: any, exitController: AbortController | null, promise: Promise<any> }} InstallTask */
 /** @typedef {{ fs?: any, path?: any, electron?: any, loadElectron?: () => any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, shouldBackupDatabase?: () => boolean, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
@@ -48,6 +54,21 @@ function parseVersion(value) {
   const parts = match.slice(1, 4).map(Number);
   if (match[4] !== undefined) parts.push(Number(match[4]));
   return parts.every(Number.isSafeInteger) ? parts : null;
+}
+
+/**
+ * Parses a Nightly desktop version (`0.0.<run>-ci.g<sha7>`).
+ * Strict: no leading `v`, no leading zeros, lowercase hex, 7-12 characters.
+ * @param {unknown} value
+ * @returns {{ run: number, sha: string } | null}
+ */
+function parseNightlyVersion(value) {
+  if (typeof value !== "string") return null;
+  const match = /^0\.0\.([1-9]\d*)-ci\.g([0-9a-f]{7,12})$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const run = Number(match[1]);
+  if (!Number.isSafeInteger(run)) return null;
+  return { run, sha: match[2] };
 }
 
 /** The canonical text of a parsed version, with a leading `v` dropped.
@@ -173,25 +194,136 @@ function isNoPublishedRelease(error) {
 }
 
 /**
+ * Minimal top-level YAML scalar reader for electron-builder's app-update.yml.
+ * Returns null for a line it cannot read so a malformed file fails closed.
+ * @param {unknown} content
+ * @returns {Record<string, string> | null}
+ */
+function parseAppUpdateConfig(content) {
+  if (typeof content !== "string") return null;
+  /** @type {Record<string, string>} */
+  const config = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    // Nested mappings are irrelevant to provider/url and never produced by
+    // electron-builder's app-update.yml.
+    if (/^\s/.test(rawLine)) continue;
+    const match = /^([A-Za-z0-9_-]+):(?:\s+(.*))?$/.exec(rawLine);
+    if (!match) return null;
+    const key = match[1];
+    let value = (match[2] ?? "").trim();
+    if (value === "") {
+      config[key] = "";
+      continue;
+    }
+    if (value.startsWith('"')) {
+      if (!value.endsWith('"') || value.length < 2) return null;
+      try {
+        const parsed = JSON.parse(value);
+        if (typeof parsed !== "string") return null;
+        config[key] = parsed;
+      } catch {
+        return null;
+      }
+      continue;
+    }
+    if (value.startsWith("'")) {
+      if (!value.endsWith("'") || value.length < 2) return null;
+      config[key] = value.slice(1, -1).replace(/''/g, "'");
+      continue;
+    }
+    const comment = value.search(/\s#/);
+    if (comment >= 0) value = value.slice(0, comment).trim();
+    config[key] = value;
+  }
+  return config;
+}
+
+/**
+ * Whether an app-update.yml config is the official Nightly generic feed:
+ * `provider: generic` with a clean https URL (no credentials, query, or
+ * fragment).
+ * @param {Record<string, string> | null} config
+ * @returns {boolean}
+ */
+function isNightlyFeedConfig(config) {
+  if (
+    config === null ||
+    typeof config !== "object" ||
+    Array.isArray(config) ||
+    config.provider !== "generic"
+  ) {
+    return false;
+  }
+  const rawUrl = config.url;
+  if (typeof rawUrl !== "string" || rawUrl === "" || /[?#]/.test(rawUrl)) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  if (parsed.search !== "" || parsed.hash !== "") return false;
+  return parsed.hostname !== "";
+}
+
+/**
+ * @param {unknown} resourcesPath
+ * @param {any} filesystem
+ * @param {any} pathModule
+ * @returns {Record<string, string> | null}
+ */
+function readNightlyFeedConfig(resourcesPath, filesystem, pathModule) {
+  if (typeof resourcesPath !== "string" || resourcesPath === "") return null;
+  try {
+    const file = pathModule.join(resourcesPath, "app-update.yml");
+    if (!filesystem.existsSync(file)) return null;
+    if (typeof filesystem.statSync === "function" && !filesystem.statSync(file).isFile()) {
+      return null;
+    }
+    return parseAppUpdateConfig(filesystem.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * @param {{ isPackaged?: boolean, getVersion?: () => string }} app
  * @param {NodeJS.ProcessEnv} env
  * @param {{ isDev?: boolean } | null} [identity]
+ * @param {{ fs?: any, path?: any, resourcesPath?: string }} [options]
  */
-function buildSupport(app, env, identity = null) {
+function buildSupport(app, env, identity = null, options = {}) {
   if (app.isPackaged !== true || identity?.isDev === true) {
     return { supported: false, reason: "development" };
   }
   const version = String(app.getVersion?.() ?? "0.0.0");
   const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? "").toLowerCase();
-  // A channel nobody serves is not a test build and needs its own explanation.
+  // A channel nobody serves needs its own explanation.
   if (channel !== "" && channel !== "stable" && channel !== "beta" && channel !== "nightly") {
     return { supported: false, reason: "unsupported", channel };
   }
-  // Nightly builds carry 0.0.<run>-ci.g<sha7>; release packaging injects the
-  // workspace CalVer version (Stable or Beta). The 0.0.0 placeholder and any
-  // version the parser does not know are test builds.
+  // Nightly builds carry 0.0.<run>-ci.g<sha7>. They auto-update only when the
+  // packaged app ships a generic https app-update.yml; an unsigned macOS
+  // build, a github-provider fallback, or an unpackaged run fails closed.
+  if (channel === "nightly" || parseNightlyVersion(version) !== null) {
+    const filesystem = options.fs ?? require("node:fs");
+    const pathModule = options.path ?? require("node:path");
+    const resourcesPath = options.resourcesPath ?? process.resourcesPath;
+    const config = readNightlyFeedConfig(resourcesPath, filesystem, pathModule);
+    if (isNightlyFeedConfig(config)) {
+      return { supported: true, reason: null, track: "nightly" };
+    }
+    return { supported: false, reason: "nightly" };
+  }
+  // Release packaging injects the workspace CalVer version (Stable or Beta).
+  // The 0.0.0 placeholder and any version the parser does not know are
+  // development builds.
   const parsed = parseVersion(version);
-  if (channel === "nightly" || version === "0.0.0" || parsed === null) {
+  if (version === "0.0.0" || parsed === null) {
     return { supported: false, reason: "nightly" };
   }
   return { supported: true, reason: null };
@@ -199,16 +331,20 @@ function buildSupport(app, env, identity = null) {
 
 /**
  * @param {unknown} reason
+ * @param {unknown} [version]
  * @returns {string}
  */
-function unsupportedMessage(reason) {
+function unsupportedMessage(reason, version = null) {
   if (reason === "development") {
     return "This is a development build. Automatic updates are unavailable.";
   }
   if (reason === "unsupported") {
     return "This build does not support automatic updates.";
   }
-  return "This is a test build. Automatic updates are unavailable.";
+  if (parseNightlyVersion(version) !== null) {
+    return "Unsigned Nightly builds do not update automatically.";
+  }
+  return "This is a development build. Automatic updates are unavailable.";
 }
 
 /**
@@ -309,11 +445,55 @@ function createUpdater(options) {
   const spaceFeedFetch = options.fetch ?? null;
   const hostPlatform = options.platform ?? process.platform;
   const hostArch = options.arch ?? process.arch;
-  const support = options.support ?? buildSupport(app, env, options.identity ?? null);
+  const support =
+    options.support ??
+    buildSupport(app, env, options.identity ?? null, {
+      fs,
+      path,
+      resourcesPath: options.resourcesPath ?? process.resourcesPath,
+    });
   if (support.reason === "unsupported") {
     log("the desktop update channel is not supported:", support.channel);
   }
   const currentVersion = String(options.currentVersion ?? app.getVersion?.() ?? "0.0.0");
+  const nightlyTrack =
+    support.track === "nightly" ||
+    (support.reason !== "development" && parseNightlyVersion(currentVersion) !== null);
+  const defaultReleaseUrl = () =>
+    nightlyTrack ? (support.supported ? NIGHTLY_COMMITS_URL : NIGHTLY_CHANNEL_URL) : RELEASES_URL;
+  /** @param {unknown} version */
+  const releaseUrlForTrack = (version) =>
+    nightlyTrack ? NIGHTLY_COMMITS_URL : releaseUrlFor(version);
+  /**
+   * @param {unknown} remoteVersion
+   * @param {unknown} baseVersion
+   */
+  const versionIsNewerForTrack = (remoteVersion, baseVersion) => {
+    if (nightlyTrack) {
+      const remote = parseNightlyVersion(remoteVersion);
+      const current = parseNightlyVersion(baseVersion);
+      return remote !== null && current !== null && remote.run > current.run;
+    }
+    return isNewerVersion(remoteVersion, baseVersion);
+  };
+  /**
+   * @param {unknown} left
+   * @param {unknown} right
+   */
+  const versionsMatchForTrack = (left, right) => {
+    if (nightlyTrack) {
+      const a = parseNightlyVersion(left);
+      const b = parseNightlyVersion(right);
+      return a !== null && b !== null && a.run === b.run && a.sha === b.sha;
+    }
+    return compareVersions(left, right) === 0;
+  };
+  /** @param {string | null} availableVersion */
+  const nightlyRunFor = (availableVersion) => {
+    if (!nightlyTrack) return null;
+    const parsed = parseNightlyVersion(availableVersion) ?? parseNightlyVersion(currentVersion);
+    return parsed === null ? null : parsed.run;
+  };
   const updateFile = path.join(userDataDir(), UPDATE_FILE);
 
   /** @type {Set<(state: UpdaterState) => void>} */
@@ -355,7 +535,7 @@ function createUpdater(options) {
   /** @type {Record<string, any> | null} */
   const officialFeed = officialPublish();
 
-  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
+  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
   const state = {
     status: STATUS.IDLE,
     currentVersion,
@@ -365,9 +545,11 @@ function createUpdater(options) {
     receiveBeta: readReceiveBeta(),
     manual: false,
     error: null,
-    releaseUrl: RELEASES_URL,
+    releaseUrl: defaultReleaseUrl(),
     supported: support.supported,
     reason: support.reason,
+    track: nightlyTrack ? "nightly" : "release",
+    nightlyRun: nightlyRunFor(null),
   };
 
   function snapshot() {
@@ -390,6 +572,7 @@ function createUpdater(options) {
    */
   function update(patch) {
     Object.assign(state, patch);
+    state.nightlyRun = nightlyRunFor(state.availableVersion);
     emit();
   }
 
@@ -397,7 +580,9 @@ function createUpdater(options) {
     try {
       if (!fs.existsSync(updateFile)) return null;
       const body = JSON.parse(fs.readFileSync(updateFile, "utf8"));
-      const parsed = parseVersion(body?.dismissedVersion);
+      const raw = body?.dismissedVersion;
+      if (parseNightlyVersion(raw) !== null) return raw;
+      const parsed = parseVersion(raw);
       return parsed === null ? null : formatVersion(parsed);
     } catch {
       return null;
@@ -486,9 +671,12 @@ function createUpdater(options) {
   function scheduleInterval() {
     if (!state.supported || intervalTimer !== null) return;
     scheduled = true;
-    intervalTimer = timers.setInterval(() => {
-      void check({ manual: false });
-    }, CHECK_INTERVAL_MS);
+    intervalTimer = timers.setInterval(
+      () => {
+        void check({ manual: false });
+      },
+      nightlyTrack ? NIGHTLY_CHECK_INTERVAL_MS : CHECK_INTERVAL_MS,
+    );
   }
 
   function stop() {
@@ -572,7 +760,7 @@ function createUpdater(options) {
       progress: 0,
       error: null,
       reason: null,
-      releaseUrl: RELEASES_URL,
+      releaseUrl: defaultReleaseUrl(),
     });
   }
 
@@ -589,7 +777,7 @@ function createUpdater(options) {
       progress: 100,
       error: null,
       reason: null,
-      releaseUrl: releaseUrlFor(version),
+      releaseUrl: releaseUrlForTrack(version),
     });
   }
 
@@ -747,7 +935,7 @@ function createUpdater(options) {
         progress: 0,
         error: null,
         reason: null,
-        releaseUrl: RELEASES_URL,
+        releaseUrl: defaultReleaseUrl(),
       });
     }
     const abandon = () => {
@@ -780,7 +968,7 @@ function createUpdater(options) {
       // strict SemVer and forward-only ordering, then restore autoDownload and
       // start the normal background download ourselves.
       autoUpdater.autoDownload = false;
-      autoUpdater.allowPrerelease = state.receiveBeta;
+      autoUpdater.allowPrerelease = nightlyTrack ? false : state.receiveBeta;
       autoUpdater.allowDowngrade = false;
       const result = await autoUpdater.checkForUpdates();
       // A check that finishes after the User starts an install must not take
@@ -791,42 +979,64 @@ function createUpdater(options) {
         return { ok: true, status: state.status };
       }
       const info = result ? result.updateInfo : task.candidate;
-      const version = String(info?.version ?? "").replace(/^v/, "");
-      // A staged update is newer than the installed app. A remote version at
-      // or below it changes nothing: replacing it would re-download the same
-      // build or downgrade the ready offer.
-      const staged = task.previousStatus === STATUS.READY ? task.previousAvailableVersion : null;
-      const stagedVersion = parseVersion(staged) === null ? null : staged;
-      if (
-        parseVersion(version) === null ||
-        !isNewerVersion(version, currentVersion) ||
-        (!state.receiveBeta && isPrereleaseVersion(version)) ||
-        (stagedVersion !== null && !isNewerVersion(version, stagedVersion))
-      ) {
-        finishWithoutUpdate(task);
-        return { ok: true, status: state.status };
-      }
+      const version = nightlyTrack
+        ? String(info?.version ?? "")
+        : String(info?.version ?? "").replace(/^v/, "");
+      if (nightlyTrack) {
+        // Nightly stays on its own track: only a strictly newer Nightly run
+        // (and never a CalVer release or a same-run rebuild) is accepted.
+        const remote = parseNightlyVersion(version);
+        const current = parseNightlyVersion(currentVersion);
+        const staged = task.previousStatus === STATUS.READY ? task.previousAvailableVersion : null;
+        const stagedNightly = parseNightlyVersion(staged);
+        if (
+          remote === null ||
+          current === null ||
+          remote.run <= current.run ||
+          (stagedNightly !== null && remote.run <= stagedNightly.run)
+        ) {
+          finishWithoutUpdate(task);
+          return { ok: true, status: state.status };
+        }
+      } else {
+        // A staged update is newer than the installed app. A remote version at
+        // or below it changes nothing: replacing it would re-download the same
+        // build or downgrade the ready offer.
+        const staged = task.previousStatus === STATUS.READY ? task.previousAvailableVersion : null;
+        const stagedVersion = parseVersion(staged) === null ? null : staged;
+        if (
+          parseVersion(version) === null ||
+          !isNewerVersion(version, currentVersion) ||
+          (!state.receiveBeta && isPrereleaseVersion(version)) ||
+          (stagedVersion !== null && !isNewerVersion(version, stagedVersion))
+        ) {
+          finishWithoutUpdate(task);
+          return { ok: true, status: state.status };
+        }
 
-      // A Beta is offered, never downloaded behind the User's back: the footer
-      // changes to Update to vX and the User chooses when to fetch it.
-      if (isPrereleaseVersion(version)) {
-        pendingSpaceFeed = spaceFeed ? { ...spaceFeed, version, files: feedFileNames(info) } : null;
-        update({
-          status: STATUS.AVAILABLE,
-          availableVersion: version,
-          progress: 0,
-          error: null,
-          reason: null,
-          releaseUrl: releaseUrlFor(version),
-        });
-        return { ok: true, status: state.status, version };
+        // A Beta is offered, never downloaded behind the User's back: the footer
+        // changes to Update to vX and the User chooses when to fetch it.
+        if (isPrereleaseVersion(version)) {
+          pendingSpaceFeed = spaceFeed
+            ? { ...spaceFeed, version, files: feedFileNames(info) }
+            : null;
+          update({
+            status: STATUS.AVAILABLE,
+            availableVersion: version,
+            progress: 0,
+            error: null,
+            reason: null,
+            releaseUrl: releaseUrlFor(version),
+          });
+          return { ok: true, status: state.status, version };
+        }
       }
 
       update({
         status: STATUS.DOWNLOADING,
         availableVersion: version,
         progress: 0,
-        releaseUrl: releaseUrlFor(version),
+        releaseUrl: releaseUrlForTrack(version),
       });
       readyArtifact = null;
       await waitForSpaceFeedFiles(spaceFeed, feedFileNames(info), task);
@@ -886,7 +1096,7 @@ function createUpdater(options) {
       log("the desktop update failed:", message);
       return { ok: false, error: message, reason: state.reason };
     } finally {
-      if (autoUpdater) autoUpdater.autoDownload = !state.receiveBeta;
+      if (autoUpdater) autoUpdater.autoDownload = nightlyTrack ? true : !state.receiveBeta;
       if (activeTask === task) activeTask = null;
     }
   }
@@ -897,7 +1107,7 @@ function createUpdater(options) {
    */
   function check({ manual = false } = {}) {
     if (!state.supported) {
-      const message = unsupportedMessage(state.reason);
+      const message = unsupportedMessage(state.reason, state.currentVersion);
       update({ manual: true, error: null });
       return Promise.resolve({ ok: false, supported: false, reason: state.reason, message });
     }
@@ -932,7 +1142,7 @@ function createUpdater(options) {
           progress: 0,
           error: null,
           reason: null,
-          releaseUrl: RELEASES_URL,
+          releaseUrl: defaultReleaseUrl(),
         });
       } else if (manual && !state.manual) {
         update({ manual: true });
@@ -1159,7 +1369,7 @@ function createUpdater(options) {
             progress: 0,
             error: message,
             reason: "verification-failed",
-            releaseUrl: RELEASES_URL,
+            releaseUrl: defaultReleaseUrl(),
           });
           return { ok: false, error: message, reason: "verification-failed" };
         }
@@ -1172,7 +1382,7 @@ function createUpdater(options) {
           progress: 0,
           error: message,
           reason: "installer-missing",
-          releaseUrl: RELEASES_URL,
+          releaseUrl: defaultReleaseUrl(),
         });
         log("the desktop update installer is missing:", message);
         return { ok: false, error: message, reason: "installer-missing" };
@@ -1410,7 +1620,7 @@ function createUpdater(options) {
             progress: 0,
             error: message,
             reason: "verification-failed",
-            releaseUrl: RELEASES_URL,
+            releaseUrl: defaultReleaseUrl(),
           });
           return { ok: false, error: message, reason: "verification-failed" };
         }
@@ -1423,7 +1633,7 @@ function createUpdater(options) {
             progress: 0,
             error: message,
             reason: "download-failed",
-            releaseUrl: RELEASES_URL,
+            releaseUrl: defaultReleaseUrl(),
           });
           return { ok: false, error: message, reason: "download-failed" };
         }
@@ -1433,7 +1643,7 @@ function createUpdater(options) {
           progress: 0,
           error: message,
           reason: "download-failed",
-          releaseUrl: releaseUrlFor(version),
+          releaseUrl: releaseUrlForTrack(version),
         });
         return { ok: false, error: message, reason: "download-failed" };
       } finally {
@@ -1464,6 +1674,13 @@ function createUpdater(options) {
    * @returns {Promise<Record<string, any>>}
    */
   async function applySpaceUpdate(request) {
+    if (nightlyTrack) {
+      // A Release Space may push its own release package; installing it over a
+      // Nightly desktop would downgrade the local databases. Nightly never
+      // switches feeds and ignores every Space update request.
+      log("the Space-triggered update was ignored on a Nightly build");
+      return { ok: true, ignored: true, reason: "nightly" };
+    }
     const parsed = /** @type {any} */ (request);
     if (!isPlainRecord(parsed)) {
       return { ok: false, message: "The Space's update request is not usable." };
@@ -1483,7 +1700,7 @@ function createUpdater(options) {
       };
     }
     if (!state.supported) {
-      const message = unsupportedMessage(state.reason);
+      const message = unsupportedMessage(state.reason, state.currentVersion);
       return { ok: false, supported: false, reason: state.reason, message };
     }
     if (
@@ -1533,9 +1750,9 @@ function createUpdater(options) {
     }
     state.receiveBeta = next;
     if (autoUpdater) {
-      autoUpdater.allowPrerelease = next;
+      autoUpdater.allowPrerelease = nightlyTrack ? false : next;
       autoUpdater.allowDowngrade = false;
-      autoUpdater.autoDownload = !next;
+      autoUpdater.autoDownload = nightlyTrack ? true : !next;
     }
     if (!next && state.availableVersion && isPrereleaseVersion(state.availableVersion)) {
       pendingSpaceFeed = null;
@@ -1545,7 +1762,7 @@ function createUpdater(options) {
         progress: 0,
         error: null,
         reason: null,
-        releaseUrl: RELEASES_URL,
+        releaseUrl: defaultReleaseUrl(),
       });
     }
     persistUpdatePreference();
@@ -1567,8 +1784,15 @@ function createUpdater(options) {
   }
 
   async function openReleaseNotes() {
-    const target = state.availableVersion ? state.releaseUrl : RELEASES_URL;
-    if (!target.startsWith(`${RELEASES_URL}/`) && target !== RELEASES_URL) {
+    const target = nightlyTrack
+      ? state.releaseUrl
+      : state.availableVersion
+        ? state.releaseUrl
+        : RELEASES_URL;
+    const allowed = nightlyTrack
+      ? target === NIGHTLY_COMMITS_URL || target === NIGHTLY_CHANNEL_URL
+      : target === RELEASES_URL || target.startsWith(`${RELEASES_URL}/`);
+    if (!allowed) {
       throw new Error("The release address is not allowed.");
     }
     await openExternal(target);
@@ -1590,10 +1814,11 @@ function createUpdater(options) {
     update({ progress: Math.max(0, Math.min(100, progress.percent)) });
   });
   onUpdater("update-downloaded", (info) => {
-    if (activeTask === null || parseVersion(info?.version) === null) return;
-    if (!isNewerVersion(info.version, currentVersion)) return;
+    if (activeTask === null) return;
+    const downloaded = String(info?.version ?? "");
+    if (!versionIsNewerForTrack(downloaded, currentVersion)) return;
     const expected = activeTask.candidate?.version ?? state.availableVersion;
-    if (expected && compareVersions(info.version, expected) !== 0) return;
+    if (expected && !versionsMatchForTrack(downloaded, expected)) return;
     activeTask.downloadedFile =
       typeof info.downloadedFile === "string" ? info.downloadedFile : null;
   });
@@ -1605,9 +1830,9 @@ function createUpdater(options) {
   });
 
   if (autoUpdater) {
-    autoUpdater.autoDownload = !state.receiveBeta;
+    autoUpdater.autoDownload = nightlyTrack ? true : !state.receiveBeta;
     autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = state.receiveBeta;
+    autoUpdater.allowPrerelease = nightlyTrack ? false : state.receiveBeta;
     autoUpdater.allowDowngrade = false;
   }
 
@@ -1657,7 +1882,13 @@ function createDesktopUpdater(options = {}) {
   const electronApi = () => (electron ??= loadElectron());
   const app = options.app ?? electronApi().app;
   const env = options.env ?? process.env;
-  const support = options.support ?? buildSupport(app, env, options.identity ?? null);
+  const support =
+    options.support ??
+    buildSupport(app, env, options.identity ?? null, {
+      fs,
+      path,
+      resourcesPath: options.resourcesPath ?? process.resourcesPath,
+    });
   const autoUpdater =
     options.autoUpdater !== undefined
       ? options.autoUpdater
@@ -1724,10 +1955,15 @@ module.exports = {
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,
   INSTALL_WATCHDOG_MS,
+  NIGHTLY_CHECK_INTERVAL_MS,
+  NIGHTLY_CHANNEL_URL,
+  NIGHTLY_COMMITS_URL,
   SPACE_ID_PATTERN,
   STATUS,
+  buildSupport,
   compareVersions,
   createDesktopUpdater,
   createUpdater,
   isNewerVersion,
+  parseNightlyVersion,
 };

@@ -76,12 +76,12 @@ See [Reach a Local Space from a phone or another computer](remote-access.md) for
 
 ## Updates and release channels
 
-Packaged builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically and notify you in the menu and the **Spaces** footer.
+Packaged Release builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically, and packaged Nightly builds check the official Nightly feed. Release builds check shortly after launch and then every 12 hours; Nightly builds check shortly after launch and then every 6 hours. A newer version downloads differentially in the background, and the menu and the **Spaces** footer show progress and when it is ready.
 
 - Before installing an update, Neha stops your Local Space and Local Computer cleanly and backs up the local databases automatically.
 - If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.
-- Choose **Restart to Update** when you are ready; closing the window never triggers an unexpected install.
-- Use the **Receive Beta previews** toggle in the **Spaces** footer to opt in to or out of Beta releases. Turning Beta off never downgrades an installed app; it simply waits for the next Stable release.
+- Choose **Restart to Update** when you are ready; closing the window or quitting never installs an update automatically.
+- Nightly builds update only to newer Nightly builds and never switch back to Release automatically. Unsigned macOS Nightly builds do not update automatically. To move from Nightly back to Release, see [Release channels](install.md#release-channels).
 
 ## If your Local Space will not open after an update
 

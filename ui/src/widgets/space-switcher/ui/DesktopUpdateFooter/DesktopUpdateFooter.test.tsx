@@ -20,7 +20,17 @@ const idle: DesktopUpdateState = {
   releaseUrl: "https://github.com/suraciii/neha/releases",
   supported: true,
   reason: null,
+  track: "release",
+  nightlyRun: null,
   receiveBeta: false,
+};
+
+const nightlyIdle: DesktopUpdateState = {
+  ...idle,
+  currentVersion: "0.0.70-ci.gaaaaaaa",
+  releaseUrl: "https://github.com/suraciii/neha/commits/main",
+  track: "nightly",
+  nightlyRun: 70,
 };
 
 function bridge(initial: DesktopUpdateState = idle) {
@@ -118,32 +128,17 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
   });
 
-  it("keeps backup guidance with the Beta switch and shows it when previews are enabled", async () => {
+  it("hides the retired Beta previews switch on Release builds", async () => {
     const shell = bridge();
     const view = render(() => <DesktopUpdateFooter />);
-    const toggle = await view.findByRole("switch", { name: "Receive Beta previews" });
-    const description = document.getElementById(toggle.getAttribute("aria-describedby") ?? "");
-    expect(description?.hidden).toBe(true);
-
-    const help = view.getByRole("button", { name: "About Beta previews" });
-    flush(() => fireEvent.click(help));
-    expect(description?.hidden).toBe(false);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.queryByRole("button", { name: "About Beta previews" })).toBeNull();
+    expect(view.container.textContent).not.toContain("Beta");
     expect(shell.api.setReceiveBeta).not.toHaveBeenCalled();
-    flush(() => fireEvent.click(help));
-    expect(description?.hidden).toBe(true);
-
-    fireEvent.click(toggle);
-    expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(true);
-    flush(() => shell.emit({ ...idle, receiveBeta: true }));
-    expect(description?.hidden).toBe(false);
-    expect(description?.textContent).toContain("Back up your Local Space data before updating.");
-    expect(description?.textContent).not.toContain("neha deployment backup");
-    expect(description?.querySelector("code")).toBeNull();
-    flush(() => shell.emit(idle));
-    expect(description?.hidden).toBe(true);
   });
 
-  it("offers a Beta download only after the User chooses it", async () => {
+  it("offers an available update without the retired Beta switch", async () => {
     const shell = bridge({
       ...idle,
       status: "available",
@@ -154,54 +149,13 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Neha v2026.12.0-beta.1 is available"),
     );
-    expect(view.container.textContent).toContain("Receive Beta previews");
-    expect(view.container.textContent).toContain("never downgrades");
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.container.textContent).not.toContain("Receive Beta previews");
 
     fireEvent.click(button(view, "Download v2026.12.0-beta.1"));
     await waitFor(() => expect(shell.api.download).toHaveBeenCalledTimes(1));
-
-    const toggle = view.container.querySelector<HTMLInputElement>(".desktop-update__toggle input");
-    if (toggle === null) throw new Error("the Beta switch is missing");
-    fireEvent.click(toggle);
-    await waitFor(() => expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(false));
-  });
-
-  it("locks the Beta switch while an update downloads or installs", async () => {
-    const shell = bridge({
-      ...idle,
-      status: "available",
-      availableVersion: "2026.12.0-beta.1",
-      receiveBeta: true,
-    });
-    const view = render(() => <DesktopUpdateFooter />);
-    await waitFor(() => expect(view.container.textContent).toContain("is available"));
-    const toggle = () =>
-      view.container.querySelector<HTMLInputElement>(".desktop-update__toggle input");
-    if (toggle() === null) throw new Error("the Beta switch is missing");
-    expect(toggle()?.disabled).toBe(false);
-
-    flush(() =>
-      shell.emit({
-        ...idle,
-        status: "downloading",
-        availableVersion: "2026.12.0-beta.1",
-        progress: 25,
-        receiveBeta: true,
-      }),
-    );
-    expect(toggle()?.disabled).toBe(true);
-
-    flush(() =>
-      shell.emit({
-        ...idle,
-        status: "installing",
-        availableVersion: "2026.12.0-beta.1",
-        progress: 100,
-        receiveBeta: true,
-      }),
-    );
-    expect(toggle()?.disabled).toBe(true);
-    expect(shell.api.setReceiveBeta).not.toHaveBeenCalled();
+    fireEvent.click(button(view, "Release notes"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
   });
 
   it("reports a release-notes bridge refusal instead of swallowing it", async () => {
@@ -444,16 +398,138 @@ describe("DesktopUpdateFooter", () => {
     expect(view.container.textContent).not.toContain("Test builds");
   });
 
-  it("names a nightly build as a test build", async () => {
-    const shell = bridge({ ...idle, supported: false, reason: "nightly" });
+  it("shows Nightly states and a collapsed info disclosure in English", async () => {
+    const shell = bridge({
+      ...nightlyIdle,
+      status: "downloading",
+      availableVersion: "0.0.71-ci.gc1ba459",
+      nightlyRun: 71,
+      progress: 42.4,
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.0.70-ci.gaaaaaaa"));
+    expect(view.container.textContent).toContain("Downloading Nightly #71 (42%)");
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.container.textContent).not.toContain("Beta");
+
+    const info = view.getByRole("button", { name: "About Nightly builds" });
+    const description = document.getElementById(info.getAttribute("aria-controls") ?? "");
+    expect(description?.hidden).toBe(true);
+    expect(info.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(info));
+    expect(description?.hidden).toBe(false);
+    expect(info.getAttribute("aria-expanded")).toBe("true");
+    expect(description?.textContent).toBe(
+      "Nightly builds download in the background and wait for your restart. They never switch back to Release automatically; install a compatible release or restore a backup to move back.",
+    );
+    flush(() => fireEvent.click(info));
+    expect(description?.hidden).toBe(true);
+
+    flush(() => shell.emit({ ...nightlyIdle, status: "checking" }));
+    expect(view.container.textContent).toContain("Checking for updates…");
+
+    flush(() => shell.emit({ ...nightlyIdle, status: "upToDate", manual: true }));
+    expect(view.container.textContent).toContain("Up to date with latest Nightly");
+    expect(button(view, "Check for updates")).toBeTruthy();
+
+    flush(() =>
+      shell.emit({
+        ...nightlyIdle,
+        status: "ready",
+        availableVersion: "0.0.71-ci.gc1ba459",
+        nightlyRun: 71,
+        progress: 100,
+      }),
+    );
+    expect(view.container.textContent).toContain("Nightly #71 is ready");
+    fireEvent.click(button(view, "Restart to update"));
+    await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
+    fireEvent.click(button(view, "View changes"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows Nightly states and a collapsed info disclosure in Chinese", async () => {
+    flush(() => setLocale("zh-CN"));
+    const shell = bridge({
+      ...nightlyIdle,
+      status: "downloading",
+      availableVersion: "0.0.71-ci.gc1ba459",
+      nightlyRun: 71,
+      progress: 10,
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.0.70-ci.gaaaaaaa"));
+    expect(view.container.textContent).toContain("正在下载每日构建 #71（10%）");
+
+    const info = view.getByRole("button", { name: "关于每日构建" });
+    const description = document.getElementById(info.getAttribute("aria-controls") ?? "");
+    expect(description?.hidden).toBe(true);
+    flush(() => fireEvent.click(info));
+    expect(description?.hidden).toBe(false);
+    expect(description?.textContent).toBe(
+      "每日构建自动在后台下载并等你重启安装，不会自动切回正式版。如需改用正式版，请待兼容正式版发布后手动安装或从备份恢复。",
+    );
+
+    flush(() => shell.emit({ ...nightlyIdle, status: "upToDate", manual: true }));
+    expect(view.container.textContent).toContain("已是最新每日构建");
+    expect(button(view, "检查更新")).toBeTruthy();
+
+    flush(() =>
+      shell.emit({
+        ...nightlyIdle,
+        status: "ready",
+        availableVersion: "0.0.71-ci.gc1ba459",
+        nightlyRun: 71,
+        progress: 100,
+      }),
+    );
+    expect(view.container.textContent).toContain("每日构建 #71 已就绪");
+    expect(button(view, "重启更新")).toBeTruthy();
+    fireEvent.click(button(view, "查看变更"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("explains an unsigned Nightly build after a manual check in both locales", async () => {
+    const shell = bridge({ ...nightlyIdle, supported: false, reason: "nightly" });
     shell.api.check.mockResolvedValue({ ok: false, supported: false, reason: "nightly" });
     const view = render(() => <DesktopUpdateFooter />);
-    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.0.70-ci.gaaaaaaa"));
+    expect(view.container.textContent).not.toContain("Unsigned Nightly");
+    expect(view.queryByRole("button", { name: "About Nightly builds" })).toBeNull();
 
     fireEvent.click(button(view, "Check for updates"));
     await waitFor(() =>
-      expect(view.container.textContent).toContain("Test builds do not update automatically"),
+      expect(view.container.textContent).toContain(
+        "Unsigned Nightly builds do not update automatically",
+      ),
     );
+    fireEvent.click(button(view, "View Nightly builds"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.textContent).toContain("当前每日构建未签名，不支持自动更新");
+    expect(button(view, "查看每日构建")).toBeTruthy();
+  });
+
+  it("keeps the development fallback for the 0.0.0 placeholder and non-packaged runs", async () => {
+    const shell = bridge({
+      ...idle,
+      currentVersion: "0.0.0",
+      supported: false,
+      reason: "nightly",
+    });
+    shell.api.check.mockResolvedValue({ ok: false, supported: false, reason: "nightly" });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.0.0"));
+    fireEvent.click(button(view, "Check for updates"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Development builds do not update automatically",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("Unsigned Nightly");
+    fireEvent.click(button(view, "View releases"));
+    await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
   });
 
   it("maps verification-failed to localized English and Chinese copy", async () => {

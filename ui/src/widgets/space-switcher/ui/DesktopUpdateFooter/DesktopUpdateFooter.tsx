@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import {
   type DesktopUpdateReason,
   type DesktopUpdaterBridge,
@@ -9,7 +9,6 @@ import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import Switch from "@/shared/ui/Switch";
 import "./DesktopUpdateFooter.css";
 
 // The shell update stays on the two trusted desktop pages. A browser, a Space,
@@ -18,21 +17,10 @@ export default function DesktopUpdateFooter() {
   const bridge = desktopUpdaterBridge();
   if (!bridge) return null;
   const api: DesktopUpdaterBridge = bridge;
-  const betaSwitchId = createUniqueId();
-  const betaHintId = createUniqueId();
-  const [showBetaHelp, setShowBetaHelp] = createSignal(false);
+  const nightlyInfoId = createUniqueId();
+  const [nightlyInfoOpen, setNightlyInfoOpen] = createSignal(false);
 
   const [state, setState] = createSignal<DesktopUpdateState | null>(null);
-  const betaHelpVisible = () => state()?.receiveBeta || showBetaHelp();
-  let betaHint: HTMLParagraphElement | undefined;
-  // Only a disclosure within the open page should scroll the picker. A saved
-  // preference arriving on startup must leave the Space list in view.
-  createEffect(
-    () => (state() ? betaHelpVisible() : undefined),
-    (visible, previous) => {
-      if (visible && previous === false) betaHint?.scrollIntoView?.({ block: "nearest" });
-    },
-  );
   const [armed, setArmed] = createSignal(false);
   const [remoteSession, setRemoteSession] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
@@ -63,33 +51,50 @@ export default function DesktopUpdateFooter() {
     };
   });
 
+  function isNightly(current: DesktopUpdateState): boolean {
+    return current.track === "nightly";
+  }
+
+  function nightlyRun(current: DesktopUpdateState): string {
+    return current.nightlyRun === null ? "" : String(current.nightlyRun);
+  }
+
   function statusText(current: DesktopUpdateState): string | null {
     if (!current.supported && current.manual) {
-      switch (current.reason) {
-        case "nightly":
-          return t("desktop.update.unsupportedTest");
-        case "development":
-          return t("desktop.update.unsupported");
-        default:
-          return t("desktop.update.unsupportedBuild");
+      if (current.reason === "development") {
+        return t("desktop.update.unsupported");
       }
+      if (current.reason === "nightly") {
+        return isNightly(current) && current.nightlyRun !== null
+          ? t("desktop.update.unsupportedNightly")
+          : t("desktop.update.unsupported");
+      }
+      return t("desktop.update.unsupportedBuild");
     }
+    const nightly = isNightly(current);
     switch (current.status) {
       case "checking":
         return t("desktop.update.checking");
       case "available":
         return t("desktop.update.available", { version: current.availableVersion ?? "" });
       case "downloading":
-        return t("desktop.update.downloading", {
-          version: current.availableVersion ?? "",
-          progress: Math.round(current.progress),
-        });
+        return nightly
+          ? t("desktop.update.nightly.downloading", {
+              run: nightlyRun(current),
+              progress: Math.round(current.progress),
+            })
+          : t("desktop.update.downloading", {
+              version: current.availableVersion ?? "",
+              progress: Math.round(current.progress),
+            });
       case "ready":
-        return t("desktop.update.ready", { version: current.availableVersion ?? "" });
+        return nightly
+          ? t("desktop.update.nightly.ready", { run: nightlyRun(current) })
+          : t("desktop.update.ready", { version: current.availableVersion ?? "" });
       case "installing":
         return t("desktop.update.installing");
       case "upToDate":
-        return t("desktop.update.upToDate");
+        return nightly ? t("desktop.update.nightly.upToDate") : t("desktop.update.upToDate");
       default:
         return null;
     }
@@ -200,17 +205,6 @@ export default function DesktopUpdateFooter() {
     }
   }
 
-  async function preferBeta(enabled: boolean) {
-    setActionError(null);
-    setShowBetaHelp(false);
-    try {
-      const result = await api.setReceiveBeta(enabled);
-      if (!result.ok) setActionError(t("desktop.update.failed"));
-    } catch {
-      setActionError(t("desktop.update.failed"));
-    }
-  }
-
   return (
     <Show when={state()}>
       {(current) => (
@@ -242,7 +236,11 @@ export default function DesktopUpdateFooter() {
                   class="desktop-update__action"
                   onClick={() => void releaseNotes()}
                 >
-                  {t("desktop.update.viewReleases")}
+                  {isNightly(current()) &&
+                  current().nightlyRun !== null &&
+                  current().reason === "nightly"
+                    ? t("desktop.update.viewNightly")
+                    : t("desktop.update.viewReleases")}
                 </Button>
               </Show>
               <Show
@@ -277,7 +275,9 @@ export default function DesktopUpdateFooter() {
                   class="desktop-update__action"
                   onClick={() => void releaseNotes()}
                 >
-                  {t("desktop.update.releaseNotes")}
+                  {isNightly(current())
+                    ? t("desktop.update.viewChanges")
+                    : t("desktop.update.releaseNotes")}
                 </Button>
               </Show>
               <Show when={current().status === "available"}>
@@ -293,40 +293,27 @@ export default function DesktopUpdateFooter() {
                   class="desktop-update__action"
                   onClick={() => void releaseNotes()}
                 >
-                  {t("desktop.update.releaseNotes")}
+                  {isNightly(current())
+                    ? t("desktop.update.viewChanges")
+                    : t("desktop.update.releaseNotes")}
                 </Button>
               </Show>
             </div>
           </div>
-          <Show when={current().supported}>
-            <div class="desktop-update__toggle">
-              <label for={betaSwitchId}>{t("desktop.update.beta")}</label>
-              <Show when={!current().receiveBeta}>
-                <IconButton
-                  icon="info"
-                  size="sm"
-                  label={t("desktop.update.betaHelp")}
-                  ariaExpanded={showBetaHelp()}
-                  ariaControls={betaHintId}
-                  onClick={() => setShowBetaHelp((shown) => !shown)}
-                />
-              </Show>
-              <Switch
-                id={betaSwitchId}
-                checked={current().receiveBeta}
-                disabled={current().status === "downloading" || current().status === "installing"}
-                ariaDescribedBy={betaHintId}
-                onChange={(checked) => void preferBeta(checked)}
+          <Show when={isNightly(current()) && current().supported}>
+            <div class="desktop-update__info">
+              <IconButton
+                icon="info"
+                size="sm"
+                label={t("desktop.update.nightly.infoLabel")}
+                ariaExpanded={nightlyInfoOpen()}
+                ariaControls={nightlyInfoId}
+                onClick={() => setNightlyInfoOpen((shown) => !shown)}
               />
+              <p class="desktop-update__hint" id={nightlyInfoId} hidden={!nightlyInfoOpen()}>
+                {t("desktop.update.nightly.info")}
+              </p>
             </div>
-            <p
-              ref={betaHint}
-              class="desktop-update__hint"
-              id={betaHintId}
-              hidden={!betaHelpVisible()}
-            >
-              {t("desktop.update.betaHint")}
-            </p>
           </Show>
         </footer>
       )}

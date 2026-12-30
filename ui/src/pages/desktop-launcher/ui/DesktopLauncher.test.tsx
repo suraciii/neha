@@ -532,6 +532,8 @@ describe("DesktopLauncher", () => {
         releaseUrl: "https://github.com/suraciii/neha/releases",
         supported: true,
         reason: null,
+        track: "release",
+        nightlyRun: null,
       }),
       check: async () => ({ ok: true }),
       download: async () => ({ ok: true }),
