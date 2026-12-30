@@ -2215,3 +2215,117 @@ test("an unpackaged Nightly-version run stays a development build", async (t) =>
   await updater.openReleaseNotes();
   assert.deepEqual(h.events.at(-1), ["openExternal", "https://github.com/suraciii/neha/releases"]);
 });
+
+test("buildSupport rejects non-CI versions on the nightly channel even with a generic feed", (t) => {
+  const h = harness(t);
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  for (const version of ["0.0.0-ci.local", "0.2.0"]) {
+    assert.deepEqual(
+      buildSupport(
+        { isPackaged: true, getVersion: () => version },
+        { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" },
+        null,
+        { resourcesPath: resources },
+      ),
+      { supported: false, reason: "nightly" },
+      version,
+    );
+  }
+});
+
+test("ERR_UPDATER_CHANNEL_FILE_NOT_FOUND is no update on official feeds but fails on Space feeds", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  const missingChannelError = Object.assign(new Error("Cannot find latest.yml"), {
+    code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+  });
+  const { updater } = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+    updaterOptions: { checkError: missingChannelError },
+  });
+  assert.equal((await updater.check({ manual: true })).ok, true);
+  assert.equal(updater.getState().status, STATUS.UP_TO_DATE);
+
+  const silent = h.make("0.0.42-ci.gbbbbbbb", {
+    deps: { resourcesPath: resources },
+    updaterOptions: { checkError: missingChannelError },
+  });
+  assert.equal((await silent.updater.check({ manual: false })).ok, true);
+  assert.equal(silent.updater.getState().status, STATUS.IDLE);
+
+  const space = harness(t);
+  const spaceFake = fakeUpdater("0.2.1", { checkError: missingChannelError });
+  spaceFake.api.setFeedURL = () => {};
+  const { updater: spaceUpdater } = space.make("0.2.1", { fake: spaceFake });
+  const spaceResult = await spaceUpdater.applySpaceUpdate({
+    request_id: "space-missing-channel",
+    target_version: "2027.1.1",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "ticket-missing",
+    expected_sha256: "cd".repeat(32),
+  });
+  assert.equal(spaceResult.ok, false);
+  assert.equal(spaceUpdater.getState().status, STATUS.ERROR);
+});
+
+test("setReceiveBeta during an in-flight check keeps autoDownload disabled until check settles", async (t) => {
+  const h = harness(t, {
+    currentVersion: "0.0.41-ci.gaaaaaaa",
+    appVersion: "0.0.41-ci.gaaaaaaa",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://updates.example/nightly\n",
+  );
+  let releaseCheck;
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
+  let autoDownloadAtUpdateAvailable = null;
+  const fake = fakeUpdater("0.0.41-ci.gbbbbbbb");
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    fake.api.emit("checking-for-update");
+    await gate;
+    autoDownloadAtUpdateAvailable = fake.api.autoDownload;
+    const info = { version: "0.0.41-ci.gbbbbbbb" };
+    fake.api.emit("update-available", info);
+    return { updateInfo: info };
+  };
+  const { updater } = h.make("0.0.41-ci.gbbbbbbb", { fake, deps: { resourcesPath: resources } });
+
+  const pending = updater.check({ manual: true });
+  await flush();
+  assert.equal(updater.getState().status, STATUS.CHECKING);
+  assert.equal(fake.api.autoDownload, false);
+
+  updater.setReceiveBeta(true);
+  assert.equal(
+    fake.api.autoDownload,
+    false,
+    "setReceiveBeta must not re-enable autoDownload while checkForUpdates is in flight",
+  );
+
+  releaseCheck();
+  const result = await pending;
+  assert.equal(result.ok, true);
+  assert.equal(autoDownloadAtUpdateAvailable, false);
+  assert.equal(updater.getState().status, STATUS.UP_TO_DATE);
+  assert.deepEqual(fake.calls, ["check"]);
+  assert.equal(fake.api.autoDownload, true, "finally restores autoDownload after check settles");
+});

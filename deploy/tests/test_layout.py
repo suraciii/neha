@@ -391,6 +391,20 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
             "release-promote.yml must not use mutable rust-cache",
         )
 
+    def test_release_promote_verifies_draft_asset_sizes_and_digests_against_manifest(self) -> None:
+        steps = self.release_promote["jobs"]["promote"].get("steps", [])
+        verify_step = next(
+            step
+            for step in steps
+            if "Verify all 23 draft assets and the signed manifest" in str(step.get("name", ""))
+        )
+        run_script = str(verify_step.get("run", ""))
+        self.assertIn("neha-release-manifest verify", run_script)
+        self.assertIn("required_artifacts", run_script)
+        self.assertIn('asset.get("size")', run_script)
+        self.assertIn('asset.get("digest")', run_script)
+        self.assertIn("sha256:", run_script)
+
     def test_attested_release_jobs_never_use_mutable_rust_cache(self) -> None:
         attested_jobs = 0
         for job_name, job in self.release["jobs"].items():

@@ -269,7 +269,11 @@ jobs:
         if: needs.preflight.outputs.platform == 'true'
         run: cargo check --locked --workspace
 
-      - name: Test the Windows runtime
+      - name: Test the Windows computer runtime
+        if: needs.preflight.outputs.platform == 'true'
+        run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
+
+      - name: Test the Windows daemon runtime
         if: needs.preflight.outputs.platform == 'true'
         run: cargo nextest run --locked -p neha-computer-daemon --test it --all-features --no-tests=fail
 
