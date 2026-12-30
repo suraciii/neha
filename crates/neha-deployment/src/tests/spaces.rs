@@ -2939,3 +2939,133 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         "a Cluster handoff leaves its Hosted Worker to the new Owner"
     );
 }
+
+#[tokio::test]
+async fn hosted_control_routes_answer_a_refused_space_store_with_503() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Refused control").await;
+    let space_id: Id = serde_json::from_value(space["id"].clone()).expect("a Space id");
+    let address = space["address"].as_str().expect("an address");
+    fixture
+        .enter_space(&root_cookie, &space_id.to_string(), address)
+        .await;
+
+    let (member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .ensure_space_member(space_id, member.id, "member")
+        .await
+        .expect("a Member row");
+    fixture._running.hosting.stop_space_runtime(space_id).await;
+    let database = fixture
+        ._running
+        .hosting
+        .space_path(space_id)
+        .join("db")
+        .join("neha.sqlite3");
+    neha_record_sql::store::sqlite::refuse_open_for_test(&database)
+        .await
+        .expect("the Space store refuses the next open");
+
+    let enter = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/enter"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    let enter_status = enter.status();
+    let enter_body = enter.text().await.expect("the enter refusal");
+    assert_eq!(
+        enter_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{enter_body}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&enter_body).expect("the enter refusal JSON")["code"],
+        json!("space_store_refused")
+    );
+
+    let impact = fixture
+        .get(
+            &format!("/api/host/spaces/{space_id}/leave-impact"),
+            DOMAIN,
+            Some(&member_cookie),
+        )
+        .await;
+    let impact_status = impact.status();
+    let impact_body = impact.text().await.expect("the impact refusal");
+    assert_eq!(
+        impact_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{impact_body}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&impact_body).expect("the impact refusal JSON")["code"],
+        json!("space_store_refused")
+    );
+}
+
+#[tokio::test]
+async fn unfreezing_a_refused_space_store_answers_503_and_stays_disabled() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Refused unfreeze").await;
+    let space_id: Id = serde_json::from_value(space["id"].clone()).expect("a Space id");
+    let address = space["address"].as_str().expect("an address");
+    fixture
+        .enter_space(&root_cookie, &space_id.to_string(), address)
+        .await;
+
+    let admin_path = format!("/api/host/admin/spaces/{space_id}");
+    let frozen = fixture
+        .patch(
+            &admin_path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(frozen.status(), StatusCode::OK);
+    let database = fixture
+        ._running
+        .hosting
+        .space_path(space_id)
+        .join("db")
+        .join("neha.sqlite3");
+    neha_record_sql::store::sqlite::refuse_open_for_test(&database)
+        .await
+        .expect("the Space store refuses the next open");
+
+    let unfreeze = fixture
+        .patch(
+            &admin_path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": false}),
+        )
+        .await;
+    assert_eq!(unfreeze.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        unfreeze
+            .json::<Value>()
+            .await
+            .expect("the unfreeze refusal")["code"],
+        json!("space_store_refused")
+    );
+    let row = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the retained row");
+    assert_eq!(row.status, SpaceStatus::Disabled);
+}

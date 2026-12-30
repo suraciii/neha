@@ -669,3 +669,156 @@ test("retries a Windows-locked unlink during a cross-device EXDEV move", async (
   assert.deepEqual(sleeps, [40, 80]);
   assert.equal(readLive(main), "backup-main");
 });
+
+function writeWalHostBackup(main, { dir = "space-db-backup" } = {}) {
+  const backup = path.join(main.ctx.userDataDir(), dir);
+  writeFiles(backup, { [`spaces/${SPACE_ID}/neha.sqlite3`]: "backup-main" });
+  const source = fs.mkdtempSync(path.join(main.home, "wal-host-"));
+  const sourceDb = path.join(source, "host.db");
+  const database = new DatabaseSync(sourceDb);
+  database.exec("PRAGMA journal_mode = WAL;");
+  database.exec("PRAGMA wal_autocheckpoint = 0;");
+  database.exec("CREATE TABLE host_spaces (id TEXT PRIMARY KEY)");
+  database.prepare("INSERT INTO host_spaces (id) VALUES (?)").run(SPACE_ID);
+  const hostDir = path.join(backup, "host");
+  fs.mkdirSync(hostDir, { recursive: true });
+  fs.copyFileSync(sourceDb, path.join(hostDir, "host.db"));
+  fs.copyFileSync(`${sourceDb}-wal`, path.join(hostDir, "host.db-wal"));
+  database.close();
+  writeFiles(backup, {
+    "backup-meta.json": JSON.stringify({
+      createdAt: BACKUP_TIME,
+      fromVersion: BACKUP_VERSION,
+      toVersion: "2026.12.1",
+      spaceHome: main.ctx.spaceHome(),
+      files: [`spaces/${SPACE_ID}/neha.sqlite3`, "host/host.db", "host/host.db-wal"],
+    }),
+  });
+  return backup;
+}
+
+test("restores a WAL-mode Host backup that has only a dirty WAL and no shared-memory file", async (t) => {
+  const { main, events } = recoveryShell(t);
+  writeLive(main, { "": "live-main" });
+  writeWalHostBackup(main);
+  main.ctx.openLocalSpace = async () => {
+    events.push("open");
+    assert.deepEqual(hostIds(pathsOf(main).hostDb), [SPACE_ID]);
+  };
+
+  const state = main.ctx.localRecoveryState();
+  assert.equal(state.hostRestore, true);
+  assert.deepEqual(await main.ctx.restoreLocalSpaceBackup(confirmationFor(state)), { ok: true });
+  assert.deepEqual(events, ["quiesce", "open"]);
+  assert.deepEqual(hostIds(pathsOf(main).hostDb), [SPACE_ID]);
+});
+
+test("keeps a restored WAL Host when the read-only probe cannot recover it", async (t) => {
+  const sqlite = require("node:sqlite");
+  class ReadOnlyRecoveryFailure extends sqlite.DatabaseSync {
+    constructor(...args) {
+      const options = args[1];
+      if (options?.readOnly === true) {
+        const error = new Error("attempt to write a readonly database");
+        error.code = "ERR_SQLITE_ERROR";
+        error.errcode = 264;
+        throw error;
+      }
+      super(...args);
+    }
+  }
+  const readOnlyRecoveryFailure = {
+    DatabaseSync: ReadOnlyRecoveryFailure,
+  };
+  const { main, events } = recoveryShell(t, { lib: { sqlite: readOnlyRecoveryFailure } });
+  writeLive(main, { "": "live-main" });
+  writeWalHostBackup(main);
+  main.ctx.openLocalSpace = async () => {
+    events.push("open");
+  };
+
+  const state = main.ctx.localRecoveryState();
+  assert.equal(state.hostRestore, true);
+  assert.deepEqual(await main.ctx.restoreLocalSpaceBackup(confirmationFor(state)), { ok: true });
+  assert.deepEqual(events, ["quiesce", "open"]);
+  assert.deepEqual(hostIds(pathsOf(main).hostDb), [SPACE_ID]);
+  assert.equal(
+    fs.readFileSync(path.join(pathsOf(main).backupDir, "spaces", SPACE_ID, "neha.sqlite3"), "utf8"),
+    "backup-main",
+  );
+  assert.equal(quarantineDirs(main).length, 1);
+  assert.match(main.logLines.join("\n"), /restored Host database could not be checked/);
+});
+
+test("retries a Windows-locked removal of restored files before rolling back", async (t) => {
+  const sleeps = [];
+  let unlinkAttempts = 0;
+  let backupDir = "";
+  let restoredFile = "";
+  const lockedFs = {
+    ...fs,
+    copyFileSync(from, to) {
+      if (String(from).startsWith(backupDir) && String(from).endsWith("-wal")) {
+        const error = new Error("disk full");
+        error.code = "ENOSPC";
+        throw error;
+      }
+      return fs.copyFileSync(from, to);
+    },
+    unlinkSync(target) {
+      if (target === restoredFile && unlinkAttempts < 2) {
+        unlinkAttempts += 1;
+        const error = new Error("file is busy");
+        error.code = "EBUSY";
+        throw error;
+      }
+      return fs.unlinkSync(target);
+    },
+  };
+  const { main } = recoveryShell(t, {
+    fs: lockedFs,
+    lib: {
+      sleep: async (milliseconds) => sleeps.push(milliseconds),
+      recoveryRenameAttempts: 3,
+    },
+  });
+  backupDir = pathsOf(main).backupDir;
+  restoredFile = path.join(pathsOf(main).liveDir, "neha.sqlite3");
+  writeLive(main);
+  writeHostDb(pathsOf(main).hostDb, [SPACE_ID]);
+  writeBackup(main);
+
+  const state = main.ctx.localRecoveryState();
+  const result = await main.ctx.restoreLocalSpaceBackup(confirmationFor(state));
+  assert.deepEqual(result, { ok: false, code: "local_recovery.restore_failed" });
+  assert.equal(unlinkAttempts, 2);
+  assert.deepEqual(sleeps, [40, 80]);
+  assert.equal(readLive(main), "live-main");
+  assert.equal(readLive(main, "-wal"), "live-wal");
+  assert.equal(readLive(main, "-shm"), "live-shm");
+});
+
+test("an update that starts during the restore keeps the restored data and reports a clear state", async (t) => {
+  let updaterStatus = "ready";
+  const { main, events } = recoveryShell(t);
+  main.ctx.desktopUpdater = { getState: () => ({ status: updaterStatus }) };
+  main.ctx.quiesce = async () => {
+    events.push("quiesce");
+    updaterStatus = "installing";
+  };
+  writeLive(main);
+  writeHostDb(pathsOf(main).hostDb, [SPACE_ID]);
+  writeBackup(main);
+
+  const state = main.ctx.localRecoveryState();
+  assert.deepEqual(await main.ctx.restoreLocalSpaceBackup(confirmationFor(state)), {
+    ok: false,
+    code: "local_recovery.install_pending",
+  });
+  assert.deepEqual(events, ["quiesce"]);
+  assert.equal(readLive(main), "backup-main");
+  assert.equal(readLive(main, "-wal"), "backup-wal");
+  assert.equal(readLive(main, "-shm"), "backup-shm");
+  assert.equal(main.ctx.localSpaceRecovery.spaceRefused, true);
+  assert.equal(main.ctx.localSpaceRecovery.error, "local_recovery.install_pending");
+});

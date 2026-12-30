@@ -614,7 +614,16 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       else await ctx.showLauncher();
     } catch (error) {
       ctx.logLoadError("the next Space did not open", next, error);
-      await ctx.showLauncher();
+      const refusal = /** @type {{ spaceRefused?: unknown }} */ (error);
+      if (
+        next === selection.LOCAL_KEY &&
+        (refusal?.spaceRefused === true || ctx.localSpaceRecovery?.spaceRefused === true)
+      ) {
+        ctx.showMainWindow();
+        await ctx.showLocalRecovery();
+      } else {
+        await ctx.showLauncher();
+      }
     }
     ctx.installMenu();
     ctx.applyWindowTitle();

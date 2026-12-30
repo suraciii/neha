@@ -36,13 +36,14 @@ interface BridgeOptions {
   spaces?: SpaceEntry[];
   restore?: () => Promise<{ ok: boolean; code?: string }>;
   logs?: () => Promise<{ ok: boolean; code?: string }>;
+  chooseLocal?: () => Promise<{ ok: boolean; code?: string }>;
 }
 
 function installBridge(options: BridgeOptions = {}) {
   const localRecoveryState = vi.fn(async () => options.state ?? backupState());
   const localRecoveryRestore = vi.fn(options.restore ?? (async () => ({ ok: true })));
   const localRecoveryOpenLogs = vi.fn(options.logs ?? (async () => ({ ok: true })));
-  const chooseLocal = vi.fn(async () => ({ ok: true }));
+  const chooseLocal = vi.fn(options.chooseLocal ?? (async () => ({ ok: true })));
   const errorOpenLauncher = vi.fn(async () => ({ ok: true }));
   stubDesktopBridge({
     chooseLocal,
@@ -113,13 +114,27 @@ describe("RecoveryView", () => {
 
     flush(() => fireEvent.click(restore));
     await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: t("common.cancel") })),
+    );
+    expect(view.getByText(t("desktop.recovery.restoreHint"))).toBeTruthy();
+    expect(bridge.localRecoveryRestore).not.toHaveBeenCalled();
+
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: t("desktop.recovery.restoreConfirm") })),
+    );
+    await waitFor(() =>
       expect(bridge.localRecoveryRestore).toHaveBeenCalledWith({
         hostRestore: false,
         backupTimeIso: BACKUP_TIME,
         backupFromVersion: BACKUP_VERSION,
       }),
     );
-    await waitFor(() => expect(restore.disabled).toBe(false));
+    await waitFor(() =>
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.restore") })
+          .disabled,
+      ).toBe(false),
+    );
     const openLogs = view.getByRole<HTMLButtonElement>("button", {
       name: t("desktop.recovery.openLogs"),
     });
@@ -140,6 +155,9 @@ describe("RecoveryView", () => {
     );
     expect(view.getByText(t("desktop.recovery.hostRestoreNote"))).toBeTruthy();
     flush(() => fireEvent.click(restore));
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: t("desktop.recovery.restoreConfirm") })),
+    );
     await waitFor(() =>
       expect(bridge.localRecoveryRestore).toHaveBeenCalledWith({
         hostRestore: true,
@@ -147,6 +165,56 @@ describe("RecoveryView", () => {
         backupFromVersion: BACKUP_VERSION,
       }),
     );
+  });
+
+  it("cancels an armed restore without writing", async () => {
+    const bridge = installBridge();
+    const view = render(() => <RecoveryView />);
+    const restore = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.restore") }),
+    );
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: t("common.cancel") })),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("common.cancel") })));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: t("desktop.recovery.restore") })).toBeTruthy(),
+    );
+    expect(bridge.localRecoveryRestore).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", { name: t("desktop.recovery.restore") }),
+      ),
+    );
+  });
+
+  it("offers Try again when the restored backup did not open", async () => {
+    const bridge = installBridge({
+      state: backupState({ error: "local_recovery.start_failed" }),
+    });
+    const view = render(() => <RecoveryView />);
+    const retry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.retry") }),
+    );
+    expect(view.queryByRole("button", { name: t("desktop.recovery.restore") })).toBeNull();
+    expect(view.getByText(t("desktop.recovery.startFailed"))).toBeTruthy();
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(bridge.chooseLocal).toHaveBeenCalledTimes(1));
+  });
+
+  it("waits for an update after restoring instead of offering another restore", async () => {
+    const bridge = installBridge({
+      state: backupState({ error: "local_recovery.install_pending" }),
+    });
+    const view = render(() => <RecoveryView />);
+    const retry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.retry") }),
+    );
+    expect(view.queryByRole("button", { name: t("desktop.recovery.restore") })).toBeNull();
+    expect(view.getByText(t("desktop.recovery.installPending"))).toBeTruthy();
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(bridge.chooseLocal).toHaveBeenCalledTimes(1));
   });
 
   it("does not restore when the Host is missing and the backup cannot restore it", async () => {
@@ -175,6 +243,22 @@ describe("RecoveryView", () => {
     await waitFor(() => expect(bridge.chooseLocal).toHaveBeenCalledTimes(1));
   });
 
+  it("keeps the retry error inline when the Local Space still refuses", async () => {
+    const bridge = installBridge({
+      state: { refused: true, backupAvailable: false, restoring: false },
+      chooseLocal: async () => ({ ok: false, code: "local.start_failed" }),
+    });
+    const view = render(() => <RecoveryView />);
+    const retry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.retry") }),
+    );
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(view.getByText(t("desktop.recovery.retryFailed"))).toBeTruthy());
+    expect(view.queryByText(t("desktop.error.local"))).toBeNull();
+    expect(bridge.chooseLocal).toHaveBeenCalledTimes(1);
+    expect(bridge.localRecoveryState).toHaveBeenCalledTimes(2);
+  });
+
   it("hides the Space switcher for a backup when only this computer exists", async () => {
     installBridge({ spaces: [] });
     const view = render(() => <RecoveryView />);
@@ -193,9 +277,26 @@ describe("RecoveryView", () => {
       view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.restore") }),
     );
     flush(() => fireEvent.click(restore));
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: t("desktop.recovery.restoreConfirm") })),
+    );
     await waitFor(() => expect(view.getByText(t("desktop.recovery.backupChanged"))).toBeTruthy());
+    expect(t("desktop.recovery.backupChanged")).not.toMatch(/reload/i);
     expect(bridge.localRecoveryRestore).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(restore.disabled).toBe(false));
+    await waitFor(() =>
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: t("desktop.recovery.restore") })
+          .disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("describes changed backup and scope details without asking to reload", () => {
+    expect(t("desktop.recovery.backupChanged")).not.toMatch(/reload/i);
+    expect(t("desktop.recovery.scopeChanged")).not.toMatch(/reload/i);
+    flush(() => setLocale("zh-CN"));
+    expect(t("desktop.recovery.backupChanged")).not.toContain("重新加载");
+    expect(t("desktop.recovery.scopeChanged")).not.toContain("重新加载");
   });
 
   it("renders the Chinese copy", async () => {

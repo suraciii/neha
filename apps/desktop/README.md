@@ -401,7 +401,9 @@ waits for them to exit. If they do not stop within 15 seconds, the update is
 cancelled. Before an update, Neha copies the unified `host/host.db` and every
 `spaces/<space_id>/db/neha.sqlite3`, including existing `-wal` and `-shm` files,
 to `<userData>/space-db-backup/`; File bytes are never copied. A failed backup
-cancels the update and leaves Neha running. The dismissed version and the
+cancels the update and leaves Neha running. While a refused Local Space awaits
+recovery on its recovery page, an update skips the backup and keeps the healthy
+copy already in `space-db-backup/`. The dismissed version and the
 **Receive Beta previews** choice are stored in
 `<userData>/desktop-update.json`.
 

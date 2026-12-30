@@ -2168,7 +2168,18 @@ function createCompanionShell({ ctx, electron, lib }) {
       void ctx
         .showSpace(key)
         .then(() => broadcastCompanionState())
-        .catch(() => {});
+        .catch(async (error) => {
+          if (
+            key === selection.LOCAL_KEY &&
+            (error?.spaceRefused === true || ctx.localSpaceRecovery?.spaceRefused === true)
+          ) {
+            ctx.showMainWindow();
+            await ctx.showLocalRecovery();
+          } else {
+            ctx.log("could not switch the companion Space:", error?.message || String(error));
+          }
+          broadcastCompanionState();
+        });
       return { ok: true };
     }
 

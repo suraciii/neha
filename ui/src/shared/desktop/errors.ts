@@ -62,7 +62,8 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "spaces.rename.failed": "spaces.rename.failed",
   "spaces.root.missing": "spaces.root.missing",
   "spaces.root.open_failed": "spaces.add.yourSpacesFailed",
-  "local.start_failed": "desktop.error.local",
+  // `local.start_failed` is intentionally absent: the recovery page and the
+  // Space chooser explain the same refusal with their own fallback copy.
   "local_recovery.no_refusal": "desktop.recovery.failed",
   "local_recovery.no_backup": "desktop.recovery.failed",
   "local_recovery.stop_failed": "desktop.recovery.failed",
@@ -70,6 +71,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "local_recovery.restore_failed": "desktop.recovery.failed",
   "local_recovery.still_refused": "desktop.recovery.stillRefused",
   "local_recovery.start_failed": "desktop.recovery.startFailed",
+  "local_recovery.install_pending": "desktop.recovery.installPending",
   "local_recovery.backup_changed": "desktop.recovery.backupChanged",
   "local_recovery.scope_changed": "desktop.recovery.scopeChanged",
   "local_recovery.forbidden": "desktop.recovery.failed",
