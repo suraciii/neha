@@ -2863,6 +2863,128 @@ def check_command_domain_fences(
     return problems
 
 
+_TS_REGEX_PREFIX_CHARS = set("(,=:[!&|?{};+-*%<>~^")
+
+
+def strip_ts_comments(src: str) -> str:
+    """Blank TypeScript/TSX comments while keeping literals and line numbers.
+
+    Strings, template literals (including their `${...}` expressions), and
+    regex literals are copied verbatim. Comments keep their newlines, so the
+    returned text has the same line numbering as `src`; scanning the whole
+    result lets `UI_API_PATH_RE` see a template interpolation that spans
+    lines.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    mode = "code"
+    template_braces: list[int] = []
+    brace_depth = 0
+    last = ""
+
+    def blank(start: int, end: int) -> None:
+        out.append("".join("\n" if ch == "\n" else " " for ch in src[start:end]))
+
+    while i < n:
+        c = src[i]
+        if mode == "template":
+            if c == "\\" and i + 1 < n:
+                out.append(src[i : i + 2])
+                i += 2
+                continue
+            if c == "`":
+                out.append(c)
+                i += 1
+                mode = "code"
+                last = "`"
+                continue
+            if c == "$" and i + 1 < n and src[i + 1] == "{":
+                out.append("${")
+                i += 2
+                template_braces.append(brace_depth)
+                mode = "code"
+                last = "{"
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            if i > 0 and src[i - 1] == ":":
+                # A URL in JSX text (`https://...`) is content, not a comment.
+                out.append(c)
+                i += 1
+                continue
+            end = src.find("\n", i + 2)
+            end = n if end == -1 else end
+            blank(i, end)
+            i = end
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            blank(i, end)
+            i = end
+            continue
+        if c in ('"', "'"):
+            quote = c
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            last = quote
+            continue
+        if c == "`":
+            out.append(c)
+            i += 1
+            mode = "template"
+            continue
+        if c == "/" and (last == "" or (last in _TS_REGEX_PREFIX_CHARS and last != "<")):
+            j = i + 1
+            in_class = False
+            while j < n:
+                ch = src[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    j += 1
+                    break
+                elif ch == "\n":
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            last = "/"
+            continue
+        if c == "{":
+            brace_depth += 1
+        elif c == "}":
+            if template_braces and brace_depth == template_braces[-1]:
+                template_braces.pop()
+                out.append(c)
+                i += 1
+                mode = "template"
+                continue
+            brace_depth = max(0, brace_depth - 1)
+        out.append(c)
+        if not c.isspace():
+            last = c
+        i += 1
+    return "".join(out)
+
+
 def check_endpoint_paths(root: Path) -> list[str]:
     """Keep public API routes on the same declarations as their clients.
 
@@ -2896,13 +3018,14 @@ def check_endpoint_paths(root: Path) -> list[str]:
         if path.suffix not in (".ts", ".tsx"):
             continue
         rel = path.relative_to(ui)
-        if rel.parts[0] in ("generated", "test") or re.search(r"\.(test|testkit)\.", path.name):
+        if rel.parts[0] == "generated" or re.search(r"\.(test|testkit)\.", path.name):
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith(("//", "/*", "*")):
-                continue
-            if UI_API_PATH_RE.search(line):
-                problems.append(f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints")
+        source = strip_ts_comments(path.read_text(encoding="utf-8"))
+        for match in UI_API_PATH_RE.finditer(source):
+            number = source.count("\n", 0, match.start()) + 1
+            problems.append(
+                f"ui/src/{rel.as_posix()}:{number}: use hostEndpoints or spaceEndpoints"
+            )
     for relative in NEHA_APP_REQUEST_FILES:
         path = root / relative
         if not path.is_file():

@@ -176,7 +176,9 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
 
     const rawSync = "could not read the deployments";
-    api.sync.mockResolvedValueOnce({ ok: false, code: "spaces.sync.failed", message: rawSync });
+    // The shell has no sync-specific refusal code; an unknown code from a
+    // newer shell still falls back to the localized sync message.
+    api.sync.mockResolvedValueOnce({ ok: false, code: "spaces.sync.unknown", message: rawSync });
     flush(() => fireEvent.click(action(view, "Sync deployments")));
     await waitFor(() =>
       expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
