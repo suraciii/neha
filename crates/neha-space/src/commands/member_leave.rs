@@ -131,7 +131,7 @@ async fn remove_account_inner(
     generation: i64,
 ) -> Result<(), ApiError> {
     let context = plane
-        .context_builder(Id::new())
+        .dispatch_context_builder(Id::new())
         .run_wake(Some(Arc::clone(run_deps)))
         .build();
     let exists = context

@@ -332,7 +332,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
         )
         .await;
     let command = Id::new();
-    let context = space.plane.context(command);
+    let context = space.plane.dispatch_context(command);
     let Err(refused) = crate::commands::board_grant_landing(
         crate::commands::CommandEnvelope {
             context: &context.board_env(),
@@ -363,7 +363,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     // An existing higher role is never overwritten with Post.
     let managed = seed_board(&space, inviter, "Managed", &[(invitee, "manage")]).await;
     let command = Id::new();
-    let context = space.plane.context(command);
+    let context = space.plane.dispatch_context(command);
     let Err(refused) = crate::commands::board_grant_landing(
         crate::commands::CommandEnvelope {
             context: &context.board_env(),
@@ -393,7 +393,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     }
     let posted = seed_board(&space, inviter, "Posted", &[(invitee, "post")]).await;
     let command = Id::new();
-    let context = space.plane.context(command);
+    let context = space.plane.dispatch_context(command);
     let Err(refused) = crate::commands::board_grant_landing(
         crate::commands::CommandEnvelope {
             context: &context.board_env(),
@@ -425,7 +425,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     // A repeated application of the same command replays successfully once.
     let fresh = seed_board(&space, inviter, "Fresh", &[]).await;
     let command = Id::new();
-    let context = space.plane.context(command);
+    let context = space.plane.dispatch_context(command);
     let context = context.board_env();
     let envelope = || crate::commands::CommandEnvelope {
         context: &context,

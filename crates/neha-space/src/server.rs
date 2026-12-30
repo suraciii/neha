@@ -538,7 +538,7 @@ impl SpaceServer {
         connection: Id,
     ) -> crate::commands::CommandContextBuilder<'_> {
         self.plane
-            .context_builder(connection)
+            .dispatch_context_builder(connection)
             .run_wake(Some(self.shared_run_deps()))
             .channels(Some(&self.channels))
     }

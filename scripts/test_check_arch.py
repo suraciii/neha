@@ -2776,49 +2776,44 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         assert len(problems) == 2, problems
         assert all("commands::board must not use `CommandContext`" in p for p in problems)
 
-        # `CommandPlane::context` / `context_builder` synthesize the same
-        # facade and are rejected in domain production code.
+        # The full-context constructors are banned by unique method token,
+        # independent of how the receiver is spelled.
         write(
             root,
             f"{base}/board.rs",
-            "fn f(plane: &CommandPlane) { let _ = plane.context(Id::new()); }\n",
+            "fn f(plane: &CommandPlane, cp: &CommandPlane) {\n"
+            "    let _ = plane.dispatch_context(Id::new());\n"
+            "    let _ = cp.dispatch_context(Id::new());\n"
+            "    let _ = (plane).dispatch_context_builder(Id::new());\n"
+            "    let _ = CommandPlane::dispatch_context_builder(plane, Id::new());\n"
+            "}\n",
         )
         write(
             root,
             f"{base}/board/tasks.rs",
-            "fn f(plane: &CommandPlane) { let _ = plane.context_builder(Id::new()); }\n",
+            "fn f(plane: &CommandPlane) {\n"
+            "    let _ = <CommandPlane>::dispatch_context(plane, Id::new());\n"
+            "    let _ = CommandPlane::dispatch_context(plane, Id::new());\n"
+            "}\n",
         )
         problems = run_checks(root)
-        assert len(problems) == 2, problems
+        assert len(problems) == 6, problems
         assert all(
-            "must not construct `CommandContext` through `CommandPlane::context`" in p
+            "must not construct `CommandContext` through `CommandPlane::dispatch_context`" in p
             for p in problems
         ), problems
 
-        # A UFCS call to the same methods is caught as well.
-        write(
-            root,
-            f"{base}/board.rs",
-            "fn f(plane: &CommandPlane) { let _ = CommandPlane::context(plane, Id::new()); }\n",
-        )
-        write(
-            root,
-            f"{base}/board/tasks.rs",
-            "fn f(plane: &CommandPlane) { let _ = CommandPlane::context_builder(plane, Id::new()); }\n",
-        )
-        problems = run_checks(root)
-        assert len(problems) == 2, problems
-        assert all(
-            "must not construct `CommandContext` through `CommandPlane::context`" in p
-            for p in problems
-        ), problems
-
-        # `anyhow::Context::context("...")` on an ordinary Result stays legal.
+        # Ordinary `anyhow::Context::context("...")` stays legal, including
+        # when the Result variable itself is named `plane`.
         write(
             root,
             f"{base}/board.rs",
             "use super::CommandContextBuilder;\n"
-            'fn f(result: Result<(), ()>) -> Result<(), ()> { result.context("readable context") }\n',
+            "fn f(result: Result<(), ()>, plane: Result<(), ()>) -> Result<(), ()> {\n"
+            '    let _ = result.context("readable context")?;\n'
+            '    plane.context("readable context on a Result named plane")?;\n'
+            "    Ok(())\n"
+            "}\n",
         )
         write(root, f"{base}/board/tasks.rs", "pub fn ok() {}\n")
         assert run_checks(root) == []
@@ -2828,7 +2823,7 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         write(
             root,
             f"{base}/management.rs",
-            "fn f(plane: &CommandPlane) { let _ = plane.context(Id::new()); }\n",
+            "fn f(plane: &CommandPlane) { let _ = plane.dispatch_context(Id::new()); }\n",
         )
         write(root, f"{base}/dispatch/foo.rs", "use super::CommandContext;\n")
         problems = run_checks(root)
@@ -2836,6 +2831,17 @@ def test_command_domain_context_fence_rejects_full_context() -> None:
         assert (
             "commands/dispatch/foo.rs:1: commands::dispatch must not use `CommandContext`"
             in problems[0]
+        ), problems
+        write(
+            root,
+            f"{base}/dispatch/foo.rs",
+            "fn f(cp: &CommandPlane) { let _ = cp.dispatch_context(Id::new()); }\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands/dispatch/foo.rs:1: commands::dispatch must not construct `CommandContext` "
+            "through `CommandPlane::dispatch_context`" in problems[0]
         ), problems
         write(root, f"{base}/dispatch/foo.rs", "pub(super) async fn dispatch() {}\n")
         write(root, f"{base}/dispatch/mod.rs", "use super::CommandContext;\n")

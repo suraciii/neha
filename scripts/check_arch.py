@@ -394,15 +394,13 @@ COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
 # Grab the exact identifier so `CommandContextBuilder` stays untouched.
 COMMAND_CONTEXT_RE = re.compile(r"\bCommandContext\b")
 
-# `CommandPlane::context` and `context_builder` synthesize the full dispatch
-# facade from a connection id. Domain production code must not call them;
-# matching the `plane` receiver (including `self.plane` / `command_plane`) and
-# the unique `context_builder` name keeps `anyhow::Context::context("...")` on
-# an ordinary Result legal. The `CommandPlane::` form catches a UFCS call.
-COMMAND_PLANE_CONTEXT_RE = re.compile(
-    r"(?:\b[A-Za-z0-9_]*plane\s*\.\s*context(?:_builder)?|"
-    r"\bCommandPlane\s*::\s*context(?:_builder)?|\.context_builder)\s*\("
-)
+# `CommandPlane::dispatch_context` and `dispatch_context_builder` are the only
+# full-context constructors and synthesize the dispatch facade from a
+# connection id. Domain and dispatch-router production code must not name
+# them; matching the unique method tokens is receiver-independent (aliases,
+# parenthesised expressions, and UFCS included) and leaves ordinary
+# `anyhow::Context::context("...")` on a Result legal.
+COMMAND_DISPATCH_CONTEXT_RE = re.compile(r"\bdispatch_context(?:_builder)?\b")
 
 # Request-building modules in `neha-app` that must route through the shared
 # `host_api` / `space_api` endpoint constants. Diagnostics and other CLI
@@ -2748,7 +2746,8 @@ def check_command_domain_fences(
     Every top-level file or directory under `crates/neha-space/src/commands/`
     must be classified by `COMMAND_DOMAIN_MODULES` or `COMMAND_SHARED_MODULES`;
     an unclassified entry and a stale entry both fail. Production domain files
-    must not use `CommandContext` or build one through `CommandPlane::context`,
+    must not use `CommandContext` or build one through
+    `CommandPlane::dispatch_context` / `dispatch_context_builder`,
     and may import another domain only through the shrinking allowlist. The
     orchestration root (`commands.rs`) and `commands/dispatch/mod.rs` hold the
     dispatch facade; every other `dispatch/*.rs` router file is held to the
@@ -2827,11 +2826,11 @@ def check_command_domain_fences(
                 f"{rel}:{lineno}: {subject} must not use `CommandContext`; "
                 "pass the domain environment from dispatch"
             )
-        for match in COMMAND_PLANE_CONTEXT_RE.finditer(cleaned):
+        for match in COMMAND_DISPATCH_CONTEXT_RE.finditer(cleaned):
             lineno = cleaned.count("\n", 0, match.start()) + 1
             problems.append(
                 f"{rel}:{lineno}: {subject} must not construct `CommandContext` through "
-                "`CommandPlane::context`; pass the domain environment from dispatch"
+                "`CommandPlane::dispatch_context`; pass the domain environment from dispatch"
             )
         if source_domain is None:
             continue

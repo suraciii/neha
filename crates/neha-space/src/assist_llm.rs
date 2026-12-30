@@ -1097,7 +1097,7 @@ mod tests {
             assert_eq!(
                 space
                     .plane
-                    .context(Id::new())
+                    .dispatch_context(Id::new())
                     .assist_complete_uncached(acting, prompt(requested))
                     .await,
                 Some("trimmed reply".to_owned())
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(
             space
                 .plane
-                .context(Id::new())
+                .dispatch_context(Id::new())
                 .assist_complete_uncached(acting, prompt())
                 .await,
             Some("trimmed reply".to_owned())
@@ -1159,7 +1159,7 @@ mod tests {
         assert_eq!(
             space
                 .plane
-                .context(Id::new())
+                .dispatch_context(Id::new())
                 .assist_complete_uncached(acting, prompt())
                 .await,
             Some("trimmed reply".to_owned())

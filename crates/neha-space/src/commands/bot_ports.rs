@@ -397,7 +397,7 @@ impl BotHost for CommandPlane {
     ) -> BoxFuture<'a, Result<Option<(neha::record::PinnedMcpUrlApproval, String)>, BotError>> {
         Box::pin(async move {
             super::plugins::conversation::preflight(
-                &self.context(Id::new()).plugins_env(),
+                &self.dispatch_context(Id::new()).plugins_env(),
                 acting,
                 bot,
                 url,
@@ -495,7 +495,7 @@ impl BotHost for CommandPlane {
         check_member: bool,
     ) -> BoxFuture<'a, Result<(), BotError>> {
         Box::pin(async move {
-            let context = self.context(Id::new());
+            let context = self.dispatch_context(Id::new());
             crate::commands::admit_write_gate(&context, acting, check_member)
                 .await
                 .map_err(bot_error)

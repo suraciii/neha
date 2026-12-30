@@ -2164,7 +2164,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
     let revoke_plane = grant_revoke.space.plane.clone();
     let bot_id = grant_revoke.bot;
     let revoke_result = crate::commands::command_root(async move {
-        let context = revoke_plane.context(Id::new());
+        let context = revoke_plane.dispatch_context(Id::new());
         let context = context.computers_env();
         crate::commands::computer_grant_remove(
             &context,

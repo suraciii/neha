@@ -360,7 +360,7 @@ impl OpeningSpace {
     /// Runs before the push cursor and Run recovery, so a resumed Run sees
     /// this build's embedded Skills. A failure never blocks opening the Space.
     pub async fn sync_builtin_plugins(&self) {
-        let context = self.server.plane.context(Id::new());
+        let context = self.server.plane.dispatch_context(Id::new());
         crate::commands::command_root(crate::commands::sync_builtin_plugins(
             &context.plugins_env(),
         ))

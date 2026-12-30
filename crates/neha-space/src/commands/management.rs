@@ -128,7 +128,7 @@ async fn serve(
     let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
     let fingerprint = tool_fingerprint(&call);
     let account = plane.acting_account(log.acting)?;
-    let mut context = plane.context(action);
+    let mut context = plane.dispatch_context(action);
     // The handler is called under the lock this tool already holds, so the
     // hold moves into the context instead of a flag claiming it.
     context.hold_management(management);
@@ -1363,7 +1363,7 @@ pub(crate) async fn serve_self_container<'a>(
     management: LockGuard<'a>,
 ) -> Result<Value, ApiError> {
     let account = plane.acting_account(log.acting)?;
-    let mut context = plane.context(action);
+    let mut context = plane.dispatch_context(action);
     // The handler is called under the lock this tool already holds, so the
     // hold moves into the context instead of a flag claiming it.
     context.hold_management(management);
@@ -1719,7 +1719,7 @@ async fn serve_bot_capabilities(
     let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
     let fingerprint = tool_fingerprint(&call);
     let account = plane.acting_account(log.acting)?;
-    let request_context = plane.context(action);
+    let request_context = plane.dispatch_context(action);
     if let Some(result) =
         replay_capability_action(&request_context.bots_env(), &account, command, &fingerprint)
             .await?
@@ -1781,7 +1781,7 @@ async fn serve_bot_capabilities(
     let management = plane.locks.management().await;
     check_authority(log)?;
     let library = plane.locks.library().await;
-    let mut context = plane.context(action);
+    let mut context = plane.dispatch_context(action);
     // The handlers are called under the locks this tool already holds, so the
     // holds move into the context instead of flags claiming them.
     context.hold_library(library);
@@ -1965,7 +1965,7 @@ async fn serve_add_ssh_computer(
     )
     .await
     .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let probe_context = plane.context(action);
+    let probe_context = plane.dispatch_context(action);
     let probe = crate::commands::computers::computer_ssh_probe(
         &probe_context.computers_env(),
         &account,
@@ -1988,7 +1988,7 @@ async fn serve_add_ssh_computer(
     // atomic Record transaction run under the locks.
     let management = plane.locks.management().await;
     check_authority(log)?;
-    let mut context = plane.context(action);
+    let mut context = plane.dispatch_context(action);
     // The handler is called under the lock this tool already holds, so the
     // hold moves into the context instead of a flag claiming it.
     context.hold_management(management);
@@ -2241,7 +2241,7 @@ pub(crate) async fn recover_composite(
             task_args.title.as_deref(),
             &task_args.text,
         );
-        let context = plane.context(action);
+        let context = plane.dispatch_context(action);
         if let Ok(card_message) = super::runs::self_containers::post_task_ref_card_raw(
             context.core(),
             run_bot,
@@ -2310,7 +2310,7 @@ async fn recover_add_computer(
     let Ok(account) = plane.acting_account(acting) else {
         return Ok(None);
     };
-    let context = plane.context(action);
+    let context = plane.dispatch_context(action);
     match crate::commands::computers::computer_rename(
         &context.computers_env(),
         &account,
@@ -2803,7 +2803,7 @@ async fn validate_action_target(
     }
     match target {
         ActionTarget::PluginAddUrl { add_url, name } => {
-            conversation::policy(&plane.context(Id::new()).plugins_env(), add_url).await?;
+            conversation::policy(&plane.dispatch_context(Id::new()).plugins_env(), add_url).await?;
             let tainted = neha_record::state::taint::run_external_tainted_reader(
                 &log.store().reader(),
                 log.state(),
@@ -3022,7 +3022,7 @@ async fn read(
                 check_authority_state(&state, log)?;
                 capabilities_snapshot(&state, log.acting, plugins.as_ref())
             };
-            let context = plane.context(action);
+            let context = plane.dispatch_context(action);
             render_capabilities(&context, snapshot, log.acting, oauth_clients.as_deref()).await
         }
         SpaceManagementCall::ListMembers => {
@@ -3041,9 +3041,10 @@ async fn read(
                     .map_err(|_| ApiError::internal("state lock"))?;
                 check_authority_state(&state, log)?;
             }
-            let info =
-                crate::commands::space_info::space_info(&plane.context(action).accounts_env())
-                    .await?;
+            let info = crate::commands::space_info::space_info(
+                &plane.dispatch_context(action).accounts_env(),
+            )
+            .await?;
             serde_json::to_value(info).map_err(crate::commands::json_error)
         }
         SpaceManagementCall::AttentionSummary => {
@@ -3055,7 +3056,7 @@ async fn read(
                 check_authority_state(&state, log)?;
             }
             let account = plane.acting_account(log.acting)?;
-            let context = plane.context(action);
+            let context = plane.dispatch_context(action);
             let summary =
                 crate::commands::attention::attention_summary(&context.attention_env(), &account)
                     .await?;
@@ -3288,7 +3289,7 @@ async fn read_board(
     let selected = select_board_tasks(&tasks, &thread_titles);
     let tasks_truncated = selected.len() < tasks_total;
     let account = plane.acting_account(log.acting)?;
-    let context = plane.context(action);
+    let context = plane.dispatch_context(action);
     let library = crate::commands::page::container_library(
         context.core(),
         &account,

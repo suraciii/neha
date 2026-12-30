@@ -867,7 +867,7 @@ mod tests {
     async fn a_lent_management_lock_is_borrowed_not_retaken() {
         let space = crate::commands::fixtures::TestSpace::open().await;
         let locks = space.plane.locks.clone();
-        let mut context = space.plane.context(Id::new());
+        let mut context = space.plane.dispatch_context(Id::new());
         assert!(management_free(&locks).await);
         context.hold_management(locks.management().await);
         assert!(!management_free(&locks).await, "the context owns the hold");
@@ -888,7 +888,7 @@ mod tests {
     #[tokio::test]
     async fn a_taken_management_lock_is_released_with_its_guard() {
         let space = crate::commands::fixtures::TestSpace::open().await;
-        let context = space.plane.context(Id::new());
+        let context = space.plane.dispatch_context(Id::new());
         assert!(management_free(context.locks()).await);
         {
             let _held = context.lent_locks().management().await;
