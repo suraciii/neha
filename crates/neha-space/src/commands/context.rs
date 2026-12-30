@@ -550,11 +550,6 @@ impl<'a> CommandContext<'a> {
         &self.computers.processes
     }
 
-    /// The Space's pairing attempts.
-    pub fn pairings(&self) -> &'a tokio::sync::Mutex<PairingAttempts> {
-        self.computers.pairings
-    }
-
     /// Successful MCP tool listings, shared by every command connection.
     pub(crate) fn mcp_tools(&self) -> &'a McpToolsCache {
         self.plugins.mcp_tools
@@ -563,11 +558,6 @@ impl<'a> CommandContext<'a> {
     /// The models.dev catalog and its cache.
     pub fn catalog(&self) -> &'a CatalogStore {
         self.plugins.catalog
-    }
-
-    /// The package indexes this Space has read, with when.
-    pub fn plugin_indexes(&self) -> &'a PackageIndexCache {
-        self.plugins.indexes
     }
 
     /// Live desktop leases and session time zones.

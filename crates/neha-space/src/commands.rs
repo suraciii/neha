@@ -65,11 +65,10 @@ pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, store_error,
 };
 pub(crate) use board::{
-    BoardCreateInput, BoardRun, BoardWrite, BotTaskOrigin, TaskCreateOptions, attach_from_bot,
-    board_archive, board_canvas_save, board_create, board_delete, board_grant, board_grant_landing,
-    board_update, create_from_bot, list_from_bot, plan_from_bot, schedule_container,
-    schedule_for_bot, schedule_ready_containers, set_state_from_bot, settle_from_bot,
-    task_create_from_bot,
+    BoardCreateInput, BoardRun, BoardWrite, TaskCreateOptions, attach_from_bot, board_archive,
+    board_canvas_save, board_create, board_delete, board_grant, board_grant_landing, board_update,
+    create_from_bot, list_from_bot, plan_from_bot, schedule_container, schedule_for_bot,
+    schedule_ready_containers, set_state_from_bot, settle_from_bot, task_create_from_bot,
 };
 pub(crate) use page::read_library_pages;
 

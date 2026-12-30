@@ -643,4 +643,15 @@ impl CommandPlane {
             None => format!("http://{}", self.browser_host),
         }
     }
+
+    /// Dispatches one idle Auto update for a Local Computer.
+    ///
+    /// The scheduler runs outside any client connection, so the shared plane
+    /// builds the command context here instead of the Computer domain doing it.
+    pub(crate) async fn apply_computer_auto_update(&self, computer: Id) -> Result<(), ApiError> {
+        let context = self.context(Id::new());
+        crate::commands::computers::apply_update(&context.computers_env(), computer)
+            .await
+            .map(|_| ())
+    }
 }

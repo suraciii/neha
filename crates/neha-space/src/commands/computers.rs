@@ -65,7 +65,7 @@ pub(crate) use self::update::{
     computer_execution_policy_set, computer_permission_request, computer_rename, computer_update,
 };
 pub(crate) use self::update_apply::{
-    UpdateOutcome, computer_apply_update, computer_set_update_policy, watch_update,
+    UpdateOutcome, apply_update, computer_apply_update, computer_set_update_policy, watch_update,
 };
 
 use self::hosted::derived_hosted_workspace;

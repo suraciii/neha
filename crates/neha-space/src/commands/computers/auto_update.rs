@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 use super::update_apply::{
-    AUTO_UPDATE_DEBOUNCE, AUTO_UPDATE_TICK, AutoUpdateDecision, AutoUpdateFacts, apply_update,
+    AUTO_UPDATE_DEBOUNCE, AUTO_UPDATE_TICK, AutoUpdateDecision, AutoUpdateFacts,
     auto_update_decision,
 };
 use super::viewed_computer;
@@ -238,8 +238,7 @@ pub(crate) async fn run_once(plane: &CommandPlane, clocks: &mut AutoUpdateClocks
             continue;
         }
         clocks.eligible_since.remove(&computer);
-        let context = plane.context(Id::new());
-        if let Err(error) = apply_update(&context.computers_env(), computer).await {
+        if let Err(error) = plane.apply_computer_auto_update(computer).await {
             tracing::info!(
                 target: "neha::computer",
                 event = "computer.update.auto_refused",
