@@ -2,7 +2,7 @@
 // container decides both lane order and every stacked visual. Wide columns keep
 // their sticky headings; the stacked list has one persistent current-group bar
 // and ordinary in-flow separators. Cards say only what their state supports.
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, TaskState, TaskView } from "@/shared/api";
@@ -133,6 +133,68 @@ afterEach(() => {
 });
 
 describe("BoardTaskLanes cards", () => {
+  it("projects in_progress requests into Needs attention, shows blocked reasons, and keeps four lanes", async () => {
+    const rows = [
+      task("waiting-1", "waiting", { needs: ["done-1"] }),
+      task("claimed-1", "claimed", { active_run: "run-1", claimed_by: "bot-a" }),
+      task("progress-1", "in_progress"),
+      task("blocked-reason", "blocked", { state_reason: "Waiting on owner D1–D2" }),
+      task("blocked-fallback", "blocked"),
+      task("progress-approval", "in_progress"),
+      task("done-1", "completed"),
+    ];
+    const requestEntries: Record<string, TaskRequestItem[]> = {
+      "progress-approval": [{ id: "a1", kind: "approval", summary: "Use the browser" }],
+    };
+    const view = render(() => (
+      <Harness tasks={rows} bots={[botOf("bot-a", "Assigned")]} requestEntries={requestEntries} />
+    ));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-lane]")).toHaveLength(4));
+
+    expect(cardsIn(view.container, "todo")).toEqual(["waiting-1"]);
+    expect(cardsIn(view.container, "doing")).toEqual(["claimed-1", "progress-1"]);
+    expect(cardsIn(view.container, "attention")).toEqual([
+      "progress-approval",
+      "blocked-reason",
+      "blocked-fallback",
+    ]);
+    expect(cardsIn(view.container, "done")).toEqual(["done-1"]);
+    expect(view.container.querySelectorAll("[data-lane]")).toHaveLength(4);
+
+    expect(view.container.querySelector('[data-task="blocked-reason"]')?.textContent).toContain(
+      "Waiting on owner D1–D2",
+    );
+    expect(view.container.querySelector('[data-task="blocked-fallback"]')?.textContent).toContain(
+      "Waiting for a reply",
+    );
+    expect(view.container.querySelector('[data-task="progress-1"]')?.textContent).toContain(
+      "Replied this round",
+    );
+    const projected = view.container.querySelector('[data-task="progress-approval"]')?.textContent;
+    expect(projected).toContain("Waiting for your approval");
+    expect(projected).toContain("Use the browser");
+  });
+
+  it("shows the replied subline only for an in_progress Task without an active Run", async () => {
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("idle-progress", "in_progress"),
+          task("running-progress", "in_progress", { active_run: "run-1" }),
+        ]}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
+    );
+    expect(view.container.querySelector('[data-task="idle-progress"]')?.textContent).toContain(
+      "Replied this round",
+    );
+    expect(
+      view.container.querySelector('[data-task="running-progress"]')?.textContent,
+    ).not.toContain("Replied this round");
+  });
+
   it("orders ready before waiting, and own requests before failures and other blocks", async () => {
     const rows = [
       task("wait-1", "waiting", { needs: ["ready-1"] }),
@@ -1028,7 +1090,7 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => stopCard.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "stop", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "complete", "stop", "cancel"]);
     expect(document.querySelector(".action-menu__sep")).toBeTruthy();
     // Choosing Open hands the Task to the dialog and returns focus to the card.
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
@@ -1061,7 +1123,7 @@ describe("BoardTaskLanes quick menu", () => {
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="retry-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "retry", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "complete", "retry", "cancel"]);
     expect(document.querySelector('[data-task-menu-action="retry"]')?.textContent).toBe("Retry");
     expect(document.querySelector('[data-task-menu-action="reopen"]')).toBeNull();
   });
@@ -1131,7 +1193,7 @@ describe("BoardTaskLanes quick menu", () => {
     const onTaskChanged = vi.fn();
     const { view } = renderLanes({ rows, commands, onTaskChanged });
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
     );
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="stop-me"]')!));
@@ -1145,7 +1207,9 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="reopen-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="reopen"]')!));
-    await waitFor(() => expect(calls.at(-1)).toEqual(["task_reopen", { task: "reopen-me" }]));
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual(["task_set_state", { task: "reopen-me", state: "in_progress" }]),
+    );
     await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 
@@ -1205,6 +1269,44 @@ describe("BoardTaskLanes quick menu", () => {
       fireEvent.click(document.querySelector('[role="alertdialog"] .dialog__foot .btn--quiet')!),
     );
     await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+  });
+
+  it("marks a Task complete from the menu and confirms first while an active Run exists", async () => {
+    const rows = [
+      task("idle-complete", "in_progress"),
+      task("running-complete", "claimed", { active_run: "run-1" }),
+    ];
+    const { commands, calls } = commandSpy();
+    const onTaskChanged = vi.fn();
+    const { view } = renderLanes({ rows, commands, onTaskChanged });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="idle-complete"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="complete"]')!));
+    await waitFor(() => expect(calls).toEqual([["task_complete", { task: "idle-complete" }]]));
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(1));
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-task-menu="running-complete"]')!),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="complete"]')!));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeTruthy());
+    expect(calls).toHaveLength(1);
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain("This Task is still running");
+    if (!dialog) throw new Error("no complete confirmation dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Mark complete" });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual(["task_complete", { task: "running-complete" }]),
+    );
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(onTaskChanged).toHaveBeenCalledTimes(2);
   });
 
   it("closes a card menu when the card itself is clicked or removed while open", async () => {

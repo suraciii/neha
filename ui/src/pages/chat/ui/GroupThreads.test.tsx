@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Group, ThreadSummary, UnreadThreadSummary, User } from "@/shared/api";
+import type {
+  Bot,
+  Group,
+  TaskState,
+  TaskView,
+  ThreadSummary,
+  UnreadThreadSummary,
+  User,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import GroupThreads from "./GroupThreads";
 
@@ -70,6 +78,30 @@ function summary(
       last_activity_seq: options.lastActivitySeq ?? id,
     },
     status,
+  };
+}
+
+function taskOf(
+  id: string,
+  thread: string,
+  state: TaskState,
+  overrides: Partial<TaskView> = {},
+): TaskView {
+  return {
+    task: id,
+    group: "g1",
+    root_message: thread,
+    thread,
+    owner: "u1",
+    assignee: "b1",
+    tags: [],
+    needs: [],
+    state,
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T00:00:00Z",
+    changed_seq: "1",
+    ...overrides,
   };
 }
 
@@ -286,6 +318,84 @@ describe("Group Thread directory", () => {
       "Recent A",
       "Recent G",
     ]);
+  });
+
+  it("puts a blocked Task without a card first with its reason and keeps in_progress behind waiting and unread", () => {
+    const unread: UnreadThreadSummary = {
+      thread: "unread",
+      root_preview: "Unread work",
+      reply_count: 1,
+      read_seq: "1",
+      latest_seq: "2",
+      latest_at: "2026-01-01T09:05:00.000Z",
+      latest_author: { kind: "user", id: "u2" },
+      latest_preview: "Latest reply",
+      latest_file: false,
+      latest_card: false,
+      has_mention: false,
+    };
+    const view = directory({
+      threads: [
+        summary("progress", "In progress work", "u2", "idle", { lastActivitySeq: "9" }),
+        summary("recent", "Recent work", "u2", "idle", { lastActivitySeq: "8" }),
+        summary("working", "Working work", "u2", "working", { lastActivitySeq: "7" }),
+        summary("unread", "Unread work", "u2", "idle", { lastActivitySeq: "6" }),
+        summary("blockedFallback", "Blocked fallback", "u2", "idle", { lastActivitySeq: "5" }),
+        summary("blockedReason", "Blocked reason", "u2", "idle", { lastActivitySeq: "4" }),
+      ],
+      unreadThreads: { unread },
+      tasks: [
+        taskOf("tk-progress", "progress", "in_progress"),
+        taskOf("tk-blocked-reason", "blockedReason", "blocked", {
+          state_reason: "Waiting on owner D1–D2",
+        }),
+        taskOf("tk-blocked-fallback", "blockedFallback", "blocked"),
+      ],
+    });
+    const rows = rowButtons(view);
+    expect(rows.map((row) => row.getAttribute("aria-label")?.replace("Open Thread: ", ""))).toEqual(
+      [
+        "Blocked fallback",
+        "Blocked reason",
+        "Unread work",
+        "Working work",
+        "In progress work",
+        "Recent work",
+      ],
+    );
+    expect(matching(view, "Blocked reason")?.textContent).toContain("Waiting on owner D1–D2");
+    expect(matching(view, "Blocked fallback")?.textContent).toContain("Waiting for a reply");
+    expect(matching(view, "In progress work")?.textContent).toContain("In progress");
+  });
+
+  it("uses the unified Chinese Task state words on Thread badges", () => {
+    flush(() => setLocale("zh-CN"));
+    const view = directory({
+      threads: [
+        summary("claimed", "Claimed thread", "u2", "idle"),
+        summary("blocked", "Blocked thread", "u2", "idle"),
+        summary("waiting", "Waiting thread", "u2", "idle"),
+      ],
+      tasks: [
+        taskOf("tk-claimed", "claimed", "claimed"),
+        taskOf("tk-blocked", "blocked", "blocked"),
+        taskOf("tk-waiting", "waiting", "waiting"),
+      ],
+    });
+    const rowFor = (text: string) =>
+      [...view.container.querySelectorAll<HTMLButtonElement>("button[data-thread-status]")].find(
+        (row) => row.textContent?.includes(text),
+      );
+    const claimedRow = rowFor("Claimed thread");
+    expect(claimedRow?.textContent).toContain("进行中");
+    expect(claimedRow?.textContent).not.toContain("已认领");
+    const blockedRow = rowFor("Blocked thread");
+    expect(blockedRow?.textContent).toContain("需要处理");
+    expect(blockedRow?.textContent).not.toContain("阻塞中");
+    const waitingRow = rowFor("Waiting thread");
+    expect(waitingRow?.textContent).toContain("等前置");
+    expect(waitingRow?.textContent).not.toContain("等待中");
+    flush(() => setLocale("en-US"));
   });
 
   it("shows 0-reply roots, waiting prompts with honest fallbacks, titles, badges, avatars, time, meta, and coding", () => {

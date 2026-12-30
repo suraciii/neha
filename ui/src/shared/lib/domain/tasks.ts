@@ -1,4 +1,5 @@
 import type { Bot, Group, Message, TaskState, TaskView } from "@/shared/api";
+import type { MessageKey } from "@/shared/i18n";
 
 export const TASK_STATES: TaskState[] = [
   "draft",
@@ -41,6 +42,39 @@ export function boardTaskLane(state: TaskState): BoardTaskLane {
       return "done";
     case "canceled":
       return "canceled";
+  }
+}
+
+// One authoritative state-to-label and tone mapping for every Task surface:
+// Thread badges, Board cards, Task dialogs, and the state-history timeline.
+// `claimed` and `in_progress` intentionally share one user-facing label.
+export type TaskStateTone = "neutral" | "danger" | "success";
+
+const TASK_STATE_LABEL_KEYS: Record<TaskState, MessageKey> = {
+  draft: "task.state.draft",
+  waiting: "task.state.waiting",
+  ready: "task.state.ready",
+  claimed: "task.state.claimed",
+  in_progress: "task.state.in_progress",
+  blocked: "task.state.blocked",
+  completed: "task.state.completed",
+  failed: "task.state.failed",
+  canceled: "task.state.canceled",
+};
+
+export function taskStateLabelKey(state: TaskState): MessageKey {
+  return TASK_STATE_LABEL_KEYS[state];
+}
+
+export function taskStateTone(state: TaskState): TaskStateTone {
+  switch (state) {
+    case "blocked":
+    case "failed":
+      return "danger";
+    case "completed":
+      return "success";
+    default:
+      return "neutral";
   }
 }
 

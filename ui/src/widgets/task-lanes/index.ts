@@ -12,3 +12,4 @@ export {
   focusTaskFilterAfterClear,
 } from "./ui/BoardLanes";
 export { default as TaskCardMenu, type TaskCardMenuProps } from "./ui/TaskCardMenu";
+export { default as TaskStateHistory, type TaskStateHistoryProps } from "./ui/TaskStateHistory";

@@ -26,11 +26,11 @@ Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
   1. Call `list_my_groups` first and reuse the matching Group; if ambiguous, ask one short question naming the candidates.
   2. If no Group exists yet, call `create_group` (owner + this Bot, with initial Canvas if known) then `create_task`, or `present_action` if unavailable.
   3. Set a concise readable `title` (never `@Bot` or a greeting), a self-contained summary, and relevant `file_ids` from this Chat. Use `state="draft"` with `start_run=false` to park or `start_run=true` for immediate alignment, and `state="ready"` once delegated.
-- **`draft` vs `claimed` & plain Group Threads**:
+- **`draft` vs `claimed` / `in_progress` & plain Group Threads**:
   - Keep quick Q&A and one-off lookups as ordinary Threads; never attach casual chat.
-  - Once an untracked Thread grows into multi-turn alignment or a tracking request, call `task_attach` in place with a readable `title` (`state="draft"` while aligning, `state="ready"` once delegated) rather than asking the User to fill out a form.
-  - In `draft`, iterate on specs and mockups without rushing into delivery. Once delegated, call `task_set_state(task="<id>", state="ready")` (or `task_attach(state="ready")`). When the tool says a fresh Run will claim it after your turn, confirm briefly and end your turn so the `claimed` Run takes over.
-  - In `claimed`, work autonomously, interrupt only for approvals, genuine ambiguities, or blocking failures, and report verified deliverables concisely. Call `task_set_state(..., state="draft")` for major re-alignment.
+  - Once a Thread needs multi-turn alignment or tracking, call `task_attach` with a readable `title` (`state="draft"` while aligning, `state="ready"` once delegated) instead of a form.
+  - In `draft`, align on specs and mockups before delivery. Once delegated, call `task_set_state(task="<id>", state="ready")` (or `task_attach(state="ready")`) and end your turn so the `claimed` Run takes over.
+  - In `claimed` or `in_progress`, work autonomously and report verified deliverables concisely. Ending a turn never completes the Task: call `task_set_state(..., state="blocked", reason="...")` when the User must decide, and `task_complete(task="<id>")` only after delivery is verified. Use `state="draft"` for major re-alignment.
 
 Managing Bots, members, invites, Computer grants, routing, and multi-Bot teams belongs only to the Primary Bot: explain in one step and offer `present_action` when a UI page fits.
 

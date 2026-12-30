@@ -10,6 +10,8 @@ import {
   sortBoardTasks,
   taskExecutor,
   taskMatchesFilter,
+  taskStateLabelKey,
+  taskStateTone,
   tasksById,
   unknownNeeds,
 } from "./tasks";
@@ -42,13 +44,44 @@ describe("a Board Task's lane", () => {
           "waiting",
           "ready",
           "claimed",
+          "in_progress",
           "blocked",
           "failed",
           "completed",
           "canceled",
         ] as const
       ).map(boardTaskLane),
-    ).toEqual(["todo", "todo", "todo", "doing", "attention", "attention", "done", "canceled"]);
+    ).toEqual([
+      "todo",
+      "todo",
+      "todo",
+      "doing",
+      "doing",
+      "attention",
+      "attention",
+      "done",
+      "canceled",
+    ]);
+  });
+
+  it("shares one label key and tone table across every Task surface", () => {
+    expect(taskStateLabelKey("claimed")).toBe("task.state.claimed");
+    expect(taskStateLabelKey("in_progress")).toBe("task.state.in_progress");
+    expect(taskStateLabelKey("blocked")).toBe("task.state.blocked");
+    expect(taskStateLabelKey("waiting")).toBe("task.state.waiting");
+    expect(taskStateTone("blocked")).toBe("danger");
+    expect(taskStateTone("failed")).toBe("danger");
+    expect(taskStateTone("completed")).toBe("success");
+    for (const state of [
+      "draft",
+      "waiting",
+      "ready",
+      "claimed",
+      "in_progress",
+      "canceled",
+    ] as const) {
+      expect(taskStateTone(state)).toBe("neutral");
+    }
   });
 });
 

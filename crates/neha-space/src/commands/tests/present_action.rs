@@ -1341,7 +1341,9 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
             .await
             .expect("Claimed delivery Run gets Task context");
     assert!(claimed_ctx.contains("\"Remember to audit dark mode contrast\""));
-    assert!(claimed_ctx.contains("`claimed` (delegated delivery)"));
+    assert!(claimed_ctx.contains("is in progress (delegated delivery)"));
+    assert!(claimed_ctx.contains("Ending this turn does not complete the Task"));
+    assert!(claimed_ctx.contains(&format!("task_complete(task=\"{parked_id}\")")));
     assert!(claimed_ctx.contains(&format!(
         "task_set_state(task=\"{parked_id}\", state=\"draft\")"
     )));

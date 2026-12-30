@@ -25,6 +25,7 @@ export function taskMenuActionCount(input: TaskMenuActionInput): number {
   if (permissions === null) return count;
   if (input.canEdit && permissions.canManageTask) count += 1;
   if (permissions.canSetState) count += 1;
+  if (permissions.canComplete) count += 1;
   if (permissions.canStop) count += 1;
   if (permissions.canReopen) count += 1;
   if (permissions.canCancel) count += 1;

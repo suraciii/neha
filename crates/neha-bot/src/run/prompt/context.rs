@@ -370,11 +370,11 @@ pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&
 
 pub(super) const TASK_CONTEXT_PREFIX: &str = "[Task context]";
 
-/// Formats the authoritative Task posture anchor for a Run inside a `draft` or
-/// `claimed` Task Thread.
+/// Formats the authoritative Task posture anchor for a Run inside a Task
+/// Thread (`draft`, `claimed`, `in_progress`, `blocked`, or `completed`).
 ///
-/// Returns `None` for other Task states (such as `ready`, `waiting`,
-/// `completed`, `canceled`, or `failed`), where no posture anchor applies.
+/// Returns `None` for `ready`, `waiting`, `failed`, and `canceled` Tasks,
+/// where no posture anchor applies.
 #[must_use]
 pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String> {
     let title_part = task
@@ -384,34 +384,53 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
         .filter(|title| !title.is_empty())
         .map(|title| format!("\"{}\" ", prompt_line(title)))
         .unwrap_or_default();
+    let id = task.task;
     match task.state {
         TaskState::Draft => Some(format!(
             "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in `draft` (alignment & shaping). \
              Reply directly to refine the plan and deliverables; keep it in `draft` until the \
              User confirms alignment and delegates delivery, then call \
-             `task_set_state(task=\"{id}\", state=\"ready\")`.",
-            id = task.task
+             `task_set_state(task=\"{id}\", state=\"ready\")`."
         )),
-        TaskState::Claimed | TaskState::Blocked
-            if task.state == TaskState::Claimed
-                || task.active_run.is_some()
-                || task.claimed_by.is_some() =>
-        {
+        TaskState::Claimed | TaskState::InProgress => Some(format!(
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in progress (delegated delivery). \
+             Ending this turn does not complete the Task: if you are reporting progress or \
+             waiting for the next turn, reply directly and end your turn; the Task stays in \
+             progress. If the User must decide or unblock something without a card, call \
+             `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")`. Once delivery is \
+             verified end to end, call `task_complete(task=\"{id}\")`. For major re-alignment, \
+             call `task_set_state(task=\"{id}\", state=\"draft\")`."
+        )),
+        TaskState::Blocked => {
+            let reason = task
+                .state_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+                .map(|reason| format!(" Reason: \"{}\".", prompt_line(reason)))
+                .unwrap_or_default();
             Some(format!(
-                "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `claimed` (delegated delivery). \
-                 Protect the User's attention: execute autonomously, surface only genuine blockers, \
-                 approvals, or questions, and deliver the verified outcome concisely. If major \
-                 re-alignment is needed, call `task_set_state(task=\"{id}\", state=\"draft\")`.",
-                id = task.task
+                "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `blocked` (needs attention).{reason} \
+                 If the User's latest reply resolves the blocker, continue the work; otherwise \
+                 keep the Task blocked and reply concisely. Ending this turn does not complete \
+                 the Task: call `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")` \
+                 when you still need the User's decision, or call `task_complete(task=\"{id}\")` \
+                 only after delivery is verified."
             ))
         }
-        _ => None,
+        TaskState::Completed => Some(format!(
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `completed`. If the User is only \
+             thanking you or asking a brief follow-up, keep it completed and reply concisely. \
+             If the User reports a regression or asks for more work, call \
+             `task_set_state(task=\"{id}\", state=\"in_progress\")` to reopen it first."
+        )),
+        TaskState::Ready | TaskState::Waiting | TaskState::Failed | TaskState::Canceled => None,
     }
 }
 
 /// Loads the authoritative `[Task context]` anchor for one main Run in a
 /// threaded container (Group or Board), returning `None` for 1:1 Chats,
-/// Subagents, untracked Threads, and Tasks outside `draft` / `claimed`.
+/// Subagents, untracked Threads, and Tasks without a posture anchor.
 pub async fn load_task_context(
     store: &dyn neha_record::store::RecordBackend,
     snapshot: &HistorySnapshot,

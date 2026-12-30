@@ -123,6 +123,27 @@
     font-size: var(--text-md);
   }
 
+  .task-dialog__byline .task-dialog__history {
+    flex: 0 1 auto;
+  }
+
+  .task-dialog__byline .task-dialog__history[open] {
+    flex-basis: 100%;
+  }
+
+  @media (forced-colors: none) {
+    .task-dialog__history > .disclosure__trigger:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .task-dialog__history > .disclosure__trigger {
+      color: CanvasText;
+    }
+  }
+
   .task-dialog__outside-filter {
     display: flex;
     align-items: center;

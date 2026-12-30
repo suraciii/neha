@@ -424,8 +424,10 @@ describe("App Tasks and Boards", () => {
     const completedBar = await waitFor(() => threadTaskBar(view, "t2"));
     expect(completedBar.textContent).toContain("Completed");
     flush(() => fireEvent.click(taskBarButton(completedBar, "Reopen Task")));
-    await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
-    await waitFor(() => expect(threadTaskBar(view, "t2").textContent).toContain("Ready"));
+    await waitFor(() =>
+      expect(space.taskSetStates).toContainEqual({ task: "t2", state: "in_progress" }),
+    );
+    await waitFor(() => expect(threadTaskBar(view, "t2").textContent).toContain("In progress"));
   });
 
   it("shows read-only Tasks without mutation controls", async () => {

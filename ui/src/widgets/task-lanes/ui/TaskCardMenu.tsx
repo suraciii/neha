@@ -31,12 +31,13 @@ export interface TaskCardMenuProps {
 }
 
 // One Task's quick actions over any Task surface. The menu only accelerates
-// the controls the Task card already offers: Open, the source jump, Edit, Stop,
-// Retry/Reopen, and Cancel. Cancel confirms in the shared dialog rather than
-// inline, and every write is refused while another write is settling.
+// the controls the Task card already offers: Open, the source jump, Edit,
+// Complete, Stop, Retry/Reopen, and Cancel. Completing a Task with an active
+// Run and Cancel confirm in the shared dialog rather than inline, and every
+// write is refused while another write is settling.
 export default function TaskCardMenu(props: TaskCardMenuProps) {
   const [busy, setBusy] = createSignal(false);
-  const [confirmOpen, setConfirmOpen] = createSignal(false);
+  const [confirmAction, setConfirmAction] = createSignal<"cancel" | "complete" | null>(null);
   const [confirmError, setConfirmError] = createSignal<string | null>(null);
   const label = () => t("task.menu.label", { name: props.title });
   const permissions = () => props.permissions;
@@ -62,7 +63,33 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
     setConfirmError(null);
     try {
       await props.commands.command("task_cancel", { task: task.task });
-      setConfirmOpen(false);
+      setConfirmAction(null);
+      props.onChanged?.(task);
+    } catch (reason) {
+      setConfirmError(messageFor(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function requestComplete(): void {
+    const task = props.task;
+    if (task.active_run === null) {
+      void run(() => props.commands.command("task_complete", { task: task.task }));
+      return;
+    }
+    setConfirmError(null);
+    setConfirmAction("complete");
+  }
+
+  async function complete(): Promise<void> {
+    if (busy()) return;
+    const task = props.task;
+    setBusy(true);
+    setConfirmError(null);
+    try {
+      await props.commands.command("task_complete", { task: task.task });
+      setConfirmAction(null);
       props.onChanged?.(task);
     } catch (reason) {
       setConfirmError(messageFor(reason));
@@ -79,7 +106,13 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
 
   function reopen(): void {
     const task = props.task;
-    void run(() => props.commands.command("task_reopen", { task: task.task }));
+    if (task.state === "failed") {
+      void run(() => props.commands.command("task_reopen", { task: task.task }));
+      return;
+    }
+    void run(() =>
+      props.commands.command("task_set_state", { task: task.task, state: "in_progress" }),
+    );
   }
 
   function setState(state: "draft" | "ready"): void {
@@ -93,7 +126,7 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
 
   function closeConfirm(): void {
     if (busy()) return;
-    setConfirmOpen(false);
+    setConfirmAction(null);
     setConfirmError(null);
   }
 
@@ -163,6 +196,15 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
             onSelect={() => props.onEdit?.(props.task)}
           />
         </Show>
+        <Show when={permissions()?.canComplete === true}>
+          <MenuItem
+            label={t("task.complete")}
+            icon="check"
+            disabled={busy()}
+            data-task-menu-action="complete"
+            onSelect={requestComplete}
+          />
+        </Show>
         <Show when={permissions()?.canStop === true}>
           <MenuItem
             label={t("chat.stop")}
@@ -191,23 +233,29 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
             data-task-menu-action="cancel"
             onSelect={() => {
               setConfirmError(null);
-              setConfirmOpen(true);
+              setConfirmAction("cancel");
             }}
           />
         </Show>
       </MenuPanel>
-      <Show when={confirmOpen()}>
-        <ConfirmDialog
-          title={t("task.cancel")}
-          message={t("approval.caution.notUndoable")}
-          confirmLabel={t("task.cancel")}
-          cancelLabel={t("common.cancel")}
-          tone="danger"
-          busy={busy()}
-          error={confirmError() ?? undefined}
-          onCancel={closeConfirm}
-          onConfirm={() => void cancel()}
-        />
+      <Show when={confirmAction()}>
+        {(action) => (
+          <ConfirmDialog
+            title={action() === "complete" ? t("task.complete.confirmTitle") : t("task.cancel")}
+            message={
+              action() === "complete"
+                ? t("task.complete.confirmHint")
+                : t("approval.caution.notUndoable")
+            }
+            confirmLabel={action() === "complete" ? t("task.complete") : t("task.cancel")}
+            cancelLabel={t("common.cancel")}
+            tone={action() === "complete" ? undefined : "danger"}
+            busy={busy()}
+            error={confirmError() ?? undefined}
+            onCancel={closeConfirm}
+            onConfirm={() => void (action() === "complete" ? complete() : cancel())}
+          />
+        )}
       </Show>
     </>
   );
