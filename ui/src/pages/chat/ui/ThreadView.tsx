@@ -54,7 +54,10 @@ import { codingDirectoryOptions, codingMessageAction, createCodingState } from "
 import { ChatViewProvider, useChatView } from "./chat/context";
 import GroupMentionText from "./chat/GroupMentionText";
 import { createChatIdentity } from "./chat/identity";
-import MessageTimeline, { type MessageTimelineView } from "./chat/MessageTimeline";
+import MessageTimeline, {
+  type MessageTimelineActions,
+  type MessageTimelineView,
+} from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import {
@@ -1307,6 +1310,36 @@ export default function ThreadView(props: ThreadViewProps) {
     },
   };
 
+  // The stream's action port as one stable object so reading an unrelated
+  // callback never re-allocates or subscribes to thread readiness signals.
+  const timelineActions: MessageTimelineActions = {
+    onSend: send,
+    onPromoteTask: () => void quickTrackThread(),
+    get onEditTask() {
+      return props.onEditTask;
+    },
+    get onTaskChanged() {
+      return props.onTaskChanged;
+    },
+    get onOpenPage() {
+      return props.onOpenPage;
+    },
+    get onSuggest() {
+      return threadReady() && !questionWait() && canPostGroup(props.group, view.workspace.account())
+        ? (text: string) => {
+            composer.edit(text);
+            composer.focus();
+          }
+        : undefined;
+    },
+    get onPrompt() {
+      return threadReady() && !questionWait() && canPostGroup(props.group, view.workspace.account())
+        ? composer.appendPrompt
+        : undefined;
+    },
+    onReply: composer.replyTo,
+  };
+
   return (
     <ChatViewProvider value={threadContext}>
       <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
@@ -1677,29 +1710,7 @@ export default function ThreadView(props: ThreadViewProps) {
           identity={identity}
           status={status}
           view={timelineView}
-          actions={{
-            onSend: send,
-            onPromoteTask: () => void quickTrackThread(),
-            onEditTask: props.onEditTask,
-            onTaskChanged: props.onTaskChanged,
-            onOpenPage: props.onOpenPage,
-            onSuggest:
-              threadReady() &&
-              !questionWait() &&
-              canPostGroup(props.group, view.workspace.account())
-                ? (text) => {
-                    composer.edit(text);
-                    composer.focus();
-                  }
-                : undefined,
-            onPrompt:
-              threadReady() &&
-              !questionWait() &&
-              canPostGroup(props.group, view.workspace.account())
-                ? composer.appendPrompt
-                : undefined,
-            onReply: composer.replyTo,
-          }}
+          actions={timelineActions}
         />
         <Show when={props.group.archived !== true}>
           <div

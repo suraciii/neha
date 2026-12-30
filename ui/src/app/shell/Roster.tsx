@@ -293,23 +293,6 @@ export default function Roster(props: RosterPorts) {
     else setRowMenuError(refused);
   }
 
-  // The Board row menu's single panel keeps its data hooks in step when the
-  // reader opens another Board's menu without closing the first.
-  let boardMenuPanel: HTMLDivElement | undefined;
-  createEffect(
-    () => rowMenu(),
-    (menu) => {
-      if (boardMenuPanel === undefined) return;
-      if (menu?.kind === "board") {
-        boardMenuPanel.dataset.boardMenu = menu.id;
-        boardMenuPanel.dataset.boardMenuPanel = menu.id;
-      } else {
-        delete boardMenuPanel.dataset.boardMenu;
-        delete boardMenuPanel.dataset.boardMenuPanel;
-      }
-    },
-  );
-
   function noteResidentMenu(open: boolean) {
     setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
   }
@@ -1225,7 +1208,6 @@ export default function Roster(props: RosterPorts) {
         error={rowMenuError()}
         restoring={restoringBoard() === boardMenuBoard()?.board}
         panelRef={(element) => {
-          boardMenuPanel = element;
           const menu = rowMenu();
           if (menu?.kind === "board") {
             element.dataset.boardMenu = menu.id;

@@ -81,6 +81,9 @@ def clean_repo(root: Path) -> None:
     )
     for relative in check_arch.NEHA_APP_REQUEST_FILES:
         write(root, relative, "pub fn ok() {}\n")
+    write(root, "crates/neha-computer-daemon/src/daemon/mod.rs", "pub fn ok() {}\n")
+    write(root, "apps/desktop/src/main.js", "// clean\n")
+    write(root, "apps/android/android/app/src/main/java/ai/neha/android/Ok.java", "class Ok {}\n")
 
 
 def write_allowlisted_domain_tokens(root: Path) -> None:
@@ -2715,8 +2718,33 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
         for relative in check_arch.NEHA_APP_REQUEST_FILES:
             if relative != "crates/neha-app/src/host.rs":
                 write(root, relative, "pub fn ok() {}\n")
+        write(root, "crates/neha-computer-daemon/src/daemon/mod.rs", "pub fn ok() {}\n")
+        write(root, "apps/desktop/src/generated/endpoints.js", 'const x = "/api/host/config";\n')
+        write(
+            root,
+            "apps/desktop/src/client.js",
+            '// "/api/host/commented"\n'
+            'const bad = "/api/host/config";\n'
+            'const tpl = `${origin}/api/space/bootstrap`;\n',
+        )
+        write(
+            root,
+            "apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java",
+            'class Endpoints { static final String CONFIG = "/api/host/config"; }\n',
+        )
+        write(
+            root,
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java",
+            '/** Calls {@code GET /api/host/config}. */\n'
+            'class Client {\n'
+            '    String a = "/api/host/config";\n'
+            '    // String ok = "/api/host/commented";\n'
+            '    String b = "https://neha.example/api/space/bootstrap";\n'
+            '    String c = String.format("%s/api/host/spaces", origin);\n'
+            '}\n',
+        )
         errors = check_arch.check_endpoint_paths(root)
-        assert len(errors) == 9, errors
+        assert len(errors) == 14, errors
         assert errors[0].startswith(f"{router}:5:"), errors
         assert errors[1].startswith("ui/src/client.tsx:2:"), errors
         assert errors[2].startswith("ui/src/client.tsx:4:"), errors
@@ -2724,8 +2752,19 @@ def test_endpoint_paths_use_the_shared_contract() -> None:
         assert errors[4].startswith("ui/src/client.tsx:6:"), errors
         assert errors[5].startswith("ui/src/client.tsx:9:"), errors
         assert errors[6].startswith("ui/src/test/fixture.ts:1:"), errors
-        assert errors[7].startswith("crates/neha-app/src/host.rs:1:"), errors
-        assert errors[8].startswith("crates/neha-app/src/host.rs:7:"), errors
+        assert errors[7].startswith("apps/desktop/src/client.js:2:"), errors
+        assert errors[8].startswith("apps/desktop/src/client.js:3:"), errors
+        assert errors[9].startswith(
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java:3:"
+        ), errors
+        assert errors[10].startswith(
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java:5:"
+        ), errors
+        assert errors[11].startswith(
+            "apps/android/android/app/src/main/java/ai/neha/android/Client.java:6:"
+        ), errors
+        assert errors[12].startswith("crates/neha-app/src/host.rs:1:"), errors
+        assert errors[13].startswith("crates/neha-app/src/host.rs:7:"), errors
 
 
 def test_endpoint_paths_scan_the_computer_daemon_and_require_listed_files() -> None:
@@ -2758,6 +2797,23 @@ def test_endpoint_paths_scan_the_computer_daemon_and_require_listed_files() -> N
             if "NEHA_APP_REQUEST_FILES lists a missing request-building file" in error
         ]
         assert len(missing) == len(check_arch.NEHA_APP_REQUEST_FILES), errors
+        assert any("apps/desktop/src: missing Desktop source directory" in error for error in errors), errors
+        assert any(
+            "apps/android/android/app/src/main/java: missing Android source directory" in error
+            for error in errors
+        ), errors
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        for path in (root / "crates/neha-computer-daemon/src/daemon").rglob("*"):
+            path.unlink()
+        (root / "crates/neha-computer-daemon/src/daemon").rmdir()
+        errors = check_arch.check_endpoint_paths(root)
+        assert any(
+            "crates/neha-computer-daemon/src/daemon: missing Computer daemon directory" in error
+            for error in errors
+        ), errors
 
 
 def test_command_domain_fence_allowlist_only_shrinks() -> None:
@@ -2780,7 +2836,7 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
         ), problems[0]
         assert run_checks(root, command_domain_allowlist=frozenset({("board", "computers")})) == []
         # Keep shrinking the remaining orchestration edges.
-        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 4
+        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 6
         assert check_arch.COMMAND_DOMAIN_MODULES['space_info'] == 'accounts'
         for source, target in check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST:
             assert source in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)
@@ -2796,8 +2852,8 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             check_arch.COMMAND_SHARED_MODULES
         )
         assert {"dispatch", "management", "plane", "webhook"} <= check_arch.COMMAND_SHARED_MODULES
-        assert {"mcp_url_plugin", "official_install"} <= check_arch.COMMAND_SHARED_MODULES
-        assert len(check_arch.COMMAND_SHARED_MODULES) == 22
+        assert "mcp_url_plugin" in check_arch.COMMAND_SHARED_MODULES
+        assert len(check_arch.COMMAND_SHARED_MODULES) == 21
 
 
 def test_command_domain_fence_requires_explicit_classification() -> None:

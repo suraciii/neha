@@ -19,9 +19,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 
 use super::mcp_discovery::AppliedCapabilities;
-use super::official_install::{
-    InstalledOfficial, OfficialInstall, install_official, read_official_install,
-};
+use super::plugins::{InstalledOfficial, OfficialInstall, install_official, read_official_install};
 use super::{BotsEnv, replay_owned};
 
 /// The Plugins and Skills one Bot creation or update asks to change.

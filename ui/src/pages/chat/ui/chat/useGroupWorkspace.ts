@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   type Setter,
   untrack,
 } from "solid-js";
@@ -197,6 +198,10 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   // The Group the held Threads belong to, so another Group never inherits them.
   const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
   let taskGeneration = 0;
+  onCleanup(() => {
+    summaryGeneration += 1;
+    taskGeneration += 1;
+  });
   async function loadThreads(group: string) {
     const current = ++summaryGeneration;
     if (group !== untrack(summariesGroup)) {
@@ -341,6 +346,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         // cannot make this Group's list empty, and a return to the same Group
         // starts from its own first read again.
         summaryGeneration += 1;
+        taskGeneration += 1;
         setSummariesGroup(null);
         setSummaries([]);
         setSummariesLoaded(false);

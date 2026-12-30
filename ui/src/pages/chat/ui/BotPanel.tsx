@@ -24,15 +24,7 @@ import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
 import PageHeader from "@/shared/ui/PageHeader";
-import {
-  accepted,
-  type Draft,
-  draftOf,
-  inUse,
-  nearestLevel,
-  ruleDefaultTarget,
-  ruleTargetState,
-} from "../model/botPanel";
+import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
 import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import BotAutomations from "./BotAutomations";
 import ActivityTab from "./botPanel/ActivityTab";
@@ -378,48 +370,6 @@ export default function BotPanel(props: BotPanelPorts) {
   // works between Hosted and Local Computers in either direction, so the list
   // names every one of them.
   const targets = () => moveTargets(props.bot.computer(), props.bot.computers());
-  // A fresh draft binds one concrete Computer as soon as the owner's list
-  // answers. A Hosted Home runs Computer tools only on its grants, so it names
-  // the first of those instead; a Local or SSH Home stays bound even while it
-  // is unpaired, so the form can say why it cannot add a rule.
-  createEffect(
-    () => {
-      const bot = props.bot.bot();
-      const computers = props.bot.computers();
-      const bound = draft().ruleComputer !== "";
-      // Read every value the effect acts on in this compute, so the callback
-      // reads no reactive Computer or Home again.
-      const bind =
-        bot !== null && !bound && computers.length > 0 ? ruleDefaultTarget(bot, computers) : "";
-      return { bound, bind, home: bot?.computer ?? "" };
-    },
-    ({ bound, bind, home }) => {
-      if (bound || bind === "") return;
-      patch({ ruleComputer: bind, ruleHome: home });
-    },
-  );
-  // A grant removed, a bound Computer gone or unpaired, or a Home moved away
-  // from the bound Computer asks the owner to choose again. The mark is never
-  // cleared here: a restored grant still needs the explicit choice, so adding
-  // cannot silently retry an authorization the owner has not confirmed.
-  createEffect(
-    () => {
-      const bot = props.bot.bot();
-      const computers = props.bot.computers();
-      const target = draft().ruleComputer;
-      const ruleHome = draft().ruleHome;
-      const stale = draft().ruleComputerStale;
-      if (bot === null || target === "" || stale || computers.length === 0) {
-        return { mark: false };
-      }
-      const movedHome = ruleHome !== "" && ruleHome !== bot.computer && target === ruleHome;
-      const lost = ruleTargetState(bot, target, computers) === "stale";
-      return { mark: movedHome || lost };
-    },
-    ({ mark }) => {
-      if (mark) patch({ ruleComputerStale: true });
-    },
-  );
   // The owner's name, when the Space names it: the User reading the panel, or
   // another User the Space lists.
   function ownerName(): string {
