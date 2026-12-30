@@ -2921,6 +2921,7 @@ fn spawn_reader(
                             | HostFrame::ProcessWrite { .. }
                             | HostFrame::ProcessStop { .. }
                             | HostFrame::ProcessList { .. }
+                            | HostFrame::CodingTranscriptSlice { .. }
                             | HostFrame::ProcessStopScope { .. }
                             | HostFrame::ProcessStopRun { .. }),
                         ) => {
@@ -3968,6 +3969,10 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         | HostFrame::ProcessList { id, .. } => DeviceFrame::Failed {
             id,
             message: "managed process sessions are not supported by this Computer".to_owned(),
+        },
+        HostFrame::CodingTranscriptSlice { id, .. } => DeviceFrame::Failed {
+            id,
+            message: "coding transcript reads are not supported by this Computer".to_owned(),
         },
         HostFrame::ProcessStopRun { .. } => DeviceFrame::Pong,
         // A scope stop is a notice the reader serves before this path, like a
@@ -7723,10 +7728,15 @@ for line in sys.stdin:
         assert!(!v28.contains(&crate::REMOTE_UPDATE_CAPABILITY.to_owned()));
         assert!(!v28.contains(&crate::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(!v28.contains(&crate::CODING_CONVERSATION_CAPABILITY.to_owned()));
+        assert!(!v28.contains(&crate::CODING_TRANSCRIPT_CAPABILITY.to_owned()));
 
         assert_eq!(
             super::capabilities_for_version(crate::CHANNEL_VERSION),
             crate::ChannelCapabilities::advertised()
+        );
+        assert!(
+            super::capabilities_for_version(crate::CHANNEL_VERSION)
+                .contains(&crate::CODING_TRANSCRIPT_CAPABILITY.to_owned())
         );
     }
 

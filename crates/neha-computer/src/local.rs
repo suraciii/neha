@@ -22,11 +22,16 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use neha::coding_conversation::CodingAgentKind;
+use neha::coding_transcript::CodingTranscriptSlice;
+use neha::time::Timestamp;
+
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
 #[cfg(any(windows, test))]
 mod clixml;
+pub(crate) mod coding_transcript;
 mod document_engine;
 mod fs;
 #[cfg(feature = "daemon")]
@@ -504,6 +509,23 @@ impl LocalRuntime {
     pub fn with_process_manager(mut self, manager: Arc<ProcessManager>) -> Self {
         self.process_manager = Some(manager);
         self
+    }
+
+    /// Reads one historical transcript slice for a coding-agent session.
+    ///
+    /// Only events inside `[started_at, ended_at]` are returned, and the
+    /// session id, path whitelist, symlink refusal, and size bounds apply
+    /// exactly as they do for the daemon's WebSocket RPC. The raw text must
+    /// still pass the Space's scrubber before it is stored or shown.
+    pub async fn coding_transcript_slice(
+        &self,
+        tool: CodingAgentKind,
+        agent_session_id: &str,
+        started_at: Timestamp,
+        ended_at: Timestamp,
+    ) -> Result<CodingTranscriptSlice, String> {
+        coding_transcript::read_historical_slice(self, tool, agent_session_id, started_at, ended_at)
+            .await
     }
 
     /// Serves one managed process call in this Computer's own process.

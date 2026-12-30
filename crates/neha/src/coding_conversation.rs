@@ -183,6 +183,10 @@ pub struct CodingConversationTurn {
     /// Whether the stream's earliest bytes were lost or its text was trimmed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// Whether the process exited after proving that its bound native
+    /// transcript recorded no user input and no reply for this turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_turn_recorded: bool,
 }
 
 /// Everything one stream parse needs to know about the session it read.
@@ -456,6 +460,7 @@ pub fn parse_coding_conversation_turn(
         status,
         error,
         truncated,
+        no_turn_recorded: false,
     }
 }
 
@@ -1027,11 +1032,13 @@ const CODEX_GLOBAL_VALUE_FLAGS: [&str; 12] = [
     "-C",
     "--cd",
 ];
-const CODEX_GLOBAL_BOOL_FLAGS: [&str; 4] = [
+const CODEX_GLOBAL_BOOL_FLAGS: [&str; 6] = [
     "--full-auto",
     "--dangerously-bypass-approvals-and-sandbox",
     "--oss",
     "--search",
+    "--strict-config",
+    "--no-daemon",
 ];
 
 fn codex_session_id(args: &[CommandToken]) -> Option<String> {
@@ -1302,7 +1309,13 @@ const AGY_PROMPT_VALUE_FLAGS: [&str; 8] = [
     "--conversation",
     "-r",
 ];
-const AGY_PROMPT_BOOL_FLAGS: [&str; 4] = ["-p", "--no-server", "--sandbox", "--help"];
+const AGY_PROMPT_BOOL_FLAGS: [&str; 5] = [
+    "-p",
+    "--no-server",
+    "--sandbox",
+    "--dangerously-skip-permissions",
+    "--help",
+];
 const CODEX_PROMPT_VALUE_FLAGS: [&str; 16] = [
     "-a",
     "--ask-for-approval",
@@ -1321,7 +1334,7 @@ const CODEX_PROMPT_VALUE_FLAGS: [&str; 16] = [
     "--color",
     "--add-dir",
 ];
-const CODEX_PROMPT_BOOL_FLAGS: [&str; 8] = [
+const CODEX_PROMPT_BOOL_FLAGS: [&str; 10] = [
     "--full-auto",
     "--dangerously-bypass-approvals-and-sandbox",
     "--oss",
@@ -1330,6 +1343,8 @@ const CODEX_PROMPT_BOOL_FLAGS: [&str; 8] = [
     "--skip-git-repo-check",
     "--worktree",
     "--approve-for-me",
+    "--strict-config",
+    "--no-daemon",
 ];
 const OPENCODE_PROMPT_VALUE_FLAGS: [&str; 6] =
     ["--format", "--session", "-s", "--model", "-m", "--provider"];
@@ -1470,7 +1485,7 @@ fn extract_positional_prompt(kind: CodingAgentKind, full_command: &str) -> Optio
 /// substitution or parameter expansion (such as `$(cat prompt.md)`,
 /// `` `cat prompt.md` ``, `$PROMPT`, or `${PROMPT}`), which would expose raw
 /// shell syntax instead of the real prompt text.
-fn is_unexpanded_shell_expression(text: &str) -> bool {
+pub(crate) fn is_unexpanded_shell_expression(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;
@@ -1916,6 +1931,304 @@ pub fn extract_prompt_source_from_command(kind: CodingAgentKind, command: &str) 
     None
 }
 
+/// Clears a prompt that is only an unexpanded shell expression and fills
+/// `prompt_source` from the command when a safe input basename is known.
+///
+/// The Space applies this to every stored snapshot and live turn before
+/// showing or projecting it, so an older Computer's raw `$(cat ...)` value
+/// never reaches a person. Returns whether the prompt was cleared.
+pub fn sanitize_turn_prompt(
+    kind: CodingAgentKind,
+    turn: &mut CodingConversationTurn,
+    command_summary: &str,
+) -> bool {
+    let Some(prompt) = turn.prompt.as_deref() else {
+        return false;
+    };
+    if !prompt.trim().is_empty() && !is_unexpanded_shell_expression(prompt) {
+        return false;
+    }
+    turn.prompt = None;
+    if turn.prompt_source.is_none() {
+        turn.prompt_source = extract_prompt_source_from_command(kind, command_summary);
+    }
+    true
+}
+
+/// Removes shell heredoc bodies so only command header lines are inspected.
+fn command_without_heredoc_bodies(command: &str) -> String {
+    let mut header = String::new();
+    let mut skipping: Option<(String, bool)> = None;
+    for raw_line in command.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((delimiter, strip_tabs)) = skipping.as_ref() {
+            let candidate = if *strip_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            };
+            if candidate == delimiter {
+                skipping = None;
+            }
+            continue;
+        }
+        header.push_str(line);
+        header.push('\n');
+        if let Some(marker) = find_heredoc_marker(line)
+            && let Some((strip_tabs, delimiter)) = parse_heredoc_delimiter(line, marker)
+        {
+            skipping = Some((delimiter, strip_tabs));
+        }
+    }
+    header
+}
+
+/// Splits one shell line into simple-command token slices without splitting
+/// inside a redirection such as `2>&1` or `&>file`.
+fn split_command_segments(tokens: &[CommandToken]) -> Vec<&[CommandToken]> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if !token.quoted && token.value == "&" && is_redirection_ampersand(tokens, index) {
+            index += 1;
+            continue;
+        }
+        if is_command_separator(token) {
+            if start < index {
+                segments.push(&tokens[start..index]);
+            }
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if start < tokens.len() {
+        segments.push(&tokens[start..]);
+    }
+    segments
+}
+
+fn is_redirection_ampersand(tokens: &[CommandToken], index: usize) -> bool {
+    let previous_ends_redirect = index
+        .checked_sub(1)
+        .and_then(|previous| tokens.get(previous))
+        .is_some_and(|token| !token.quoted && token.value.ends_with('>'));
+    let next = tokens.get(index + 1);
+    if previous_ends_redirect
+        && next.is_some_and(|token| {
+            !token.quoted
+                && (token.value == "-"
+                    || (!token.value.is_empty()
+                        && token
+                            .value
+                            .chars()
+                            .all(|character| character.is_ascii_digit())))
+        })
+    {
+        return true;
+    }
+    next.is_some_and(|token| !token.quoted && token.value.starts_with('>'))
+}
+
+/// Whether one simple command redirects standard output (or both output
+/// streams) to a file. Stderr-only redirection (`2>`/`2>>`) and descriptor
+/// duplication (`2>&1`, `>&2`) do not count.
+fn segment_redirects_stdout(tokens: &[CommandToken]) -> bool {
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if token.quoted {
+            index += 1;
+            continue;
+        }
+        if token.value == "&"
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| !next.quoted && next.value.starts_with('>'))
+        {
+            // `&>file`, `&>>file`, `&> file`: both streams go to a file.
+            return true;
+        }
+        if !token.value.contains('>') {
+            index += 1;
+            continue;
+        }
+        // `2>&1`, `2> &1`, `>&2`, `2>&-`: an operator token ending in `>`
+        // followed by `&` and a descriptor is descriptor duplication.
+        if token.value.ends_with('>')
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| !next.quoted && next.value == "&")
+            && tokens.get(index + 2).is_some_and(|target| {
+                !target.quoted
+                    && (target.value == "-"
+                        || (!target.value.is_empty()
+                            && target.value.chars().all(|ch| ch.is_ascii_digit())))
+            })
+        {
+            index += 3;
+            continue;
+        }
+        let Some(operator) = token.value.find('>') else {
+            index += 1;
+            continue;
+        };
+        let prefix = &token.value[..operator];
+        let descriptor = if prefix.is_empty() || !prefix.chars().all(|ch| ch.is_ascii_digit()) {
+            // A word immediately touching `>` (`word>file`) still redirects
+            // standard output.
+            "1"
+        } else {
+            prefix
+        };
+        if descriptor != "1" {
+            // `2>`, `2>>`, `0>`, etc. redirect another descriptor.
+            index += 1;
+            continue;
+        }
+        let mut rest = &token.value[operator + 1..];
+        if let Some(stripped) = rest.strip_prefix('>') {
+            rest = stripped;
+        }
+        if let Some(stripped) = rest.strip_prefix('|') {
+            rest = stripped;
+        }
+        if rest.starts_with('&') {
+            index += 1;
+            continue;
+        }
+        if !rest.is_empty() {
+            return true;
+        }
+        if let Some(target) = tokens.get(index + 1) {
+            if is_command_separator(target) {
+                index += 1;
+                continue;
+            }
+            if !target.quoted && target.value.starts_with('&') {
+                index += 1;
+                continue;
+            }
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn script_redirects_agent_output(script: &str, depth: usize) -> bool {
+    if depth > MAX_SHELL_UNWRAP_DEPTH {
+        return false;
+    }
+    let tokens = tokenize_command(script);
+    for segment in split_command_segments(&tokens) {
+        let index = executable_index(segment);
+        if index >= segment.len() {
+            continue;
+        }
+        let name = normalized_command_name(segment.get(index));
+        if is_coding_agent_name(&name) {
+            if segment_redirects_stdout(segment) {
+                return true;
+            }
+        } else if let Some(inner) = shell_c_script(segment, index)
+            && (segment_redirects_stdout(segment)
+                || script_redirects_agent_output(inner, depth + 1))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a shell command's coding-agent segment sends standard output (or
+/// both output streams) to a file.
+///
+/// Only the agent's own simple command is inspected: a redirect in a prelude
+/// or trailing command does not count, stderr-only redirection (`2>err.log`,
+/// `2>>err.log`) does not count, and pure descriptor duplication such as
+/// `2>&1` is not a file redirection. Quoted text and heredoc bodies are never
+/// mistaken for shell operators.
+#[must_use]
+pub fn command_redirects_output(command: &str) -> bool {
+    let header = command_without_heredoc_bodies(command);
+    let lines = logical_command_lines(&header);
+    if lines.is_empty() {
+        return false;
+    }
+    script_redirects_agent_output(&lines.join("; "), 0)
+}
+
+/// Whether a shell command ends by chaining another command after the coding
+/// agent, hiding the agent's exit code behind the chained command's status.
+///
+/// `&&` is excluded because it preserves a failure status; trailing `;`,
+/// `||`, `|`, and background `&` replace the status a caller would read.
+#[must_use]
+pub fn command_masks_exit_code(command: &str) -> bool {
+    let Some(kind) = detect_coding_agent_command(command) else {
+        return false;
+    };
+    let header = command_without_heredoc_bodies(command);
+    let lines = logical_command_lines(&header);
+    let joined = lines.join("; ");
+    let (tokens, _) = resolved_command_tokens(&joined);
+    let Some(agent_index) = tokens
+        .iter()
+        .position(|token| normalized_command_name(Some(token)) == kind.as_str())
+    else {
+        return false;
+    };
+    let mut index = agent_index + 1;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        // Skip descriptor duplication such as `2>&1`, whose tokenizer splits
+        // `&` into its own token.
+        if !token.quoted
+            && token.value == "&"
+            && index > 0
+            && tokens[index - 1].value.ends_with('>')
+            && tokens.get(index + 1).is_some_and(|target| {
+                !target.quoted
+                    && (target.value == "-"
+                        || (!target.value.is_empty()
+                            && target.value.chars().all(|ch| ch.is_ascii_digit())))
+            })
+        {
+            index += 2;
+            continue;
+        }
+        if is_command_separator(token) {
+            if token.value == "&&" {
+                index += 1;
+                continue;
+            }
+            if token.value == "&"
+                && tokens
+                    .get(index + 1)
+                    .is_some_and(|next| !next.quoted && next.value.starts_with('>'))
+            {
+                // `&>file` / `&>>file` is an output redirection, not a
+                // background operator that replaces the exit status.
+                index += 2;
+                continue;
+            }
+            if token.value == "&" {
+                return true;
+            }
+            if tokens[index + 1..]
+                .iter()
+                .any(|next| !is_command_separator(next))
+            {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
 fn extract_prompt_details(
     kind: CodingAgentKind,
     full_command: &str,
@@ -1935,7 +2248,7 @@ fn extract_prompt_details(
     Some(truncate_bytes(&cleaned, MAX_PROMPT_BYTES))
 }
 
-fn clean_text(raw: &str) -> String {
+pub(crate) fn clean_text(raw: &str) -> String {
     let mut normalized = String::with_capacity(raw.len());
     let mut characters = raw.chars().peekable();
     while let Some(character) = characters.next() {
@@ -1955,7 +2268,7 @@ fn clean_text(raw: &str) -> String {
     normalized.trim().to_string()
 }
 
-fn truncate_bytes(text: &str, limit: usize) -> (String, bool) {
+pub(crate) fn truncate_bytes(text: &str, limit: usize) -> (String, bool) {
     if text.len() <= limit {
         return (text.to_string(), false);
     }
@@ -2030,7 +2343,7 @@ fn tool_name_from_value(value: Option<&Value>) -> Option<String> {
     .map(str::to_string)
 }
 
-fn block_text(block: &Value) -> Option<&str> {
+pub(crate) fn block_text(block: &Value) -> Option<&str> {
     match block {
         Value::String(text) => Some(text.as_str()),
         Value::Object(_) => {
@@ -2045,7 +2358,7 @@ fn block_text(block: &Value) -> Option<&str> {
     }
 }
 
-fn content_text(content: &Value) -> Option<String> {
+pub(crate) fn content_text(content: &Value) -> Option<String> {
     match content {
         Value::String(text) => {
             if text.trim().is_empty() {
@@ -2114,7 +2427,7 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
 }
 
-fn classify_tool(name: &str) -> CodingLiveStatus {
+pub(crate) fn classify_tool(name: &str) -> CodingLiveStatus {
     let lower = name.to_ascii_lowercase();
     if contains_any(
         &lower,
@@ -2337,13 +2650,13 @@ struct ReplySegment {
 }
 
 #[derive(Default)]
-struct ReplyBuilder {
+pub(crate) struct ReplyBuilder {
     segments: Vec<ReplySegment>,
     streaming: bool,
 }
 
 impl ReplyBuilder {
-    fn append_delta(&mut self, delta: &str) {
+    pub(crate) fn append_delta(&mut self, delta: &str) {
         if delta.is_empty() {
             return;
         }
@@ -2359,11 +2672,11 @@ impl ReplyBuilder {
         }
     }
 
-    fn begin_message(&mut self) {
+    pub(crate) fn begin_message(&mut self) {
         self.streaming = false;
     }
 
-    fn finish_stream(&mut self, final_text: Option<&str>) {
+    pub(crate) fn finish_stream(&mut self, final_text: Option<&str>) {
         if let Some(text) = final_text.filter(|text| !text.is_empty()) {
             if self.streaming {
                 if let Some(last) = self.segments.last_mut() {
@@ -2379,7 +2692,7 @@ impl ReplyBuilder {
         self.streaming = false;
     }
 
-    fn push_complete(&mut self, text: &str) {
+    pub(crate) fn push_complete(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
@@ -2390,7 +2703,7 @@ impl ReplyBuilder {
         });
     }
 
-    fn replace_keyed(&mut self, key: &str, text: &str) {
+    pub(crate) fn replace_keyed(&mut self, key: &str, text: &str) {
         self.streaming = false;
         if let Some(segment) = self
             .segments
@@ -2406,7 +2719,7 @@ impl ReplyBuilder {
         });
     }
 
-    fn last_cleaned(&self) -> Option<String> {
+    pub(crate) fn last_cleaned(&self) -> Option<String> {
         self.segments
             .iter()
             .rev()
@@ -2414,7 +2727,7 @@ impl ReplyBuilder {
             .find(|text| !text.is_empty())
     }
 
-    fn push_fallback_exact(&mut self, text: &str) {
+    pub(crate) fn push_fallback_exact(&mut self, text: &str) {
         let candidate = clean_text(text);
         if candidate.is_empty() {
             return;
@@ -2429,7 +2742,7 @@ impl ReplyBuilder {
         });
     }
 
-    fn push_fallback_prefix(&mut self, text: &str) {
+    pub(crate) fn push_fallback_prefix(&mut self, text: &str) {
         let candidate = clean_text(text);
         if candidate.is_empty() {
             return;
@@ -2447,7 +2760,7 @@ impl ReplyBuilder {
     }
 }
 
-fn collect_replies(builder: ReplyBuilder, truncated: &mut bool) -> Vec<String> {
+pub(crate) fn collect_replies(builder: ReplyBuilder, truncated: &mut bool) -> Vec<String> {
     let cleaned: Vec<String> = builder
         .segments
         .into_iter()
@@ -5250,6 +5563,151 @@ mod tests {
                 None,
                 "expected None for: {ignored}"
             );
+        }
+    }
+
+    #[test]
+    fn agy_accepts_the_dangerously_skip_permissions_switch() {
+        let command = concat!(
+            "agy --resume conv-synthetic --dangerously-skip-permissions ",
+            "-p \"summarize the render pipeline\" --output-format stream-json"
+        );
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Agy, command, None).as_deref(),
+            Some("summarize the render pipeline")
+        );
+        assert_eq!(
+            extract_session_id_from_command(CodingAgentKind::Agy, command).as_deref(),
+            Some("conv-synthetic")
+        );
+        let file_command = "agy --conversation conv-synthetic --dangerously-skip-permissions -p \"$(cat $WS/task.txt)\"";
+        assert_eq!(
+            extract_prompt_source_from_command(CodingAgentKind::Agy, file_command).as_deref(),
+            Some("task.txt")
+        );
+    }
+
+    #[test]
+    fn sanitize_turn_prompt_clears_unexpanded_shell_expressions_and_keeps_natural_text() {
+        let mut turn = CodingConversationTurn {
+            prompt: Some("$(cat $WS/brief.txt)".to_owned()),
+            ..CodingConversationTurn::default()
+        };
+        assert!(sanitize_turn_prompt(
+            CodingAgentKind::Agy,
+            &mut turn,
+            "agy --resume conv-1 --dangerously-skip-permissions -p \"$(cat $WS/brief.txt)\""
+        ));
+        assert_eq!(turn.prompt, None);
+        assert_eq!(turn.prompt_source.as_deref(), Some("brief.txt"));
+
+        let mut stdin_turn = CodingConversationTurn {
+            prompt: Some("`cat /tmp/spec.md`".to_owned()),
+            ..CodingConversationTurn::default()
+        };
+        assert!(sanitize_turn_prompt(
+            CodingAgentKind::Dsh,
+            &mut stdin_turn,
+            "dsh --profile headless --json < /tmp/spec.md"
+        ));
+        assert_eq!(stdin_turn.prompt, None);
+        assert_eq!(stdin_turn.prompt_source.as_deref(), Some("spec.md"));
+
+        for (command, prompt) in [
+            (
+                "agy --resume conv-1 -p \"$(cat <<'EOF'\nReview the plan\nEOF\n)\"",
+                "Review the plan",
+            ),
+            (
+                "claude -p --output-format stream-json \"Explain $(cat x) in prose\"",
+                "Explain $(cat x) in prose",
+            ),
+            ("dsh --json \"${PROMPT}\"", "Fix `fn main`"),
+        ] {
+            let mut turn = CodingConversationTurn {
+                prompt: Some(prompt.to_owned()),
+                prompt_source: Some("kept.md".to_owned()),
+                ..CodingConversationTurn::default()
+            };
+            assert!(!sanitize_turn_prompt(
+                detect_coding_agent_command(command).expect("a coding agent"),
+                &mut turn,
+                command
+            ));
+            assert_eq!(turn.prompt.as_deref(), Some(prompt));
+            assert_eq!(turn.prompt_source.as_deref(), Some("kept.md"));
+        }
+
+        let mut blank = CodingConversationTurn {
+            prompt: Some("  ".to_owned()),
+            ..CodingConversationTurn::default()
+        };
+        assert!(sanitize_turn_prompt(
+            CodingAgentKind::Claude,
+            &mut blank,
+            "claude -p --output-format stream-json"
+        ));
+        assert_eq!(blank.prompt, None);
+        assert_eq!(blank.prompt_source, None);
+    }
+
+    #[test]
+    fn command_redirects_output_recognizes_files_but_not_descriptor_duplication() {
+        for command in [
+            "agy --resume conv-1 -p \"task\" > /tmp/agy.log 2>&1",
+            "dsh --json \"task\" >> out.log",
+            "codex exec --json \"task\" >*.log 2>&1",
+            "opencode run --format json --auto -s ses_1 \"task\" &> run.log",
+            "opencode run --format json --auto -s ses_1 \"task\" &>> run.log",
+            "claude -p --output-format stream-json \"task\" 1>out.log",
+            "claude -p --output-format stream-json \"task\" 1>>out.log",
+            "cd /repo && agy --resume conv-1 -p \"task\" > log 2>&1",
+            "sh -c 'agy --resume conv-1 -p \"task\" > /tmp/agy.log'",
+        ] {
+            assert!(command_redirects_output(command), "{command}");
+        }
+        for command in [
+            "agy --resume conv-1 -p \"task\"",
+            "agy --resume conv-1 -p \"task\" 2>&1",
+            "claude -p --output-format stream-json \"task\" 2>err.log",
+            "claude -p --output-format stream-json \"task\" 2>>err.log",
+            "claude -p --output-format stream-json \"task\" 2>err.log 2>&1",
+            "dsh --json \"task\" < /tmp/task.txt",
+            "claude -p \"the output > should stay in prose\"",
+            "agy --resume conv-1 -p \"$(cat <<'EOF'\nwrite output > result.txt\nEOF\n)\"",
+            "echo hi > /tmp/a && agy --resume conv-1 -p \"task\"",
+            "agy --resume conv-1 -p \"task\" ; echo done > /tmp/a",
+            "echo hi > /tmp/a",
+            "sh -c 'echo hi > /tmp/a; agy --resume conv-1 -p \"task\"'",
+        ] {
+            assert!(!command_redirects_output(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn command_masks_exit_code_recognizes_trailing_shell_chains() {
+        for command in [
+            "agy --resume conv-1 -p \"task\" ; echo \"EXIT=$?\"",
+            "agy --resume conv-1 -p \"task\"; echo EXIT=$?",
+            "dsh --json \"task\" || true",
+            "claude -p --output-format stream-json \"task\" | tee run.log",
+            "codex exec --json \"task\" &",
+            "sh -c 'agy --resume conv-1 -p \"task\"; printf \"%s\\n\" $?'",
+            "agy --resume conv-1 -p \"task\"\necho done",
+        ] {
+            assert!(command_masks_exit_code(command), "{command}");
+        }
+        for command in [
+            "agy --resume conv-1 -p \"task\"",
+            "agy --resume conv-1 -p \"task\" 2>&1",
+            "agy --resume conv-1 -p \"task\" > /tmp/agy.log 2>&1",
+            "cd /repo && agy --resume conv-1 -p \"task\"",
+            "agy --resume conv-1 -p \"task\" && echo done",
+            "dsh --json \"use ; echo EXIT=$? inside the prompt\"",
+            "agy --resume conv-1 -p \"$(cat <<'EOF'\ntask; echo EXIT=$?\nEOF\n)\"",
+            "echo before; other --flag value",
+        ] {
+            assert!(!command_masks_exit_code(command), "{command}");
         }
     }
 }

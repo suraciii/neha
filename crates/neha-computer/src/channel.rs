@@ -16,20 +16,22 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::action::{Action, ActionStatus, ToolOutput};
+use neha::coding_conversation::CodingAgentKind;
 use neha::computer::DocumentOperation;
 use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
     APPEND_FILE_CAPABILITY, AccessFrame, AppControlDriver, CHANNEL_VERSION,
-    CODING_CONVERSATION_CAPABILITY, CODING_CONVERSATION_CHANNEL_VERSION, COMPUTER_MCP_CAPABILITY,
-    ChannelCapabilities, ComputerMcpServerConfig, DOCUMENT_ENGINE_CAPABILITY,
-    FILE_EDIT_WINDOW_CAPABILITY, MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION,
-    MIN_SPACE_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
-    McpToolResult, ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport,
-    SyncedProcessSession, UpdateStage, WORKER_HAS_BROWSER_CAPABILITY,
-    WORKER_HAS_LIBREOFFICE_CAPABILITY, WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
-    WORKER_HAS_SCREEN_CAPABILITY, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
+    CODING_CONVERSATION_CAPABILITY, CODING_CONVERSATION_CHANNEL_VERSION,
+    CODING_TRANSCRIPT_CAPABILITY, COMPUTER_MCP_CAPABILITY, ChannelCapabilities,
+    ComputerMcpServerConfig, DOCUMENT_ENGINE_CAPABILITY, FILE_EDIT_WINDOW_CAPABILITY,
+    MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION,
+    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
+    ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport, SyncedProcessSession,
+    UpdateStage, WORKER_HAS_BROWSER_CAPABILITY, WORKER_HAS_LIBREOFFICE_CAPABILITY,
+    WORKER_HAS_OFFICE_PYTHON_CAPABILITY, WORKER_HAS_SCREEN_CAPABILITY,
+    WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
 };
 
 const _: () = assert!(
@@ -550,6 +552,35 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_all_background: bool,
     },
+    /// Reads one historical slice of a coding agent's native transcript.
+    ///
+    /// Read-only and bounded: the Computer resolves only the agent's
+    /// whitelisted transcript path under the Bot's effective HOME, refuses
+    /// symlinks and oversized files, and returns only events inside
+    /// `[started_at, ended_at]`. The answer is [`DeviceFrame::Result`] whose
+    /// output text is a JSON [`neha::coding_transcript::CodingTranscriptSlice`].
+    CodingTranscriptSlice {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose sandbox HOME and folder the request uses.
+        bot: String,
+        /// The Bot's locked single-component folder inside the Workspace;
+        /// absent uses the Bot's identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_folder: Option<String>,
+        /// The Local Computer working directory this request belongs to;
+        /// absent names the Computer's active working directory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        /// The coding agent whose native transcript is read.
+        tool: CodingAgentKind,
+        /// The safe business session id to read.
+        agent_session_id: String,
+        /// The earliest event timestamp included in the slice.
+        started_at: neha::time::Timestamp,
+        /// The latest event timestamp included in the slice.
+        ended_at: neha::time::Timestamp,
+    },
     /// Ends background sessions without naming a request.
     ///
     /// The Space sends it from a cascade that is not an answer to a Run's
@@ -805,6 +836,7 @@ impl HostFrame {
             | Self::ProcessWrite { id, .. }
             | Self::ProcessStop { id, .. }
             | Self::ProcessList { id, .. }
+            | Self::CodingTranscriptSlice { id, .. }
             | Self::SetScreenGeometry { id, .. }
             | Self::SetWorkspace { id, .. }
             | Self::PermissionRequest { id, .. }
@@ -1594,6 +1626,80 @@ mod tests {
             serde_json::from_value::<neha::computer::ProcessReply>(value).unwrap(),
             reply
         );
+    }
+
+    #[test]
+    fn coding_transcript_slice_request_and_reply_round_trip() {
+        let started_at: neha::time::Timestamp = "2026-12-30T12:00:00Z".parse().unwrap();
+        let ended_at: neha::time::Timestamp = "2026-12-30T12:01:00Z".parse().unwrap();
+        let request = HostFrame::CodingTranscriptSlice {
+            id: 51,
+            bot: "bot-1".to_owned(),
+            bot_folder: Some("Scout".to_owned()),
+            workspace: Some("/home/me/.neha/local".to_owned()),
+            tool: neha::coding_conversation::CodingAgentKind::Claude,
+            agent_session_id: "claude-session-1".to_owned(),
+            started_at,
+            ended_at,
+        };
+        assert_eq!(request.request_id(), Some(51));
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["type"], "coding_transcript_slice");
+        assert_eq!(value["tool"], "claude");
+        assert_eq!(value["started_at"], "2026-12-30T12:00:00Z");
+        assert_eq!(serde_json::from_value::<HostFrame>(value).unwrap(), request);
+
+        let minimal = json!({
+            "type": "coding_transcript_slice",
+            "id": 52,
+            "bot": "bot-1",
+            "tool": "agy",
+            "agent_session_id": "agy-session-1",
+            "started_at": "2026-12-30T12:00:00Z",
+            "ended_at": "2026-12-30T12:01:00Z",
+        });
+        match serde_json::from_value::<HostFrame>(minimal).unwrap() {
+            HostFrame::CodingTranscriptSlice {
+                id,
+                bot_folder,
+                workspace,
+                tool,
+                ..
+            } => {
+                assert_eq!(id, 52);
+                assert_eq!(bot_folder, None);
+                assert_eq!(workspace, None);
+                assert_eq!(tool, neha::coding_conversation::CodingAgentKind::Agy);
+            }
+            other => panic!("expected a coding transcript frame, got {other:?}"),
+        }
+
+        let reply = neha::coding_transcript::CodingTranscriptSlice {
+            agent_session_id: "claude-session-1".to_owned(),
+            readable: true,
+            prompt: Some("Fix the parser.".to_owned()),
+            replies: vec!["Parser fixed.".to_owned()],
+            entered_session: true,
+            no_turn_recorded: false,
+            status: Some(neha::coding_conversation::CodingTurnStatus::Completed),
+            error: None,
+            truncated: false,
+        };
+        let wire = serde_json::to_string(&reply).unwrap();
+        assert_eq!(
+            serde_json::from_str::<neha::coding_transcript::CodingTranscriptSlice>(&wire).unwrap(),
+            reply
+        );
+        let absent = serde_json::json!({
+            "agent_session_id": "claude-session-1",
+            "readable": false,
+        });
+        let decoded: neha::coding_transcript::CodingTranscriptSlice =
+            serde_json::from_value(absent).unwrap();
+        assert!(!decoded.readable);
+        assert!(!decoded.entered_session);
+        assert!(!decoded.no_turn_recorded);
+        assert!(decoded.prompt.is_none());
     }
 
     #[test]

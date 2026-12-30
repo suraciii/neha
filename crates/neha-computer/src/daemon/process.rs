@@ -681,6 +681,62 @@ async fn serve(
                 },
             }
         }
+        HostFrame::CodingTranscriptSlice {
+            id,
+            bot,
+            bot_folder,
+            workspace,
+            tool,
+            agent_session_id,
+            started_at,
+            ended_at,
+        } => {
+            let workspace = match request_workspace(
+                workspace.as_deref(),
+                &context.active_workspace,
+                &context.workspace_history,
+                &context.hidden,
+                &context.denied,
+                context.worker,
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Served::answered(DeviceFrame::Failed { id, message }),
+            };
+            let runtime = match bot_runtime(
+                &workspace,
+                &context.hidden,
+                &context.denied,
+                &context.runtimes,
+                &bot,
+                bot_folder.as_deref(),
+                &crate::channel::AccessFrame::default(),
+                None,
+                false,
+                false,
+                context.worker,
+            ) {
+                Ok(runtime) => runtime,
+                Err(message) => return Served::answered(DeviceFrame::Failed { id, message }),
+            };
+            match runtime
+                .coding_transcript_slice(tool, &agent_session_id, started_at, ended_at)
+                .await
+            {
+                Ok(slice) => match serde_json::to_string(&slice) {
+                    Ok(text) => DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Succeeded,
+                        output: ToolOutput::full(text),
+                        picture: None,
+                    },
+                    Err(error) => DeviceFrame::Failed {
+                        id,
+                        message: format!("cannot describe the transcript slice: {error}"),
+                    },
+                },
+                Err(message) => DeviceFrame::Failed { id, message },
+            }
+        }
         // A stop-run or scope notice is answered where the frame arrives, and
         // no other frame reaches this task.
         HostFrame::ProcessStopRun { .. } | HostFrame::ProcessStopScope { .. } => DeviceFrame::Pong,
@@ -875,6 +931,126 @@ mod tests {
     async fn assert_rolled_back(processes: &ProcessManager, owner: ProcessOwner<'_>, pid: u32) {
         assert_no_records(processes, owner).await;
         wait_for_exit(pid).await;
+    }
+
+    #[tokio::test]
+    async fn coding_transcript_slice_rpc_answers_the_window_and_refuses_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, mut received) = mpsc::channel(8);
+        let (stop, _stop_rx) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::default());
+        let first_context = context(
+            &workspace,
+            &bot,
+            &processes,
+            answers.clone(),
+            stop.clone(),
+            &tasks,
+        );
+        let root = workspace.join(&bot);
+        let transcript = root
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join("agy-daemon-1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(
+            &transcript,
+            concat!(
+                "{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-daemon-1\",\"created_at\":\"2026-12-30T10:00:00Z\",\"content\":\"OLD_PRIVATE\"}\n",
+                "{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-daemon-1\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"<USER_REQUEST>Daemon prompt.</USER_REQUEST>\"}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-daemon-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"Daemon reply.\"}\n",
+            ),
+        )
+        .unwrap();
+        let started_at: neha::time::Timestamp = "2026-12-30T12:00:00Z".parse().unwrap();
+        let ended_at: neha::time::Timestamp = "2026-12-30T12:01:00Z".parse().unwrap();
+        spawn(
+            first_context,
+            HostFrame::CodingTranscriptSlice {
+                id: 9,
+                bot: bot.clone(),
+                bot_folder: None,
+                workspace: None,
+                tool: neha::coding_conversation::CodingAgentKind::Agy,
+                agent_session_id: "agy-daemon-1".to_owned(),
+                started_at,
+                ended_at,
+            },
+        );
+        let (text, _) = received.recv().await.expect("the slice answers");
+        let DeviceFrame::Result {
+            id, status, output, ..
+        } = serde_json::from_str::<DeviceFrame>(&text).unwrap()
+        else {
+            panic!("the slice failed: {text}");
+        };
+        assert_eq!(id, 9);
+        assert_eq!(status, crate::ActionStatus::Succeeded);
+        let slice: neha::coding_transcript::CodingTranscriptSlice =
+            serde_json::from_str(&output.text).unwrap();
+        assert!(slice.readable);
+        assert_eq!(slice.prompt.as_deref(), Some("Daemon prompt."));
+        assert_eq!(slice.replies, vec!["Daemon reply.".to_owned()]);
+        assert!(!format!("{slice:?}").contains("OLD_PRIVATE"));
+
+        #[cfg(unix)]
+        {
+            let external = tempfile::tempdir().unwrap();
+            let secret = external.path().join("secret.jsonl");
+            std::fs::write(
+                &secret,
+                "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"SYMLINK_SECRET\"}\n",
+            )
+            .unwrap();
+            let link = root
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("brain")
+                .join("agy-daemon-sym")
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let refusal_context = context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            );
+            spawn(
+                refusal_context,
+                HostFrame::CodingTranscriptSlice {
+                    id: 10,
+                    bot,
+                    bot_folder: None,
+                    workspace: None,
+                    tool: neha::coding_conversation::CodingAgentKind::Agy,
+                    agent_session_id: "agy-daemon-sym".to_owned(),
+                    started_at,
+                    ended_at,
+                },
+            );
+            let (text, _) = received.recv().await.expect("the refusal answers");
+            let DeviceFrame::Failed { id, message } =
+                serde_json::from_str::<DeviceFrame>(&text).unwrap()
+            else {
+                panic!("the symlink slice must be refused: {text}");
+            };
+            assert_eq!(id, 10);
+            assert!(message.contains("symlink"), "{message}");
+            assert!(!message.contains("SYMLINK_SECRET"));
+        }
+        processes.shutdown_and_wait().await;
     }
 
     /// Two concurrent reads from the same cursor must reach the Space in

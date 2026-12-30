@@ -41,6 +41,7 @@ pub fn scrub_turn(turn: &CodingConversationTurn, scrubber: &Scrubbed) -> CodingC
         status: turn.status,
         error: turn.error.as_deref().map(|error| scrubber.text(error)),
         truncated: turn.truncated,
+        no_turn_recorded: turn.no_turn_recorded,
     }
 }
 
