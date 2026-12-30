@@ -2011,16 +2011,16 @@ async fn import_sqlite_archive_reads_compatible_manifest_versions_and_rejects_in
     let base_manifest = render_manifest(&fixture, &tables, &fixture.blobs);
 
     // A pre-78 rolling archive is refused: current readers no longer carry
-    // the compatibility fallbacks its reader floor promises.
-    let mut pre_floor = base_manifest.clone();
-    pre_floor.meta.min_reader_version =
-        neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION - 1;
-    let archive = Box::pin(write_archive(
+    // the compatibility fallbacks its reader floor promises. The archive
+    // writer refuses to emit this manifest, so write its JSON raw.
+    let mut pre_floor = serde_json::to_value(&base_manifest).unwrap();
+    pre_floor["meta"]["min_reader_version"] =
+        json!(neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION - 1);
+    let archive = write_archive_with_raw_manifest(
         &tables,
-        EXPORT_TABLES,
         &fixture.blobs,
-        &pre_floor,
-    ))
+        &serde_json::to_vec(&pre_floor).unwrap(),
+    )
     .await;
     let target = target_path(&dir, "pre-floor");
     let error = Box::pin(import_sqlite_archive(
