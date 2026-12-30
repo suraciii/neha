@@ -160,9 +160,10 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
               fallback={
                 <>
                   <span class="group-thread-root__reply">
-                    <Show when={props.phone && unread()}>
-                      <span class="group-thread-root__dot" aria-hidden="true" />
-                    </Show>
+                    {/* Desktop puts its state dots before the avatar; the phone
+                        puts the unread dot after it and its failed dot just
+                        before the failure word. Keep that DOM order: the CSS
+                        does not reorder these marks. */}
                     <Show when={!props.phone && state() === "failed"}>
                       <span
                         class="group-thread-root__dot group-thread-root__dot--failed"
@@ -181,6 +182,9 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
                           <GroupAvatarFace avatar={avatar()} />
                         </span>
                       )}
+                    </Show>
+                    <Show when={props.phone && unread()}>
+                      <span class="group-thread-root__dot" aria-hidden="true" />
                     </Show>
                     <Show when={props.phone && state() === "failed"}>
                       <span

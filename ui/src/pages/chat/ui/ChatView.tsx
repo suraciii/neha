@@ -653,17 +653,21 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () =>
-      [
-        ports.team.group()?.id,
+    () => {
+      const group = ports.team.group();
+      if (!group) return null;
+      return [
+        group.id,
         ports.session.messages().at(-1)?.id,
         ports.session.status(),
         // A Subagent changing its Thread's background is a change the Group's
         // own state may not carry, so the Thread list reads again for it.
-        ports.team.group()?.background,
-      ] as const,
-    ([group]) => {
-      if (group) void loadThreads(group);
+        group.background,
+      ] as const;
+    },
+    (state) => {
+      if (state === null) return;
+      void loadThreads(state[0]);
     },
   );
 
@@ -672,15 +676,14 @@ export default function ChatView(props: ChatViewProps) {
   // Page at once and a Chat that mounts for it opens it as it arrives. It is
   // consumed once: reopening the conversation never reopens the Page.
   createEffect(
-    () =>
-      [
-        ports.team.group()?.id,
-        ports.session.messages().at(-1)?.id,
-        ports.workspace.taskEvents(),
-      ] as const,
-    ([group]) => {
-      if (!group) return;
-      void loadTasks(group);
+    () => {
+      const group = ports.team.group();
+      if (!group) return null;
+      return [group.id, ports.session.messages().at(-1)?.id, ports.workspace.taskEvents()] as const;
+    },
+    (state) => {
+      if (state === null) return;
+      void loadTasks(state[0]);
     },
   );
   // A Group reply named by a deep link belongs to its Thread. Open that Thread
@@ -1392,13 +1395,18 @@ export default function ChatView(props: ChatViewProps) {
     transition.finished.finally(() => chat.classList.remove("chat--layout-transition"));
   }
 
-  const activeTaskCount = createMemo(
-    () => tasks().filter((task) => task.state !== "canceled").length,
-  );
-  const hasGroupThreads = createMemo(() => summaries().length > 0 || streamMessages().length > 0);
-  const hasWaitingGroupThread = createMemo(
-    () => threadWaitingByThread().size > 0 || waitingThreadIds().size > 0,
-  );
+  const activeTaskCount = createMemo(() => {
+    if (!ports.team.group()) return 0;
+    return tasks().filter((task) => task.state !== "canceled").length;
+  });
+  const hasGroupThreads = createMemo(() => {
+    if (!ports.team.group()) return false;
+    return summaries().length > 0 || streamMessages().length > 0;
+  });
+  const hasWaitingGroupThread = createMemo(() => {
+    if (!ports.team.group()) return false;
+    return threadWaitingByThread().size > 0 || waitingThreadIds().size > 0;
+  });
   const groupSwitchShown = () =>
     showGroupViewSwitch({
       hasThreads: hasGroupThreads(),
@@ -1540,104 +1548,6 @@ export default function ChatView(props: ChatViewProps) {
       ports.chrome.onDockedPaneChange?.(docked);
     },
   );
-
-  // The stream's view port as one stable object of getters, so reading one
-  // field never evaluates the others.
-  const _timelineView: MessageTimelineView = {
-    get emptyOnboarding() {
-      return emptyOnboarding();
-    },
-    get emptyAvatarCue() {
-      return vermilionMotion.emptyCue();
-    },
-    get fold() {
-      return foldController;
-    },
-    get playback() {
-      return audioPlayback;
-    },
-    get deploymentCredit() {
-      return quotaStatus()?.deployment_credit ?? null;
-    },
-    get hasDeploymentModels() {
-      return hasDeploymentModels();
-    },
-    get deploymentModelBlocked() {
-      return activeDeploymentModelBlocked();
-    },
-    get quotaBannerShown() {
-      return visibleQuotaBanner()?.key.startsWith("credit-") ?? false;
-    },
-    get billingSupportUrl() {
-      return quotaStatus()?.deployment_credit?.billing_support_url ?? null;
-    },
-    get modelReadiness() {
-      return modelReadiness();
-    },
-    get modelsLoaded() {
-      return modelsLoaded();
-    },
-    get voiceActive() {
-      return voiceActive();
-    },
-    get composerStop() {
-      return composerStop() && !unavailable();
-    },
-    get justConnected() {
-      return justConnected();
-    },
-    get activeThread() {
-      return threadId();
-    },
-    get waitingThreadIds() {
-      return waitingThreadIds();
-    },
-    get unreadAfterSeq() {
-      return ports.session.openReadSeq() ?? null;
-    },
-    get privateOwnBot() {
-      return privateOwnBot();
-    },
-    get allowPersonalProviders() {
-      return allowPersonalProviders() === true;
-    },
-    get personalModelDisabled() {
-      return personalModelDisabled();
-    },
-    get canSwitchModel() {
-      return canSwitchModel();
-    },
-    get threadSummaries() {
-      return summaries();
-    },
-    get tasks() {
-      return tasks();
-    },
-    get titles() {
-      return taskTitles();
-    },
-    get waitingByThread() {
-      return threadWaitingByThread();
-    },
-    get liveTaskOf() {
-      return ports.team.group() ? undefined : (taskId: string) => chatRefTasks()[taskId] ?? null;
-    },
-    get canTrackFromChat() {
-      return hasTrackTargetsFromChat();
-    },
-    get hideReply() {
-      return ports.team.group()?.archived === true;
-    },
-    get codingAction() {
-      return codingActionForMessage;
-    },
-    get codingThread() {
-      return codingThread;
-    },
-    get activities() {
-      return ports.team.group() ? streamActivities() : ports.session.activities();
-    },
-  };
 
   // The stream's view port as one stable object of getters, so reading one
   // field never evaluates the others.

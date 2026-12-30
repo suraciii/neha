@@ -6,7 +6,7 @@ import {
   type Setter,
   untrack,
 } from "solid-js";
-import type { Message, TaskView, ThreadSummary } from "@/shared/api";
+import type { Message, TaskView, ThreadSummary, UnreadThreadSummary } from "@/shared/api";
 import { noTaskFilter, type TaskFilter } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { isRequestClosed } from "../../model/credentials";
@@ -17,7 +17,7 @@ import {
   readGroupViewPreference,
   writeGroupViewPreference,
 } from "../../model/groupView";
-import { waitingByThread } from "../../model/threadWaiting";
+import { type ThreadWaiting, waitingByThread } from "../../model/threadWaiting";
 import type { ChatViewProps } from "./props";
 
 // The task form a Group Board opens from the Chat: a new Task, a new Task
@@ -44,10 +44,16 @@ export interface ChatGroupWorkspaceOptions {
   restoreRecordedOverlay: (conversationId: string, retiring: boolean) => void;
 }
 
+// Stable empty values a one-to-one Chat reads instead of rebuilding Group
+// projections. Sharing them also lets callers compare by identity.
+const EMPTY_UNREAD_THREADS: UnreadThreadSummary[] = [];
+const EMPTY_WAITING_IDS: ReadonlySet<string> = new Set();
+const EMPTY_WAITING_BY_THREAD: ReadonlyMap<string, ThreadWaiting> = new Map();
+
 // The Group workspace behind the Chat: its Thread summaries and unread state,
 // its Board Tasks and filter, the Threads/Board workbench reads, and the
-// Group-view preference. A one-to-one Chat reads nothing here: every effect
-// and read is gated on the open Group, so a 1:1 Chat executes none of it.
+// Group-view preference. A one-to-one Chat short-circuits to the stable empty
+// projections above and runs no Group effect; only the open Group is read.
 export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorkspaceOptions) {
   const {
     groupView,
@@ -67,8 +73,15 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   } = options;
 
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
-  const unreadThreadList = createMemo(() => Object.values(ports.session.unreadThreads() ?? {}));
+  // The Group gate. A one-to-one Chat returns before any Thread, approval, or
+  // credential read, so mounting it does no Group work and rebuilds nothing.
+  const isGroup = () => ports.team.group() != null;
+  const unreadThreadList = createMemo(() => {
+    if (!isGroup()) return EMPTY_UNREAD_THREADS;
+    return Object.values(ports.session.unreadThreads() ?? {});
+  });
   const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
+    if (!isGroup()) return EMPTY_WAITING_IDS;
     const ids = new Set<string>();
     const runThreads = new Map<string, string>();
     for (const run of ports.team.group()?.active_runs ?? []) {
@@ -95,16 +108,17 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   });
   // Waiting decisions from Questions, Approvals, and credential requests,
   // computed once and shared by the Stream rows and the Threads workbench.
-  const threadWaitingByThread = createMemo(() =>
-    waitingByThread({
+  const threadWaitingByThread = createMemo<ReadonlyMap<string, ThreadWaiting>>(() => {
+    if (!isGroup()) return EMPTY_WAITING_BY_THREAD;
+    return waitingByThread({
       group: ports.team.group(),
       accountId: ports.workspace.account().id,
       messages: ports.session.messages(),
       questions: ports.session.questions(),
       groupApprovals: ports.session.groupApprovals(),
       credentials: ports.session.credentials(),
-    }),
-  );
+    });
+  });
   // Tracks which unread Thread roots currently rendered in the Group stream
   // have scrolled outside the visible viewport. Roots absent from the loaded
   // message page are always treated as off-screen.
@@ -112,17 +126,19 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     new Set<string>(),
   );
   createEffect(
-    () => ({
-      active:
-        ports.team.group() != null && groupView() === "stream" && ports.chrome.retiring() !== true,
-      unreadIds: unreadThreadList()
-        .map((entry) => entry.thread)
-        .sort()
-        .join(","),
-      messageCount: ports.session.messages().length,
-    }),
-    ({ active, unreadIds }) => {
-      if (!active || unreadIds === "" || typeof IntersectionObserver !== "function") {
+    () => {
+      if (!isGroup() || groupView() !== "stream" || ports.chrome.retiring() === true) return null;
+      return {
+        unreadIds: unreadThreadList()
+          .map((entry) => entry.thread)
+          .sort()
+          .join(","),
+        messageCount: ports.session.messages().length,
+      };
+    },
+    (state) => {
+      if (state === null) return;
+      if (state.unreadIds === "" || typeof IntersectionObserver !== "function") {
         setObservedOffscreenThreads(new Set<string>());
         return;
       }
@@ -131,7 +147,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         setObservedOffscreenThreads(new Set<string>());
         return;
       }
-      const wanted = new Set(unreadIds.split(","));
+      const wanted = new Set(state.unreadIds.split(","));
       const elements = new Map<string, HTMLElement>();
       for (const article of stream.querySelectorAll<HTMLElement>("article[data-message]")) {
         const id = article.dataset.message;
@@ -173,9 +189,9 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     },
   );
   const offscreenUnreadThreads = createMemo(() => {
-    if (!ports.team.group() || groupView() !== "stream") return [];
+    if (!isGroup() || groupView() !== "stream") return EMPTY_UNREAD_THREADS;
     const list = unreadThreadList();
-    if (list.length === 0) return [];
+    if (list.length === 0) return EMPTY_UNREAD_THREADS;
     const open = threadId();
     const loadedRoots = new Set(ports.session.messages().map((message) => message.id));
     const observed = observedOffscreenThreads();
@@ -184,9 +200,10 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         entry.thread !== open && (!loadedRoots.has(entry.thread) || observed.has(entry.thread)),
     );
   });
-  const offscreenHasWaiting = createMemo(() =>
-    offscreenUnreadThreads().some((entry) => waitingThreadIds().has(entry.thread)),
-  );
+  const offscreenHasWaiting = createMemo(() => {
+    if (!isGroup()) return false;
+    return offscreenUnreadThreads().some((entry) => waitingThreadIds().has(entry.thread));
+  });
   // Whether the Threads the view holds came from a successful read. A refresh
   // keeps the rows it shows; only this fact decides what an empty answer means.
   const [summariesLoaded, setSummariesLoaded] = createSignal(false);
@@ -294,34 +311,41 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   // the new object: only a different Group resets the view.
   let groupIdentity: string | null | undefined;
   createEffect(
-    () =>
-      [
-        ports.team.group()?.id,
+    () => {
+      const group = ports.team.group()?.id ?? null;
+      // A one-to-one Chat that never showed a Group runs no Group reset. Once
+      // a Group leaves, the reset below still runs once to clear its state.
+      if (group === null && (groupIdentity === undefined || groupIdentity === null)) return null;
+      return [
+        group,
         ports.session.conversationId(),
         ports.chrome.retiring() === true,
         groupViewRequest(),
         ports.workspace.account().id,
-      ] as const,
-    ([group, conversationId, retiring, asked, accountId]) => {
+      ] as const;
+    },
+    (state) => {
+      if (state === null) return;
+      const [group, conversationId, retiring, asked, accountId] = state;
       const known = groupIdentity;
       groupIdentity = group;
       const different = known !== group;
       if (different) {
-        if (known !== undefined) resetThreadUpload();
+        if (known != null) resetThreadUpload();
         // A search result or another surface may have asked for a view by
         // group and view directly. It wins over the stored preference and does
         // not depend on that preference having reached localStorage.
-        const matching = asked !== null && group !== undefined && asked.group === group;
+        const matching = asked !== null && group !== null && asked.group === group;
         const requested = matching ? asked.view : "stream";
         if (matching) clearGroupViewRequest();
         // Canvas is a modal document now: a request opens it over the group
         // without replacing the selected conversation view.
         if (requested === "canvas") {
           setGroupView("stream");
-          if (group !== undefined) untrack(openCanvas);
+          if (group !== null) untrack(openCanvas);
         } else {
           const saved =
-            !matching && group !== undefined ? readGroupViewPreference(accountId, group) : "stream";
+            !matching && group !== null ? readGroupViewPreference(accountId, group) : "stream";
           const preferred: GroupMainView = matching
             ? requested === "threads" || requested === "board"
               ? requested
@@ -362,13 +386,17 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   // request lands here so the mounted Chat changes in place instead of waiting
   // for the next mount to read the preference.
   createEffect(
-    () => ({
-      asked: groupViewRequest(),
-      group: ports.team.group()?.id ?? null,
-      thread: untrack(() => threadId()),
-    }),
+    () => {
+      const group = ports.team.group()?.id ?? null;
+      if (group === null) return null;
+      return {
+        asked: groupViewRequest(),
+        group,
+        thread: untrack(() => threadId()),
+      };
+    },
     (asked) => {
-      if (asked.asked === null || asked.group === null || asked.asked.group !== asked.group) return;
+      if (asked === null || asked.asked === null || asked.asked.group !== asked.group) return;
       clearGroupViewRequest();
       if (asked.asked.view === "canvas") {
         // Keep the conversation and Thread behind the Canvas, exactly as open.
