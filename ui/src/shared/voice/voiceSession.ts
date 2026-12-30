@@ -2,22 +2,37 @@
 // `/api/voice/session` with JSON control frames and 24 kHz Int16LE speech
 // frames, while the browser streams 16 kHz Int16LE microphone frames back.
 //
-// The module owns the whole session: the WebSocket, the microphone capture
-// worklet, the playback worklet, local energy gating (hands-free) or
-// hold-to-talk, continuous streaming when the Space drives turns from upstream
-// voice activity detection, and the loopback echo cancellation reference. Echo
-// filtering lives in the Space: the client reports its real AEC state and
-// forwards every transcript it receives. It imports no page code and takes
-// every browser primitive through injection seams so the state machine runs
-// in tests without a browser or a server.
+// This module is the facade: the WebSocket protocol, phase coordination, and
+// session lifecycle. The microphone graph, playback queue, utterance gate,
+// and page-wide call registry live in `./session/`. It imports no page code
+// and takes every browser primitive through injection seams so the state
+// machine runs in tests without a browser or a server.
 
-import { createSignal, untrack } from "solid-js";
 import { spaceEndpoints } from "@/generated/endpoints";
 import type { VoiceClientFrame, VoiceServerFrame } from "@/generated/voice";
-import { setVoiceMicDeviceId, type VoiceSessionMode, voiceMicDeviceId } from "@/shared/dictation";
-import { claimAudioChannel } from "./coordinator";
-import { LoopbackAec } from "./loopbackAec";
-import { resampleLinear } from "./resample";
+import type { VoiceSessionMode } from "@/shared/dictation";
+import { createVoiceCallRegistry } from "./session/callRegistry";
+import {
+  type CapturePipeline,
+  createAudioContext,
+  createCapturePipeline,
+  resumeAudioContext,
+  VOICE_SESSION_CAPTURE_RATE,
+  VOICE_SESSION_CAPTURE_WORKLET_URL,
+} from "./session/capturePipeline";
+import {
+  createPlaybackPipeline,
+  numberValue,
+  type PlaybackPipeline,
+  VOICE_SESSION_PLAYBACK_RATE,
+  VOICE_SESSION_PLAYER_WORKLET_URL,
+} from "./session/playbackPipeline";
+import {
+  createUtteranceGate,
+  type UtteranceGate,
+  VOICE_SESSION_VAD,
+  type VoiceVadOptions,
+} from "./session/utteranceGate";
 
 export type VoiceSessionState = "listening" | "thinking" | "speaking" | "working" | "waiting";
 
@@ -141,17 +156,6 @@ export interface VoiceLocation {
   host: string;
 }
 
-export interface VoiceVadOptions {
-  // RMS amplitude (0..1) that reads as speech (~ -36 dBFS).
-  speechRms: number;
-  // Consecutive loud frames before a hands-free utterance opens.
-  speechFrames: number;
-  // Quiet frames after which a hands-free utterance closes.
-  silenceFrames: number;
-  // Frames kept ahead of the trigger so the first syllable is not clipped.
-  prebufferFrames: number;
-}
-
 // The optional speech preferences this Device passes to the Space through the
 // session query. Each one is omitted from the URL when unset, so the Space
 // falls back to its own automatic choice.
@@ -226,15 +230,7 @@ export interface VoiceInputDeviceResult {
   deviceId: string | null;
 }
 
-export const VOICE_SESSION_CAPTURE_WORKLET_URL = "/pcm-capture.worklet.js";
-export const VOICE_SESSION_PLAYER_WORKLET_URL = "/pcm-player.worklet.js";
-export const VOICE_SESSION_CAPTURE_RATE = 16000;
-export const VOICE_SESSION_PLAYBACK_RATE = 24000;
-// New clients advertise the playback clock and native engine negotiation. An
-// older Space ignores the query key and stays on cascade.
 export const VOICE_SESSION_PROTOCOL = 2;
-// Native playback progress is reported to the Space at most this often.
-export const VOICE_SESSION_PLAYBACK_REPORT_INTERVAL_MS = 100;
 export const VOICE_SESSION_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const VOICE_SESSION_PING_INTERVAL_MS = 25_000;
 // The server answers a closed utterance with a final transcript, an empty
@@ -246,23 +242,17 @@ export const VOICE_SESSION_FINAL_TIMEOUT_MS = 130_000;
 // window stops stale frames from being ignored forever if that ack is lost.
 export const VOICE_SESSION_BARGE_ACK_TIMEOUT_MS = 3_000;
 
-export const VOICE_SESSION_VAD: VoiceVadOptions = {
-  speechRms: 0.015,
-  speechFrames: 2,
-  silenceFrames: 40,
-  prebufferFrames: 12,
-};
-
-// A light adaptive noise gate for continuous server-VAD streaming. The Space
-// keeps one upstream recognizer open, so quiet-room frames should not roll
-// into it, while a short hangover keeps the tail of speech. The floor starts
-// at the minimum threshold and only quiet frames teach it, so an ongoing
-// sentence can never raise its own threshold.
-const NOISE_GATE_MIN_RMS = 0.004;
-const NOISE_GATE_MULTIPLIER = 2.5;
-const NOISE_GATE_EMA = 0.05;
-const NOISE_GATE_HANGOVER_FRAMES = 8;
-const NOISE_GATE_INITIAL_FLOOR = NOISE_GATE_MIN_RMS / NOISE_GATE_MULTIPLIER;
+export type { VoiceCallSummary } from "./session/callRegistry";
+export {
+  VOICE_SESSION_CAPTURE_RATE,
+  VOICE_SESSION_CAPTURE_WORKLET_URL,
+} from "./session/capturePipeline";
+export {
+  VOICE_SESSION_PLAYBACK_RATE,
+  VOICE_SESSION_PLAYBACK_REPORT_INTERVAL_MS,
+  VOICE_SESSION_PLAYER_WORKLET_URL,
+} from "./session/playbackPipeline";
+export { VOICE_SESSION_VAD, type VoiceVadOptions } from "./session/utteranceGate";
 
 function appendPreference(parts: string[], key: string, value: string | undefined): void {
   if (value === undefined) return;
@@ -321,67 +311,6 @@ function audioWorkletNodeConstructor(
   return typeof scope.AudioWorkletNode === "function" ? scope.AudioWorkletNode : undefined;
 }
 
-function createAudioContext(Context: typeof AudioContext, sampleRate: number): AudioContext | null {
-  try {
-    return new Context({ sampleRate });
-  } catch {
-    try {
-      return new Context();
-    } catch {
-      return null;
-    }
-  }
-}
-
-function resumeAudioContext(context: AudioContext): void {
-  try {
-    const resumed = context.resume();
-    if (resumed && typeof resumed.catch === "function") resumed.catch(() => undefined);
-  } catch {
-    // A context that cannot resume still belongs to the caller for closing.
-  }
-}
-
-function closeAudioContext(context: AudioContext | null): void {
-  if (!context) return;
-  try {
-    const closed = context.close();
-    if (closed && typeof closed.catch === "function") closed.catch(() => undefined);
-  } catch {
-    // A context that is already closed needs no second close.
-  }
-}
-
-function stopStream(stream: MediaStream | null): void {
-  if (!stream) return;
-  try {
-    for (const track of stream.getTracks()) {
-      try {
-        track.stop();
-      } catch {
-        // A released track stays released.
-      }
-    }
-  } catch {
-    // A stream without tracks needs no release.
-  }
-}
-
-function errorName(error: unknown): string {
-  if (typeof error === "object" && error !== null && "name" in error) {
-    return String((error as { name?: unknown }).name ?? "");
-  }
-  return "";
-}
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function numberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
-}
-
 function asMode(value: unknown): VoiceSessionMode | null {
   return value === "hands_free" || value === "push_to_talk" ? value : null;
 }
@@ -407,47 +336,6 @@ function asWaitKind(value: unknown): VoiceSessionWaitKind | null {
     value === "control_request"
     ? value
     : null;
-}
-
-// Same tolerant Int16LE decoder the read-aloud player uses: a chunk can end
-// between the two bytes of a sample, so the leftover byte waits for the next.
-function decodePcmChunk(
-  bytes: Uint8Array,
-  carry: Uint8Array | null,
-): { samples: Float32Array; carry: Uint8Array | null } {
-  let data = bytes;
-  if (carry !== null && carry.length > 0) {
-    data = new Uint8Array(carry.length + bytes.length);
-    data.set(carry, 0);
-    data.set(bytes, carry.length);
-  }
-  const sampleCount = Math.floor(data.length / 2);
-  const nextCarry = data.length % 2 === 1 ? data.slice(data.length - 1) : null;
-  if (sampleCount === 0) return { samples: new Float32Array(0), carry: nextCarry };
-  const view = new DataView(data.buffer, data.byteOffset, sampleCount * 2);
-  const samples = new Float32Array(sampleCount);
-  for (let index = 0; index < sampleCount; index += 1) {
-    samples[index] = view.getInt16(index * 2, true) / 32768;
-  }
-  return { samples, carry: nextCarry };
-}
-
-type PlaybackAudioFormat = "pcm" | "mp3";
-
-// One MP3 sentence collects its binary chunks until the Space's `audio_end`,
-// then decodes as a whole through the serial decode chain.
-interface Mp3Sentence {
-  seq: number;
-  chunks: Uint8Array[];
-  ended: boolean;
-}
-
-// A PCM sentence that arrived while an earlier MP3 sentence was still
-// buffering or decoding stays in arrival order until it can play.
-interface HeldPcmSentence {
-  seq: number;
-  chunks: Uint8Array[];
-  ended: boolean;
 }
 
 function failureFromServerCode(code: string, message?: string): VoiceSessionFailure {
@@ -506,7 +394,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // microphone and smalltalk stay available.
   let screenControlled = false;
   let level: VoiceSessionLevel = { rms: 0, peak: 0 };
-  let aecActive = false;
   // Server-driven turn detection: hands-free PCM streams continuously while
   // this is true; a TurnDetection frame or an utterance error can drop it back
   // to the local energy gate for the rest of this session.
@@ -527,65 +414,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let pingTimer: ReturnType<typeof setInterval> | null = null;
   let finalTimer: ReturnType<typeof setTimeout> | null = null;
   let bargeTimer: ReturnType<typeof setTimeout> | null = null;
-  let playbackDrainTimer: ReturnType<typeof setTimeout> | null = null;
 
   let workletNodeCtor: typeof AudioWorkletNode | undefined;
-  let captureContext: AudioContext | null = null;
-  let playbackContext: AudioContext | null = null;
   let captureModule: Promise<void> | null = null;
   let playbackModule: Promise<void> | null = null;
-  let stream: MediaStream | null = null;
-  let captureSource: MediaStreamAudioSourceNode | null = null;
-  let captureNode: AudioWorkletNode | null = null;
-  let playbackNode: AudioWorkletNode | null = null;
-  let loopback: LoopbackAec | null = null;
-  let captureReady = false;
-  let captureSwitchId = 0;
-  let captureTrackCleanup: Array<() => void> = [];
-
-  // Utterance state. In hands-free mode the energy gate opens and closes the
-  // utterance; in hold-to-talk the pointer does.
-  let utteranceActive = false;
-  let utteranceHadSpeech = false;
-  let speechFrames = 0;
-  let silenceFrames = 0;
-  let prebuffer: ArrayBuffer[] = [];
-  let noiseFloor = NOISE_GATE_INITIAL_FLOOR;
-  let gateHangover = 0;
-
-  // Playback queue state.
-  let speakingSeq: number | null = null;
-  let playbackCarry: Uint8Array | null = null;
-  let playbackCarrySeq: number | null = null;
-  // The server's `done`/`state listening` describes its send queue, not the
-  // browser's audio queue. These flags keep the Dock speaking until the player
-  // reports that the last queued sample has rendered.
-  let playbackAudio = false;
-  let playbackDraining = false;
-  let playbackAudioGeneration = 0;
-  let playbackDrainGeneration = 0;
-  let playbackDrainToken: number | null = null;
-  let nextPlaybackToken = 0;
-  let playbackQueuedMs = 0;
-  // Worklet progress reports cumulative rendered samples per sentence seq;
-  // this map keeps the locally accumulated played_ms for each seq so native
-  // Playback and BargeInAt frames share one clock.
-  const playbackProgress = new Map<number, number>();
-  let lastPlaybackProgress: { seq: number; played_ms: number } | null = null;
-  let playbackReportTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastPlaybackReportAt = Number.NEGATIVE_INFINITY;
-  let lastReportedPlayback: { seq: number; played_ms: number } | null = null;
-  let pendingPlaybackReport: { seq: number; played_ms: number } | null = null;
-  let deferredListening = false;
-  // The Space sends `audio_format` before the first frame of a new format;
-  // every sentence is wholly PCM or wholly MP3. A new session starts at PCM.
-  let playbackFormat: PlaybackAudioFormat = "pcm";
-  // In-flight MP3 work captures this epoch: barge-in or a cleared queue bumps
-  // it, so a late decode result is dropped instead of playing over new speech.
-  let playbackEpoch = 0;
-  let decodeChain: Promise<void> = Promise.resolve();
-  const mp3Sentences = new Map<number, Mp3Sentence>();
-  const heldPcmSentences = new Map<number, HeldPcmSentence>();
 
   // A closed spoken utterance waits for its final transcript before another
   // start can replace the in-flight transcription.
@@ -594,6 +426,87 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // Frames in flight after barge_in are from the cancelled reply until the
   // server acknowledges the interruption with a listening/waiting state.
   let bargePending = false;
+
+  let gate: UtteranceGate;
+  let capture: CapturePipeline;
+
+  const playback: PlaybackPipeline = createPlaybackPipeline({
+    closed: () => closed,
+    bargePending: () => bargePending,
+    nativeEngine: () => nativeEngine(),
+    serverState: () => serverState,
+    setServerState: (state) => {
+      serverState = state;
+    },
+    aecActive: () => capture.aecActive(),
+    workletNodeCtor: () => workletNodeCtor,
+    playbackDrainTimeoutMs: options.playbackDrainTimeoutMs,
+    sendFrame: (frame) => sendFrame(frame),
+    onError: (failure) => callbacks.onError?.(failure),
+    onDeferredListening: () => {
+      serverState = "listening";
+      gate.clearBuffers();
+    },
+    settlePhase: () => settlePhaseFromServer(),
+  });
+
+  gate = createUtteranceGate({
+    vad,
+    closed: () => closed,
+    muted: () => muted,
+    captureReady: () => capture.ready(),
+    mode: () => mode,
+    serverState: () => serverState,
+    aecActive: () => capture.aecActive(),
+    nativeEngine: () => nativeEngine(),
+    serverVad: () => serverVad,
+    deferredListening: () => playback.deferredListening(),
+    localPlaybackActive: () => playback.localPlaybackActive(),
+    canStartUtterance: (allowLocalPlayback) => canStartUtterance(allowLocalPlayback),
+    awaitingFinal: () => awaitingFinal,
+    wsOpen: () => wsOpen,
+    ready: () => ready,
+    transportOpen: () => transport !== null,
+    sendPcm: (buffer) => sendPcm(buffer),
+    sendFrame: (frame) => sendFrame(frame),
+    sendBargeIn: () => sendBargeIn(),
+    clearPlayback: () => playback.clearPlayback(),
+    armAwaitingFinal: () => armAwaitingFinal(),
+    onTranscriptClear: () => callbacks.onTranscriptClear?.(),
+    reportLevel: (next) => {
+      level = next;
+      callbacks.onLevel?.(next);
+    },
+  });
+
+  capture = createCapturePipeline(
+    {
+      closed: () => closed,
+      generation: () => setupGeneration,
+      workletNodeCtor: () => workletNodeCtor,
+      playbackContext: () => playback.context(),
+      playbackNode: () => playback.node(),
+      onCaptureMessage: (data) => gate.handleCaptureMessage(data),
+      onError: (failure) => callbacks.onError?.(failure),
+      onFatal: (failure) => failFatal(failure),
+      onCaptureReady: () => {
+        setPhase(displayPhaseForState(serverState ?? "listening"));
+        if (settleStart !== null) {
+          const settle = settleStart;
+          settleStart = null;
+          settle();
+        }
+      },
+      onInputDeviceSwitched: () => gate.resetVad(),
+      onAec: (active) => callbacks.onAec?.(active),
+      sendFrame: (frame) => sendFrame(frame),
+    },
+    {
+      mediaDevices: options.mediaDevices,
+      RTCPeerConnection: options.RTCPeerConnection,
+      createAudio: options.createAudio,
+    },
+  );
 
   function setPhase(next: VoiceSessionPhase): void {
     if (phase === next) return;
@@ -665,221 +578,21 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     });
   }
 
+  function nativeEngine(): boolean {
+    return engine === "native";
+  }
+
   function sendBargeIn(): void {
     if (closed || transport === null || !wsOpen) return;
-    if (engine === "native") {
+    if (nativeEngine()) {
       // Native truncation names the sentence and how much of it actually
       // played; the Space clamps this to the audio it sent.
-      const seq = lastPlaybackProgress?.seq ?? speakingSeq ?? 0;
-      const played_ms =
-        lastPlaybackProgress?.seq === seq
-          ? lastPlaybackProgress.played_ms
-          : (playbackProgress.get(seq) ?? 0);
+      const { seq, played_ms } = playback.bargePosition();
       sendFrame({ type: "barge_in_at", seq, played_ms });
     } else {
       sendFrame({ type: "barge_in" });
     }
     armBargePending();
-  }
-
-  function clearPlaybackDrainTimer(): void {
-    if (playbackDrainTimer !== null) {
-      clearTimeout(playbackDrainTimer);
-      playbackDrainTimer = null;
-    }
-  }
-
-  function clearPlaybackProgress(): void {
-    if (playbackReportTimer !== null) {
-      clearTimeout(playbackReportTimer);
-      playbackReportTimer = null;
-    }
-    playbackProgress.clear();
-    lastPlaybackProgress = null;
-    lastReportedPlayback = null;
-    pendingPlaybackReport = null;
-    lastPlaybackReportAt = Number.NEGATIVE_INFINITY;
-  }
-
-  function sendPlaybackReport(seq: number, playedMs: number): void {
-    if (closed || bargePending || engine !== "native") return;
-    lastReportedPlayback = { seq, played_ms: playedMs };
-    sendFrame({ type: "playback", seq, played_ms: playedMs });
-  }
-
-  function flushPlaybackReport(): void {
-    if (closed || bargePending || engine !== "native" || pendingPlaybackReport === null) return;
-    const pending = pendingPlaybackReport;
-    pendingPlaybackReport = null;
-    if (
-      lastReportedPlayback !== null &&
-      lastReportedPlayback.seq === pending.seq &&
-      lastReportedPlayback.played_ms === pending.played_ms
-    ) {
-      return;
-    }
-    sendPlaybackReport(pending.seq, pending.played_ms);
-    lastPlaybackReportAt = Date.now();
-  }
-
-  // Native Playback frames are throttled to the report interval, keeping the
-  // latest local accumulation for the trailing report.
-  function queuePlaybackReport(seq: number, playedMs: number): void {
-    if (closed || bargePending || engine !== "native") return;
-    if (
-      lastReportedPlayback !== null &&
-      lastReportedPlayback.seq === seq &&
-      lastReportedPlayback.played_ms === playedMs
-    ) {
-      return;
-    }
-    const now = Date.now();
-    const due = lastPlaybackReportAt + VOICE_SESSION_PLAYBACK_REPORT_INTERVAL_MS;
-    if (playbackReportTimer === null && now >= due) {
-      sendPlaybackReport(seq, playedMs);
-      lastPlaybackReportAt = now;
-      return;
-    }
-    pendingPlaybackReport = { seq, played_ms: playedMs };
-    if (playbackReportTimer !== null) return;
-    playbackReportTimer = setTimeout(
-      () => {
-        playbackReportTimer = null;
-        flushPlaybackReport();
-        lastPlaybackReportAt = Date.now();
-      },
-      Math.max(0, due - now),
-    );
-  }
-
-  function clearPlaybackTracking(): void {
-    clearPlaybackDrainTimer();
-    clearPlaybackProgress();
-    playbackAudio = false;
-    playbackDraining = false;
-    playbackAudioGeneration = 0;
-    playbackDrainGeneration = 0;
-    playbackDrainToken = null;
-    playbackQueuedMs = 0;
-  }
-
-  function resetPendingPlayback(): void {
-    mp3Sentences.clear();
-    heldPcmSentences.clear();
-    playbackEpoch += 1;
-    decodeChain = Promise.resolve();
-  }
-
-  function resetPlaybackState(): void {
-    clearPlaybackTracking();
-    speakingSeq = null;
-    playbackCarry = null;
-    playbackCarrySeq = null;
-    resetPendingPlayback();
-  }
-
-  function hasPendingPlaybackItems(): boolean {
-    return mp3Sentences.size > 0 || heldPcmSentences.size > 0;
-  }
-
-  function localPlaybackActive(): boolean {
-    return playbackAudio || playbackDraining || hasPendingPlaybackItems();
-  }
-
-  // Whether an MP3 sentence earlier in this reply is still buffering, decoding,
-  // or waiting to post; later PCM frames must not overtake it.
-  function hasPendingMp3Before(seq: number): boolean {
-    for (const pending of mp3Sentences.keys()) {
-      if (pending < seq) return true;
-    }
-    return false;
-  }
-
-  function playbackContextRate(): number {
-    const rate = playbackContext?.sampleRate;
-    return typeof rate === "number" && rate > 0 ? rate : VOICE_SESSION_PLAYBACK_RATE;
-  }
-
-  function postPcmSamples(samples: Float32Array, playbackRate: number, seq: number): void {
-    if (playbackNode === null) return;
-    const buffer = samples.buffer as ArrayBuffer;
-    try {
-      playbackNode.port.postMessage({ type: "pcm", buffer, seq }, [buffer]);
-      playbackAudio = true;
-      playbackAudioGeneration += 1;
-      playbackQueuedMs += (samples.length / playbackRate) * 1000;
-      if (playbackDraining) armPlaybackDrainTimer();
-    } catch {
-      // A closed port cannot play; the next sentence still queues normally.
-    }
-  }
-
-  function postPlaybackDrain(): void {
-    if (playbackNode === null) return;
-    const message: { type: "drain"; id?: number } = { type: "drain" };
-    if (playbackAudio) {
-      const token = ++nextPlaybackToken;
-      message.id = token;
-      playbackDrainToken = token;
-      playbackDrainGeneration = playbackAudioGeneration;
-      playbackDraining = true;
-      armPlaybackDrainTimer();
-    }
-    try {
-      playbackNode.port.postMessage(message);
-    } catch {
-      // A closed port has nothing left to play.
-    }
-  }
-
-  function feedPcmChunk(seq: number, payload: Uint8Array): void {
-    if (playbackNode === null || playbackContext === null) return;
-    if (playbackCarrySeq !== seq) {
-      playbackCarry = null;
-      playbackCarrySeq = seq;
-    }
-    const decoded = decodePcmChunk(payload, playbackCarry);
-    playbackCarry = decoded.carry;
-    if (decoded.samples.length === 0) return;
-    const playbackRate = playbackContextRate();
-    const samples =
-      playbackRate === VOICE_SESSION_PLAYBACK_RATE
-        ? decoded.samples
-        : resampleLinear(decoded.samples, VOICE_SESSION_PLAYBACK_RATE, playbackRate);
-    if (samples.length === 0) return;
-    postPcmSamples(samples, playbackRate, seq);
-  }
-
-  // Flushes every held PCM sentence whose MP3 predecessors have already
-  // posted, preserving both the sentence order and each frame's boundaries.
-  function flushHeldPcm(): void {
-    if (heldPcmSentences.size === 0) return;
-    const entries = [...heldPcmSentences.values()].sort((left, right) => left.seq - right.seq);
-    for (const entry of entries) {
-      if (hasPendingMp3Before(entry.seq)) break;
-      heldPcmSentences.delete(entry.seq);
-      for (const chunk of entry.chunks) feedPcmChunk(entry.seq, chunk);
-      if (entry.ended) postPlaybackDrain();
-    }
-    settleDeferredWhenIdle();
-  }
-
-  function settleDeferredWhenIdle(): void {
-    if (closed || localPlaybackActive()) return;
-    if (deferredListening) settleLocalPlayback();
-  }
-
-  // Applies the listening state the Space announced while local audio was
-  // still rendering. The next turn numbers its sentences from the start again.
-  function applyDeferredListening(): void {
-    deferredListening = false;
-    serverState = "listening";
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    speakingSeq = null;
-    playbackCarry = null;
-    playbackCarrySeq = null;
   }
 
   function settlePhaseFromServer(): void {
@@ -891,83 +604,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     setPhase(serverState ?? "listening");
   }
 
-  // The player's queue is empty: clear the local drain tracking and apply any
-  // listening transition the Space had queued behind it.
-  function settleLocalPlayback(): void {
-    // The worklet's final progress may still be waiting behind the throttle;
-    // send it before the native clock resets for the next turn.
-    flushPlaybackReport();
-    clearPlaybackTracking();
-    if (deferredListening) applyDeferredListening();
-    settlePhaseFromServer();
-  }
-
   function displayPhaseForState(state: VoiceSessionState): VoiceSessionPhase {
     if (state === "waiting") return "waiting";
-    if (localPlaybackActive()) return waiting !== null ? "waiting" : "speaking";
+    if (playback.localPlaybackActive()) return waiting !== null ? "waiting" : "speaking";
     return state;
-  }
-
-  // While local audio is still playing, hands-free capture must not open on
-  // the Bot's own tail. An active reply with an echo reference keeps its
-  // deliberate barge-in path.
-  function playbackBlocksHandsFree(): boolean {
-    // An MP3 sentence being buffered, decoded, or waiting behind an earlier
-    // sentence has no samples in the worklet yet but is still the Bot's voice
-    // about to play; keep the microphone from opening on it.
-    if (hasPendingPlaybackItems()) return true;
-    if (deferredListening || playbackDraining) return true;
-    if (playbackAudio) return !(serverState === "speaking" && aecActive);
-    return false;
-  }
-
-  function resetNoiseGate(): void {
-    noiseFloor = NOISE_GATE_INITIAL_FLOOR;
-    gateHangover = 0;
-  }
-
-  // Whether this captured frame clears the adaptive gate. A quiet frame lowers
-  // (or slowly raises) the room's floor; frames inside the hangover keep
-  // streaming after speech so the last word is not clipped.
-  function noiseGateAllows(rms: number): boolean {
-    const threshold = Math.max(noiseFloor * NOISE_GATE_MULTIPLIER, NOISE_GATE_MIN_RMS);
-    if (rms >= threshold) {
-      gateHangover = NOISE_GATE_HANGOVER_FRAMES;
-      return true;
-    }
-    noiseFloor += (rms - noiseFloor) * (rms < noiseFloor ? 0.2 : NOISE_GATE_EMA);
-    if (gateHangover > 0) {
-      gateHangover -= 1;
-      return true;
-    }
-    return false;
-  }
-
-  // Whether hands-free audio is in server-VAD continuous streaming mode.
-  function nativeEngine(): boolean {
-    return engine === "native";
-  }
-
-  function serverVadStreaming(): boolean {
-    return (
-      mode === "hands_free" &&
-      (serverVad || nativeEngine()) &&
-      ready !== null &&
-      wsOpen &&
-      transport !== null
-    );
-  }
-
-  // While the Bot's reply is rendering through the speakers and no echo
-  // reference is active, keep continuous PCM quiet so the microphone does not
-  // feed the Bot's own voice back into the upstream VAD. It resumes as soon as
-  // the reply state or playback ends, or the echo reference becomes active.
-  function continuousPcmPaused(): boolean {
-    // Native talkers are full-duplex: the provider's VAD watches the mic even
-    // while it speaks so the reader can interrupt. Cascade keeps its existing
-    // no-echo-reference pause so the Bot's tail is not transcribed back.
-    if (nativeEngine() || aecActive) return false;
-    return serverState === "speaking" || localPlaybackActive() || deferredListening;
   }
 
   // Applies the Space's current turn-detection capability. Leaving server VAD
@@ -977,101 +617,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (serverVad === next) return;
     serverVad = next;
     if (ready !== null) ready = { ...ready, serverVad: next };
-    resetNoiseGate();
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    if (mode === "hands_free") {
-      utteranceActive = false;
-      utteranceHadSpeech = false;
-      clearAwaitingFinal();
-    }
-  }
-
-  function decodedToMono(decoded: AudioBuffer, targetRate: number): Float32Array {
-    const length = Math.max(0, Math.trunc(decoded.length));
-    const channelCount = Math.max(1, Math.trunc(decoded.numberOfChannels));
-    const mono = new Float32Array(length);
-    for (let channel = 0; channel < channelCount; channel += 1) {
-      const data = decoded.getChannelData(channel);
-      const count = Math.min(length, data.length);
-      for (let index = 0; index < count; index += 1) {
-        mono[index] = (mono[index] ?? 0) + (data[index] ?? 0) / channelCount;
-      }
-    }
-    const sourceRate = decoded.sampleRate;
-    if (typeof sourceRate !== "number" || !Number.isFinite(sourceRate) || sourceRate <= 0) {
-      return mono;
-    }
-    return sourceRate === targetRate ? mono : resampleLinear(mono, sourceRate, targetRate);
-  }
-
-  function scheduleMp3Decode(seq: number): void {
-    const epoch = playbackEpoch;
-    decodeChain = decodeChain.then(() => decodeMp3Sentence(seq, epoch)).catch(() => undefined);
-  }
-
-  async function decodeMp3Sentence(seq: number, epoch: number): Promise<void> {
-    const entry = mp3Sentences.get(seq);
-    if (entry === undefined || closed || epoch !== playbackEpoch) return;
-    const context = playbackContext;
-    const playbackRate = playbackContextRate();
-    let samples: Float32Array | null = null;
-    try {
-      if (context === null || typeof context.decodeAudioData !== "function") {
-        throw new Error("decodeAudioData is unavailable");
-      }
-      let total = 0;
-      for (const chunk of entry.chunks) total += chunk.length;
-      const joined = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of entry.chunks) {
-        joined.set(chunk, offset);
-        offset += chunk.length;
-      }
-      const decoded = await context.decodeAudioData(joined.buffer as ArrayBuffer);
-      samples = decodedToMono(decoded, playbackRate);
-    } catch {
-      samples = null;
-    }
-    if (closed || epoch !== playbackEpoch || mp3Sentences.get(seq) !== entry) return;
-    mp3Sentences.delete(seq);
-    if (samples === null) {
-      // One broken sentence must not silence the rest of the reply.
-      callbacks.onError?.({ kind: "tts-failed", recoverable: true });
-      flushHeldPcm();
-      settleDeferredWhenIdle();
-      return;
-    }
-    if (samples.length > 0) postPcmSamples(samples, playbackRate, seq);
-    postPlaybackDrain();
-    flushHeldPcm();
-  }
-
-  function handleAudioFormat(frame: Extract<VoiceServerFrame, { type: "audio_format" }>): void {
-    // A format announcement is session-wide, not bound to the cancelled audio:
-    // barge-in still drops the old reply's binary frames, but the next reply
-    // must be read in the format the Space just announced.
-    if (closed) return;
-    const format = frame.format;
-    if (format !== "pcm" && format !== "mp3") return;
-    playbackFormat = format;
-    // A partial PCM sample belongs to the old format; never carry it across.
-    playbackCarry = null;
-    playbackCarrySeq = null;
-  }
-
-  function armPlaybackDrainTimer(): void {
-    clearPlaybackDrainTimer();
-    const delay =
-      options.playbackDrainTimeoutMs ?? Math.max(1_000, Math.ceil(playbackQueuedMs) + 1_000);
-    playbackDrainTimer = setTimeout(() => {
-      playbackDrainTimer = null;
-      if (!localPlaybackActive()) return;
-      if (hasPendingPlaybackItems()) resetPendingPlayback();
-      // A lost `ended` must not strand the Dock in Speaking forever.
-      settleLocalPlayback();
-    }, delay);
+    gate.resetForServerVad();
+    if (mode === "hands_free") clearAwaitingFinal();
   }
 
   function startPing(): void {
@@ -1102,63 +649,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
-  function clearPlayback(): void {
-    const hadDeferred = deferredListening;
-    resetPlaybackState();
-    if (playbackNode !== null) {
-      try {
-        playbackNode.port.postMessage({ type: "stop" });
-      } catch {
-        // A worklet whose port closed is already quiet.
-      }
-    }
-    if (hadDeferred && !closed) {
-      applyDeferredListening();
-      settlePhaseFromServer();
-    }
-  }
-
   function releaseAudio(): void {
-    teardownCapture();
-    if (playbackNode !== null) {
-      const node = playbackNode;
-      playbackNode = null;
-      node.port.onmessage = null;
-      node.onprocessorerror = null;
-      try {
-        node.port.postMessage({ type: "stop" });
-      } catch {
-        // A closed port needs no stop.
-      }
-      try {
-        node.disconnect();
-      } catch {
-        // Disconnecting a released node is harmless.
-      }
-    }
-    if (loopback !== null) {
-      const instance = loopback;
-      loopback = null;
-      instance.close();
-    }
-    closeAudioContext(captureContext);
-    closeAudioContext(playbackContext);
-    captureContext = null;
-    playbackContext = null;
+    capture.release();
+    playback.release();
     captureModule = null;
     playbackModule = null;
-    captureReady = false;
-    aecActive = false;
-    utteranceActive = false;
-    utteranceHadSpeech = false;
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    resetNoiseGate();
+    gate.reset();
     replyDone = false;
-    playbackFormat = "pcm";
-    resetPlaybackState();
-    deferredListening = false;
   }
 
   function finish(reason: VoiceSessionCloseReason, closeFailure?: VoiceSessionFailure): void {
@@ -1223,173 +720,12 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function canStartUtterance(allowLocalPlayback = false): boolean {
-    if (closed || !wsOpen || ready === null || !captureReady || transport === null) return false;
+    if (closed || !wsOpen || ready === null || !capture.ready() || transport === null) return false;
     if (awaitingFinal) return false;
-    if (!allowLocalPlayback && playbackBlocksHandsFree()) return false;
+    if (!allowLocalPlayback && playback.playbackBlocksHandsFree()) return false;
     if (waiting !== null && waiting.kind !== "question") return false;
     if (serverState === "waiting" && waiting?.kind !== "question") return false;
     return true;
-  }
-
-  function endUtterance(): void {
-    if (!utteranceActive) return;
-    const hadSpeech = utteranceHadSpeech;
-    utteranceActive = false;
-    utteranceHadSpeech = false;
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    if (hadSpeech) {
-      sendFrame({ type: "stop" });
-      armAwaitingFinal();
-    } else {
-      // Nothing was spoken: abandon the reserved utterance on the Space rather
-      // than asking it to transcribe silence, and do not hold the next start.
-      sendFrame({ type: "cancel" });
-      callbacks.onTranscriptClear?.();
-    }
-  }
-
-  function beginUtterance(source: VoiceSessionMode, flushPrebuffer: boolean): void {
-    if (closed || utteranceActive || awaitingFinal) return;
-    // Native talks continuously under the provider's VAD; it has no client
-    // start/stop utterance frames.
-    if (nativeEngine()) return;
-    if (!wsOpen || ready === null || transport === null) return;
-    const interrupted =
-      serverState === "speaking" ||
-      serverState === "thinking" ||
-      serverState === "working" ||
-      localPlaybackActive();
-    if (interrupted) {
-      // Opening the microphone over the Bot's speech interrupts it first; the
-      // server stops the Run and resets its STT state before the new utterance.
-      sendBargeIn();
-      clearPlayback();
-    }
-    callbacks.onTranscriptClear?.();
-    sendFrame({ type: "start", mode: source });
-    utteranceActive = true;
-    utteranceHadSpeech = false;
-    speechFrames = 0;
-    silenceFrames = 0;
-    if (flushPrebuffer) {
-      const pendingFrames = prebuffer;
-      prebuffer = [];
-      for (const frame of pendingFrames) sendPcm(frame);
-    } else {
-      prebuffer = [];
-    }
-  }
-
-  function handleCapturePcm(buffer: ArrayBuffer, rms: number): void {
-    if (closed || muted || !captureReady) return;
-    if (nativeEngine()) {
-      // Stream the microphone continuously after native Ready, including
-      // quiet frames, so the provider's semantic VAD can detect turn end and
-      // barge-in. No client utterance gate or noise gate sits here.
-      if (wsOpen && ready !== null && transport !== null) sendPcm(buffer);
-      return;
-    }
-    if (serverVadStreaming()) {
-      // The Space's upstream VAD drives the utterance; stream the microphone
-      // continuously instead of opening a local start/stop segment.
-      if (continuousPcmPaused()) return;
-      if (!noiseGateAllows(rms)) return;
-      sendPcm(buffer);
-      return;
-    }
-    if (utteranceActive) {
-      sendPcm(buffer);
-      return;
-    }
-    if (mode !== "hands_free") return;
-    prebuffer.push(buffer);
-    while (prebuffer.length > vad.prebufferFrames) prebuffer.shift();
-  }
-
-  function handleLevel(rms: number, peak: number): void {
-    if (closed) return;
-    const current = muted ? { rms: 0, peak: 0 } : { rms, peak };
-    level = current;
-    callbacks.onLevel?.(current);
-    if (muted || !captureReady) {
-      speechFrames = 0;
-      silenceFrames = 0;
-      return;
-    }
-    if (mode === "hands_free" && (serverVad || nativeEngine())) {
-      // Continuous server-VAD streaming: the level meter still moves, but the
-      // Space owns utterance start and end, so the local VAD stays idle.
-      speechFrames = 0;
-      silenceFrames = 0;
-      return;
-    }
-    if (utteranceActive) {
-      if (rms >= vad.speechRms) {
-        utteranceHadSpeech = true;
-        silenceFrames = 0;
-      } else if (mode === "hands_free") {
-        silenceFrames += 1;
-        if (silenceFrames >= vad.silenceFrames) endUtterance();
-      }
-      return;
-    }
-    if (mode !== "hands_free") {
-      speechFrames = 0;
-      silenceFrames = 0;
-      return;
-    }
-    if (!canStartUtterance()) {
-      speechFrames = 0;
-      return;
-    }
-    // With no loopback echo reference the microphone hears the Bot's own
-    // voice. Hands-free speech then never interrupts a reply, or every spoken
-    // sentence would cut off its own TTS; hold-to-talk still interrupts.
-    if (serverState === "speaking" && !aecActive) {
-      speechFrames = 0;
-      return;
-    }
-    if (rms >= vad.speechRms) {
-      speechFrames += 1;
-      if (speechFrames >= vad.speechFrames) {
-        speechFrames = 0;
-        beginUtterance("hands_free", true);
-        // The loud frames that opened the gate are speech even if the room is
-        // silent again before the next level report.
-        if (utteranceActive) utteranceHadSpeech = true;
-      }
-    } else {
-      speechFrames = 0;
-    }
-  }
-
-  function handleCaptureMessage(data: unknown): void {
-    if (closed || !captureReady) return;
-    const message = data as
-      | { type?: unknown; buffer?: unknown; rms?: unknown; peak?: unknown }
-      | null
-      | undefined;
-    if (!message || typeof message !== "object") return;
-    // One capture frame carries its level and PCM together; the level opens
-    // or closes an utterance before the frame itself is routed.
-    if (message.type === "frame") {
-      const rms =
-        typeof message.rms === "number" && Number.isFinite(message.rms) ? clamp01(message.rms) : 0;
-      const peak =
-        typeof message.peak === "number" && Number.isFinite(message.peak)
-          ? clamp01(message.peak)
-          : 0;
-      handleLevel(rms, peak);
-      if (
-        typeof message.buffer === "object" &&
-        message.buffer !== null &&
-        typeof (message.buffer as ArrayBuffer).byteLength === "number"
-      ) {
-        handleCapturePcm(message.buffer as ArrayBuffer, rms);
-      }
-    }
   }
 
   function handleTranscript(kind: "partial" | "final", raw: unknown): void {
@@ -1404,7 +740,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const kind = asWaitKind(frame.kind);
     if (kind === null) return;
     const summary = typeof frame.summary === "string" ? frame.summary : "";
-    deferredListening = false;
+    playback.clearDeferredListening();
     waiting = { kind, summary };
     callbacks.onWaiting?.(waiting);
     if (!closed) setPhase("waiting");
@@ -1420,10 +756,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       waiting = null;
       callbacks.onWaiting?.(null);
     }
-    if (state === "listening") {
-      speechFrames = 0;
-      silenceFrames = 0;
-    }
+    if (state === "listening") gate.clearCounters();
     if (closed) return;
     // Server-VAD barge-in: the Space stops its own reply and returns to
     // listening without a client barge_in or a preceding `done`. Drop the
@@ -1433,24 +766,23 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     // card without stopping playback, then speaks its brief) keep the tail,
     // and a normal turn ends with `done` first, so its tail still renders.
     const serverInterrupted = (serverVad || nativeEngine()) && !replyDone && state === "listening";
-    if (serverInterrupted && (localPlaybackActive() || speakingSeq !== null)) {
-      clearPlayback();
+    if (serverInterrupted && (playback.localPlaybackActive() || playback.speakingSeq() !== null)) {
+      playback.clearPlayback();
     }
     if (state !== "listening" && state !== "waiting") replyDone = false;
-    if (state === "listening" && localPlaybackActive() && !serverInterrupted) {
+    if (state === "listening" && playback.localPlaybackActive() && !serverInterrupted) {
       // The Space has no more frames to send, but the listener's queue is
       // still rendering. Hold the listening transition until the player ends,
       // and consume `replyDone` so a subsequent server-VAD `listening` frame
       // interrupts the draining tail instead of letting it play over speech.
       replyDone = false;
-      deferredListening = true;
-      if (playbackDrainTimer === null) armPlaybackDrainTimer();
+      playback.deferListening();
       setPhase(waiting !== null ? "waiting" : "speaking");
       callbacks.onState?.(state, detail);
       return;
     }
     serverState = state;
-    deferredListening = false;
+    playback.clearDeferredListening();
     setPhase(displayPhaseForState(state));
     callbacks.onState?.(state, detail);
   }
@@ -1460,40 +792,14 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const seq = numberValue(frame.seq);
     if (seq === null) return;
     replyDone = false;
-    if (deferredListening) {
-      // A new sentence means the deferred listening state was already stale.
-      deferredListening = false;
-      serverState = "speaking";
-    }
-    speakingSeq = seq;
-    playbackCarry = null;
-    playbackCarrySeq = seq;
+    playback.beginSentence(seq);
   }
 
   function handleAudioEnd(frame: Extract<VoiceServerFrame, { type: "audio_end" }>): void {
     if (bargePending) return;
     const seq = numberValue(frame.seq);
     if (seq === null) return;
-    if (speakingSeq === null || seq !== speakingSeq || playbackNode === null) return;
-    if (playbackFormat === "mp3") {
-      const entry = mp3Sentences.get(seq);
-      if (entry !== undefined && !entry.ended) {
-        entry.ended = true;
-        scheduleMp3Decode(seq);
-      }
-      return;
-    }
-    if (hasPendingMp3Before(seq) || heldPcmSentences.has(seq)) {
-      let held = heldPcmSentences.get(seq);
-      if (held === undefined) {
-        held = { seq, chunks: [], ended: false };
-        heldPcmSentences.set(seq, held);
-      }
-      held.ended = true;
-      if (!hasPendingMp3Before(seq)) flushHeldPcm();
-      return;
-    }
-    postPlaybackDrain();
+    playback.handleAudioEnd(seq);
   }
 
   function handleDone(): void {
@@ -1502,22 +808,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       waiting = null;
       callbacks.onWaiting?.(null);
     }
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    if (localPlaybackActive()) {
-      deferredListening = true;
-      if (playbackDrainTimer === null) armPlaybackDrainTimer();
+    gate.clearBuffers();
+    if (playback.localPlaybackActive()) {
+      playback.deferListening();
       if (!closed) setPhase(waiting !== null ? "waiting" : "speaking");
       return;
     }
-    serverState = "listening";
-    deferredListening = false;
-    // The reply is fully played; the next turn may number its sentences from
-    // the start again.
-    speakingSeq = null;
-    playbackCarry = null;
-    playbackCarrySeq = null;
+    playback.applyDeferredListening();
     if (!closed) setPhase(waiting !== null ? "waiting" : "listening");
   }
 
@@ -1538,11 +835,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       // The previous utterance is still transcribing; drop only the local
       // utterance this rejected start had opened and re-arm the original
       // gate until its final, empty acknowledgment, or utterance error.
-      utteranceActive = false;
-      utteranceHadSpeech = false;
-      speechFrames = 0;
-      silenceFrames = 0;
-      prebuffer = [];
+      gate.clearUtterance();
       armAwaitingFinal();
     }
     const message = typeof frame.message === "string" ? frame.message : undefined;
@@ -1554,87 +847,14 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     callbacks.onError?.(next);
   }
 
-  function handleBinary(bytes: Uint8Array): void {
-    if (closed || bargePending || bytes.length < 4) return;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const seq = view.getUint32(0, false);
-    // Speech frames belong to the sentence named by the last `speaking` frame.
-    // Old sequence numbers (a barge-in's leftovers) are dropped.
-    if (speakingSeq === null || seq < speakingSeq) return;
-    if (seq > speakingSeq) speakingSeq = seq;
-    const payload = bytes.subarray(4);
-    if (payload.length === 0 || playbackNode === null || playbackContext === null) return;
-    if (playbackFormat === "mp3") {
-      let entry = mp3Sentences.get(seq);
-      if (entry === undefined) {
-        entry = { seq, chunks: [], ended: false };
-        mp3Sentences.set(seq, entry);
-      }
-      entry.chunks.push(payload.slice());
-      return;
-    }
-    if (hasPendingMp3Before(seq) || heldPcmSentences.has(seq)) {
-      let held = heldPcmSentences.get(seq);
-      if (held === undefined) {
-        held = { seq, chunks: [], ended: false };
-        heldPcmSentences.set(seq, held);
-      }
-      held.chunks.push(payload.slice());
-      if (!hasPendingMp3Before(seq)) flushHeldPcm();
-      return;
-    }
-    feedPcmChunk(seq, payload);
-  }
-
-  function handlePlayerProgress(message: {
-    seq?: unknown;
-    rendered_samples?: unknown;
-    sample_rate?: unknown;
-  }): void {
-    if (closed || bargePending || engine !== "native" || !localPlaybackActive()) return;
-    const seq = numberValue(message.seq);
-    const rendered = numberValue(message.rendered_samples);
-    const rate = numberValue(message.sample_rate);
-    if (seq === null || rendered === null || rate === null || rate <= 0 || rendered < 0) return;
-    const playedMs = Math.floor((rendered * 1000) / rate);
-    const played = Math.max(playbackProgress.get(seq) ?? 0, playedMs);
-    playbackProgress.set(seq, played);
-    lastPlaybackProgress = { seq, played_ms: played };
-    queuePlaybackReport(seq, played);
-  }
-
-  function handlePlayerMessage(data: unknown): void {
+  function handleAudioFormat(frame: Extract<VoiceServerFrame, { type: "audio_format" }>): void {
+    // A format announcement is session-wide, not bound to the cancelled audio:
+    // barge-in still drops the old reply's binary frames, but the next reply
+    // must be read in the format the Space just announced.
     if (closed) return;
-    const message = data as
-      | {
-          type?: unknown;
-          id?: unknown;
-          seq?: unknown;
-          rendered_samples?: unknown;
-          sample_rate?: unknown;
-        }
-      | null
-      | undefined;
-    if (!message || typeof message !== "object") return;
-    if (message.type === "progress") {
-      handlePlayerProgress(message);
-      return;
-    }
-    if (message.type !== "ended") return;
-    if (!localPlaybackActive()) return;
-    // Buffered or decoding sentences still owe audio; wait for the drain that
-    // follows them instead of settling early on a previous sentence's ended.
-    if (hasPendingPlaybackItems()) return;
-    const id = message.id;
-    if (playbackDrainToken !== null) {
-      if (id !== undefined && id !== null && id !== playbackDrainToken) return;
-      // Audio queued after the drain was requested is not covered by that
-      // report; wait for its own drain.
-      if (playbackAudioGeneration !== playbackDrainGeneration) return;
-    } else if (id !== undefined && id !== null) {
-      return;
-    }
-    settleLocalPlayback();
+    const format = frame.format;
+    if (format !== "pcm" && format !== "mp3") return;
+    playback.setAudioFormat(format);
   }
 
   // Switching engines changes who owns turn detection and playback seq
@@ -1644,15 +864,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     clearScreenControlled();
     serverVad = false;
     if (ready !== null) ready = { ...ready, serverVad: false };
-    resetNoiseGate();
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    utteranceActive = false;
-    utteranceHadSpeech = false;
+    gate.reset();
     clearAwaitingFinal();
     clearBargePending();
-    clearPlayback();
+    playback.clearPlayback();
   }
 
   function handleEngineChanged(frame: Extract<VoiceServerFrame, { type: "engine_changed" }>): void {
@@ -1756,7 +971,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         return;
       }
     }
-    if (bytes !== null && !closed) handleBinary(bytes);
+    if (bytes !== null && !closed) playback.handleBinary(bytes);
   }
 
   function handleReady(frame: Extract<VoiceServerFrame, { type: "ready" }>): void {
@@ -1791,415 +1006,45 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     void setupAudio(setupGeneration);
   }
 
-  function createPlaybackNode(): boolean {
-    if (playbackContext === null || workletNodeCtor === undefined) return false;
+  async function setupAudio(gen: number): Promise<void> {
     try {
-      const node = new workletNodeCtor(playbackContext, "neha-pcm-player", {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-      });
-      playbackNode = node;
-      node.port.onmessage = (event) => handlePlayerMessage(event?.data);
-      node.onprocessorerror = () => undefined;
-      node.connect(playbackContext.destination);
-      return true;
+      await Promise.all([captureModule, playbackModule]);
     } catch {
-      playbackNode = null;
-      return false;
-    }
-  }
-
-  // The Space filters its own speech out of the transcript, so it needs the
-  // truth about this browser's echo reference: without one, a hands-free room
-  // can hear the Bot and any text can be the room's copy of it.
-  function clientAudioFormats(): Array<string> | undefined {
-    if (playbackContext === null) return undefined;
-    if (typeof playbackContext.decodeAudioData !== "function") return undefined;
-    return ["pcm", "mp3"];
-  }
-
-  function reportAec(active: boolean): void {
-    aecActive = active;
-    const audioFormats = clientAudioFormats();
-    sendFrame({
-      type: "client_info",
-      aec_active: active,
-      ...(audioFormats === undefined ? {} : { audio_formats: audioFormats }),
-    });
-    callbacks.onAec?.(active);
-  }
-
-  async function startLoopback(gen: number): Promise<void> {
-    if (playbackContext === null) return;
-    const instance = new LoopbackAec(playbackContext, {
-      ...(options.RTCPeerConnection === undefined
-        ? {}
-        : { RTCPeerConnection: options.RTCPeerConnection }),
-      ...(options.createAudio === undefined ? {} : { createAudio: options.createAudio }),
-    });
-    loopback = instance;
-    let active = false;
-    try {
-      active = await instance.start();
-    } catch {
-      active = false;
-    }
-    if (gen !== setupGeneration || closed) {
-      instance.close();
-      return;
-    }
-    if (!active) {
-      if (loopback === instance) loopback = null;
-      instance.close();
-      reportAec(false);
-      return;
-    }
-    if (playbackNode !== null) {
-      try {
-        playbackNode.disconnect();
-        playbackNode.connect(instance.destination);
-      } catch {
-        // The direct connection is gone; keep the session silent-safe rather
-        // than throwing during setup.
-      }
-    }
-    reportAec(true);
-  }
-
-  function captureAudioConstraints(deviceId: string | null): MediaTrackConstraints {
-    const base: MediaTrackConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-    };
-    return deviceId === null ? base : { ...base, deviceId: { exact: deviceId } };
-  }
-
-  function isMissingInputDeviceError(error: unknown): boolean {
-    if (typeof error !== "object" || error === null || !("name" in error)) return false;
-    const name = String((error as { name?: unknown }).name ?? "");
-    return (
-      name === "OverconstrainedError" || name === "NotFoundError" || name === "DevicesNotFoundError"
-    );
-  }
-
-  function failMicrophoneOpen(error: unknown, gen: number): void {
-    if (gen !== setupGeneration || closed) return;
-    const name = errorName(error);
-    const kind =
-      name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError"
-        ? "permission"
-        : "recording";
-    failFatal({ kind, recoverable: false });
-  }
-
-  function microphoneDevices() {
-    return (
-      options.mediaDevices ??
-      (typeof navigator !== "undefined" ? navigator.mediaDevices : undefined)
-    );
-  }
-
-  async function requestMicrophoneStream(
-    devices: NonNullable<ReturnType<typeof microphoneDevices>>,
-    deviceId: string | null,
-  ): Promise<MediaStream> {
-    return devices.getUserMedia({ audio: captureAudioConstraints(deviceId) });
-  }
-
-  function detachCapture(node: AudioWorkletNode, source: MediaStreamAudioSourceNode | null): void {
-    node.port.onmessage = null;
-    node.onprocessorerror = null;
-    try {
-      node.port.postMessage({ type: "reset" });
-    } catch {
-      // A closed port needs no reset.
-    }
-    try {
-      node.disconnect();
-    } catch {
-      // Disconnecting a released node is harmless.
-    }
-    if (source !== null) {
-      try {
-        source.disconnect();
-      } catch {
-        // Disconnecting a released source is harmless.
-      }
-    }
-  }
-
-  function unwatchCaptureTracks(): void {
-    const cleanups = captureTrackCleanup;
-    captureTrackCleanup = [];
-    for (const cleanup of cleanups) cleanup();
-  }
-
-  function watchCaptureTracks(
-    mediaStream: MediaStream,
-    gen: number,
-    allowEndedFallback = true,
-  ): void {
-    unwatchCaptureTracks();
-    let tracks: MediaStreamTrack[];
-    try {
-      tracks = typeof mediaStream.getAudioTracks === "function" ? mediaStream.getAudioTracks() : [];
-    } catch {
-      return;
-    }
-    for (const track of tracks) {
-      if (!track || typeof track.addEventListener !== "function") continue;
-      const onEnded = () => {
-        if (stream !== mediaStream || gen !== setupGeneration || closed || !captureReady) return;
-        unwatchCaptureTracks();
-        if (!allowEndedFallback) {
-          callbacks.onError?.({ kind: "recording", recoverable: true });
-          return;
-        }
-        void switchInputDevice(null, false);
-      };
-      track.addEventListener("ended", onEnded, { once: true });
-      captureTrackCleanup.push(() => {
-        try {
-          if (typeof track.removeEventListener === "function") {
-            track.removeEventListener("ended", onEnded);
-          }
-        } catch {
-          // A released track needs no listener cleanup.
-        }
-      });
-    }
-  }
-
-  function teardownCapture(): void {
-    unwatchCaptureTracks();
-    const node = captureNode;
-    captureNode = null;
-    const source = captureSource;
-    captureSource = null;
-    if (node !== null) {
-      detachCapture(node, source);
-    } else if (source !== null) {
-      try {
-        source.disconnect();
-      } catch {
-        // Disconnecting a released source is harmless.
-      }
-    }
-    stopStream(stream);
-    stream = null;
-  }
-
-  function attachCapture(
-    mediaStream: MediaStream,
-  ): { node: AudioWorkletNode; source: MediaStreamAudioSourceNode } | null {
-    if (captureContext === null || workletNodeCtor === undefined) return null;
-    let node: AudioWorkletNode | null = null;
-    let source: MediaStreamAudioSourceNode | null = null;
-    try {
-      node = new workletNodeCtor(captureContext, "neha-pcm-capture", {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        channelCount: 1,
-      });
-      node.port.onmessage = (event) => handleCaptureMessage(event?.data);
-      node.onprocessorerror = () => undefined;
-      source = captureContext.createMediaStreamSource(mediaStream);
-      source.connect(node);
-      node.connect(captureContext.destination);
-      return { node, source };
-    } catch {
-      if (node !== null) detachCapture(node, source);
-      else if (source !== null) {
-        try {
-          source.disconnect();
-        } catch {
-          // Disconnecting a released source is harmless.
-        }
-      }
-      return null;
-    }
-  }
-
-  async function switchInputDevice(
-    deviceId: string | null,
-    allowEndedFallback: boolean,
-  ): Promise<VoiceInputDeviceResult> {
-    const preferred = deviceId === null || deviceId.trim() === "" ? null : deviceId.trim();
-    if (closed) return { ok: false, deviceId: voiceMicDeviceId() };
-    if (!captureReady || captureContext === null || workletNodeCtor === undefined) {
-      // No live capture to swap: remember the choice for the next recording
-      // or conversation.
-      setVoiceMicDeviceId(preferred);
-      return { ok: true, deviceId: preferred };
-    }
-    const devices = microphoneDevices();
-    if (!devices || typeof devices.getUserMedia !== "function") {
-      return { ok: false, deviceId: voiceMicDeviceId() };
-    }
-    const gen = setupGeneration;
-    const switchId = ++captureSwitchId;
-    const current = () => gen === setupGeneration && !closed && switchId === captureSwitchId;
-    let mediaStream: MediaStream;
-    let used: string | null = preferred;
-    try {
-      mediaStream = await requestMicrophoneStream(devices, preferred);
-    } catch (error) {
-      if (!current()) return { ok: false, deviceId: voiceMicDeviceId() };
-      if (preferred === null || !isMissingInputDeviceError(error)) {
-        callbacks.onError?.({ kind: "recording", recoverable: true });
-        return { ok: false, deviceId: voiceMicDeviceId() };
-      }
-      // The chosen microphone disappeared: fall back to the default input,
-      // but only while this attempt is still the current one.
-      try {
-        mediaStream = await requestMicrophoneStream(devices, null);
-      } catch {
-        if (!current()) return { ok: false, deviceId: voiceMicDeviceId() };
-        callbacks.onError?.({ kind: "recording", recoverable: true });
-        return { ok: false, deviceId: voiceMicDeviceId() };
-      }
-      used = null;
-    }
-    if (!current()) {
-      stopStream(mediaStream);
-      return { ok: false, deviceId: voiceMicDeviceId() };
-    }
-    const capture = attachCapture(mediaStream);
-    if (capture === null) {
-      stopStream(mediaStream);
-      callbacks.onError?.({ kind: "recording", recoverable: true });
-      return { ok: false, deviceId: voiceMicDeviceId() };
-    }
-    const oldNode = captureNode;
-    const oldSource = captureSource;
-    const oldStream = stream;
-    captureNode = capture.node;
-    captureSource = capture.source;
-    stream = mediaStream;
-    watchCaptureTracks(mediaStream, gen, allowEndedFallback);
-    if (oldNode !== null) {
-      detachCapture(oldNode, oldSource);
-    } else if (oldSource !== null) {
-      try {
-        oldSource.disconnect();
-      } catch {
-        // Disconnecting a released source is harmless.
-      }
-    }
-    stopStream(oldStream);
-    // Frames, room noise, and VAD counters from the old device would belong
-    // to the wrong microphone; the new capture starts them cleanly.
-    prebuffer = [];
-    speechFrames = 0;
-    silenceFrames = 0;
-    resetNoiseGate();
-    // Commit the preference only after the new capture is live. A stale
-    // fallback clears only the failed saved id, never a newer saved choice.
-    if (used === null && preferred !== null) {
-      if (voiceMicDeviceId() === preferred) setVoiceMicDeviceId(null);
-    } else {
-      setVoiceMicDeviceId(used);
-    }
-    return { ok: true, deviceId: used };
-  }
-
-  function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
-    return switchInputDevice(deviceId, true);
-  }
-
-  async function startMicrophone(gen: number): Promise<void> {
-    const devices = microphoneDevices();
-    if (!devices || typeof devices.getUserMedia !== "function") {
-      if (gen === setupGeneration && !closed)
-        failFatal({ kind: "unsupported", recoverable: false });
-      return;
-    }
-    const preferred = voiceMicDeviceId();
-    let mediaStream: MediaStream;
-    let usedDefaultFallback = false;
-    try {
-      mediaStream = await requestMicrophoneStream(devices, preferred);
-    } catch (error) {
-      if (gen !== setupGeneration || closed) return;
-      if (preferred === null || !isMissingInputDeviceError(error)) {
-        failMicrophoneOpen(error, gen);
-        return;
-      }
-      // The saved microphone disappeared: retry with the default input, but
-      // keep the saved choice until the fallback capture is actually ready.
-      try {
-        mediaStream = await requestMicrophoneStream(devices, null);
-      } catch (fallbackError) {
-        failMicrophoneOpen(fallbackError, gen);
-        return;
-      }
-      usedDefaultFallback = true;
-    }
-    if (gen !== setupGeneration || closed) {
-      stopStream(mediaStream);
-      return;
-    }
-    if (usedDefaultFallback && preferred !== null && voiceMicDeviceId() === preferred) {
-      setVoiceMicDeviceId(null);
-    }
-    const capture = attachCapture(mediaStream);
-    if (capture === null) {
-      stopStream(mediaStream);
       if (gen === setupGeneration && !closed) {
         failFatal({ kind: "unsupported", recoverable: false });
       }
       return;
     }
-    stream = mediaStream;
-    captureNode = capture.node;
-    captureSource = capture.source;
-    captureReady = true;
-    watchCaptureTracks(mediaStream, gen);
     if (gen !== setupGeneration || closed) return;
-    setPhase(displayPhaseForState(serverState ?? "listening"));
-    if (settleStart !== null) {
-      const settle = settleStart;
-      settleStart = null;
-      settle();
-    }
-  }
-
-  async function setupAudio(gen: number): Promise<void> {
-    try {
-      await Promise.all([captureModule, playbackModule]);
-    } catch {
-      if (gen === setupGeneration && !closed)
-        failFatal({ kind: "unsupported", recoverable: false });
-      return;
-    }
-    if (gen !== setupGeneration || closed) return;
-    if (!createPlaybackNode()) {
+    if (!playback.createNode()) {
       failFatal({ kind: "unsupported", recoverable: false });
       return;
     }
-    const loopbackTask = startLoopback(gen);
-    await startMicrophone(gen);
+    const loopbackTask = capture.startLoopback(gen);
+    await capture.startMicrophone(gen);
     await loopbackTask;
+  }
+
+  function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
+    return capture.setInputDevice(deviceId);
   }
 
   function pressStart(): void {
     if (closed || muted || mode !== "push_to_talk") return;
-    if (!canStartUtterance(true) || utteranceActive) return;
-    beginUtterance("push_to_talk", false);
+    if (!canStartUtterance(true) || gate.active()) return;
+    gate.beginUtterance("push_to_talk", false);
   }
 
   function pressEnd(): void {
-    if (closed || mode !== "push_to_talk" || !utteranceActive) return;
-    const hadSpeech = utteranceHadSpeech;
-    endUtterance();
+    if (closed || mode !== "push_to_talk" || !gate.active()) return;
+    const hadSpeech = gate.hadSpeech();
+    gate.endUtterance();
     if (!hadSpeech) callbacks.onError?.({ kind: "no-speech", recoverable: true });
   }
 
   function stop(): void {
     if (closed) return;
-    endUtterance();
+    gate.endUtterance();
   }
 
   function releaseScreenControl(): void {
@@ -2211,26 +1056,19 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function bargeIn(): void {
     if (closed) return;
-    utteranceActive = false;
-    utteranceHadSpeech = false;
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
+    gate.clearUtterance();
     clearAwaitingFinal();
     callbacks.onTranscriptClear?.();
     sendBargeIn();
-    clearPlayback();
+    playback.clearPlayback();
   }
 
   function setMode(next: VoiceSessionMode): void {
     if (next !== "hands_free" && next !== "push_to_talk") return;
     if (mode === next) return;
     mode = next;
-    if (utteranceActive) endUtterance();
-    speechFrames = 0;
-    silenceFrames = 0;
-    prebuffer = [];
-    resetNoiseGate();
+    if (gate.active()) gate.endUtterance();
+    gate.resetVad();
     callbacks.onMode?.(mode);
     if (ready !== null) sendFrame({ type: "mode", mode });
   }
@@ -2238,12 +1076,11 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   function setMuted(next: boolean): void {
     if (muted === next) return;
     muted = next;
-    if (muted && utteranceActive) endUtterance();
-    speechFrames = 0;
-    silenceFrames = 0;
+    if (muted && gate.active()) gate.endUtterance();
+    gate.clearCounters();
     if (muted) {
-      prebuffer = [];
-      gateHangover = 0;
+      gate.clearPrebuffer();
+      gate.resetHangover();
       level = { rms: 0, peak: 0 };
       callbacks.onLevel?.(level);
     }
@@ -2272,8 +1109,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       failFatal({ kind: "unsupported", recoverable: false });
       return startPromise;
     }
-    captureContext = createAudioContext(Context, VOICE_SESSION_CAPTURE_RATE);
-    playbackContext = createAudioContext(Context, VOICE_SESSION_PLAYBACK_RATE);
+    const captureContext = createAudioContext(Context, VOICE_SESSION_CAPTURE_RATE);
+    const playbackContext = createAudioContext(Context, VOICE_SESSION_PLAYBACK_RATE);
+    capture.attachContext(captureContext);
+    playback.attachContext(playbackContext);
     if (
       captureContext === null ||
       playbackContext === null ||
@@ -2349,7 +1188,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     waiting: () => waiting,
     failure: () => failure,
     level: () => level,
-    aecActive: () => aecActive,
+    aecActive: () => capture.aecActive(),
     ready: () => ready,
   };
 }
@@ -2357,123 +1196,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 // One voice conversation runs at a time across the whole page, like the
 // single read-aloud player. The Chat opens one, and surfaces that must yield
 // (read-aloud) call the module-level stop; hiding the window keeps the call.
-let currentSession: VoiceSession | null = null;
+const voiceCallRegistry = createVoiceCallRegistry(createVoiceSession);
 
-export interface VoiceCallSummary {
-  active: boolean;
-  phase: VoiceSessionPhase;
-  muted: boolean;
-  chatId: string | null;
-}
-
-const idleVoiceCall: VoiceCallSummary = {
-  active: false,
-  phase: "idle",
-  muted: false,
-  chatId: null,
-};
-const [voiceCall, setVoiceCall] = createSignal<VoiceCallSummary>(idleVoiceCall);
-
-/**
- * A small reactive summary of the live voice conversation for surfaces
- * outside the Chat (the desktop companion snapshot). It updates on open,
- * close, phase, and mute changes without polling, and stays idle when no
- * conversation exists.
- */
-export function voiceCallSummary(): VoiceCallSummary {
-  return voiceCall();
-}
-
-function publishVoiceCall(session: VoiceSession | null): void {
-  if (session === null) {
-    setVoiceCall(idleVoiceCall);
-    return;
-  }
-  setVoiceCall({
-    active: true,
-    phase: session.phase(),
-    muted: session.muted(),
-    chatId: session.chatId,
-  });
-}
-
-/// Keeps one terminal failure visible to surfaces outside the Chat, so the
-/// Companion Bar can tell the user why a hidden-window call did not start.
-/// A normal hang-up returns to the idle summary.
-function publishClosedVoiceCall(close: VoiceSessionClose): void {
-  if (close.reason === "failed" || close.failure !== undefined) {
-    setVoiceCall({
-      active: false,
-      phase: "failed",
-      muted: false,
-      chatId: null,
-    });
-  } else {
-    setVoiceCall(idleVoiceCall);
-  }
-}
-
-export function currentVoiceSession(): VoiceSession | null {
-  return currentSession;
-}
-
-export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
-  // A live conversation owns the speakers and the microphone: claiming the
-  // voice-session channel stops read-aloud and any inline audio file. The
-  // previous session, if any, is hung up below like before.
-  const releaseChannel = claimAudioChannel("voice-session", stopVoiceSession);
-  stopVoiceSession();
-  const callbacks = options.callbacks;
-  let session: VoiceSession;
-  const publish = () => {
-    if (currentSession === session) publishVoiceCall(session);
-  };
-  session = createVoiceSession({
-    ...options,
-    callbacks: {
-      ...callbacks,
-      onPhase: (phase) => {
-        // Publish before user callbacks so a throwing consumer cannot leave
-        // the reactive call summary stale.
-        publish();
-        callbacks?.onPhase?.(phase);
-      },
-      onMute: (muted) => {
-        publish();
-        callbacks?.onMute?.(muted);
-      },
-      onClose: (close) => {
-        if (currentSession === session) currentSession = null;
-        // The release is token-scoped, so a session closed after a newer one
-        // claimed the channel leaves the newer claim alone.
-        releaseChannel();
-        if (currentSession === null) {
-          publishClosedVoiceCall(close);
-        } else {
-          publishVoiceCall(currentSession);
-        }
-        callbacks?.onClose?.(close);
-      },
-    },
-  });
-  currentSession = session;
-  publishVoiceCall(session);
-  return session;
-}
-
-export function clearVoiceCallFailure(): void {
-  if (currentSession === null && untrack(voiceCall).phase === "failed") {
-    setVoiceCall(idleVoiceCall);
-  }
-}
-
-export function stopVoiceSession(): void {
-  const session = currentSession;
-  if (session === null) {
-    clearVoiceCallFailure();
-    return;
-  }
-  currentSession = null;
-  publishVoiceCall(null);
-  session.hangUp();
-}
+export const voiceCallSummary = voiceCallRegistry.voiceCallSummary;
+export const currentVoiceSession = voiceCallRegistry.currentVoiceSession;
+export const openVoiceSession = voiceCallRegistry.openVoiceSession;
+export const clearVoiceCallFailure = voiceCallRegistry.clearVoiceCallFailure;
+export const stopVoiceSession = voiceCallRegistry.stopVoiceSession;
