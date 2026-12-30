@@ -236,10 +236,10 @@ function createDesktopShell(options = {}) {
   ctx.DIRECT_BRIDGE_TIMEOUT_MS = createDirect.PAIR_TIMEOUT_MS;
   ctx.DIRECT_DESCRIPTOR_POLL_MS = createDirect.DESCRIPTOR_POLL_MS;
   ctx.DIRECT_STOP_TIMEOUT_MS = createDirect.STOP_TIMEOUT_MS;
-  // How long a finished remote Action keeps its Space named as working here.
-  // The daemon reports the end of an Action, not its start, so a Run's burst of
-  // short Actions keeps this on continuously and the window lapses soon after
-  // the work stops.
+  // How long the end of a remote Action keeps its Space named as working here.
+  // The daemon reports Action starts, finishes, and cancellations, so a Run's
+  // burst of short Actions keeps this on continuously and the window lapses
+  // soon after the work stops.
   ctx.REMOTE_ACTION_ACTIVE_MS = 5_000;
   ctx.appIdentity = resolveAppIdentity({
     isPackaged: app.isPackaged === true,

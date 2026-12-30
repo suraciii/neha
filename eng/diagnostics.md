@@ -12,6 +12,10 @@ command's result, the startup lines the desktop and the tests parse, and a
 Desktop-managed daemon's NDJSON control events, so a diagnostic never writes
 there.
 
+The Desktop shell and its bundled daemon ship in lockstep, so the control-event
+protocol has no version negotiation: an older Desktop shell and a newer daemon
+(or the reverse) are not expected to work together.
+
 The Space sends no telemetry anywhere. No external sink, collector, product
 analytics endpoint, or crash service receives a signal. A future sink is a
 separate product decision; until then, an operator reads stderr through

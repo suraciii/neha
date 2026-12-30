@@ -612,13 +612,13 @@ function createComputer({ ctx, electron, lib }) {
   }
 
   /**
-   * Counts one finished remote Action as current work for a short window.
+   * Counts one started remote Action as current work.
    *
-   * The managed daemon reports an Action when it finishes, never when it starts,
-   * so the menu can only follow the Action stream: a Run's burst of short
-   * Actions keeps the state on continuously, while one long Action appears when
-   * it ends. The window is short enough that the Space's plain status returns
-   * once the work stops.
+   * The managed daemon reports each Action's start, finish, and cancellation;
+   * the active count keeps a Run's burst of short Actions on continuously,
+   * while one long Action stays current until it ends. The window after the
+   * last Action ends is short enough that the Space's plain status returns once
+   * the work stops.
    * @param {ComputerController} controller
    */
   function noteRemoteActionStart(controller) {

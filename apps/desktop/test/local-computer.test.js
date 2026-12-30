@@ -1347,14 +1347,38 @@ test("a daemon's Desktop update event is recognized field by field and nothing e
 });
 
 test("a Desktop feed ticket is redacted before daemon output reaches a log", () => {
-  const line = JSON.stringify({
+  const ticket = "short-lived-ticket";
+  const valid = JSON.stringify({
     event: "desktop_update",
     request_id: "update-1",
-    desktop_feed_ticket: "short-lived-ticket",
+    desktop_feed_ticket: ticket,
   });
-  const safe = redactLocalComputerLogLine(line);
-  assert.equal(safe.includes("short-lived-ticket"), false);
+  const safe = redactLocalComputerLogLine(valid);
+  assert.equal(safe.includes(ticket), false);
   assert.equal(JSON.parse(safe).desktop_feed_ticket, "[redacted]");
-  assert.equal(line.includes("short-lived-ticket"), true, "the input is not mutated");
+  assert.equal(valid.includes(ticket), true, "the input is not mutated");
+
+  // A truncated, prefixed, escaped, or text-form record is not valid JSON; the
+  // text fallback still removes the ticket.
+  for (const line of [
+    `{"event":"desktop_update","desktop_feed_ticket":"${ticket}`,
+    `prefix {"event":"desktop_update","desktop_feed_ticket":"${ticket}"} suffix`,
+    `{\\"desktop_feed_ticket\\":\\"${ticket}\\"}`,
+    `desktop_feed_ticket=${ticket}`,
+    `desktop_feed_ticket: ${ticket}`,
+    `[computer] desktop_feed_ticket=${ticket}, other=1`,
+    `desktop_feed_ticket=["${ticket}`,
+    JSON.stringify({ event: "unknown", message: `desktop_feed_ticket=${ticket}` }),
+    JSON.stringify({ event: "desktop_update", desktop_feed_ticket: [ticket] }),
+  ]) {
+    const redacted = redactLocalComputerLogLine(line);
+    assert.equal(redacted.includes(ticket), false, line);
+    assert.equal(redacted.includes("[redacted]"), true, line);
+  }
+  assert.equal(redactLocalComputerLogLine(valid), safe, "redaction is stable");
   assert.equal(redactLocalComputerLogLine("not json"), "not json");
+  assert.equal(
+    redactLocalComputerLogLine("desktop_feed_ticket without a value"),
+    "desktop_feed_ticket without a value",
+  );
 });

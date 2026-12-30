@@ -843,6 +843,10 @@ function killDaemonGroups(pid, log, hooks = {}) {
  * checked here, so a line that does not name a known event with usable fields
  * is not an event.
  *
+ * The Desktop shell and its bundled daemon ship in lockstep, so this protocol
+ * has no version negotiation: the shell does not fall back to the old stderr
+ * tracing records or the old update handoff shape.
+ *
  * A `desktop_update` event carries the short-lived `desktop_feed_ticket`; the
  * caller hands its request to the updater and never logs it.
  * @param {string} line
@@ -1003,25 +1007,44 @@ function desktopControlStatus(event) {
   }
 }
 
-/** Removes a Desktop feed ticket before any daemon output reaches a log.
+/**
+ * A `desktop_feed_ticket` key and its value in text that is not valid JSON
+ * (truncated, prefixed, or a text log line). The value may be a JSON-quoted
+ * string (possibly escaped or truncated), a bare token, or a structured value
+ * that is redacted to the end of the line.
+ */
+const FEED_TICKET_TEXT =
+  /((?:\\?["'])?desktop_feed_ticket(?:\\?["'])?\s*[:=]\s*)(?:\\?"(?:[^"\\]|\\.)*\\?"?|\\?'(?:[^'\\]|\\.)*\\?'?|[[{][^\n]*|(?:[^\s,;&}\]]|\\.)+)/gi;
+
+/**
+ * Redacts a feed ticket from raw text that is not valid JSON.
+ * @param {string} line
+ * @returns {string}
+ */
+function redactFeedTicketText(line) {
+  return line.replace(FEED_TICKET_TEXT, (_match, prefix) => `${prefix}"[redacted]"`);
+}
+
+/**
+ * Removes a Desktop feed ticket before any daemon output reaches a log.
+ *
  * The ticket itself travels only on the daemon's private stdout control pipe;
- * this is defense in depth for a malformed record on either stream.
+ * this is defense in depth for a malformed, truncated, or prefixed record on
+ * either stream. A valid record is rewritten through JSON; every line is also
+ * scrubbed as text so a ticket that is not valid JSON never reaches a log.
  * @param {string} line
  * @returns {string}
  */
 function redactLocalComputerLogLine(line) {
+  let text = line;
   try {
     const record = JSON.parse(line);
-    if (
-      isPlainObject(record) &&
-      Object.hasOwn(record, "desktop_feed_ticket") &&
-      typeof record.desktop_feed_ticket === "string"
-    ) {
+    if (isPlainObject(record) && Object.hasOwn(record, "desktop_feed_ticket")) {
       record.desktop_feed_ticket = "[redacted]";
-      return JSON.stringify(record);
+      text = JSON.stringify(record);
     }
   } catch {}
-  return line;
+  return redactFeedTicketText(text);
 }
 
 /** Close the owned daemon's stdin so it releases held input and joins viewers.

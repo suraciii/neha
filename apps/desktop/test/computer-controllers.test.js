@@ -336,6 +336,38 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   assert.equal(updates.length, 1);
   assert.equal(main.logLines.join("\n").includes("stdout-only-ticket"), false);
 
+  // Malformed, truncated, or prefixed update records are not control events;
+  // they reach ordinary output and logs only after their ticket is redacted,
+  // and they never reach the updater.
+  for (const leak of [
+    `{"event":"desktop_update","request_id":"u-trunc","desktop_feed_ticket":"truncated-ticket`,
+    `prefix {"event":"desktop_update","request_id":"u-prefix","desktop_feed_ticket":"prefixed-ticket"} suffix`,
+    "desktop_feed_ticket=text-ticket",
+    `{"event":"unknown","request_id":"u-unknown","desktop_feed_ticket":"unknown-ticket"}`,
+  ]) {
+    bySpace.get(ACME).child.stdout.write(`${leak}\n`);
+  }
+  for (const leak of [
+    `{"event":"desktop_update","desktop_feed_ticket":"err-truncated-ticket`,
+    "desktop_feed_ticket=err-text-ticket",
+  ]) {
+    bySpace.get(ACME).child.stderr.write(`${leak}\n`);
+  }
+  await flush();
+  await flush();
+  assert.equal(updates.length, 1, "malformed records never reach the updater");
+  for (const secret of [
+    "truncated-ticket",
+    "prefixed-ticket",
+    "text-ticket",
+    "unknown-ticket",
+    "err-truncated-ticket",
+    "err-text-ticket",
+  ]) {
+    assert.equal(main.stdoutWrites.join("").includes(secret), false, secret);
+    assert.equal(main.logLines.join("\n").includes(secret), false, secret);
+  }
+
   // A control event written to stderr is a diagnostic log line only; the
   // shell reads control events from the stdout pipe.
   bySpace.get(ACME).child.stderr.write(`${JSON.stringify({ event: "disconnected" })}\n`);

@@ -10,6 +10,10 @@
 //! concurrent tasks cannot interleave halves of two records. A
 //! `desktop_update` record carries the short-lived `desktop_feed_ticket` for a
 //! Space update; it travels only on this pipe and is never logged.
+//!
+//! The Desktop shell and its bundled daemon ship in lockstep: this protocol is
+//! not version-negotiated, and an older shell with a newer daemon (or the
+//! reverse) is not expected to work together.
 
 use std::sync::Mutex;
 
