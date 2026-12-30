@@ -23,16 +23,20 @@ interface ControlRequestCardProps {
   // This client can reach a Screen it may claim. A same-machine or read-only
   // Local client keeps Not now but cannot accept a request it cannot finish.
   canControl: boolean;
+  // The Local Computer has no screen-control channel. The User handles the
+  // task directly and answers that it is done; no Screen claim follows.
+  localAssistance?: boolean;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
-  onDecide: (takeControl: boolean) => void;
+  onDecide: (takeControl: boolean, localAssistance?: boolean) => void;
 }
 
 // The Card a Run waits in when its Bot asks the User to take over the screen.
 //
-// The two answers are the whole choice: Take control gives the User the
-// keyboard and mouse until I'm done, and Not now lets the Bot continue
-// without them. The Card stays until the Space answers.
+// Hosted Take control gives the User the keyboard and mouse until they are
+// done. A Local Computer without screen control instead asks the User to do
+// the requested step directly and say they finished. Not now lets the Bot
+// continue without them. The Card stays until the Space answers.
 export default function ControlRequestCard(props: ControlRequestCardProps) {
   return (
     <article
@@ -51,15 +55,23 @@ export default function ControlRequestCard(props: ControlRequestCardProps) {
         />
         <div class="approval__head-text">
           <h2>
-            {props.botName} · {t("chat.controlRequest.heading")}
+            {props.botName} ·{" "}
+            {t(
+              props.localAssistance
+                ? "chat.controlRequest.localHeading"
+                : "chat.controlRequest.heading",
+            )}
           </h2>
         </div>
       </header>
-      <p class="control-request__text">{props.text || t("chat.controlRequest.text")}</p>
-      <Show when={props.accepted && !props.readOnly}>
+      <p class="control-request__text">
+        {props.text ||
+          t(props.localAssistance ? "chat.controlRequest.localText" : "chat.controlRequest.text")}
+      </p>
+      <Show when={!props.localAssistance && props.accepted && !props.readOnly}>
         <p class="control-request__note">{t("chat.controlRequest.accepted")}</p>
       </Show>
-      <Show when={!props.canControl && !props.readOnly}>
+      <Show when={!props.localAssistance && !props.canControl && !props.readOnly}>
         <p class="control-request__note" role="status">
           {t("chat.controlRequest.unavailable")}
         </p>
@@ -75,10 +87,10 @@ export default function ControlRequestCard(props: ControlRequestCardProps) {
         <div class="approval__actions">
           <Button
             variant="primary"
-            disabled={props.pending || !props.canControl}
-            onClick={() => props.onDecide(true)}
+            disabled={props.pending || (!props.localAssistance && !props.canControl)}
+            onClick={() => props.onDecide(true, props.localAssistance)}
           >
-            {t("chat.controlRequest.take")}
+            {t(props.localAssistance ? "chat.controlRequest.handled" : "chat.controlRequest.take")}
           </Button>
           <Button disabled={props.pending} onClick={() => props.onDecide(false)}>
             {t("chat.controlRequest.notNow")}

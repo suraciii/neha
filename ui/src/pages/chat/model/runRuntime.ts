@@ -17,7 +17,7 @@ import type {
   VaultList,
   WebActivityStep,
 } from "@/shared/api";
-import { isGroup } from "@/shared/api";
+import { isGroup, windowPreviewsOf } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { hasUsage } from "@/shared/lib/usage";
@@ -85,6 +85,16 @@ export interface RunDeps {
   noteWaiting?: (run: string) => void;
   // The start time already held for one Run, when the page saw it start.
   startedAtOf?: (run: string) => string | null;
+  // Applies a run_show window-preview snapshot; the captured live revision
+  // keeps a frame that arrived after the request from being overwritten.
+  restoreWindowPreviews?: (
+    run: string,
+    previews: NonNullable<RunActivity["windowPreviews"]>,
+    revisionAtRequest?: number,
+  ) => void;
+  // The current live window-preview revision of one Run, captured when a
+  // run_show request starts.
+  windowPreviewRevision?: (run: string) => number;
   setActivity: Setter<RunActivity | null>;
   setStoppedActivity: Setter<RunActivity | null>;
   activity(): RunActivity | null;
@@ -130,7 +140,12 @@ export function createRunRuntime(deps: RunDeps) {
   // One authoritative read per Run at a time.
   const runReads = new Map<
     string,
-    { promise: Promise<RunView>; planRead: PlanRead; owner: "restore" | "reconcile" }
+    {
+      promise: Promise<RunView>;
+      planRead: PlanRead;
+      owner: "restore" | "reconcile";
+      previewRevision: number;
+    }
   >();
   const runChangeListeners = new Set<() => void>();
   // Quiet Watcher checks named by RunQueued or RunView. Their later started,
@@ -147,8 +162,9 @@ export function createRunRuntime(deps: RunDeps) {
     const existing = runReads.get(key);
     if (existing) return owner === "restore" ? existing : null;
     const planRead = deps.beginPlanRead(run);
+    const previewRevision = deps.windowPreviewRevision?.(run) ?? 0;
     const promise = deps.commands.command("run_show", { run }, 10_000);
-    const entry = { promise, planRead, owner };
+    const entry = { promise, planRead, owner, previewRevision };
     runReads.set(key, entry);
     // Remove the settled read before its awaiters continue. A terminal
     // restoreRun may immediately refresh the Chat, whose reconciliation must
@@ -495,7 +511,7 @@ export function createRunRuntime(deps: RunDeps) {
     }
   }
 
-  function applyRunView(view: RunView, sent?: PlanRead) {
+  function applyRunView(view: RunView, sent?: PlanRead, previewRevisionAtRequest?: number) {
     if (deps.isBackgroundRun(view.id) || view.subagent) {
       if (expectedRun === view.id) expectRun(null);
       deps.forgetPlan(view.id);
@@ -522,13 +538,20 @@ export function createRunRuntime(deps: RunDeps) {
     // actions, which the events of a Run the page never saw cannot tell. A Run
     // that answered leaves its reply in the stream instead.
     if (view.status !== "succeeded")
-      restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, sent, adopted);
+      restoreActivity(
+        view,
+        view.status === "failed" ? (view.error ?? null) : null,
+        sent,
+        previewRevisionAtRequest,
+        adopted,
+      );
   }
 
   function restoreActivity(
     view: RunView,
     error: string | null = null,
     sent?: PlanRead,
+    previewRevisionAtRequest?: number,
     adopted: UsageAdoption = deps.runUsage.adopt(view.id, view.usage_seq, view.usage),
   ) {
     if (deps.isBackgroundRun(view.id) || view.subagent) return;
@@ -544,6 +567,13 @@ export function createRunRuntime(deps: RunDeps) {
     }
     const restoredProcessLabels = new Map<string, string>();
     const unfinished = isUnfinished(view.status);
+    if (unfinished) {
+      deps.restoreWindowPreviews?.(
+        view.id,
+        windowPreviewsOf(view.window_previews),
+        previewRevisionAtRequest,
+      );
+    }
     for (const action of view.actions ?? []) {
       if (
         (action.server ?? null) === null &&
@@ -808,10 +838,11 @@ export function createRunRuntime(deps: RunDeps) {
     if (!isFollowing(run) || settledRuns.has(run)) return;
     const generation = deps.epochs.run();
     const sent = deps.beginPlanRead(run);
+    const previewRevision = deps.windowPreviewRevision?.(run) ?? 0;
     try {
       const view = await deps.commands.command("run_show", { run }, 10_000);
       if (generation !== deps.epochs.run() || !isFollowing(run)) return;
-      applyRunView(view, sent);
+      applyRunView(view, sent, previewRevision);
       if (view.status !== "queued" && view.status !== "running") deps.queueRefresh();
     } catch {
       // A Run that is gone leaves the finish event to settle the Chat.
@@ -862,7 +893,7 @@ export function createRunRuntime(deps: RunDeps) {
     const sent = followVersion;
     const read = readRun(`${generation}:${sent}:${run}`, run, "restore");
     if (!read) return false;
-    const { promise, planRead } = read;
+    const { promise, planRead, previewRevision } = read;
     let supersede!: () => void;
     const changed = new Promise<"superseded">((resolve) => {
       supersede = () => resolve("superseded");
@@ -887,8 +918,14 @@ export function createRunRuntime(deps: RunDeps) {
         deps.forgetPlan(run);
         return true;
       }
-      if (holds) applyRunView(view, planRead);
-      else restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, planRead);
+      if (holds) applyRunView(view, planRead, previewRevision);
+      else
+        restoreActivity(
+          view,
+          view.status === "failed" ? (view.error ?? null) : null,
+          planRead,
+          previewRevision,
+        );
       // A Run that answered is over: the Chat reads the record again for the
       // reply and the Files it produced.
       if (!isUnfinished(view.status)) await refreshActive(chat, generation);
@@ -932,7 +969,7 @@ export function createRunRuntime(deps: RunDeps) {
     const sent = followVersion;
     const read = readRun(`${generation}:${sent}:${run}`, run, "reconcile");
     if (!read) return;
-    const { promise, planRead } = read;
+    const { promise, planRead, previewRevision } = read;
     try {
       const view = await promise;
       if (!isCurrentChat(chat, generation)) return;
@@ -940,7 +977,7 @@ export function createRunRuntime(deps: RunDeps) {
       if (followVersion !== sent) return;
       if (expectedRun !== run) return;
       if (followed && followed.run !== run) return;
-      applyRunView(view, planRead);
+      applyRunView(view, planRead, previewRevision);
     } catch {
       // A late answer for a Chat the reader left must not touch the new one.
       if (!isCurrentChat(chat, generation)) return;

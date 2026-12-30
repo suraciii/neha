@@ -560,6 +560,7 @@ async fn a_local_transfer_keeps_its_recorded_source_after_a_rename() {
                 status: neha_computer::ActionStatus::Succeeded,
                 output: neha_computer::ToolOutput::full(""),
                 picture: None,
+                ui_preview: None,
             })
             .unwrap()
             .into(),
@@ -2076,6 +2077,7 @@ async fn reply_process(device: &mut Socket, id: u64, reply: &Value) {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full(serde_json::to_string(reply).unwrap()),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -2174,6 +2176,7 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
                         picture: None,
+                        ui_preview: None,
                     },
                 )
                 .await;
@@ -2724,6 +2727,7 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
                     status: ActionStatus::Succeeded,
                     output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
                     picture: None,
+                    ui_preview: None,
                 },
             )
             .await;
@@ -3294,6 +3298,7 @@ async fn reply_empty_process_list(device: &mut Socket, id: u64) {
                 serde_json::to_string(&neha_computer::ProcessListReply::default()).unwrap(),
             ),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -3325,6 +3330,7 @@ async fn reply_live_background_list(device: &mut Socket, id: u64, bot: neha::id:
             status: ActionStatus::Succeeded,
             output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;

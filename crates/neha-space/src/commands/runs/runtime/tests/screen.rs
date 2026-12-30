@@ -379,6 +379,7 @@ fn picture_answer(picture: &neha_computer::Picture, text: &str) -> Answer {
             display_width: picture.display_width,
             display_height: picture.display_height,
         }),
+        ui_preview: None,
     }
 }
 

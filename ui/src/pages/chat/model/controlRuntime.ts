@@ -60,6 +60,7 @@ export interface ControlRuntime {
     takeControl: boolean,
     localComputerId?: string | null,
     unavailable?: boolean,
+    localAssistance?: boolean,
   ): Promise<void>;
   cancelControlRequest(
     run: string,
@@ -181,13 +182,15 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
   }
 
   // Answers one takeover request. The answer names the request it answers, so
-  // a delayed press cannot answer a later Card. Take control also opens the
-  // Bot's screen and claims it once its picture is live.
+  // a delayed press cannot answer a later Card. Hosted or controllable Local
+  // Take control also opens the Bot's screen and claims it once its picture is
+  // live; Local assistance records that the User finished the task directly.
   async function decideControlRequest(
     run: string,
     takeControl: boolean,
     localComputerId?: string | null,
     unavailable = false,
+    localAssistance = false,
   ): Promise<void> {
     if (deps.chat.takeover) return;
     const request = deps.chat.waits[run]?.request ?? null;
@@ -199,19 +202,33 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     }
     // The Space refuses a Local screen that lost control, but accepting first
     // would leave the Run waiting for a claim this client cannot make.
-    if (takeControl && !controlRequestCanControl(localComputerId)) {
+    if (takeControl && !localAssistance && !controlRequestCanControl(localComputerId)) {
       deps.updateShell({ error: controlRequestUnavailableError() });
       return;
     }
     const generation = deps.epochs.run();
     const chat = deps.chat.activeChat;
     controlRequestCancellation.current = null;
-    if (takeControl) setControlRequestIntent({ run, request });
+    if (takeControl && !localAssistance) setControlRequestIntent({ run, request });
     deps.updateChat({ takeover: { run, request, takeControl } });
     deps.updateShell({ error: null });
     try {
       const decision = await sendControlAnswer(run, request, takeControl, generation, unavailable);
       if (!decision) return;
+      if (localAssistance) {
+        // The Space resolves a Local request without screen control as
+        // handled. If an older or racing Space still accepted a claim, withdraw
+        // it rather than leaving the Run waiting for a Screen this client
+        // cannot open.
+        if (takeControl && decision.status === "taking_control") {
+          const waiting = deps.chat.waits[run];
+          if (waiting?.request === request && waiting.answer === "take_control") {
+            await sendControlAnswer(run, request, false, generation, true);
+          }
+          deps.updateShell({ error: controlRequestUnavailableError() });
+        }
+        return;
+      }
       // Claim the screen only for the answer the User pressed on a request
       // that is still taking control.
       if (takeControl && decision.status === "taking_control") {

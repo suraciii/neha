@@ -699,6 +699,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerChangeGeneration += 1;
     void refreshComputer(computer);
   };
+  commands.onWindowPreviewsChanged = (run, previews) => {
+    runActivity.noteWindowPreviews(run, previews);
+  };
   // Opening a Conversation is a lease change of its own: report it now rather
   // than waiting for the next renewal tick.
   createEffect(
@@ -976,6 +979,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     noteStartedAt: runActivity.noteStartedAt,
     noteWaiting: runActivity.noteWaiting,
     startedAtOf: runActivity.startedAtOf,
+    restoreWindowPreviews: runActivity.restoreWindowPreviews,
+    windowPreviewRevision: runActivity.windowPreviewRevision,
     setActivity,
     setStoppedActivity,
     activity,
@@ -1009,6 +1014,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
     isCurrentChat,
   } = runRuntime;
+
+  // Window-preview frames are ephemeral. A replacement socket cannot replay
+  // the ones missed while it was down, so a reconnect re-reads the active Run
+  // and merges its snapshot without replacing newer live metadata.
+  const beforePreviewReconnect = commands.onConnectionChange;
+  commands.onConnectionChange = (connected) => {
+    beforePreviewReconnect?.(connected);
+    if (!connected || (commands.connectionRevision?.() ?? 0) <= 1) return;
+    if (commands.supportsWindowPreviews?.() !== true) return;
+    const chat = activeConversation();
+    if (chat) void runRuntime.refreshActive(chat, epochs.run(), { run: true });
+  };
 
   const composer = createComposer({
     commands,
@@ -2189,6 +2206,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runRuntime.dispose();
     commands.onConnectionChange = null;
     commands.onComputerChanged = null;
+    commands.onWindowPreviewsChanged = null;
     computers.dispose();
     scheduler.dispose();
     paneHandoff.dispose();

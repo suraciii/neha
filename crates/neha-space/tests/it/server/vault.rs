@@ -2750,6 +2750,7 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full(serde_json::to_string(&started).unwrap()),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -2798,6 +2799,7 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
                         picture: None,
+                        ui_preview: None,
                     },
                 )
                 .await;
@@ -2833,6 +2835,7 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full(serde_json::to_string(&read).unwrap()),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;

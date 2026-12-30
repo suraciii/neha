@@ -6,7 +6,7 @@ import { ProtocolError } from "@/shared/lib/errors";
 import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/format";
 import { uuidv7 } from "@/shared/lib/primitives";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent, ServerFrame } from "../wire";
-import { PROTOCOL_VERSION } from "../wire";
+import { PROTOCOL_VERSION, windowPreviewsOf } from "../wire";
 
 interface Pending {
   resolve: (value: unknown) => void;
@@ -483,6 +483,11 @@ export class Commands {
   // Computer change it is ephemeral and carries no record cursor, so a client
   // that misses it reads the list again on its next open.
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
+  // A Run's complete process-local window metadata list changed. The list is
+  // ephemeral and carries no record cursor; an empty list clears that Run.
+  onWindowPreviewsChanged:
+    | ((run: string, previews: ReturnType<typeof windowPreviewsOf>) => void)
+    | null = null;
   // Another session of the same Account advanced a read watermark or toggled manual unread.
   onReadStateChanged: ((change: ReadStateChangeEvent) => void) | null = null;
   // The Space refused this build's protocol; the page is done until it reloads.
@@ -505,6 +510,7 @@ export class Commands {
   private subscribeTail = false;
   // The Space advertises persisted read watermarks (`read_state_v1`).
   private readStateSupported = false;
+  private windowPreviewsSupported = false;
 
   /** Whether the Space's hello has landed, so it speaks this build's protocol. */
   supportsAutomations(): boolean {
@@ -592,6 +598,11 @@ export class Commands {
   /** Whether the Space advertises persisted read watermarks (`read_state_v1`). */
   supportsReadState(): boolean {
     return this.readStateSupported;
+  }
+
+  /** Whether the Space advertises process-local window previews. */
+  supportsWindowPreviews(): boolean {
+    return this.windowPreviewsSupported;
   }
 
   /**
@@ -943,7 +954,7 @@ export class Commands {
           return;
         }
         if (this.following) this.following.frameSent = false;
-        // The client names only the four push opt-ins it reads; the Space's
+        // The client names only the push opt-ins it reads; the Space's
         // hello advertises the rest of the protocol vocabulary, and it
         // tolerates capability strings it does not know.
         const hello: ClientFrame = {
@@ -954,6 +965,7 @@ export class Commands {
             "computer_changes",
             "read_state_v1",
             "space_limits",
+            "window_previews",
           ],
         };
         const release = pageRelease();
@@ -980,6 +992,8 @@ export class Commands {
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
               this.readStateSupported =
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("read_state_v1");
+              this.windowPreviewsSupported =
+                Array.isArray(frame.capabilities) && frame.capabilities.includes("window_previews");
               const serverRelease =
                 typeof frame.release === "string" && frame.release.trim() !== ""
                   ? frame.release.trim()
@@ -1072,6 +1086,15 @@ export class Commands {
           case "background_processes_changed":
             if (typeof frame.computer === "string" && frame.computer !== "") {
               this.onBackgroundProcessesChanged?.(frame.computer);
+            }
+            return;
+          case "window_previews_changed":
+            if (
+              typeof frame.run === "string" &&
+              frame.run !== "" &&
+              Array.isArray(frame.window_previews)
+            ) {
+              this.onWindowPreviewsChanged?.(frame.run, windowPreviewsOf(frame.window_previews));
             }
             return;
           case "read_state_changed":

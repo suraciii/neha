@@ -51,6 +51,7 @@ class FakeSocket {
     "voice_input",
     "voice_speech",
     "voice_session",
+    "window_previews",
   ];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
@@ -248,6 +249,7 @@ afterEach(() => {
     "voice_input",
     "voice_speech",
     "voice_session",
+    "window_previews",
   ];
   FakeSocket.outdated = null;
   FakeSocket.holdHello = false;
@@ -284,6 +286,7 @@ describe("record subscription", () => {
     expect(commands.supportsVoiceSpeech()).toBe(false);
     expect(commands.supportsVoiceSession()).toBe(false);
     expect(commands.supportsOutgoingDraftEdits()).toBe(false);
+    expect(commands.supportsWindowPreviews()).toBe(false);
     expect(commands.serverProtocolVersion()).toBeNull();
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
@@ -299,12 +302,19 @@ describe("record subscription", () => {
     expect(commands.supportsVoiceSpeech()).toBe(true);
     expect(commands.supportsVoiceSession()).toBe(true);
     expect(commands.supportsOutgoingDraftEdits()).toBe(true);
+    expect(commands.supportsWindowPreviews()).toBe(true);
     expect(commands.serverProtocolVersion()).toBe(SERVER_PROTOCOL_VERSION);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: ["background_processes", "computer_changes", "read_state_v1", "space_limits"],
+      capabilities: [
+        "background_processes",
+        "computer_changes",
+        "read_state_v1",
+        "space_limits",
+        "window_previews",
+      ],
     });
     await commands.close();
   });
@@ -468,7 +478,13 @@ describe("record subscription", () => {
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: ["background_processes", "computer_changes", "read_state_v1", "space_limits"],
+      capabilities: [
+        "background_processes",
+        "computer_changes",
+        "read_state_v1",
+        "space_limits",
+        "window_previews",
+      ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
       cursor: "4",
@@ -562,6 +578,52 @@ describe("record subscription", () => {
     // Computer and must not reach a surface.
     expect(onBackgroundProcessesChanged).toHaveBeenCalledTimes(1);
     expect(onBackgroundProcessesChanged).toHaveBeenCalledWith("p1");
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onCursor).toHaveBeenCalledTimes(cursors);
+    await commands.close();
+  });
+
+  it("reports complete window-preview lists, including an empty clear, without a cursor", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onWindowPreviewsChanged = vi.fn();
+    const onCursor = vi.fn();
+    const onEvent = vi.fn();
+    const commands = new Commands();
+    commands.onWindowPreviewsChanged = onWindowPreviewsChanged;
+
+    await commands.subscribe({ onSnapshot: vi.fn(), onCursor, onEvent });
+    await Promise.resolve();
+    const socket = FakeSocket.instances[0];
+    if (!socket) throw new Error("no Space socket");
+    const cursors = onCursor.mock.calls.length;
+    socket.message({
+      type: "window_previews_changed",
+      run: "r1",
+      window_previews: [
+        {
+          id: "w1",
+          app_name: "Notes",
+          window_title: "Inbox",
+          state: "acted",
+          updated_at: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    socket.message({ type: "window_previews_changed", run: "r1", window_previews: [] });
+    socket.message({ type: "window_previews_changed", run: "", window_previews: [] });
+    socket.message({ type: "window_previews_changed", run: "r2", window_previews: {} });
+
+    expect(onWindowPreviewsChanged).toHaveBeenCalledTimes(2);
+    expect(onWindowPreviewsChanged).toHaveBeenNthCalledWith(1, "r1", [
+      {
+        id: "w1",
+        appName: "Notes",
+        windowTitle: "Inbox",
+        state: "acted",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    expect(onWindowPreviewsChanged).toHaveBeenNthCalledWith(2, "r1", []);
     expect(onEvent).not.toHaveBeenCalled();
     expect(onCursor).toHaveBeenCalledTimes(cursors);
     await commands.close();

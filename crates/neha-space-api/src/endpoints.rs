@@ -46,6 +46,7 @@ macro_rules! with_space_endpoints {
                 PUSH => "/api/push";
                 PUSH_SUBSCRIPTIONS => "/api/push/subscriptions";
                 RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE, runs_by_run_actions_by_action_image(run, action) => "/api/runs/{run}/actions/{action}/image";
+                RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW, runs_by_run_window_previews_by_preview(run, preview) => "/api/runs/{run}/window-previews/{preview}";
                 SCREENS_BY_BOT, screens_by_bot(bot) => "/api/screens/{bot}";
                 SHELL => "/api/shell";
                 SOCKET => "/api/socket";

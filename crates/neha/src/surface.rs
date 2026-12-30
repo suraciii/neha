@@ -69,7 +69,7 @@ pub use runs::{
     ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
     RunListItem, RunListResult, RunSummary, RunSummaryAction, RunSummaryActionCount, RunTrace,
     RunTraceResult, RunUsageResult, StepReasoningDetail, TraceAction, TraceDirection,
-    TraceReasoning, TraceStep, TraceText,
+    TraceReasoning, TraceStep, TraceText, WindowPreviewState, WindowPreviewView,
 };
 pub use usage::{
     AccountCreditSummary, BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus,
@@ -79,7 +79,7 @@ pub use usage::{
 };
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 51;
+pub const PROTOCOL_VERSION: u16 = 52;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -181,6 +181,10 @@ pub const SPACE_LIMITS_CAPABILITY: &str = "space_limits";
 /// Only a client that also names this capability in `hello` receives
 /// [`ServerFrame::ReadStateChanged`].
 pub const READ_STATE_CAPABILITY: &str = "read_state_v1";
+
+/// The capability a client names to receive process-local application window
+/// previews and [`ServerFrame::WindowPreviewsChanged`].
+pub const WINDOW_PREVIEWS_CAPABILITY: &str = "window_previews";
 
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
@@ -314,6 +318,16 @@ pub enum ServerFrame {
     BackgroundProcessesChanged {
         /// The Computer whose processes changed.
         computer: Id,
+    },
+    /// A Run's process-local application window previews changed.
+    ///
+    /// Only the acting User who can still read the Run's Conversation receives
+    /// this frame, and only after naming `window_previews` in `hello`.
+    WindowPreviewsChanged {
+        /// The Run whose current, complete preview list changed.
+        run: Id,
+        /// The current metadata, newest first.
+        window_previews: Vec<WindowPreviewView>,
     },
     /// One of the caller's own Conversations or Threads changed read state on
     /// another session.

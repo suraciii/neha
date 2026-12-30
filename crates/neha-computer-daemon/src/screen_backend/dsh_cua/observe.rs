@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use base64::Engine as _;
 use neha::computer::{
     APP_NOT_AUTHORIZED_CODE, AppAction, AppModifier, AppMouseButton, AppSelectionType,
-    FOREGROUND_NOT_ALLOWED_CODE, MAX_TYPE_CHARS, PROTECTED_APP_REFUSAL, canonical_app_id_for,
-    protected_credential_app,
+    FOREGROUND_NOT_ALLOWED_CODE, MAX_TYPE_CHARS, PROTECTED_APP_REFUSAL, WindowPreview,
+    canonical_app_id_for, protected_credential_app,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -34,6 +34,7 @@ pub(super) struct ObserveRequest<'a> {
     pub show_diff: bool,
     pub include_menus: bool,
     pub screenshot: bool,
+    pub preview: bool,
     pub max_elements: Option<u32>,
     pub authorized_app_id: Option<&'a str>,
 }
@@ -48,6 +49,30 @@ const MAX_OBSERVE_ELEMENTS: u32 = 5000;
 const MAX_PNG_EDGE: u32 = 16_384;
 /// Largest clipboard byte budget passed to macOS `paste`.
 const PASTE_MAX_CLIPBOARD_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The preview-only screenshot budget. This is passed directly to the shared
+/// connection request; it never changes the helper's global screenshot timeout.
+const PREVIEW_TIMEOUT_MS: u64 = 800;
+
+/// One observation's Model output and independent User preview.
+#[derive(Debug)]
+pub(super) struct ObserveOutput {
+    pub text: String,
+    pub picture: Option<neha_computer::picture::Picture>,
+    pub preview: Option<WindowPreview>,
+    /// The preview request lost its shared connection. The agent must forget
+    /// that connection so the next `app_windows` reconnects.
+    pub connection_failed: bool,
+}
+
+/// One successful action's text and independent User preview.
+#[derive(Debug)]
+pub(super) struct ActionOutput {
+    pub text: String,
+    pub preview: Option<WindowPreview>,
+    /// A preview-only failure must not turn a successful action into an error.
+    pub connection_failed: bool,
+}
 
 async fn call<S>(
     connection: &SharedConnection<S>,
@@ -268,12 +293,29 @@ fn update_window_maps(
 ) {
     let keep = |window: &WindowInfo| !window.cache_only || Some(window.id.as_str()) == selected;
     if exhaustive {
-        state
+        let closed: Vec<String> = state
             .windows
-            .retain(|id, owner| owner != app_ref || windows.iter().any(|w| &w.id == id && keep(w)));
+            .iter()
+            .filter(|(id, owner)| {
+                owner.as_str() == app_ref
+                    && !windows
+                        .iter()
+                        .any(|window| &window.id == *id && keep(window))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for window in closed {
+            state.windows.remove(&window);
+            state.window_titles.remove(&window);
+            state.preview_attempts.remove(&window);
+        }
     }
     for window in windows.iter().filter(|window| keep(window)) {
         state.windows.insert(window.id.clone(), app_ref.to_owned());
+        state.window_titles.insert(
+            window.id.clone(),
+            (!window.title.is_empty()).then(|| window.title.clone()),
+        );
     }
     if !exhaustive {
         return;
@@ -1432,7 +1474,8 @@ pub(super) async fn perform_action<S>(
     action: &AppAction,
     authorized_app_id: Option<&str>,
     allow_foreground: bool,
-) -> Result<String, NativeError>
+    preview: bool,
+) -> Result<ActionOutput, NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -1441,7 +1484,11 @@ where
             return Err(invalid("wait must be 1 to 25000 milliseconds"));
         }
         tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
-        return Ok("done".to_owned());
+        return Ok(ActionOutput {
+            text: "done".to_owned(),
+            preview: None,
+            connection_failed: false,
+        });
     }
     // A non-wait action starts a new scope; targeted steps record their own
     // app/window below. Drain new activity into the queue and compare only
@@ -1449,6 +1496,7 @@ where
     // windows stay queued for their own checks and observations.
     state.last_scope = None;
     refresh_activity(connection, config, state).await?;
+    let mut completion_note = None;
     match action {
         AppAction::Click {
             target,
@@ -1918,7 +1966,7 @@ where
             }
             let result = call(connection, config, "show", params).await?;
             if result.get("foregroundChanged").and_then(Value::as_bool) == Some(true) {
-                return Ok("done (foreground changed)".to_owned());
+                completion_note = Some("done (foreground changed)".to_owned());
             }
         }
         AppAction::Activate => {
@@ -1941,12 +1989,72 @@ where
             )
             .await?;
             if result.get("foregroundChanged").and_then(Value::as_bool) == Some(true) {
-                return Ok("done (foreground changed)".to_owned());
+                completion_note = Some("done (foreground changed)".to_owned());
             }
         }
         AppAction::Wait { .. } => unreachable!("wait handled before activity check"),
     }
-    Ok("done".to_owned())
+    let text = completion_note.unwrap_or_else(|| "done".to_owned());
+    let mut ui_preview = None;
+    let mut connection_failed = false;
+    if preview && authorized_app_id.is_some() {
+        let scope = match action {
+            AppAction::Click {
+                target: Some(target),
+                ..
+            }
+            | AppAction::Hover {
+                target: Some(target),
+                ..
+            }
+            | AppAction::Scroll {
+                target: Some(target),
+                ..
+            }
+            | AppAction::Type {
+                target: Some(target),
+                ..
+            }
+            | AppAction::Paste {
+                target: Some(target),
+                ..
+            }
+            | AppAction::SetValue { target, .. }
+            | AppAction::SelectText { target, .. }
+            | AppAction::Invoke { target }
+            | AppAction::PerformAction { target, .. } => {
+                resolve_target_scope(state, target, app_context, window_context)
+                    .map(|target| (target.app_ref, target.app_handle, target.window_id))
+            }
+            AppAction::Click { target: None, .. }
+            | AppAction::Hover { target: None, .. }
+            | AppAction::Scroll { target: None, .. }
+            | AppAction::Drag { .. } => {
+                resolve_point_scope(connection, state, config, app_context, window_context)
+                    .await
+                    .map(|(app, handle, window)| (app, handle, Some(window)))
+            }
+            AppAction::Type { target: None, .. }
+            | AppAction::Paste { target: None, .. }
+            | AppAction::Key { .. }
+            | AppAction::Show
+            | AppAction::Activate => {
+                resolve_app_scope(connection, state, config, app_context, window_context).await
+            }
+            AppAction::Wait { .. } => unreachable!("wait handled before activity check"),
+        };
+        if let Ok((app_ref, app_handle, window)) = scope {
+            let (captured, failed) =
+                capture_preview(connection, state, &app_ref, &app_handle, window.as_deref()).await;
+            ui_preview = captured;
+            connection_failed = failed;
+        }
+    }
+    Ok(ActionOutput {
+        text,
+        preview: ui_preview,
+        connection_failed,
+    })
 }
 
 /// Blindly types a Vault secret into one observed element.
@@ -2050,7 +2158,7 @@ pub(super) async fn observe<S>(
     state: &mut BotAppState,
     config: &ClientConfig,
     request: ObserveRequest<'_>,
-) -> Result<(String, Option<neha_computer::picture::Picture>), NativeError>
+) -> Result<ObserveOutput, NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -2424,6 +2532,9 @@ where
     text.push_str(&body);
 
     let mut picture = None;
+    let mut preview = None;
+    let mut connection_failed = false;
+    let wants_preview = request.preview && request.authorized_app_id.is_some();
     if request.screenshot {
         let chosen_window = match &selected_window {
             Some(window) => Some(window.clone()),
@@ -2443,6 +2554,8 @@ where
                 text.push_str("Screenshot skipped: no targetable window was observed.\n");
             }
             Some(window) => {
+                let include_preview =
+                    wants_preview && state.begin_preview(&window, std::time::Instant::now());
                 match call(
                     connection,
                     config,
@@ -2455,7 +2568,7 @@ where
                     Err(error) => {
                         text.push_str(&format!("Screenshot failed: {}\n", error.to_message()));
                     }
-                    Ok(value) => match decode_screenshot(&value, &window).await {
+                    Ok(value) => match decode_screenshot(&value, &window, include_preview).await {
                         Ok(decoded) => {
                             state.coordinates.screenshot(
                                 &app_handle,
@@ -2473,6 +2586,18 @@ where
                                 format_dimension(decoded.bounds_height),
                             ));
                             picture = Some(decoded.picture);
+                            if include_preview {
+                                preview = decoded.preview.map(|picture| WindowPreview {
+                                    window_id: window.clone(),
+                                    app_name: app_name(state, &app_ref),
+                                    window_title: state
+                                        .window_titles
+                                        .get(&window)
+                                        .cloned()
+                                        .flatten(),
+                                    picture: neha_computer::picture::wire_picture(&picture),
+                                });
+                            }
                         }
                         Err(error) => {
                             text.push_str(&format!("Screenshot failed: {}\n", error.to_message()));
@@ -2483,8 +2608,36 @@ where
         }
     }
 
+    if !request.screenshot && wants_preview {
+        let window = selected_window
+            .clone()
+            .or_else(|| {
+                object
+                    .get("focusedWindowId")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .filter(|window| {
+                        state_windows
+                            .iter()
+                            .any(|candidate| &candidate.id == window)
+                    })
+            })
+            .or_else(|| preferred_window(&state_windows));
+        if let Some(window) = window {
+            let (captured, failed) =
+                capture_preview(connection, state, &app_ref, &app_handle, Some(&window)).await;
+            preview = captured;
+            connection_failed = failed;
+        }
+    }
+
     truncate_text(&mut text, MAX_OBSERVE_TEXT_BYTES);
-    Ok((text, picture))
+    Ok(ObserveOutput {
+        text,
+        picture,
+        preview,
+        connection_failed,
+    })
 }
 
 fn format_dimension(value: f64) -> String {
@@ -2497,6 +2650,7 @@ fn format_dimension(value: f64) -> String {
 
 struct DecodedScreenshot {
     picture: neha_computer::picture::Picture,
+    preview: Option<neha_computer::picture::Picture>,
     bounds_width: f64,
     bounds_height: f64,
 }
@@ -2573,6 +2727,71 @@ fn validate_screenshot(
     })
 }
 
+/// Captures one preview without allowing a failure to change the action's
+/// result. A fatal request failure is reported so the agent drops the shared
+/// connection; its late reply then cannot enter a later request's stream.
+async fn capture_preview<S>(
+    connection: &SharedConnection<S>,
+    state: &mut BotAppState,
+    app_ref: &str,
+    app_handle: &str,
+    window: Option<&str>,
+) -> (Option<WindowPreview>, bool)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let owned_window = match window {
+        Some(window) => Some(window.to_owned()),
+        None => {
+            let mut known: Vec<String> = state
+                .windows
+                .iter()
+                .filter(|(_, owner)| owner.as_str() == app_ref)
+                .map(|(window, _)| window.clone())
+                .collect();
+            known.sort();
+            if let Some(window) =
+                latest_observed_window(state, app_ref).or_else(|| known.first().cloned())
+            {
+                Some(window)
+            } else {
+                // Never issue an unbounded window-list request from the
+                // preview path: the action must stay inside the preview
+                // budget, so an unknown window simply has no preview.
+                return (None, false);
+            }
+        }
+    };
+    let Some(window) = owned_window else {
+        return (None, false);
+    };
+    if !state.begin_preview(&window, std::time::Instant::now()) {
+        return (None, false);
+    }
+    let result = connection
+        .request(
+            "screenshot",
+            json!({"appHandle": app_handle, "windowId": window}),
+            PREVIEW_TIMEOUT_MS,
+        )
+        .await;
+    match result {
+        Ok(value) => match decode_screenshot(&value, &window, true).await {
+            Ok(decoded) => (
+                decoded.preview.map(|picture| WindowPreview {
+                    window_title: state.window_titles.get(&window).cloned().flatten(),
+                    app_name: app_name(state, app_ref),
+                    window_id: window,
+                    picture: neha_computer::picture::wire_picture(&picture),
+                }),
+                false,
+            ),
+            Err(_) => (None, false),
+        },
+        Err(error) => (None, error.fatal),
+    }
+}
+
 /// Decodes the native screenshot's PNG bytes and encodes the bounded picture.
 ///
 /// Runs on the blocking pool: decoding a screenshot and encoding a JPEG are
@@ -2581,7 +2800,14 @@ fn decode_screenshot_png(
     data: &str,
     pixel_width: u32,
     pixel_height: u32,
-) -> Result<neha_computer::picture::Picture, NativeError> {
+    include_preview: bool,
+) -> Result<
+    (
+        neha_computer::picture::Picture,
+        Option<neha_computer::picture::Picture>,
+    ),
+    NativeError,
+> {
     let max_base64 = MAX_SCREENSHOT_PNG_BYTES.div_ceil(3) * 4;
     if data.len() > max_base64 {
         return Err(NativeError::refused(
@@ -2623,19 +2849,35 @@ fn decode_screenshot_png(
         ));
     }
     let rgb = decoded.to_rgb8();
-    neha_computer::picture::encode_picture_owned(rgb.into_raw(), pixel_width, pixel_height).map_err(
-        |error| {
-            NativeError::refused(
-                "SCREENSHOT_IMAGE_FAILED",
-                format!("the native screenshot could not be encoded: {error}"),
-            )
-        },
-    )
+    let encode_model = |rgb: image::RgbImage| {
+        neha_computer::picture::encode_picture_owned(rgb.into_raw(), pixel_width, pixel_height)
+            .map_err(|error| {
+                NativeError::refused(
+                    "SCREENSHOT_IMAGE_FAILED",
+                    format!("the native screenshot could not be encoded: {error}"),
+                )
+            })
+    };
+    if include_preview {
+        let picture = encode_model(rgb.clone())?;
+        // Preview encoding is best-effort: a preview codec failure must never
+        // discard the Model picture that already succeeded.
+        let preview = neha_computer::picture::encode_preview_picture_owned(
+            rgb.into_raw(),
+            pixel_width,
+            pixel_height,
+        )
+        .ok();
+        Ok((picture, preview))
+    } else {
+        Ok((encode_model(rgb)?, None))
+    }
 }
 
 async fn decode_screenshot(
     value: &Value,
     expected_window: &str,
+    include_preview: bool,
 ) -> Result<DecodedScreenshot, NativeError> {
     let ScreenshotAnswer {
         data,
@@ -2644,7 +2886,7 @@ async fn decode_screenshot(
         bounds,
     } = validate_screenshot(value, expected_window)?;
     let picture = tokio::task::spawn_blocking(move || {
-        decode_screenshot_png(&data, pixel_width, pixel_height)
+        decode_screenshot_png(&data, pixel_width, pixel_height, include_preview)
     })
     .await
     .map_err(|error| {
@@ -2654,7 +2896,8 @@ async fn decode_screenshot(
         )
     })??;
     Ok(DecodedScreenshot {
-        picture,
+        picture: picture.0,
+        preview: picture.1,
         bounds_width: bounds.width,
         bounds_height: bounds.height,
     })
@@ -3357,6 +3600,7 @@ mod helper_tests {
             screenshot,
             max_elements: Some(100),
             authorized_app_id: None,
+            preview: false,
         }
     }
 
@@ -3370,6 +3614,7 @@ mod helper_tests {
             screenshot: false,
             max_elements: Some(100),
             authorized_app_id: None,
+            preview: false,
         }
     }
 
@@ -3383,6 +3628,204 @@ mod helper_tests {
             count: 1,
             modifiers: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_preview_only_observe_keeps_the_model_picture_empty() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+
+        let output = observe(
+            &connection,
+            &mut state,
+            &config,
+            ObserveRequest {
+                preview: true,
+                authorized_app_id: Some("com.apple.notes"),
+                ..observe_request(None, false)
+            },
+        )
+        .await
+        .unwrap();
+        assert!(output.picture.is_none());
+        let preview = output.preview.expect("a preview-only capture");
+        assert_eq!(preview.window_id, "w1");
+        assert_eq!(preview.app_name, "Notes");
+        assert_eq!(preview.window_title.as_deref(), Some("Doc"));
+        assert!(preview.picture.width <= 640 && preview.picture.height <= 640);
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "screenshot")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_model_screenshot_never_causes_a_second_preview_capture() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let base = base_handler(Arc::clone(&windows), Arc::clone(&activity));
+        let helper = FakeHelper::start(move |method, params| {
+            if method == "screenshot" {
+                return Err((
+                    "NATIVE_OPERATION".to_owned(),
+                    "the window could not be captured".to_owned(),
+                ));
+            }
+            base(method, params)
+        })
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+
+        let output = observe(
+            &connection,
+            &mut state,
+            &config,
+            ObserveRequest {
+                preview: true,
+                authorized_app_id: Some("com.apple.notes"),
+                ..observe_request(None, true)
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            output.text.contains("Screenshot failed:"),
+            "{}",
+            output.text
+        );
+        assert!(output.picture.is_none());
+        assert!(output.preview.is_none());
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "screenshot")
+                .count(),
+            1,
+            "a failed model capture is not retried for a preview"
+        );
+    }
+
+    #[tokio::test]
+    async fn waits_user_activity_and_action_errors_never_capture_a_preview() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(scripted_activity(
+            base_handler(Arc::clone(&windows), Arc::clone(&activity)),
+            vec![vec![], vec![], vec![activity_row("w1")]],
+        ))
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &click_target("@obs-1:e4"),
+            Some("com.apple.notes"),
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "USER_ACTIVE");
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &click_target("@obs-1:e9"),
+            Some("com.apple.notes"),
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "STALE_SNAPSHOT");
+        let waited = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            None,
+            None,
+            &AppAction::Wait { ms: 1 },
+            Some("com.apple.notes"),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(waited.preview.is_none());
+        assert!(
+            !helper
+                .requests()
+                .iter()
+                .any(|(method, _)| method == "screenshot"),
+            "neither USER_ACTIVE nor another error captures pixels"
+        );
+    }
+
+    #[test]
+    fn closing_a_window_forgets_its_preview_throttle_and_title() {
+        let mut state = BotAppState::default();
+        update_window_maps(
+            &mut state,
+            "app-1",
+            &[WindowInfo {
+                id: "w1".to_owned(),
+                title: "Doc".to_owned(),
+                bounds: Bounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 800.0,
+                    height: 600.0,
+                },
+                on_screen: true,
+                on_current_space: Some(true),
+                cache_only: false,
+            }],
+            None,
+            true,
+        );
+        assert!(state.begin_preview("w1", std::time::Instant::now()));
+        assert_eq!(state.window_titles.get("w1"), Some(&Some("Doc".to_owned())));
+
+        update_window_maps(&mut state, "app-1", &[], None, true);
+        assert!(!state.windows.contains_key("w1"));
+        assert!(!state.preview_attempts.contains_key("w1"));
+        assert!(!state.window_titles.contains_key("w1"));
     }
 
     #[tokio::test]
@@ -3409,7 +3852,7 @@ mod helper_tests {
         assert_eq!(record["accessible"], true);
         assert_eq!(record["is_on_screen"], true);
 
-        let (text, picture) = observe(
+        let output = observe(
             &connection,
             &mut state,
             &config,
@@ -3417,6 +3860,8 @@ mod helper_tests {
         )
         .await
         .unwrap();
+        let text = output.text;
+        let picture = output.picture;
         assert!(
             text.contains("app: app-1 (Notes)  window: w1  snapshot: obs-1"),
             "{text}"
@@ -3452,9 +3897,11 @@ mod helper_tests {
                 &click_target("@obs-1:e4"),
                 None,
                 false,
+                false,
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .text,
             "done"
         );
         assert_eq!(
@@ -3475,9 +3922,11 @@ mod helper_tests {
                 },
                 None,
                 false,
+                false,
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .text,
             "done"
         );
         let requests = helper.requests();
@@ -3519,7 +3968,7 @@ mod helper_tests {
         list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
-        let (filtered, picture) = observe(
+        let output = observe(
             &connection,
             &mut state,
             &config,
@@ -3527,6 +3976,8 @@ mod helper_tests {
         )
         .await
         .unwrap();
+        let filtered = output.text;
+        let picture = output.picture;
         assert!(picture.is_none());
         assert!(
             filtered.contains("@obs-1:e0 AXWindow \"Doc\""),
@@ -3543,7 +3994,7 @@ mod helper_tests {
         );
 
         // A second observation for the same scope replaces obs-1.
-        let (second, _) = observe(
+        let output = observe(
             &connection,
             &mut state,
             &config,
@@ -3551,7 +4002,7 @@ mod helper_tests {
         )
         .await
         .unwrap();
-        assert!(second.contains("snapshot: obs-2"), "{second}");
+        assert!(output.text.contains("snapshot: obs-2"), "{}", output.text);
         let error = perform_action(
             &connection,
             &mut state,
@@ -3560,6 +4011,7 @@ mod helper_tests {
             Some("w1"),
             &click_target("@obs-1:e4"),
             None,
+            false,
             false,
         )
         .await
@@ -3576,6 +4028,7 @@ mod helper_tests {
             Some("w1"),
             &click_target("@obs-2:e99"),
             None,
+            false,
             false,
         )
         .await
@@ -3632,6 +4085,7 @@ mod helper_tests {
             &click_target("@obs-1:e4"),
             None,
             false,
+            false,
         )
         .await
         .unwrap_err();
@@ -3666,9 +4120,11 @@ mod helper_tests {
                 &AppAction::Wait { ms: 1 },
                 None,
                 false,
+                false,
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .text,
             "done"
         );
         // A new observation covers the target window's retained row.
@@ -3691,9 +4147,11 @@ mod helper_tests {
                 &click_target("@obs-2:e4"),
                 None,
                 false,
+                false,
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .text,
             "done"
         );
     }
@@ -3731,6 +4189,7 @@ mod helper_tests {
             Some("w1"),
             &click_target("@obs-1:e4"),
             None,
+            false,
             false,
         )
         .await
@@ -4010,7 +4469,7 @@ mod helper_tests {
         assert_eq!(listed_ids, ["w1", "w2"], "cache-only windows stay private");
         assert_eq!(state.windows.get("w-cache"), None);
 
-        let (text, picture) = observe(
+        let output = observe(
             &connection,
             &mut state,
             &config,
@@ -4023,10 +4482,13 @@ mod helper_tests {
                 screenshot: false,
                 max_elements: Some(100),
                 authorized_app_id: None,
+                preview: false,
             },
         )
         .await
         .unwrap();
+        let text = output.text;
+        let picture = output.picture;
         assert!(picture.is_none());
         assert!(text.contains("window: w1"), "{text}");
         assert!(text.contains("Windows needs a window scope"), "{text}");
@@ -4043,6 +4505,7 @@ mod helper_tests {
             &click_target("@obs-1:e42/-7/9"),
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -4057,6 +4520,7 @@ mod helper_tests {
                 text: "hello".to_owned(),
             },
             None,
+            false,
             false,
         )
         .await
@@ -4073,6 +4537,7 @@ mod helper_tests {
             },
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -4087,6 +4552,7 @@ mod helper_tests {
                 text: "line one\nline two".to_owned(),
             },
             None,
+            false,
             false,
         )
         .await
@@ -4111,6 +4577,7 @@ mod helper_tests {
             None,
             &click_target("@obs-1:e42/-7/9]"),
             None,
+            false,
             false,
         )
         .await
@@ -4212,6 +4679,7 @@ mod helper_tests {
                 screenshot: false,
                 max_elements: Some(100),
                 authorized_app_id: None,
+                preview: false,
             },
         )
         .await
@@ -4233,6 +4701,7 @@ mod helper_tests {
                 text: "hello".to_owned(),
             },
             None,
+            false,
             false,
         )
         .await
@@ -4281,6 +4750,7 @@ mod helper_tests {
             },
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -4295,6 +4765,7 @@ mod helper_tests {
                 text: "world".to_owned(),
             },
             None,
+            false,
             false,
         )
         .await
@@ -4311,6 +4782,7 @@ mod helper_tests {
             },
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -4325,6 +4797,7 @@ mod helper_tests {
                 text: "pasted".to_owned(),
             },
             None,
+            false,
             false,
         )
         .await
@@ -4344,6 +4817,7 @@ mod helper_tests {
                 delta_y: 2,
             },
             None,
+            false,
             false,
         )
         .await
@@ -4516,9 +4990,11 @@ mod helper_tests {
                 &click_target("@obs-1:e4"),
                 None,
                 false,
+                false,
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .text,
             "done"
         );
         let queued: Vec<&str> = state
@@ -4626,6 +5102,7 @@ mod helper_tests {
             &click_target("@obs-1:e4"),
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -4638,10 +5115,12 @@ mod helper_tests {
             screenshot: false,
             max_elements: Some(100),
             authorized_app_id: None,
+            preview: false,
         };
-        let (first, _) = observe(&connection, &mut state, &config, trailing())
+        let output = observe(&connection, &mut state, &config, trailing())
             .await
             .unwrap();
+        let first = output.text;
         assert!(
             first.contains("app: app-1") && first.contains("AXWindow \"Notes\""),
             "the trailing observation follows the step target: {first}"
@@ -4656,12 +5135,14 @@ mod helper_tests {
             &click_target("@obs-2:e4"),
             None,
             false,
+            false,
         )
         .await
         .unwrap();
-        let (second, _) = observe(&connection, &mut state, &config, trailing())
+        let output = observe(&connection, &mut state, &config, trailing())
             .await
             .unwrap();
+        let second = output.text;
         assert!(
             second.contains("app: app-2") && second.contains("AXWindow \"Terminal\""),
             "the trailing observation follows the target's own app: {second}"
@@ -4695,6 +5176,7 @@ mod helper_tests {
                 modifiers: Vec::new(),
             },
             None,
+            false,
             false,
         )
         .await
@@ -4732,7 +5214,7 @@ mod helper_tests {
         )
         .await
         .unwrap();
-        let (text, _) = observe(
+        let output = observe(
             &connection,
             &mut state,
             &config,
@@ -4745,10 +5227,12 @@ mod helper_tests {
                 screenshot: false,
                 max_elements: Some(100),
                 authorized_app_id: None,
+                preview: false,
             },
         )
         .await
         .unwrap();
+        let text = output.text;
         assert!(text.contains("app: app-1"), "{text}");
         assert!(text.contains("window: w1"), "{text}");
         assert!(text.contains("snapshot: obs-2"), "{text}");
@@ -4837,6 +5321,7 @@ mod helper_tests {
             screenshot: false,
             max_elements: Some(100),
             authorized_app_id: authorized,
+            preview: false,
         };
         let states_before = helper
             .requests()
@@ -4888,6 +5373,7 @@ mod helper_tests {
             &click_target("@obs-2:e4"),
             Some("name:other"),
             false,
+            false,
         )
         .await
         .unwrap_err();
@@ -4909,6 +5395,7 @@ mod helper_tests {
             Some("w1"),
             &click_target("@obs-2:e4"),
             Some("com.apple.notes"),
+            false,
             false,
         )
         .await
@@ -4957,6 +5444,7 @@ mod helper_tests {
             &AppAction::Activate,
             Some("com.apple.notes"),
             false,
+            false,
         )
         .await
         .unwrap_err();
@@ -4979,6 +5467,7 @@ mod helper_tests {
             &AppAction::Activate,
             Some("com.apple.notes"),
             true,
+            false,
         )
         .await
         .unwrap();
@@ -4992,6 +5481,7 @@ mod helper_tests {
             None,
             &AppAction::Activate,
             None,
+            false,
             false,
         )
         .await
@@ -5071,6 +5561,7 @@ mod helper_tests {
             screenshot: false,
             max_elements: Some(100),
             authorized_app_id: Some("com.apple.notes"),
+            preview: false,
         };
         let states_before = helper
             .requests()
@@ -5157,6 +5648,7 @@ mod helper_tests {
             screenshot: true,
             max_elements: Some(100),
             authorized_app_id: None,
+            preview: false,
         };
         let error = observe(&connection, &mut state, &config, observe_request)
             .await
@@ -5171,6 +5663,7 @@ mod helper_tests {
             Some("w1"),
             &click_target("@obs-1:e4"),
             None,
+            false,
             false,
         )
         .await
@@ -5195,6 +5688,7 @@ mod helper_tests {
             None,
             &AppAction::Activate,
             None,
+            false,
             false,
         )
         .await

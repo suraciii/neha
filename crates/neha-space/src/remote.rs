@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use neha::computer::ScreenCommand;
+use neha::computer::{ScreenCommand, WindowPreview};
 use neha::id::Id;
 use neha_computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, HostFrame, Picture, ToolOutput,
@@ -845,6 +845,9 @@ pub struct RemoteRuntime {
     /// runs another action. Most actions make at most one; a document render
     /// may return several.
     picture: std::sync::Mutex<Vec<Picture>>,
+    /// The last action's User-facing window preview, outside the Model picture
+    /// slot. The Run takes it immediately after the action returns.
+    ui_preview: std::sync::Mutex<Option<WindowPreview>>,
     /// Whether this Computer is a Hosted one billed by wake time.
     ///
     /// A Hosted background process carries its lifetime limit in the start
@@ -880,6 +883,7 @@ impl RemoteRuntime {
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(Vec::new()),
+            ui_preview: std::sync::Mutex::new(None),
             hosted: false,
             has_bound_once: std::sync::atomic::AtomicBool::new(true),
         }
@@ -922,6 +926,7 @@ impl RemoteRuntime {
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(Vec::new()),
+            ui_preview: std::sync::Mutex::new(None),
             hosted: false,
             has_bound_once: std::sync::atomic::AtomicBool::new(false),
         }
@@ -1398,6 +1403,12 @@ impl RemoteRuntime {
         allow_wake: bool,
     ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
+            // A preview belongs to one action alone. Clear it before any bind
+            // or validation can return early, so a previous frame can never be
+            // credited to this action.
+            if let Ok(mut slot) = self.ui_preview.lock() {
+                *slot = None;
+            }
             // The picture a result may carry belongs to this action alone, and
             // only a screenshot, an image file read, or a document render
             // makes one. The kind is read before the action leaves, so nothing
@@ -1556,34 +1567,40 @@ impl RemoteRuntime {
             // A document result answers a document action only: any other
             // action that receives one is refused, and its pictures never
             // reach the Model.
-            let (result, pictures) = match answer {
-                Ok(RequestAttempt::Answered(Answer::ActionResult { result, picture })) => {
-                    (result, picture.into_iter().collect::<Vec<_>>())
-                }
+            let (result, pictures, ui_preview) = match answer {
+                Ok(RequestAttempt::Answered(Answer::ActionResult {
+                    result,
+                    picture,
+                    ui_preview,
+                })) => (result, picture.into_iter().collect::<Vec<_>>(), ui_preview),
                 Ok(RequestAttempt::Answered(Answer::DocumentResult { result, pictures }))
                     if document =>
                 {
-                    (result, pictures)
+                    (result, pictures, None)
                 }
                 Ok(RequestAttempt::Answered(Answer::DocumentResult { .. })) => (
                     ActionResult::failed("the Computer answered an action with a document result"),
                     Vec::new(),
+                    None,
                 ),
                 Ok(RequestAttempt::Answered(Answer::Bytes(_))) => (
                     ActionResult::failed("the Computer answered an action with bytes"),
                     Vec::new(),
+                    None,
                 ),
                 Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => (
                     ActionResult::failed(
                         "the Computer answered an action with a screen size answer",
                     ),
                     Vec::new(),
+                    None,
                 ),
                 Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => (
                     ActionResult::failed(
                         "the Computer answered an action with a working directory answer",
                     ),
                     Vec::new(),
+                    None,
                 ),
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
@@ -1594,15 +1611,17 @@ impl RemoteRuntime {
                         "the Computer answered an action with a Computer MCP answer",
                     ),
                     Vec::new(),
+                    None,
                 ),
                 Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
-                    (ActionResult::failed(message), Vec::new())
+                    (ActionResult::failed(message), Vec::new(), None)
                 }
                 Ok(RequestAttempt::Answered(Answer::Gone(message))) => {
                     if read_only {
                         (
                             ActionResult::failed(self.offline_action_message(&message)),
                             Vec::new(),
+                            None,
                         )
                     } else {
                         (
@@ -1613,6 +1632,7 @@ impl RemoteRuntime {
                                 usage: Box::new(neha::usage::Usage::default()),
                             },
                             Vec::new(),
+                            None,
                         )
                     }
                 }
@@ -1624,6 +1644,7 @@ impl RemoteRuntime {
                         (
                             ActionResult::failed(self.offline_action_message(OFFLINE)),
                             Vec::new(),
+                            None,
                         )
                     } else {
                         (
@@ -1634,6 +1655,7 @@ impl RemoteRuntime {
                                 usage: Box::new(neha::usage::Usage::default()),
                             },
                             Vec::new(),
+                            None,
                         )
                     }
                 }
@@ -1647,12 +1669,18 @@ impl RemoteRuntime {
                             usage: Box::new(neha::usage::Usage::default()),
                         },
                         Vec::new(),
+                        None,
                     )
                 }
             };
             zeroize_action_secret(&mut action);
             self.keep_pictures(may_carry_picture, result.status, pictures)
                 .await;
+            if result.status == ActionStatus::Succeeded
+                && let Ok(mut slot) = self.ui_preview.lock()
+            {
+                *slot = ui_preview;
+            }
             result
         }
     }
@@ -1676,6 +1704,14 @@ fn zeroize_action_secret(action: &mut Action) {
 }
 
 impl RemoteRuntime {
+    /// Takes the User-facing preview produced by the last action.
+    ///
+    /// This is deliberately separate from [`ComputerRuntime::take_pictures`]:
+    /// previews must never become Model input.
+    pub(crate) fn take_ui_preview(&self) -> Option<WindowPreview> {
+        self.ui_preview.lock().ok().and_then(|mut slot| slot.take())
+    }
+
     /// Serves one managed process call on this Computer.
     ///
     /// A start carries this action's environment and file credentials to the

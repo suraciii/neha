@@ -23,6 +23,7 @@ import type {
   RunWait,
   SubscriptionHandlers,
   UrlPreviewRequest,
+  WindowPreviewView,
 } from "@/shared/api";
 import { compareSeq } from "@/shared/lib/primitives";
 import {
@@ -157,6 +158,7 @@ export class FakeCommands {
   onOutdated: ((release: string | null) => void) | null = null;
   onComputerChanged: ((computer: string) => void) | null = null;
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
+  onWindowPreviewsChanged: ((run: string, previews: WindowPreviewView[]) => void) | null = null;
   onReadStateChanged:
     | ((change: {
         conversation: string;
@@ -218,6 +220,10 @@ export class FakeCommands {
 
   supportsReadState(): boolean {
     return space.readStateSupported;
+  }
+
+  supportsWindowPreviews(): boolean {
+    return true;
   }
 
   /**
@@ -1340,6 +1346,7 @@ export class FakeCommands {
           })),
           plan: known.plan ?? [],
           waiting: space.waiting[requested] ?? null,
+          window_previews: (space.windowPreviews[requested] ?? []).map(windowPreviewWire),
         } satisfies CommandResultMap["run_show"];
       }
       case "run_usage": {
@@ -1538,4 +1545,20 @@ export class FakeCommands {
 // The ephemeral notice the real Space sends outside the record stream.
 export function emitComputerChanged(computer: string): void {
   FakeCommands.current?.onComputerChanged?.(computer);
+}
+
+function windowPreviewWire(preview: WindowPreviewView) {
+  return {
+    id: preview.id,
+    app_name: preview.appName,
+    window_title: preview.windowTitle,
+    state: preview.state,
+    updated_at: preview.updatedAt,
+  };
+}
+
+// The ephemeral notice the real Space sends outside the record stream.
+export function emitWindowPreviewsChanged(run: string, previews: WindowPreviewView[]): void {
+  space.windowPreviews[run] = previews.map((preview) => ({ ...preview }));
+  FakeCommands.current?.onWindowPreviewsChanged?.(run, previews);
 }

@@ -2196,6 +2196,7 @@ mod process_events {
                         neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
         });

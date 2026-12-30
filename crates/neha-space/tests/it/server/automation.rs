@@ -537,6 +537,7 @@ async fn reply_shell_frame(
         },
         output,
         picture: None,
+        ui_preview: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -554,6 +555,7 @@ async fn answer_timeout(device: &mut Socket) {
         status: neha_computer::ActionStatus::TimedOut,
         output: neha_computer::ToolOutput::full("timed out"),
         picture: None,
+        ui_preview: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -605,6 +607,7 @@ async fn answer_incomplete_shell(device: &mut Socket) {
             })),
         },
         picture: None,
+        ui_preview: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))

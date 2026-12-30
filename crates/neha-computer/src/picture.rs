@@ -6,6 +6,7 @@
 //! ([`encode_picture`]), and the decode helpers below validate the bytes a wire
 //! or record carries, so a picture's scale and its clicks can never disagree.
 
+use base64::Engine as _;
 use image::ImageDecoder as _;
 
 pub use neha::computer::{Picture, map_to_display};
@@ -13,11 +14,30 @@ pub use neha::computer::{Picture, map_to_display};
 /// The media type every picture has.
 pub const MEDIA_TYPE: &str = "image/jpeg";
 
+/// Encodes one bounded picture as the channel's URL-safe base64 wire value.
+#[must_use]
+pub fn wire_picture(picture: &Picture) -> neha::computer::WirePicture {
+    neha::computer::WirePicture {
+        media_type: picture.media_type.to_owned(),
+        bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&picture.bytes),
+        width: picture.width,
+        height: picture.height,
+        display_width: picture.display_width,
+        display_height: picture.display_height,
+    }
+}
+
 /// The longest edge a picture keeps, in pixels.
 pub const MAX_EDGE: u32 = 1280;
 
 /// The largest picture this Computer sends back, in bytes.
 pub const MAX_PICTURE_BYTES: usize = 256 * 1024;
+
+/// The longest edge a User's window preview keeps, in pixels.
+pub const PREVIEW_MAX_EDGE: u32 = 640;
+
+/// The largest JPEG a User's window preview carries, in bytes.
+pub const PREVIEW_MAX_PICTURE_BYTES: usize = 48 * 1024;
 
 /// The JPEG quality a picture is encoded at before its size is checked.
 const QUALITY: u8 = 80;
@@ -224,6 +244,50 @@ pub fn encode_picture_owned(
     width: u32,
     height: u32,
 ) -> Result<Picture, PictureError> {
+    encode_with_limits(rgb, width, height, MAX_EDGE, MAX_PICTURE_BYTES)
+}
+
+/// Encodes one screen's pixels as the small JPEG a User's window strip reads.
+///
+/// The aspect ratio is preserved and the longest edge is capped at
+/// [`PREVIEW_MAX_EDGE`]. This is separate from the Model picture so a preview
+/// can never enter the Model's context.
+pub fn encode_preview_picture(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Picture, PictureError> {
+    let expected = width as usize * height as usize * 3;
+    if rgb.len() != expected {
+        return Err(PictureError::Pixels(rgb.len(), expected));
+    }
+    encode_preview_picture_owned(rgb.to_vec(), width, height)
+}
+
+/// Encodes one screen's pixels as a User's window preview, taking ownership of
+/// the frame. The output matches [`encode_preview_picture`] byte for byte.
+pub fn encode_preview_picture_owned(
+    rgb: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<Picture, PictureError> {
+    encode_with_limits(
+        rgb,
+        width,
+        height,
+        PREVIEW_MAX_EDGE,
+        PREVIEW_MAX_PICTURE_BYTES,
+    )
+}
+
+/// The shared bounded JPEG encoder for Model pictures and User previews.
+fn encode_with_limits(
+    rgb: Vec<u8>,
+    width: u32,
+    height: u32,
+    max_edge: u32,
+    max_bytes: usize,
+) -> Result<Picture, PictureError> {
     let expected = width as usize * height as usize * 3;
     if rgb.len() != expected {
         return Err(PictureError::Pixels(rgb.len(), expected));
@@ -236,7 +300,7 @@ pub fn encode_picture_owned(
     let frame = image::RgbImage::from_raw(width, height, rgb).ok_or_else(|| {
         PictureError::Encoding("the screen's pixels do not fit its size".to_owned())
     })?;
-    let (target_width, target_height) = fit(width, height);
+    let (target_width, target_height) = fit_within(width, height, max_edge);
     let frame = if (target_width, target_height) == (width, height) {
         frame
     } else {
@@ -256,15 +320,15 @@ pub fn encode_picture_owned(
         encoder
             .encode_image(&frame)
             .map_err(|error| PictureError::Encoding(error.to_string()))?;
-        if bytes.len() <= MAX_PICTURE_BYTES || quality <= 30 {
+        if bytes.len() <= max_bytes || quality <= 30 {
             break;
         }
         quality -= 20;
     }
-    if bytes.len() > MAX_PICTURE_BYTES {
+    if bytes.len() > max_bytes {
         return Err(PictureError::TooLarge {
             size: bytes.len(),
-            limit: MAX_PICTURE_BYTES,
+            limit: max_bytes,
         });
     }
     Ok(Picture {
@@ -688,11 +752,16 @@ pub fn vision_from_jpeg_header(bytes: Vec<u8>) -> Option<Picture> {
 /// Returns the size a display's picture has once its longest edge is capped.
 #[must_use]
 pub fn fit(width: u32, height: u32) -> (u32, u32) {
+    fit_within(width, height, MAX_EDGE)
+}
+
+/// Returns the size a picture keeps once its longest edge is capped.
+fn fit_within(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     let longest = width.max(height);
-    if longest <= MAX_EDGE {
+    if longest <= max_edge {
         return (width, height);
     }
-    let scale = f64::from(MAX_EDGE) / f64::from(longest);
+    let scale = f64::from(max_edge) / f64::from(longest);
     (
         ((f64::from(width) * scale).round() as u32).max(1),
         ((f64::from(height) * scale).round() as u32).max(1),
@@ -704,10 +773,12 @@ mod tests {
     use image::ImageEncoder as _;
 
     use super::{
-        MAX_EDGE, MAX_PICTURE_BYTES, Picture, VISION_MAX_EDGE, VISION_MAX_PICTURE_BYTES,
-        VISION_SOURCE_MAX_EDGE, VISION_SOURCE_MAX_PIXELS, encode_captured, encode_picture,
-        encode_picture_owned, encode_vision, fit, from_encoded, from_jpeg, is_black, is_blank,
-        is_rgb_black, is_rgb_blank, sniff_dimensions, vision_from_jpeg, vision_from_jpeg_header,
+        MAX_EDGE, MAX_PICTURE_BYTES, PREVIEW_MAX_EDGE, PREVIEW_MAX_PICTURE_BYTES, Picture,
+        VISION_MAX_EDGE, VISION_MAX_PICTURE_BYTES, VISION_SOURCE_MAX_EDGE,
+        VISION_SOURCE_MAX_PIXELS, encode_captured, encode_picture, encode_picture_owned,
+        encode_preview_picture, encode_preview_picture_owned, encode_vision, fit, from_encoded,
+        from_jpeg, is_black, is_blank, is_rgb_black, is_rgb_blank, sniff_dimensions,
+        vision_from_jpeg, vision_from_jpeg_header,
     };
 
     /// A display's pixels with one red pixel at `(x, y)` and black elsewhere.
@@ -782,6 +853,38 @@ mod tests {
         assert_eq!(fit(1920, 1080), (1280, 720));
         assert_eq!(fit(800, 600), (800, 600));
         assert_eq!(fit(1, 4000), (1, 1280));
+    }
+
+    #[test]
+    fn a_preview_keeps_landscape_and_portrait_shapes_within_its_budgets() {
+        for (width, height, expected) in [
+            (2560, 1600, (640, 400)),
+            (1600, 2560, (400, 640)),
+            (640, 480, (640, 480)),
+        ] {
+            let rgb = with_red_square(width, height, width / 2, height / 2, 80);
+            let preview = encode_preview_picture(&rgb, width, height).expect("a preview");
+            assert_eq!((preview.width, preview.height), expected);
+            assert!(preview.width <= PREVIEW_MAX_EDGE);
+            assert!(preview.height <= PREVIEW_MAX_EDGE);
+            assert!(preview.bytes.len() <= PREVIEW_MAX_PICTURE_BYTES);
+            assert_eq!(
+                (preview.display_width, preview.display_height),
+                (width, height)
+            );
+            assert_eq!(decoded(&preview).dimensions(), expected);
+        }
+    }
+
+    #[test]
+    fn a_noisy_preview_degrades_quality_and_owned_encoding_matches_borrowed() {
+        let rgb = noisy_rgb(1920, 1080);
+        let borrowed = encode_preview_picture(&rgb, 1920, 1080).expect("a preview");
+        let owned = encode_preview_picture_owned(rgb, 1920, 1080).expect("a preview");
+        assert_eq!(owned, borrowed);
+        assert_eq!((owned.width, owned.height), (640, 360));
+        assert!(owned.bytes.len() <= PREVIEW_MAX_PICTURE_BYTES);
+        assert_eq!(decoded(&owned).dimensions(), (640, 360));
     }
 
     #[test]

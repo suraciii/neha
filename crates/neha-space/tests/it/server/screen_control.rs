@@ -392,6 +392,7 @@ async fn an_expiry_the_record_refuses_is_retried_and_wakes_the_run() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;
@@ -494,6 +495,7 @@ async fn an_expiry_heals_after_a_store_outage_outlasts_the_old_attempt_budget() 
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;

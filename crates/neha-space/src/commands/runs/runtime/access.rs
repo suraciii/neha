@@ -22,17 +22,28 @@ impl RedactingRuntime<'_> {
         let neha_computer::Action::Screen { command } = action else {
             return Ok(());
         };
+        let requested_app_act_preview = matches!(
+            command,
+            neha_computer::ScreenCommand::AppAct { preview: true, .. }
+        );
         match command {
             neha_computer::ScreenCommand::AppObserve {
-                authorized_app_id, ..
-            } => *authorized_app_id = None,
+                authorized_app_id,
+                preview,
+                ..
+            } => {
+                *authorized_app_id = None;
+                *preview = false;
+            }
             neha_computer::ScreenCommand::AppAct {
                 authorized_app_id,
                 allow_foreground,
+                preview,
                 ..
             } => {
                 *authorized_app_id = None;
                 *allow_foreground = false;
+                *preview = false;
             }
             neha_computer::ScreenCommand::AppTypeSecret {
                 authorized_app_id, ..
@@ -100,14 +111,28 @@ impl RedactingRuntime<'_> {
             }
             _ => false,
         };
-        if link.has_capability(neha::computer::APP_AUTH_CAPABILITY) {
+        let preview_supported = link.has_capability(neha::computer::APP_AUTH_CAPABILITY);
+        if preview_supported {
             match command {
                 neha_computer::ScreenCommand::AppObserve {
-                    authorized_app_id, ..
+                    authorized_app_id,
+                    preview,
+                    ..
+                } => {
+                    *authorized_app_id = Some(resolved.canonical_app_id);
+                    // Direct observations always ask for the side channel.
+                    *preview = true;
                 }
-                | neha_computer::ScreenCommand::AppAct {
-                    authorized_app_id, ..
-                } => *authorized_app_id = Some(resolved.canonical_app_id),
+                neha_computer::ScreenCommand::AppAct {
+                    authorized_app_id,
+                    preview,
+                    ..
+                } => {
+                    *authorized_app_id = Some(resolved.canonical_app_id);
+                    // The batch constructor asks only its final command. Keep
+                    // that request, but never send it to an older daemon.
+                    *preview = requested_app_act_preview;
+                }
                 neha_computer::ScreenCommand::AppTypeSecret {
                     authorized_app_id, ..
                 } => *authorized_app_id = Some(resolved.canonical_app_id),
@@ -549,6 +574,7 @@ mod tests {
             show_diff: false,
             include_menus: false,
             screenshot: true,
+            preview: false,
             max_elements: None,
             authorized_app_id: None,
         };
@@ -559,6 +585,7 @@ mod tests {
             show_diff: false,
             include_menus: false,
             screenshot: false,
+            preview: false,
             max_elements: None,
             authorized_app_id: None,
         };

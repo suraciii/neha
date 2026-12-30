@@ -104,6 +104,7 @@ async fn a_lazy_local_runtime_answers_offline_at_once_and_binds_after_connect() 
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -132,6 +133,7 @@ async fn a_run_replaces_the_environment_before_each_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
@@ -158,6 +160,7 @@ async fn a_run_replaces_the_environment_before_each_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("second")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
@@ -193,6 +196,7 @@ async fn a_run_replaces_the_secret_files_before_each_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
@@ -225,6 +229,7 @@ async fn a_run_replaces_the_secret_files_before_each_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("second")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
@@ -279,6 +284,7 @@ async fn only_a_shell_or_skill_script_carries_vault_delivery() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("notes")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(read.await.unwrap().status, ActionStatus::Succeeded);
@@ -316,6 +322,7 @@ async fn only_a_shell_or_skill_script_carries_vault_delivery() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::failed("this Computer has no screen"),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(shot.await.unwrap().status, ActionStatus::Failed);
@@ -347,6 +354,7 @@ async fn only_a_shell_or_skill_script_carries_vault_delivery() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("key contents")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(shell.await.unwrap().status, ActionStatus::Succeeded);
@@ -381,6 +389,7 @@ async fn only_a_shell_or_skill_script_carries_vault_delivery() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("deployed")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(script.await.unwrap().status, ActionStatus::Succeeded);
@@ -443,6 +452,7 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("/data/work")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
@@ -477,6 +487,7 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("/data/work")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(second.await.unwrap().status, ActionStatus::Succeeded);
@@ -501,6 +512,7 @@ async fn an_action_crosses_the_channel_and_returns_its_result() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("/bot-folder")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = waiting.await.unwrap();
@@ -535,6 +547,7 @@ async fn an_append_file_action_reaches_the_current_daemon() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("appended")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = appending.await.unwrap();
@@ -700,6 +713,7 @@ async fn file_edit_window_is_gated_by_capability_on_the_wire() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("legacy text")),
             picture: None,
+            ui_preview: None,
         },
     );
     let plain_result = plain_read.await.unwrap();
@@ -760,6 +774,7 @@ async fn file_edit_window_is_gated_by_capability_on_the_wire() {
                 "Updated notes.txt (replaced 2 occurrences)",
             )),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(editing.await.unwrap().status, ActionStatus::Succeeded);
@@ -901,6 +916,23 @@ fn jpeg() -> PictureBytes {
     }
 }
 
+fn window_preview() -> neha::computer::WindowPreview {
+    let picture = jpeg();
+    neha::computer::WindowPreview {
+        window_id: "w1".to_owned(),
+        app_name: "Notes".to_owned(),
+        window_title: Some("Doc".to_owned()),
+        picture: neha::computer::WirePicture {
+            media_type: picture.media_type,
+            bytes: URL_SAFE_NO_PAD.encode(picture.bytes),
+            width: picture.width,
+            height: picture.height,
+            display_width: picture.display_width,
+            display_height: picture.display_height,
+        },
+    }
+}
+
 /// Runs one screenshot and returns its request id.
 async fn screenshot(
     runtime: Arc<RemoteRuntime>,
@@ -941,6 +973,7 @@ async fn the_picture_a_succeeded_result_carried_is_taken_once() {
                 "screenshot 2x2 (a JPEG)",
             )),
             picture: Some(expected.clone()),
+            ui_preview: None,
         },
     );
     assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
@@ -955,6 +988,111 @@ async fn the_picture_a_succeeded_result_carried_is_taken_once() {
 }
 
 #[tokio::test]
+async fn a_window_preview_has_its_own_slot_and_is_cleared_by_the_next_action() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    let waiting = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Screen {
+                    command: neha::computer::ScreenCommand::AppObserve {
+                        app: Some("app-1".to_owned()),
+                        window: Some("w1".to_owned()),
+                        query: None,
+                        show_diff: false,
+                        include_menus: false,
+                        screenshot: false,
+                        preview: true,
+                        max_elements: None,
+                        authorized_app_id: Some("com.apple.notes".to_owned()),
+                    },
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    let expected = window_preview();
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("observed")),
+            picture: None,
+            ui_preview: Some(expected.clone()),
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(
+        runtime.take_pictures().is_empty(),
+        "a preview is not a model picture"
+    );
+
+    // The next action clears the slot before it can return early. Receiving
+    // its frame proves the clear has already happened.
+    let waiting = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "true".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    assert!(runtime.take_ui_preview().is_none());
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
+            picture: None,
+            ui_preview: None,
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+
+    // A fresh preview can be taken once without touching the picture slot.
+    let waiting = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Screen {
+                    command: neha::computer::ScreenCommand::AppObserve {
+                        app: Some("app-1".to_owned()),
+                        window: Some("w1".to_owned()),
+                        query: None,
+                        show_diff: false,
+                        include_menus: false,
+                        screenshot: false,
+                        preview: true,
+                        max_elements: None,
+                        authorized_app_id: Some("com.apple.notes".to_owned()),
+                    },
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("observed")),
+            picture: None,
+            ui_preview: Some(expected.clone()),
+        },
+    );
+    waiting.await.unwrap();
+    assert_eq!(runtime.take_ui_preview(), Some(expected));
+    assert!(runtime.take_ui_preview().is_none());
+}
+
+#[tokio::test]
 async fn a_failed_result_or_a_broken_picture_leaves_no_picture() {
     let (runtime, link, _bot, mut outgoing) = remote();
     let runtime = Arc::new(runtime);
@@ -966,6 +1104,7 @@ async fn a_failed_result_or_a_broken_picture_leaves_no_picture() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::failed("the screen did not open"),
             picture: Some(jpeg()),
+            ui_preview: None,
         },
     );
     assert_eq!(waiting.await.unwrap().status, ActionStatus::Failed);
@@ -983,6 +1122,7 @@ async fn a_failed_result_or_a_broken_picture_leaves_no_picture() {
                 "screenshot 2x2 (9 bytes)",
             )),
             picture: Some(broken),
+            ui_preview: None,
         },
     );
     assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
@@ -1017,6 +1157,7 @@ async fn a_read_file_action_can_carry_a_picture() {
                 "image: photo.png (PNG, 2x2, 80 bytes)",
             )),
             picture: Some(jpeg()),
+            ui_preview: None,
         },
     );
     assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
@@ -1045,6 +1186,7 @@ async fn a_shell_action_cannot_carry_a_picture() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
             picture: Some(jpeg()),
+            ui_preview: None,
         },
     );
     assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
@@ -1294,6 +1436,7 @@ async fn a_silent_computer_times_out_and_forgets_the_request() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("late")),
             picture: None,
+            ui_preview: None,
         },
     );
 }
@@ -1969,6 +2112,7 @@ async fn a_pull_longer_than_the_wake_timeout_gets_an_attach_window() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -2180,6 +2324,7 @@ async fn a_stale_pull_failure_is_ignored_by_a_new_bind() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -2318,6 +2463,7 @@ async fn a_stale_start_failure_is_ignored_by_a_new_bind() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -2430,6 +2576,7 @@ async fn a_failed_lazy_bind_keeps_the_one_shot_grant_for_the_next_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -2454,6 +2601,7 @@ async fn a_failed_lazy_bind_keeps_the_one_shot_grant_for_the_next_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("done")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -2783,6 +2931,7 @@ async fn a_disconnect_between_actions_rebinds_the_next_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
             picture: None,
+            ui_preview: None,
         },
     );
     let first = first.await.unwrap();
@@ -2818,6 +2967,7 @@ async fn a_disconnect_between_actions_rebinds_the_next_action() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("second")),
             picture: None,
+            ui_preview: None,
         },
     );
     let second = second.await.unwrap();
@@ -2877,6 +3027,7 @@ async fn a_failed_rebind_releases_the_runs_demand_at_once() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
@@ -2958,6 +3109,7 @@ async fn a_frame_that_never_left_is_sent_once_more_on_the_new_channel() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = call.await.unwrap();
@@ -3026,6 +3178,7 @@ async fn an_action_whose_writer_went_away_is_sent_once_more_on_the_new_channel()
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = call.await.unwrap();
@@ -3117,6 +3270,7 @@ async fn a_hosted_rebind_waits_for_the_replacement_channel() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = tokio::time::timeout(Duration::from_secs(2), call)
@@ -3345,6 +3499,7 @@ async fn a_process_call_that_never_left_is_sent_once_more_on_the_new_channel() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = call.await.unwrap();
@@ -3604,6 +3759,7 @@ async fn a_process_call_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(start.await.unwrap().status, ActionStatus::Succeeded);
@@ -3649,6 +3805,7 @@ async fn a_process_call_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(read.await.unwrap().status, ActionStatus::Succeeded);
@@ -3690,6 +3847,7 @@ async fn a_pinned_workspace_travels_on_every_request_and_stays_after_a_change() 
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
             picture: None,
+            ui_preview: None,
         },
     );
     actor.await.unwrap();
@@ -3759,6 +3917,7 @@ async fn a_pinned_workspace_travels_on_every_request_and_stays_after_a_change() 
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(starter.await.unwrap().status, ActionStatus::Succeeded);
@@ -3854,6 +4013,7 @@ async fn a_queued_hosted_bind_waits_for_a_slot_and_keeps_demand() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -3968,6 +4128,7 @@ async fn a_fresh_queue_rejection_ends_the_bind_with_the_busy_message() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -4121,6 +4282,7 @@ async fn an_unattended_bind_uses_watcher_demand_kind() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -4201,6 +4363,7 @@ async fn an_unattended_queued_bind_keeps_watcher_demand_kind() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -4281,6 +4444,7 @@ async fn leaving_the_queue_gives_the_bind_a_full_attach_window() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
@@ -4539,6 +4703,7 @@ async fn mid_run_rebind_after_first_action_never_registers_as_yieldable() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("step1")),
             picture: None,
+            ui_preview: None,
         },
     );
     assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
@@ -4649,6 +4814,7 @@ async fn a_hosted_wake_timeout_self_heals_once_the_worker_connects() {
         Answer::ActionResult {
             result: neha_computer::ActionResult::succeeded(ToolOutput::full("image ok")),
             picture: None,
+            ui_preview: None,
         },
     );
     let result = third.await.unwrap();

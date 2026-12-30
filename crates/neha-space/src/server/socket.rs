@@ -15,8 +15,8 @@ use neha::surface::{
     ClientFrame, FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES,
     MESSAGE_FILES_CAPABILITY, MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
     READ_STATE_CAPABILITY, SPACE_LIMITS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
-    VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY, parse_client_frame,
-    protocol_version_supported,
+    VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY,
+    WINDOW_PREVIEWS_CAPABILITY, parse_client_frame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -24,6 +24,7 @@ use tracing::Instrument as _;
 
 use crate::commands;
 use crate::identity::Account;
+use neha_record::state::StateAccess as _;
 
 use super::{AcceptedSocket, Authed, SpaceServer, request_origin};
 use crate::fanout::ConnectionId;
@@ -352,6 +353,11 @@ async fn handle_socket(
     let wants_background_changes = capabilities.contains(BACKGROUND_PROCESSES_CAPABILITY);
     let mut read_state_changes = server.presence.read_state_changes();
     let wants_read_state_changes = capabilities.contains(READ_STATE_CAPABILITY);
+    let mut window_preview_changes = match server.plane.runtime.lock() {
+        Ok(runtime) => runtime.window_previews.changes(),
+        Err(_) => return,
+    };
+    let wants_window_previews = capabilities.contains(WINDOW_PREVIEWS_CAPABILITY);
 
     if send_raw(&mut socket, hello_frame).await.is_err() {
         return;
@@ -523,6 +529,37 @@ async fn handle_socket(
                         break;
                     }
                     if send(&out, ServerFrame::ComputerChanged { computer }).await.is_err() { break; }
+                }
+            }
+            changed = window_preview_changes.recv(), if wants_window_previews => {
+                // A lagged preview stream cannot be reconstructed from the
+                // record. Close so the client reconnects and run_show restores
+                // the complete current list instead of applying stale deltas.
+                let Ok(run) = changed else { break; };
+                let readable = {
+                    let Ok(state) = server.state.read() else { break; };
+                    window_preview_change_is_readable(&state, account.id, run)
+                };
+                if readable {
+                    if !server.session_is_live_with_source(account.id, &session).await.unwrap_or(false) {
+                        break;
+                    }
+                    let previews = match server.plane.runtime.lock() {
+                        Ok(runtime) => runtime.window_previews.list(run),
+                        Err(_) => break,
+                    };
+                    if send(
+                        &out,
+                        ServerFrame::WindowPreviewsChanged {
+                            run,
+                            window_previews: previews,
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
                 }
             }
             changed = background_changes.recv(), if wants_background_changes => {
@@ -1155,6 +1192,7 @@ fn negotiate_hello(
             VOICE_SESSION_CAPABILITY.to_owned(),
             READ_STATE_CAPABILITY.to_owned(),
             SPACE_LIMITS_CAPABILITY.to_owned(),
+            WINDOW_PREVIEWS_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1236,14 +1274,32 @@ fn background_change_is_readable(
     }
 }
 
+/// Whether one account may receive one Run's window-preview metadata.
+///
+/// A Group observer can read the Conversation but is not the User the Bot acts
+/// for, so previews stay private to that acting User. Computer ownership alone
+/// does not widen this audience.
+fn window_preview_change_is_readable(
+    state: &neha_record::state::State,
+    account: neha::id::Id,
+    run: neha::id::Id,
+) -> bool {
+    state
+        .runs
+        .get(&run)
+        .is_some_and(|run| run.acting == account && state.reads_container(run.chat, account))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         AUTOMATION_WORKDAYS_CAPABILITY, ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame,
-        background_change_is_readable, negotiate_hello, stopping_close,
+        WINDOW_PREVIEWS_CAPABILITY, background_change_is_readable, negotiate_hello, stopping_close,
+        window_preview_change_is_readable,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
+    use neha_record::state::StateAccess as _;
     use serde_json::json;
 
     /// A background change caused by one User's process never pings another
@@ -1338,6 +1394,93 @@ mod tests {
         ));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn window_preview_changes_reach_only_the_acting_user_who_can_read_the_run() {
+        use crate::commands::fixtures::{TestSpace, run_view};
+
+        let space = TestSpace::open().await;
+        let owner = neha::id::Id::new();
+        let observer = neha::id::Id::new();
+        let stranger = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let computer = neha::id::Id::new();
+        let group = neha::id::Id::new();
+        space
+            .record(
+                neha::id::Id::new(),
+                "window-preview-audience",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(observer),
+                        json!({"display_name": "Observer", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(stranger),
+                        json!({"display_name": "Stranger", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner,
+                               "kind": "local", "workspace": "/home/owner"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Shared bot",
+                               "computer": computer, "chat": neha::id::Id::new()}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Preview group"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({"group": group,
+                               "principal": {"kind": "user", "id": observer},
+                               "role": "read"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({"group": group,
+                               "principal": {"kind": "bot", "id": bot},
+                               "role": "post"}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let mut run = run_view(None);
+        let run_id = run.id;
+        run.chat = group;
+        run.bot = bot;
+        run.acting = owner;
+        space.state.write().unwrap().runs.insert(run_id, run);
+        let state = space.state.read().unwrap();
+        assert!(state.reads_container(group, observer));
+        assert!(window_preview_change_is_readable(&state, owner, run_id));
+        assert!(
+            !window_preview_change_is_readable(&state, observer, run_id),
+            "a Group observer never receives another User's window previews"
+        );
+        assert!(!window_preview_change_is_readable(&state, stranger, run_id));
+        assert!(!window_preview_change_is_readable(
+            &state,
+            owner,
+            neha::id::Id::new()
+        ));
+    }
+
     #[test]
     fn a_draining_space_answers_the_restart_close_code() {
         let Message::Close(Some(frame)) = stopping_close(true) else {
@@ -1390,8 +1533,9 @@ mod tests {
                 super::VOICE_SESSION_CAPABILITY.to_owned(),
                 super::READ_STATE_CAPABILITY.to_owned(),
                 super::SPACE_LIMITS_CAPABILITY.to_owned(),
+                WINDOW_PREVIEWS_CAPABILITY.to_owned(),
             ],
-            "the hello advertises the protocol-44 capabilities, including the voice conversation"
+            "the hello advertises every capability, including voice and window previews"
         );
         assert!(
             capabilities.contains(&AUTOMATION_WORKDAYS_CAPABILITY.to_owned()),

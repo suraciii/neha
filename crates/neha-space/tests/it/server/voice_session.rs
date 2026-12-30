@@ -9913,6 +9913,7 @@ async fn answer_screen_action(device: &mut Socket) -> WireAction {
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
                         picture: Some(worker_picture()),
+                        ui_preview: None,
                     },
                 )
                 .await;
@@ -10511,6 +10512,7 @@ async fn native_barge_during_inspect_delivers_the_late_output_without_a_response
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;

@@ -4441,7 +4441,15 @@ computer: string, } | { "type": "background_processes_changed",
 /**
  * The Computer whose processes changed.
  */
-computer: string, } | { "type": "read_state_changed",
+computer: string, } | { "type": "window_previews_changed",
+/**
+ * The Run whose current, complete preview list changed.
+ */
+run: string,
+/**
+ * The current metadata, newest first.
+ */
+window_previews: Array<WindowPreviewView>, } | { "type": "read_state_changed",
 /**
  * The Conversation whose read state changed.
  */
@@ -5379,4 +5387,39 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 51;
+export const PROTOCOL_VERSION = 52;
+
+/**
+ * What the Computer was doing when it last reported one application window.
+ */
+export type WindowPreviewState = "observing" | "acted";
+
+/**
+ * One process-local application window preview.
+ *
+ * The picture is deliberately absent: clients fetch its opaque identifier
+ * through the authenticated window-preview route. A metadata-only update has
+ * no identifier, so the client can still name the application without showing
+ * a broken image.
+ */
+export type WindowPreviewView = {
+/**
+ * The opaque picture identifier, when this update carries a picture.
+ */
+id?: string,
+/**
+ * The cleaned application display name.
+ */
+app_name: string,
+/**
+ * The cleaned window title, when the Computer reported one.
+ */
+window_title?: string,
+/**
+ * Whether the Bot was observing or acting.
+ */
+state: WindowPreviewState,
+/**
+ * When this window last changed.
+ */
+updated_at: string, };

@@ -799,6 +799,7 @@ async fn an_in_flight_screen_action_makes_the_resize_wait() {
                 status: ActionStatus::Succeeded,
                 output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
                 picture: Some(worker_picture()),
+                ui_preview: None,
             },
         )
         .await;

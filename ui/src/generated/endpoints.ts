@@ -171,6 +171,7 @@ export const spaceEndpoints = {
   push: "/api/push",
   pushSubscriptions: "/api/push/subscriptions",
   runsByRunActionsByActionImage: (run: string, action: string) => `/api/runs/${encodeURIComponent(run)}/actions/${encodeURIComponent(action)}/image`,
+  runsByRunWindowPreviewsByPreview: (run: string, preview: string) => `/api/runs/${encodeURIComponent(run)}/window-previews/${encodeURIComponent(preview)}`,
   screensByBot: (bot: string) => `/api/screens/${encodeURIComponent(bot)}`,
   shell: "/api/shell",
   socket: "/api/socket",

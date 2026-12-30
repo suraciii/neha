@@ -65,7 +65,7 @@ import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
 import { deriveSkillSaveCards, type SkillSaveCardView } from "../../model/skillSave";
 import { type ThreadWaiting, waitingByThread } from "../../model/threadWaiting";
-import ActivityCard from "../ActivityCard";
+import ActivityCard, { WindowPreviewLightbox } from "../ActivityCard";
 
 import { useChatView } from "./context";
 import MessageCardSlot, { type TimelineCard } from "./MessageCardSlot";
@@ -541,6 +541,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       chat.workspace.account().id,
       chat.session.localComputerId(),
     );
+  const localAssistance = () => {
+    const computer = chat.session.computer();
+    return computer?.kind === "local" && !canControl() && computer.supports_local_control !== true;
+  };
   // The Chat's Home Computer is this machine. The unpaired Local Space record
   // has no shell id yet, so its `space` flag identifies it.
   const thisComputerId = () => {
@@ -1621,8 +1625,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               accepted={card().accepted}
               pending={chat.session.controlRequestPending()}
               canControl={canControl()}
+              localAssistance={localAssistance()}
               readOnly={unavailable()}
-              onDecide={(takeControl) => chat.session.onControlRequest(card().run, takeControl)}
+              onDecide={(takeControl, assistance) =>
+                chat.session.onControlRequest(card().run, takeControl, assistance)
+              }
             />
           )}
         </Show>
@@ -1842,6 +1849,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   return (
     <>
       <Stream />
+      <WindowPreviewLightbox />
       <Show when={!chat.team.group() && returnsShown()}>
         <div class="chat__returns">
           <Show

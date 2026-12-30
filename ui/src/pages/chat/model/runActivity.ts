@@ -10,7 +10,9 @@ import type {
   Usage,
   WebActivityRecord,
   WebSource,
+  WindowPreviewView,
 } from "@/shared/api";
+import { normalizeWindowPreviews } from "@/shared/api";
 
 interface RunActivityDeps {
   activeId: Accessor<string | null>;
@@ -66,6 +68,7 @@ function withScreenIntent(
 const MAX_ACTION_INTENTS = 256;
 const MAX_PROCESS_LABELS_PER_RUN = 128;
 const MAX_TRACKED_PROCESS_RUNS = 64;
+const MAX_TRACKED_PREVIEW_RUNS = 64;
 
 export function createRunActivity(deps: RunActivityDeps) {
   // The followed Run's tool activity, while it has any.
@@ -133,6 +136,19 @@ export function createRunActivity(deps: RunActivityDeps) {
   // The Subagent key nodes each parent Run spawned, keyed by the child Run so
   // its status changes land on the same node in its parent's stream.
   const subagentNodes = new Map<string, { parent: string; node: SubagentActivity }>();
+  // Ephemeral window metadata by Run. A live frame replaces the whole list;
+  // run_show merges only newer entries so an older read cannot undo a live
+  // update. Pictures stay in the Space's memory and are fetched by id.
+  const windowPreviewsByRun = new Map<string, WindowPreviewView[]>();
+  // A monotonic per-Run revision of live WebSocket preview frames. A run_show
+  // snapshot is authoritative unless a live frame arrived after the request
+  // started (the captured revision is then older than the current one),
+  // including when the snapshot is empty because the Space evicted previews
+  // while disconnected.
+  const windowPreviewRevisions = new Map<string, number>();
+  // A global live-frame counter keeps revisions monotonic even after a Run is
+  // evicted from the per-Run map and later re-added.
+  let liveWindowPreviewEpoch = 0;
 
   function subagentsOf(run: string): SubagentActivity[] {
     const nodes: SubagentActivity[] = [];
@@ -169,6 +185,25 @@ export function createRunActivity(deps: RunActivityDeps) {
     });
   }
 
+  function sameWindowPreviews(
+    known: readonly WindowPreviewView[] | undefined,
+    next: readonly WindowPreviewView[],
+  ): boolean {
+    if (next.length === 0 && (known === undefined || known.length === 0)) return true;
+    if (!known || known.length !== next.length) return false;
+    return known.every((preview, index) => {
+      const other = next[index];
+      return (
+        other !== undefined &&
+        (preview.id ?? null) === (other.id ?? null) &&
+        preview.appName === other.appName &&
+        (preview.windowTitle ?? null) === (other.windowTitle ?? null) &&
+        preview.state === other.state &&
+        preview.updatedAt === other.updatedAt
+      );
+    });
+  }
+
   // Stamps a Run's activity with the state the maps hold: its start clock, the
   // active time banked before its current segment, and its Subagent key nodes.
   // A Run whose segment a wait closed carries no banked time on its rows until
@@ -184,12 +219,16 @@ export function createRunActivity(deps: RunActivityDeps) {
     const needNodes = nodes.length > 0 && !sameSubagents(current.subagents, nodes);
     const needStart = !current.startedAt && started !== null;
     const needActive = activeMs > 0 && !waitingRuns.has(run) && current.activeMs !== activeMs;
-    if (!needNodes && !needStart && !needActive) return current;
+    const previews = windowPreviewsByRun.get(run);
+    const needPreviews =
+      previews !== undefined && !sameWindowPreviews(current.windowPreviews, previews);
+    if (!needNodes && !needStart && !needActive && !needPreviews) return current;
     return {
       ...current,
       ...(needStart ? { startedAt: started } : {}),
       ...(needActive ? { activeMs } : {}),
       ...(needNodes ? { subagents: nodes } : {}),
+      ...(needPreviews ? { windowPreviews: previews } : {}),
     };
   }
 
@@ -422,6 +461,72 @@ export function createRunActivity(deps: RunActivityDeps) {
       if (waitedRun === run) waitedActions.delete(action);
     }
     forgetRunProcessLabels(run);
+    windowPreviewsByRun.delete(run);
+    windowPreviewRevisions.delete(run);
+  }
+
+  // A WebSocket frame is the Space's complete current list, so an empty list
+  // clears the row. A run_show snapshot is authoritative only if no live frame
+  // arrived after its request started; otherwise merge it by window and keep
+  // whichever entry has the newer updated_at, leaving newer live data
+  // untouched. Both paths are bounded and newest-first.
+  function noteWindowPreviews(
+    run: string,
+    previews: readonly WindowPreviewView[],
+    merge = false,
+    revisionAtRequest?: number,
+  ) {
+    if (run === "") return;
+    const incoming = normalizeWindowPreviews(previews);
+    const liveAfterRequest =
+      merge &&
+      revisionAtRequest !== undefined &&
+      (windowPreviewRevisions.get(run) ?? 0) > revisionAtRequest;
+    const next =
+      merge && liveAfterRequest
+        ? normalizeWindowPreviews([...(windowPreviewsByRun.get(run) ?? []), ...incoming])
+        : incoming;
+    if (!merge) {
+      liveWindowPreviewEpoch += 1;
+      windowPreviewRevisions.set(run, liveWindowPreviewEpoch);
+    }
+    windowPreviewsByRun.delete(run);
+    windowPreviewsByRun.set(run, next);
+    while (windowPreviewsByRun.size > MAX_TRACKED_PREVIEW_RUNS) {
+      const oldest = windowPreviewsByRun.keys().next().value;
+      if (oldest === undefined) break;
+      windowPreviewsByRun.delete(oldest);
+      windowPreviewRevisions.delete(oldest);
+      // An evicted Run's already-stamped rows must not keep previews the
+      // tracker no longer holds.
+      const drop = (current: RunActivity | null): RunActivity | null => {
+        if (!current || current.run !== oldest || current.windowPreviews === undefined) {
+          return current;
+        }
+        const { windowPreviews: _dropped, ...rest } = current;
+        return rest;
+      };
+      setActivity(drop);
+      setStoppedActivity(drop);
+      updateGroupActivity(oldest, drop);
+    }
+    const stamp = (current: RunActivity | null): RunActivity | null =>
+      current && current.run === run ? (withRunState(run, current) ?? current) : current;
+    setActivity(stamp);
+    setStoppedActivity(stamp);
+    updateGroupActivity(run, stamp);
+  }
+
+  function restoreWindowPreviews(
+    run: string,
+    previews: readonly WindowPreviewView[],
+    revisionAtRequest?: number,
+  ) {
+    noteWindowPreviews(run, previews, true, revisionAtRequest);
+  }
+
+  function windowPreviewRevision(run: string): number {
+    return windowPreviewRevisions.get(run) ?? 0;
   }
 
   // The Run moved to a new step, so the card counts the newest one.
@@ -748,6 +853,8 @@ export function createRunActivity(deps: RunActivityDeps) {
     activeMsByRun.clear();
     waitingRuns.clear();
     subagentNodes.clear();
+    windowPreviewsByRun.clear();
+    windowPreviewRevisions.clear();
     setActivity(null);
     setStoppedActivity(null);
     setGroupActivities({});
@@ -764,6 +871,9 @@ export function createRunActivity(deps: RunActivityDeps) {
     updateGroupActivity,
     noteStep,
     noteWebActivities,
+    noteWindowPreviews,
+    restoreWindowPreviews,
+    windowPreviewRevision,
     planOf,
     notePlan,
     beginPlanRead,

@@ -2499,6 +2499,7 @@ async fn reply_action(socket: &mut Socket, id: u64, status: ActionStatus, text: 
         status,
         output: ToolOutput::full(text),
         picture: None,
+        ui_preview: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -2527,6 +2528,7 @@ async fn reply_shell_action(socket: &mut Socket, id: u64, exit_code: i32, stdout
             })),
         },
         picture: None,
+        ui_preview: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -3509,6 +3511,7 @@ async fn answer_screen_picture(device: &mut Socket) -> WireAction {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;

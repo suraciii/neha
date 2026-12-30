@@ -40,6 +40,7 @@ import type {
   ThreadReadWatermark,
   UnreadThreadSummary,
 } from "@/generated/commands";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
 import type { PathStyle } from "@/generated/folder";
@@ -1070,6 +1071,94 @@ export interface WebActivityStep {
   activities: WebActivityRecord[];
 }
 
+/** What the Computer was doing when it last reported one application window. */
+export type WindowPreviewState = "observing" | "acted";
+
+/** One process-local application window preview, without picture bytes. */
+export interface WindowPreviewView {
+  /** The opaque picture identifier; absent for a metadata-only update. */
+  id?: string;
+  appName: string;
+  windowTitle?: string;
+  state: WindowPreviewState;
+  updatedAt: string;
+}
+
+const MAX_WINDOW_PREVIEWS = 4;
+const MAX_WINDOW_PREVIEW_INPUT = 16;
+
+function previewText(value: unknown, limit: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text === "" ? null : text.slice(0, limit);
+}
+
+function previewTime(value: string | null): number {
+  if (value === null) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// The generated wire shape is snake_case. The rest of the client reads the
+// same small view in camelCase, and every entry point bounds the list before it
+// reaches reactive state. A metadata-only window is keyed by its cleaned name
+// and title; a pictured window is keyed by its stable opaque id.
+export function windowPreviewsOf(value: unknown): WindowPreviewView[] {
+  if (!Array.isArray(value)) return [];
+  const byWindow = new Map<string, WindowPreviewView>();
+  for (const raw of value.slice(0, MAX_WINDOW_PREVIEW_INPUT)) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const appName = previewText(item.app_name, 200);
+    const updatedAt = previewText(item.updated_at, 64);
+    const state = item.state;
+    if (
+      appName === null ||
+      updatedAt === null ||
+      !Number.isFinite(Date.parse(updatedAt)) ||
+      (state !== "observing" && state !== "acted")
+    ) {
+      continue;
+    }
+    const id = previewText(item.id, 256);
+    const windowTitle = previewText(item.window_title, 500);
+    const key = id ?? `${appName}\u0000${windowTitle ?? ""}`;
+    const next: WindowPreviewView = {
+      ...(id ? { id } : {}),
+      appName,
+      ...(windowTitle ? { windowTitle } : {}),
+      state,
+      updatedAt,
+    };
+    const known = byWindow.get(key);
+    if (!known || previewTime(updatedAt) >= previewTime(known.updatedAt)) {
+      byWindow.set(key, next);
+    }
+  }
+  return [...byWindow.values()]
+    .sort((left, right) => previewTime(right.updatedAt) - previewTime(left.updatedAt))
+    .slice(0, MAX_WINDOW_PREVIEWS);
+}
+
+export function normalizeWindowPreviews(
+  previews: readonly WindowPreviewView[],
+): WindowPreviewView[] {
+  return windowPreviewsOf(
+    previews.map((preview) => ({
+      id: preview.id,
+      app_name: preview.appName,
+      window_title: preview.windowTitle,
+      state: preview.state,
+      updated_at: preview.updatedAt,
+    })),
+  );
+}
+
+/** The authenticated, same-origin picture route for one Run preview. */
+export function windowPreviewUrl(run: string, preview: string): string {
+  return spaceEndpoints.runsByRunWindowPreviewsByPreview(run, preview);
+}
+
 // The Run the page follows: its steps, its tool actions, its plan, and the
 // Files it produced, while it has any.
 export interface RunActivity {
@@ -1120,6 +1209,9 @@ export interface RunActivity {
   activeMs?: number;
   // The Subagent key nodes this Run spawned, newest activity last.
   subagents?: SubagentActivity[];
+  // The process-local application windows observed for this Run, newest first.
+  // The Space sends metadata only; pictures use windowPreviewUrl.
+  windowPreviews?: WindowPreviewView[];
   // The Run finished normally while its inline panel stayed open: the panel
   // keeps showing the frozen completed state until the reader closes it.
   completed?: boolean;

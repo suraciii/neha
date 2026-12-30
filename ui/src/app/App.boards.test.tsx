@@ -1943,6 +1943,7 @@ describe("a standalone Board", () => {
 
   it("answers a Control request with Not now in the Task Thread", async () => {
     waitingBoard(taskFixture("t1", "m1", "blocked", { active_run: "r1" }));
+    space.bot.computer = "p5";
     space.runs.r1 = { status: "waiting" };
     space.waiting.r1 = {
       reason: "control_request",
@@ -1954,8 +1955,8 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(element(view, ".task-dialog__requests .control-request")).toBeTruthy(),
     );
-    // A browser without the Bot's Screen can withdraw the request, not accept it.
-    expect(button(view, "Take control").disabled).toBe(true);
+    // The Hosted Screen is available here; Not now still resumes the Run.
+    expect(button(view, "Take control").disabled).toBe(false);
     flush(() => fireEvent.click(button(view, "Not now")));
     await waitFor(() =>
       expect(space.takeovers).toEqual([{ run: "r1", request: "req1", take_control: false }]),
@@ -1963,6 +1964,40 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(document.querySelector(".task-dialog__requests .control-request")).toBeNull(),
     );
+  });
+
+  it("resumes Local assistance in the Task Thread without opening a Screen", async () => {
+    waitingBoard(taskFixture("t1", "m1", "blocked", { active_run: "r1" }));
+    space.runs.r1 = { status: "waiting" };
+    space.waiting.r1 = {
+      reason: "control_request",
+      text: "Sign in to Notes, then tell me.",
+      answer: null,
+      request: "req1",
+    };
+    space.controlRequestReply = {
+      status: "declined",
+      run_status: "running",
+      waiting: null,
+    };
+    const view = await openBoardTask();
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__requests .control-request")).toBeTruthy(),
+    );
+
+    const request = element(view, ".task-dialog__requests .control-request");
+    expect(request.textContent).toContain("Needs your help");
+    expect(request.textContent).not.toContain("Use a remote client");
+    expect(document.querySelector(".task-dialog__note")).toBeNull();
+    flush(() => fireEvent.click(button(view, "I've handled it, continue")));
+    delete space.waiting.r1;
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "req1", take_control: true }]),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".task-dialog__requests .control-request")).toBeNull(),
+    );
+    expect(view.container.querySelector(".screen")).toBeNull();
   });
 
   it("edits a Board Task through the shared Task form", async () => {

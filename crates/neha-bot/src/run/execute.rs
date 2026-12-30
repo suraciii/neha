@@ -1432,7 +1432,8 @@ pub fn screens_offered(
                     pending.chat.id(),
                     pending.acting,
                 )
-                && links.supports_local_control(view.id),
+                && (links.supports_local_control(view.id)
+                    || links.offers_apps(&state, view, pending.acting)),
         },
         Some(view) => {
             let hosted_images = screens_offered_in(&pending.model, view, links);
@@ -2961,10 +2962,11 @@ mod tests {
         );
     }
 
-    /// A Bot boundary with no live Computers, for environment rules that never
-    /// reach a channel.
+    /// A Bot boundary with no live channel, for environment and offer rules
+    /// that never reach a Computer.
     struct NoLinks {
         local_control: bool,
+        apps: bool,
         hosted_workers: bool,
         worker_space_url: Option<String>,
     }
@@ -3033,7 +3035,7 @@ mod tests {
             _computer: &neha_record::state::ComputerView,
             _acting: Id,
         ) -> bool {
-            false
+            self.apps
         }
 
         fn supports_local_control(&self, _computer: Id) -> bool {
@@ -3511,6 +3513,7 @@ mod tests {
         let pending = pending_run(&bot, &run, computer);
         let links = NoLinks {
             local_control: false,
+            apps: false,
             hosted_workers: false,
             worker_space_url: None,
         };
@@ -3589,6 +3592,7 @@ mod tests {
 
         let links = NoLinks {
             local_control: false,
+            apps: false,
             hosted_workers: true,
             worker_space_url: Some("http://host.docker.internal:8790".to_owned()),
         };
@@ -3609,6 +3613,7 @@ mod tests {
 
         let fallback = NoLinks {
             local_control: false,
+            apps: false,
             hosted_workers: true,
             worker_space_url: None,
         };
@@ -3698,6 +3703,7 @@ mod tests {
         let shared = shared_state(state);
         let links = NoLinks {
             local_control: true,
+            apps: false,
             hosted_workers: false,
             worker_space_url: None,
         };
@@ -3725,6 +3731,26 @@ mod tests {
         assert!(
             !super::screens_offered(&shared, &board_request, &links).takeover,
             "a shared Board keeps Local takeover read-only"
+        );
+
+        // A Local Home with app tools but no screen-control channel still
+        // offers request_control: the User handles the task directly and the
+        // Space resumes the Run without waiting for a Screen claim.
+        let app_links = NoLinks {
+            local_control: false,
+            apps: true,
+            hosted_workers: false,
+            worker_space_url: None,
+        };
+        let local_offer = super::screens_offered(&shared, &chat_request, &app_links);
+        assert!(local_offer.app_tools);
+        assert!(
+            local_offer.takeover,
+            "a solo Local Home with app tools offers human assistance"
+        );
+        assert!(
+            !super::screens_offered(&shared, &board_request, &app_links).takeover,
+            "a shared Board keeps app-only Local assistance read-only"
         );
 
         // A headless Hosted Home Computer with an eligible granted Local

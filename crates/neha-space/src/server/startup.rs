@@ -1998,6 +1998,10 @@ impl SpaceServer {
                 ep::RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE,
                 get(run_action_image),
             )
+            .route(
+                ep::RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW,
+                get(super::files::run_window_preview),
+            )
             .route(ep::BOT_MESSAGES, post(bot_message))
             .route(
                 ep::BOT_AUDIO_TRANSCRIBE,

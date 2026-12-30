@@ -171,36 +171,64 @@ describe("the takeover Card", () => {
     await waitFor(() => expect(card(view)).toBeNull());
   });
 
-  it("keeps an older remote daemon read-only until the User chooses Not now", async () => {
+  it("resumes a Local request as handled when the daemon has no screen control", async () => {
     onlyThisTest();
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
     space.computer.supports_local_control = false;
     desktopBridge(null);
     waitingRun("control_request", null, space.computer.id);
+    space.controlRequestReply = {
+      status: "declined",
+      run_status: "running",
+      waiting: null,
+    };
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
-    const [take, notNow] = cardButtons(view);
-    expect(take?.disabled).toBe(true);
-    expect(notNow?.disabled).toBe(false);
-    expect(card(view)?.textContent).toContain("Use a remote client");
-    expect(space.takeovers).toEqual([]);
+    expect(card(view)?.textContent).toContain("Needs your help");
+    expect(card(view)?.textContent).toContain("The Bot needs your help with this app.");
+    expect(card(view)?.textContent).not.toContain("Use a remote client");
+    expect(cardButtons(view).map((button) => button.textContent)).toEqual([
+      "I've handled it, continue",
+      "Not now",
+    ]);
 
-    press(view, "Not now");
+    press(view, "I've handled it, continue");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
     expect(screens.opened).toEqual([]);
+    expect(screens.claims).toEqual([]);
+  });
+
+  it("keeps Local takeover and ScreenPanel claim when a remote client can control", async () => {
+    onlyThisTest();
+    space.computer.screen = true;
+    space.computer.supports_local_viewing = true;
+    space.computer.supports_local_control = true;
+    desktopBridge(null);
+    waitingRun("control_request", "Sign in to Notes, then tell me.", space.computer.id);
+    const view = await openChat();
+    await waitFor(() => expect(card(view)).toBeTruthy());
+
+    expect(card(view)?.textContent).toContain("asks you to take control");
+    expect(card(view)?.textContent).not.toContain("Needs your help");
+    press(view, "Take control");
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
+    );
+    await waitFor(() => expect(screens.opened).toEqual(["b1"]));
+    await waitFor(() => expect(screens.claims).toEqual(["b1"]));
   });
 
   it("does not withdraw another client's accepted request without a local intent", async () => {
     onlyThisTest();
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
-    space.computer.supports_local_control = false;
-    desktopBridge(null);
+    space.computer.supports_local_control = true;
+    desktopBridge(space.computer.id);
     waitingRun("control_request", null, space.computer.id);
     space.waiting.r1 = {
       reason: "control_request",

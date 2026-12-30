@@ -73,6 +73,7 @@ export default defineConfig({
       input: {
         boardLanes: fileURLToPath(new URL("./browser/board-lanes.html", import.meta.url)),
         uiGeometry: fileURLToPath(new URL("./browser/ui-geometry.html", import.meta.url)),
+        computerUse: fileURLToPath(new URL("./browser/computer-use.html", import.meta.url)),
       },
     },
   },

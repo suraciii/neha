@@ -41,6 +41,9 @@ pub(crate) struct DshCua {
     runtime_directory: PathBuf,
     bots: Mutex<HashMap<String, std::sync::Arc<Mutex<BotEntry>>>>,
     system: Mutex<Option<SharedConnection<HelperStream>>>,
+    /// The last helper observation of macOS Screen Recording permission.
+    /// `probe` refreshes it; previews reuse it instead of probing per frame.
+    screen_recording: Mutex<Option<bool>>,
     #[cfg(windows)]
     windows_helper: Mutex<Option<WindowsHelper>>,
     cleanup_unconfirmed: AtomicBool,
@@ -67,6 +70,9 @@ pub(super) const MAX_OBSERVATIONS_PER_BOT: usize = 32;
 /// The most per-window activity marks one application keeps before folding
 /// them fail-closed into [`ActivityWindow::Any`].
 pub(super) const MAX_ACTIVITY_WINDOWS_PER_APP: usize = 128;
+
+/// How long one window must wait between preview capture attempts.
+pub(super) const PREVIEW_THROTTLE: Duration = Duration::from_secs(2);
 
 /// Which window one activity mark was observed in.
 ///
@@ -100,6 +106,11 @@ pub(crate) struct BotAppState {
     pub(super) app_identities: HashMap<String, AppIdentity>,
     pub(super) selector_refs: HashMap<String, String>,
     pub(super) windows: HashMap<String, String>,
+    /// The latest native title for each tracked window, when it has one.
+    pub(super) window_titles: HashMap<String, Option<String>>,
+    /// The last preview attempt for each window, updated before capture so a
+    /// failed or slow attempt is throttled too.
+    pub(super) preview_attempts: HashMap<String, Instant>,
     pub(super) observations: HashMap<String, Observation>,
     pub(super) latest_observation: HashMap<(String, Option<String>), String>,
     pub(super) latest_app: Option<String>,
@@ -161,6 +172,33 @@ pub(super) struct Observation {
 }
 
 impl BotAppState {
+    /// Records one preview attempt and returns whether the window's throttle
+    /// allowed it. The clock is injected so tests never sleep.
+    pub(super) fn begin_preview(&mut self, window_id: &str, now: Instant) -> bool {
+        if self
+            .preview_attempts
+            .get(window_id)
+            .is_some_and(|previous| now.duration_since(*previous) <= PREVIEW_THROTTLE)
+        {
+            return false;
+        }
+        self.preview_attempts.insert(window_id.to_owned(), now);
+        true
+    }
+
+    fn forget_app_previews(&mut self, app_ref: &str) {
+        let windows: Vec<String> = self
+            .windows
+            .iter()
+            .filter(|(_, owner)| owner.as_str() == app_ref)
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in windows {
+            self.preview_attempts.remove(&window);
+            self.window_titles.remove(&window);
+        }
+    }
+
     /// Records one use of an observation's element references for LRU order.
     pub(super) fn touch_observation(&mut self, reference: &str) {
         self.next_observation_use += 1;
@@ -197,6 +235,7 @@ impl BotAppState {
         if let Some(previous) = self.app_refs.insert(app_ref.to_owned(), handle.clone())
             && previous != handle
         {
+            self.forget_app_previews(app_ref);
             self.coordinates.forget_app(&previous);
             self.activity
                 .retain(|(activity_handle, _), _| activity_handle != &previous);
@@ -222,6 +261,7 @@ impl BotAppState {
     /// Forgets every selector, handle, window, observation, coordinate frame,
     /// and activity mark of one application that exited.
     pub(super) fn forget_app(&mut self, app_ref: &str) {
+        self.forget_app_previews(app_ref);
         if let Some(handle) = self.app_refs.remove(app_ref) {
             self.coordinates.forget_app(&handle);
             self.activity
@@ -330,6 +370,7 @@ impl DshCua {
             runtime_directory: default_runtime_directory(),
             bots: Mutex::new(HashMap::new()),
             system: Mutex::new(None),
+            screen_recording: Mutex::new(None),
             #[cfg(windows)]
             windows_helper: Mutex::new(None),
             cleanup_unconfirmed: AtomicBool::new(false),
@@ -349,10 +390,17 @@ impl DshCua {
     pub(crate) async fn probe(
         &self,
     ) -> Result<(bool, Vec<neha_computer::channel::PlatformPermission>), String> {
-        let capabilities = self
-            .system_request("getCapabilities", json!({}))
-            .await
-            .map_err(|error| error.to_message())?;
+        let capabilities = match self.system_request("getCapabilities", json!({})).await {
+            Ok(value) => value,
+            Err(error) => {
+                // A failed probe proves nothing about the current permission:
+                // never keep an earlier `true` alive for a later preview.
+                if self.config.platform == Platform::MacOs {
+                    *self.screen_recording.lock().await = None;
+                }
+                return Err(error.to_message());
+            }
+        };
         let accessibility = capabilities
             .pointer("/permissions/accessibility")
             .and_then(Value::as_bool)
@@ -366,6 +414,7 @@ impl DshCua {
             state: if accessibility { "granted" } else { "denied" }.to_owned(),
         }];
         if self.config.platform == Platform::MacOs {
+            *self.screen_recording.lock().await = Some(screen_recording);
             permissions.push(neha_computer::channel::PlatformPermission {
                 kind: "screen_recording".to_owned(),
                 state: if screen_recording {
@@ -377,6 +426,19 @@ impl DshCua {
             });
         }
         Ok((accessibility, permissions))
+    }
+
+    /// Whether a User preview may capture pixels on this platform.
+    ///
+    /// Windows follows the interactive session and has no Screen Recording
+    /// TCC gate. macOS only reuses the last permission probe: taking a fresh
+    /// probe here could hold an action for the helper's 30/60s request budget.
+    /// No observation, including a failed probe, fails closed without a prompt.
+    async fn screen_recording_allowed(&self) -> bool {
+        if self.config.platform == Platform::Windows {
+            return true;
+        }
+        self.screen_recording.lock().await.unwrap_or(false)
     }
 
     /// The platform semantics this client was built with.
@@ -448,10 +510,14 @@ impl DshCua {
                 show_diff,
                 include_menus,
                 screenshot,
+                preview,
                 max_elements,
                 authorized_app_id,
             } => {
                 let connection = guard.connection.clone().ok_or_else(stale_app_error)?;
+                let preview = *preview
+                    && authorized_app_id.is_some()
+                    && self.screen_recording_allowed().await;
                 let observation = super::observe::observe(
                     &connection,
                     &mut guard.state,
@@ -463,14 +529,23 @@ impl DshCua {
                         show_diff: *show_diff,
                         include_menus: *include_menus,
                         screenshot: *screenshot,
+                        preview,
                         max_elements: *max_elements,
                         authorized_app_id: authorized_app_id.as_deref(),
                     },
                 )
                 .await;
                 match observation {
-                    Ok((text, picture)) => {
-                        Ok(crate::screen_backend::ScreenOutput::Observation { text, picture })
+                    Ok(output) => {
+                        if output.connection_failed {
+                            guard.connection = None;
+                            guard.state = BotAppState::default();
+                        }
+                        Ok(crate::screen_backend::ScreenOutput::Observation {
+                            text: output.text,
+                            picture: output.picture,
+                            preview: output.preview,
+                        })
                     }
                     Err(error) => {
                         if error.fatal {
@@ -487,11 +562,15 @@ impl DshCua {
                 action,
                 authorized_app_id,
                 allow_foreground,
+                preview,
             } => {
                 if self.cleanup_unconfirmed.load(Ordering::SeqCst) {
                     return Err("INPUT_CLEANUP_UNCONFIRMED: native cleanup was not confirmed; inspect the desktop for stuck keys or buttons and reconnect before further input".to_owned());
                 }
                 let connection = guard.connection.clone().ok_or_else(stale_app_error)?;
+                let preview = *preview
+                    && authorized_app_id.is_some()
+                    && self.screen_recording_allowed().await;
                 match super::observe::perform_action(
                     &connection,
                     &mut guard.state,
@@ -501,10 +580,25 @@ impl DshCua {
                     action,
                     authorized_app_id.as_deref(),
                     *allow_foreground,
+                    preview,
                 )
                 .await
                 {
-                    Ok(text) => Ok(crate::screen_backend::ScreenOutput::Text(text)),
+                    Ok(output) => {
+                        if output.connection_failed {
+                            guard.connection = None;
+                            guard.state = BotAppState::default();
+                        }
+                        if let Some(preview) = output.preview {
+                            Ok(crate::screen_backend::ScreenOutput::Observation {
+                                text: output.text,
+                                picture: None,
+                                preview: Some(preview),
+                            })
+                        } else {
+                            Ok(crate::screen_backend::ScreenOutput::Text(output.text))
+                        }
+                    }
                     Err(error) => {
                         if error.fatal {
                             // A broken transport aborts the action after it
@@ -1517,5 +1611,24 @@ mod tests {
         );
         assert_eq!(state.latest_app, None);
         assert_eq!(state.last_scope, None);
+    }
+
+    #[test]
+    fn preview_attempts_are_throttled_per_window_and_forgotten_with_the_app() {
+        let now = Instant::now();
+        let mut state = BotAppState::default();
+        assert!(state.begin_preview("w1", now));
+        assert!(state.begin_preview("w2", now));
+        assert!(!state.begin_preview("w1", now));
+        assert!(!state.begin_preview("w1", now + PREVIEW_THROTTLE));
+        assert!(state.begin_preview("w1", now + PREVIEW_THROTTLE + Duration::from_nanos(1)));
+
+        state.windows.insert("w1".to_owned(), "app-1".to_owned());
+        state
+            .window_titles
+            .insert("w1".to_owned(), Some("Doc".to_owned()));
+        state.forget_app("app-1");
+        assert!(!state.preview_attempts.contains_key("w1"));
+        assert!(!state.window_titles.contains_key("w1"));
     }
 }

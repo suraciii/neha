@@ -10,6 +10,7 @@ import type {
   RunTraceResult,
   RunView,
   Usage,
+  WindowPreviewView,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
 import type { FakeSpace } from "./state";
@@ -50,6 +51,9 @@ export function runsState() {
       }
     >,
     runShows: [] as string[],
+    // Process-local window metadata, keyed by Run in the client's camelCase
+    // shape. run_show maps it back to the generated snake_case wire shape.
+    windowPreviews: {} as Record<string, WindowPreviewView[]>,
     // The Run inspection commands' configurable answers. `run_listPages` is keyed
     // by the requested `before_seq` (the empty key is the first page); a test can
     // instead set `runList` for the fake's ordinary bot/chat/limit filtering.
@@ -71,6 +75,7 @@ export function runsState() {
 export function resetRuns(space: FakeSpace): void {
   space.runs = {};
   space.runShows = [];
+  space.windowPreviews = {};
   space.runList = [];
   space.runListNextCursor = null;
   space.runListPages = {};
