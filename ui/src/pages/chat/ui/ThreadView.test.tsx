@@ -163,6 +163,7 @@ function threadView(
   });
   const commands = { command } as unknown as Commands;
   const [thread, setThread] = createSignal("t1");
+  const [tasks, setTasks] = createSignal<TaskView[]>(options.tasks ?? []);
   const [threadBackground, setThreadBackground] = createSignal(options.background ?? background);
   const [groupMessageVersion, setGroupMessageVersion] = createSignal(0);
   const viewer = options.account ?? account;
@@ -250,7 +251,7 @@ function threadView(
         group={base.group}
         thread={thread()}
         summaries={[summary("t1", threadBackground()), summary("t2", [])]}
-        tasks={options.tasks ?? []}
+        tasks={tasks()}
         onEditTask={() => {}}
         onTaskChanged={() => {}}
         onClose={() => {}}
@@ -268,6 +269,7 @@ function threadView(
     command,
     commands,
     setThread,
+    setTasks,
     setThreadBackground,
     setGroupMessageVersion,
     decideQuestion,
@@ -1182,6 +1184,7 @@ describe("ThreadView Task bar and archived Group", () => {
         if (name === "background_process_list") return { sessions: [] };
         if (name === "conversation_read") return { messages: [root], has_more: false };
         if (name === "task_reopen") return { task: args?.task, state: "ready" };
+        if (name === "task_set_state") return { task: args?.task, state: args?.state };
         throw new Error(`unexpected command ${name}`);
       });
       const bar = await waitFor(() => {
@@ -1196,9 +1199,19 @@ describe("ThreadView Task bar and archived Group", () => {
         expect(button.className).toContain("btn--quiet");
       }
       flush(() => fireEvent.click(button));
-      await waitFor(() =>
-        expect(view.command).toHaveBeenCalledWith("task_reopen", { task: "task-1" }),
-      );
+      if (state === "failed") {
+        await waitFor(() =>
+          expect(view.command).toHaveBeenCalledWith("task_reopen", { task: "task-1" }),
+        );
+      } else {
+        await waitFor(() =>
+          expect(view.command).toHaveBeenCalledWith("task_set_state", {
+            task: "task-1",
+            state: "in_progress",
+          }),
+        );
+        expect(view.command).not.toHaveBeenCalledWith("task_reopen", expect.anything());
+      }
       cleanup();
     }
 
@@ -1212,6 +1225,202 @@ describe("ThreadView Task bar and archived Group", () => {
       return found;
     });
     expect(within(canceledBar).queryByRole("button", { name: /Reopen Task|Retry/ })).toBeNull();
+  });
+
+  it("marks a Task complete directly, and asks inline first while an active Run exists", async () => {
+    const baseTask: TaskView = {
+      task: "task-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "Align rollout",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+
+    const idle = threadView({ tasks: [baseTask], background: [] });
+    idle.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_complete") return { task: args?.task, state: "completed" };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const idleBar = await waitFor(() => {
+      const found = idle.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no thread task bar");
+      return found;
+    });
+    flush(() => fireEvent.click(within(idleBar).getByRole("button", { name: "Mark complete" })));
+    await waitFor(() =>
+      expect(idle.command).toHaveBeenCalledWith("task_complete", { task: "task-1" }),
+    );
+    cleanup();
+
+    const running = threadView({
+      tasks: [{ ...baseTask, state: "claimed", active_run: "run-1", claimed_by: "b1" }],
+      background: [],
+    });
+    running.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_complete") return { task: args?.task, state: "completed" };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const runningBar = await waitFor(() => {
+      const found = running.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no thread task bar");
+      return found;
+    });
+    flush(() => fireEvent.click(within(runningBar).getByRole("button", { name: "Mark complete" })));
+    await waitFor(() => expect(runningBar.textContent).toContain("This Task is still running"));
+    expect(running.command).not.toHaveBeenCalledWith("task_complete", expect.anything());
+    const confirm = within(runningBar).getByRole("button", { name: "Mark complete" });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() =>
+      expect(running.command).toHaveBeenCalledWith("task_complete", { task: "task-1" }),
+    );
+  });
+
+  it("lazily loads the state timeline on expand, refreshes on changed_seq, and renders the attribution cases", async () => {
+    const baseTask: TaskView = {
+      task: "task-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "Align rollout",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    const firstHistory = [
+      {
+        seq: "1",
+        at: "2026-01-01T09:00:00.000Z",
+        to: "ready" as const,
+        source: "runtime" as const,
+      },
+      {
+        seq: "2",
+        at: "2026-01-01T09:05:00.000Z",
+        from: "ready" as const,
+        to: "claimed" as const,
+        source: "runtime" as const,
+        actor: "b1",
+      },
+      {
+        seq: "3",
+        at: "2026-01-01T09:10:00.000Z",
+        from: "in_progress" as const,
+        to: "blocked" as const,
+        source: "bot" as const,
+        actor: "b1",
+        reason: "Waiting on owner D1–D2",
+      },
+      {
+        seq: "4",
+        at: "2026-01-01T09:15:00.000Z",
+        from: "blocked" as const,
+        to: "in_progress" as const,
+        source: "user" as const,
+        actor: "u1",
+      },
+    ];
+    let currentTask: TaskView = { ...baseTask, state_history: firstHistory };
+    const view = threadView({ tasks: [currentTask], background: [] });
+    let showCalls = 0;
+    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_show") {
+        showCalls += 1;
+        expect(args).toEqual({ task: "task-1" });
+        return currentTask;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no thread task bar");
+      return found;
+    });
+    const details = () => bar.querySelector<HTMLDetailsElement>("[data-task-history]");
+    const summary = () => {
+      const found = details()?.querySelector<HTMLElement>("summary");
+      if (!found) throw new Error("no state history trigger");
+      return found;
+    };
+
+    expect(showCalls).toBe(0);
+    expect(details()?.open).toBe(false);
+    flush(() => fireEvent.click(summary()));
+    await waitFor(() => expect(showCalls).toBe(1));
+    await waitFor(() =>
+      expect(bar.textContent).toContain("Resumed automatically after your reply"),
+    );
+    expect(bar.textContent).toContain("Runtime");
+    expect(bar.textContent).toContain("Scout");
+    expect(bar.textContent).toContain("You");
+    expect(bar.textContent).toContain("Waiting on owner D1–D2");
+    const creationRow = bar.querySelector('[data-history-seq="1"]');
+    expect(creationRow?.textContent).toContain("Runtime");
+    expect(creationRow?.textContent).not.toContain("Member");
+    expect(creationRow?.textContent).not.toContain("undefined");
+
+    // A changed_seq while the panel is open refreshes the timeline once.
+    currentTask = {
+      ...baseTask,
+      changed_seq: "2",
+      state_history: [
+        ...firstHistory,
+        {
+          seq: "5",
+          at: "2026-01-01T09:20:00.000Z",
+          from: "in_progress",
+          to: "completed",
+          source: "bot",
+          actor: "b1",
+          reason: "Delivered",
+        },
+      ],
+    };
+    flush(() => view.setTasks([currentTask]));
+    await waitFor(() => expect(showCalls).toBe(2));
+    await waitFor(() => expect(bar.textContent).toContain("Delivered"));
+
+    // Collapsing stops refreshes; reopening with the same changed_seq reuses
+    // the loaded timeline, while a later changed_seq refreshes again.
+    flush(() => fireEvent.click(summary()));
+    expect(details()?.open).toBe(false);
+    currentTask = { ...currentTask, changed_seq: "3" };
+    flush(() => view.setTasks([currentTask]));
+    await Promise.resolve();
+    expect(showCalls).toBe(2);
+    flush(() => fireEvent.click(summary()));
+    await waitFor(() => expect(showCalls).toBe(3));
+    flush(() => fireEvent.click(summary()));
+    flush(() => fireEvent.click(summary()));
+    await Promise.resolve();
+    expect(showCalls).toBe(3);
+
+    // A pre-timeline Task with no state_history degrades to the empty state.
+    currentTask = { ...baseTask, changed_seq: "4" };
+    flush(() => view.setTasks([currentTask]));
+    await waitFor(() => expect(showCalls).toBe(4));
+    await waitFor(() => expect(bar.textContent).toContain("No state changes recorded yet."));
+    expect(bar.textContent).not.toContain("undefined");
   });
 
   it("hides composer and bubble Reply action when the Group is archived", async () => {

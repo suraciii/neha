@@ -69,4 +69,30 @@
     font-size: var(--text-sm);
     color: var(--ink-3);
   }
+
+  .thread-view__task-history {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .thread-view__task-history[open] {
+    flex-basis: 100%;
+  }
+
+  .thread-view__task-history > .disclosure__content {
+    max-width: var(--measure-read);
+  }
+
+  @media (forced-colors: none) {
+    .thread-view__task-history > .disclosure__trigger:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .thread-view__task-history > .disclosure__trigger {
+      color: CanvasText;
+    }
+  }
 }

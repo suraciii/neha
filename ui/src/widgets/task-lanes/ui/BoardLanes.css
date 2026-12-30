@@ -475,6 +475,10 @@
     font-weight: 500;
   }
 
+  .board-lanes__why--in_progress {
+    color: var(--ink-3);
+  }
+
   .board-lanes__why--failed {
     color: var(--danger);
   }

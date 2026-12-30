@@ -1,0 +1,118 @@
+@layer primitives {
+  .task-state-history {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .task-state-history > .disclosure__trigger {
+    width: auto;
+    min-height: var(--h-ctl-sm);
+    padding: var(--sp-1) var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .task-state-history > .disclosure__trigger:hover {
+    color: var(--ink);
+  }
+
+  .task-state-history > .disclosure__content {
+    padding: var(--sp-2) 0 var(--sp-1);
+  }
+
+  .task-state-history__list {
+    display: grid;
+    gap: var(--gap-cluster);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .task-state-history__item {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+    padding: var(--sp-2) 0 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .task-state-history__item:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .task-state-history__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-detail) var(--gap-cluster);
+    min-width: 0;
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+  }
+
+  .task-state-history__time {
+    color: var(--ink-time);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .task-state-history__source {
+    color: var(--ink-2);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .task-state-history__states {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .task-state-history__arrow {
+    color: var(--ink-4);
+  }
+
+  .task-state-history__reason {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .task-state-history__empty,
+  .task-state-history__status {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .task-state-history__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .task-state-history__retry {
+    flex: none;
+  }
+
+  @media (forced-colors: active) {
+    .task-state-history__item {
+      border-color: CanvasText;
+    }
+
+    .task-state-history__arrow {
+      color: CanvasText;
+    }
+  }
+}

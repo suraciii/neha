@@ -1681,7 +1681,7 @@ describe("a standalone Board", () => {
     );
     record("neha.task.state_changed", { task: "t1", state: "claimed", by: "u1" });
     await waitFor(() =>
-      expect(element(view, ".task-dialog .state-pill").textContent).toContain("Claimed"),
+      expect(element(view, ".task-dialog .state-pill").textContent).toContain("In progress"),
     );
   });
 
@@ -2021,7 +2021,9 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() => expect(taskDialog()).toBeTruthy());
     await taskMenuAction("reopen");
-    await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
+    await waitFor(() =>
+      expect(space.taskSetStates).toContainEqual({ task: "t2", state: "in_progress" }),
+    );
     view.unmount();
   });
 
@@ -3288,7 +3290,7 @@ describe("a standalone Board", () => {
       taskFixture("t3", "m3", "blocked", { active_run: "r3", claimed_by: "b2" }),
     ];
     const view = await openBoard();
-    // Claimed Task -> connected pill + Stop button calling run_stop.
+    // Claimed Task -> neutral idle pill + Stop button calling run_stop.
     flush(() =>
       fireEvent.click(
         [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
@@ -3296,7 +3298,7 @@ describe("a standalone Board", () => {
         )!,
       ),
     );
-    await waitFor(() => expect(element(view, ".task-dialog .state-pill--connected")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".task-dialog .state-pill--idle")).toBeTruthy());
     await taskMenuAction("stop");
     await waitFor(() => expect(space.stoppedRuns).toContain("r1"));
     closeTaskCard();

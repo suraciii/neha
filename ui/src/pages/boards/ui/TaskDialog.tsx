@@ -36,6 +36,8 @@ import {
   type TaskTarget,
   taskDisplayTitle,
   taskExecutor,
+  taskStateLabelKey,
+  taskStateTone,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
@@ -57,6 +59,7 @@ import {
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet from "@/widgets/task-form-sheet";
+import { TaskStateHistory } from "@/widgets/task-lanes";
 import { boardCommandError } from "../model/errors";
 import type { TaskDialogProps } from "../model/taskDialog";
 import { taskDraftKey, taskPermissions, taskTargetKey } from "../model/taskDialogData";
@@ -353,14 +356,11 @@ export default function TaskDialog(props: TaskDialogProps) {
   }
 
   function taskPillState(state: TaskView["state"]): PillState {
-    switch (state) {
-      case "blocked":
-        return "attention";
-      case "claimed":
-      case "completed":
+    switch (taskStateTone(state)) {
+      case "success":
         return "connected";
-      case "failed":
-        return "failed";
+      case "danger":
+        return state === "blocked" ? "attention" : "failed";
       default:
         return "idle";
     }
@@ -914,7 +914,14 @@ export default function TaskDialog(props: TaskDialogProps) {
     setTaskBusy(true);
     setActionError(null);
     try {
-      await props.commands.command("task_reopen", { task: current.task });
+      if (current.state === "failed") {
+        await props.commands.command("task_reopen", { task: current.task });
+      } else {
+        await props.commands.command("task_set_state", {
+          task: current.task,
+          state: "in_progress",
+        });
+      }
       if (taskTargetKey(currentTarget()) !== key) return;
       refreshAfterAction(target);
     } catch (reason) {
@@ -1364,7 +1371,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           </span>
           <StatePill
             state={taskPillState(current().state)}
-            label={t(`task.state.${current().state}`)}
+            label={t(taskStateLabelKey(current().state))}
           />
           <For each={current().tags}>{(tag) => <Badge class="task-dialog__tag">{tag}</Badge>}</For>
           <Show when={!props.soloLocal}>
@@ -1377,6 +1384,15 @@ export default function TaskDialog(props: TaskDialogProps) {
             chat={containerId()}
             thread={current().thread}
             onStopped={() => setRefreshTick((value) => value + 1)}
+          />
+          <TaskStateHistory
+            class="task-dialog__history"
+            history={current().state_history}
+            bots={props.bots}
+            users={props.users}
+            deletedBots={deletedBots()}
+            accountId={props.account.id}
+            hideWhenEmpty
           />
         </div>
       )}

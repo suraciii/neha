@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import type { Card, TaskState } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
+import { taskStateLabelKey, taskStateTone } from "@/shared/lib/domain";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
@@ -64,12 +65,6 @@ export default function TaskRefCard(props: TaskRefCardProps) {
       {(parsed) => {
         const state = () => props.liveState?.(parsed()) ?? parsed().state;
         const displayTitle = () => props.liveTitle?.(parsed())?.trim() || parsed().title;
-        const badgeTone = () =>
-          state() === "failed" || state() === "blocked"
-            ? ("danger" as const)
-            : state() === "completed"
-              ? ("success" as const)
-              : undefined;
         const containerName = () => props.groupName?.(parsed().group) ?? null;
         return (
           <article
@@ -86,10 +81,10 @@ export default function TaskRefCard(props: TaskRefCardProps) {
                 </div>
                 <div class="task-ref-card__meta">
                   <Badge
-                    tone={badgeTone()}
+                    tone={taskStateTone(state())}
                     class={`task-ref-card__state task-ref-card__state--${state()}`}
                   >
-                    {t(`task.state.${state()}` as MessageKey)}
+                    {t(taskStateLabelKey(state()))}
                   </Badge>
                   <Show when={containerName()}>
                     {(name) => <span class="task-ref-card__group">{name()}</span>}

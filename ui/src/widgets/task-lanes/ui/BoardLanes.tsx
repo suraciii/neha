@@ -175,7 +175,7 @@ export function focusTaskFilterAfterClear(
 
 interface TaskReason {
   text: string;
-  tone: "draft" | "waiting" | "ready" | "blocked" | "failed";
+  tone: "draft" | "waiting" | "ready" | "in_progress" | "blocked" | "failed";
   icon: IconName | null;
 }
 
@@ -522,6 +522,14 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return itemsFor(task).length;
   }
 
+  // A Task between Runs that still holds an unanswered request is projected
+  // into Needs attention for reading only; its lifecycle state stays
+  // `in_progress` so a Bot's explicit blocked reason never races it.
+  function effectiveLane(task: TaskView): BoardTaskLane {
+    if (task.state === "in_progress" && requestCount(task) > 0) return "attention";
+    return boardTaskLane(task.state);
+  }
+
   const ordered = createMemo(() =>
     sortBoardTasks(
       visible(),
@@ -534,7 +542,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const laneTasks = createMemo(() => {
     const groups = new Map<BoardTaskLane, TaskView[]>();
     for (const lane of [...BOARD_TASK_LANES, "canceled" as const]) groups.set(lane, []);
-    for (const task of ordered()) groups.get(boardTaskLane(task.state))?.push(task);
+    for (const task of ordered()) groups.get(effectiveLane(task))?.push(task);
     return groups;
   });
   const lanes = createMemo<BoardTaskLane[]>(() => {
@@ -543,7 +551,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   });
   const canceled = createMemo(() => laneTasks().get("canceled") ?? []);
   const onlyCanceled = () =>
-    visible().length > 0 && visible().every((task) => boardTaskLane(task.state) === "canceled");
+    visible().length > 0 && visible().every((task) => effectiveLane(task) === "canceled");
   const filtered = () => taskFilterActive(props.filter);
 
   // Open Canceled work is a reading group too. A closed fold has no geometry
@@ -744,9 +752,21 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         };
       }
       case "blocked":
-        return { text: t("boards.task.blocked"), tone: "blocked", icon: "message" };
+        return {
+          text: task.state_reason?.trim() || t("boards.task.blocked"),
+          tone: "blocked",
+          icon: "message",
+        };
       case "failed":
-        return { text: t("boards.task.failed"), tone: "failed", icon: "alert" };
+        return {
+          text: task.state_reason?.trim() || t("boards.task.failed"),
+          tone: "failed",
+          icon: "alert",
+        };
+      case "in_progress":
+        return task.active_run === null
+          ? { text: t("boards.task.replied"), tone: "in_progress", icon: null }
+          : null;
       default:
         return null;
     }
@@ -926,7 +946,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   const sparse = () =>
     props.tasks.length > 0 &&
-    props.tasks.every((task) => boardTaskLane(task.state) === "todo") &&
+    props.tasks.every((task) => effectiveLane(task) === "todo") &&
     !stacked();
 
   // Native scrolling owns the motion and any reader interruption. MenuPanel

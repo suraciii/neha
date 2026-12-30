@@ -397,6 +397,7 @@ const app = {
   "boards.task.draftWorking": "Draft · aligning…",
   "boards.task.failed": "Run failed",
   "boards.task.ready": "Ready to claim",
+  "boards.task.replied": "Replied this round",
   "boards.task.untitled": "Untitled Task",
   "boards.task.waiting": "Waiting on prerequisites",
   "boards.task.waitingMany": "Waiting on {count} prerequisites",

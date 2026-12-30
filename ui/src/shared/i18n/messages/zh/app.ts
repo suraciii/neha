@@ -388,6 +388,7 @@ const app: Record<AppKey, string> = {
   "boards.task.draftWorking": "草稿 · 讨论中…",
   "boards.task.failed": "执行失败",
   "boards.task.ready": "待领取",
+  "boards.task.replied": "本轮已回复",
   "boards.task.untitled": "未命名任务",
   "boards.task.waiting": "等待前置任务",
   "boards.task.waitingMany": "等待 {count} 项前置任务",

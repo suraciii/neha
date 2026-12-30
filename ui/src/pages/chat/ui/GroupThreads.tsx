@@ -10,8 +10,8 @@ import type {
   UnreadThreadSummary,
   User,
 } from "@/shared/api";
-import { locale, type MessageKey, t } from "@/shared/i18n";
-import { WAITING_KIND_KEYS } from "@/shared/lib/domain";
+import { locale, t } from "@/shared/i18n";
+import { taskStateLabelKey, taskStateTone, WAITING_KIND_KEYS } from "@/shared/lib/domain";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
@@ -103,10 +103,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
   });
 
   const waitingEntry = (threadId: string) => props.waitingByThread?.get(threadId);
-  const isWaiting = (summary: ThreadSummary) => waitingEntry(summary.thread.id) !== undefined;
   const isUnread = (threadId: string) => Boolean(props.unreadThreads?.[threadId]);
   const runningCoding = (threadId: string) => props.codingThread?.(threadId)?.running ?? 0;
   const boundTask = (threadId: string) => boundTaskByThread().get(threadId) ?? null;
+  const isWaiting = (summary: ThreadSummary) =>
+    waitingEntry(summary.thread.id) !== undefined ||
+    boundTask(summary.thread.id)?.state === "blocked";
   const isFailed = (summary: ThreadSummary) =>
     summary.status === "failed" || boundTask(summary.thread.id)?.state === "failed";
   const unreadCount = createMemo(() => Object.keys(props.unreadThreads ?? {}).length);
@@ -170,9 +172,16 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const rowTitle = (summary: ThreadSummary) =>
     boundTask(summary.thread.id)?.title?.trim() || plainPreview(summary.thread.preview);
   const waitingText = (summary: ThreadSummary) => {
-    const entry = waitingEntry(summary.thread.id);
+    const id = summary.thread.id;
+    const entry = waitingEntry(id);
     const prompt = entry?.prompt?.trim();
     if (prompt) return prompt;
+    if (entry === undefined) {
+      const task = boundTask(id);
+      if (task?.state === "blocked") {
+        return task.state_reason?.trim() || t("boards.task.blocked");
+      }
+    }
     const preview = plainPreview(summary.thread.latest?.preview ?? "").trim();
     return preview || (entry ? t(WAITING_KIND_KEYS[entry.kind]) : t("group.directory.waiting"));
   };
@@ -293,16 +302,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
                           <Show when={bound()}>
                             {(task) => (
                               <Badge
-                                tone={
-                                  task().state === "failed" || task().state === "blocked"
-                                    ? "danger"
-                                    : task().state === "completed"
-                                      ? "success"
-                                      : undefined
-                                }
+                                tone={taskStateTone(task().state)}
                                 class="group-threads__task-badge"
                               >
-                                {t(`task.state.${task().state}` as MessageKey)}
+                                {t(taskStateLabelKey(task().state))}
                               </Badge>
                             )}
                           </Show>

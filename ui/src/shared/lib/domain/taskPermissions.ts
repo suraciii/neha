@@ -12,6 +12,7 @@ export interface TaskPermissions {
   canManage: boolean;
   canManageTask: boolean;
   canSetState: boolean;
+  canComplete: boolean;
   canStop: boolean;
   canCancel: boolean;
   canReopen: boolean;
@@ -32,9 +33,11 @@ export function taskPermissions(input: {
 }): TaskPermissions {
   const { task, account, botOwner } = input;
   const activeRun =
-    task.active_run !== null && (task.state === "claimed" || task.state === "blocked");
+    task.active_run !== null &&
+    (task.state === "claimed" || task.state === "in_progress" || task.state === "blocked");
   const runOwner = task.owner === account.id || (botOwner != null && botOwner === account.id);
   const reopenableState = task.state === "completed" || task.state === "failed";
+  const completableState = task.state !== "completed" && task.state !== "canceled";
 
   if (input.kind === "board") {
     const board = input.board ?? null;
@@ -48,7 +51,10 @@ export function taskPermissions(input: {
       canPost: grantPost && !archived,
       canManage: manage,
       canManageTask: manageTask,
+      // State changes cover every non-canceled Task, including in_progress
+      // and the completed -> in_progress reopen transition.
       canSetState: manageTask && task.state !== "canceled",
+      canComplete: !archived && manageTask && completableState,
       canStop: !archived && activeRun && (runOwner || manage),
       canCancel: manageTask && task.state !== "completed" && task.state !== "canceled",
       canReopen: !archived && grantPost && task.owner === account.id && reopenableState,
@@ -67,6 +73,7 @@ export function taskPermissions(input: {
     canManage: manage,
     canManageTask: manageTask,
     canSetState: manageTask && task.state !== "canceled",
+    canComplete: !archived && manageTask && completableState,
     canStop: !archived && activeRun && (runOwner || manage),
     canCancel:
       manageTask &&
