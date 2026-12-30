@@ -2683,6 +2683,8 @@ mod wire_tests {
                     action: neha::computer::BrowserAction::FillSecret {
                         target: "@e1".to_owned(),
                         text: "vault-secret".into(),
+                        allow_http: false,
+                        expected_origin: None,
                     },
                 },
             },

@@ -737,7 +737,7 @@ fn a_suspended_s3_request_times_out_instead_of_hanging() {
         let store = s3.store().clone();
         store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
-        super::set_test_s3_timeout_for_endpoint(s3.endpoint(), Duration::from_millis(500));
+        super::set_test_s3_timeout_for_endpoint(s3.endpoint(), Duration::from_millis(100));
         let storage = s3.s3_storage("neha", "timeout");
         let dir = tempfile::tempdir().unwrap();
         let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();

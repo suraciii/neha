@@ -12,7 +12,7 @@ async fn a_stop_ends_a_socket_still_waiting_for_hello() {
     let mut silent = open_silent_socket(&running, &token).await;
 
     running.shutdown().await;
-    let restarted = neha_space::start(test_home(dir.path()), 0)
+    let restarted = start(test_home(dir.path()), 0)
         .await
         .expect("the home opens immediately after a stop");
 
@@ -38,7 +38,7 @@ async fn a_stop_ends_every_silent_socket_before_the_home_opens() {
     let mut second = open_silent_socket(&running, &token).await;
 
     running.shutdown().await;
-    let restarted = neha_space::start(test_home(dir.path()), 0)
+    let restarted = start(test_home(dir.path()), 0)
         .await
         .expect("the home opens immediately after a stop");
 
@@ -65,7 +65,7 @@ async fn a_stop_after_repeated_subscriptions_reopens_immediately() {
     }
 
     running.shutdown().await;
-    let restarted = neha_space::start(test_home(dir.path()), 0)
+    let restarted = start(test_home(dir.path()), 0)
         .await
         .expect("the home opens immediately after a stop");
 

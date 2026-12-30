@@ -1033,6 +1033,10 @@ pub struct Dispatched {
     /// The arguments an answered outgoing-draft card replaced for this
     /// action; absent keeps the recorded call's own arguments.
     pub effective_arguments: Option<serde_json::Value>,
+    /// The exact `http://` origin the User approved once for a non-card Vault
+    /// browser fill. Only an answered approval sets it; absent keeps the
+    /// daemon's strict HTTPS-only check.
+    pub approved_http_origin: Option<String>,
 }
 
 /// What the Space decided about one action before it starts.
@@ -1071,6 +1075,22 @@ pub trait Runtime: ComputerRuntime {
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
         let _ = computer;
         self.serve(action, call)
+    }
+
+    /// Serves one Space call with the one-time `http://` origin an answered
+    /// approval pinned for a non-card Vault browser fill.
+    ///
+    /// Only an approved card supplies it; every other call keeps `None` and
+    /// the daemon's strict HTTPS-only check.
+    fn serve_on_approved(
+        &self,
+        computer: Option<neha::id::Id>,
+        approved_http_origin: Option<&str>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
+        let _ = approved_http_origin;
+        self.serve_on(computer, action, call)
     }
 
     /// Runs one Computer action on the Computer the Space resolved.
@@ -2491,9 +2511,13 @@ where
                                 | tools::SpaceCall::Mcp { .. }
                                 | tools::SpaceCall::InvokeMcp(_)
                         );
-                        let result =
-                            Box::pin(runtime.serve_on(dispatched.computer, action, space_call))
-                                .await?;
+                        let result = Box::pin(runtime.serve_on_approved(
+                            dispatched.computer,
+                            dispatched.approved_http_origin.as_deref(),
+                            action,
+                            space_call,
+                        ))
+                        .await?;
                         aside = runtime.standing_aside();
                         if takes_picture {
                             pictures = runtime.take_pictures();

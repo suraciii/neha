@@ -68,9 +68,6 @@ const FLAG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const INITIAL_AUDIO_MS: u64 = 60_000;
 /// The output tokens one reservation covers.
 const INITIAL_OUTPUT_TOKENS: u32 = 4096;
-/// How long exit waits for a pending Provider usage event before billing a
-/// conservative audio-based fallback.
-const EXIT_USAGE_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
 /// The only tool names the Talker may offer; the patterns live in Rust, so
 /// Record or persona text can never rewrite a tool definition.
 const TOOL_DELEGATE: &str = "delegate_to_bot";
@@ -78,8 +75,6 @@ const TOOL_PAUSE_OR_STOP: &str = "pause_or_stop_work";
 const TOOL_INSPECT_SCREEN: &str = "inspect_screen";
 /// The longest question `inspect_screen` accepts, in characters.
 const MAX_INSPECT_QUESTION_CHARS: usize = 1000;
-/// The minimum time between two `inspect_screen` captures.
-const INSPECT_MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// How long one cached tool result stays usable for a duplicated call id.
 const TOOL_CACHE_TTL: Duration = Duration::from_secs(300);
 /// The most images the bounded tool-result cache keeps.
@@ -150,23 +145,18 @@ pub(super) struct NativePlanRequest<'a> {
     pub(super) preferences: &'a SessionPreferences,
 }
 
-/// The total time the pre-upgrade native attempt may take.
+/// Tries to open the native Talker before the HTTP upgrade.
 ///
 /// The adapter waits up to its own READY timeout for the handshake and
 /// `session.updated`; the browser's handshake timeout is 10 s, so the server
-/// gives the whole native attempt a budget under it. Expiring the budget
-/// drops the partially built session and reservation and falls through to
-/// Cascade, so a slow Provider cannot make the browser's handshake fail.
-const NATIVE_START_BUDGET: Duration = Duration::from_secs(8);
-
-/// Tries to open the native Talker before the HTTP upgrade.
-///
-/// Every failure returns `None` after logging its category, so the session
-/// falls through to the Cascade plans. A partially built reservation or
-/// session drops with the failed attempt.
+/// gives the whole native attempt a budget under it (8 s by default). Expiring
+/// the budget drops the partially built session and reservation and falls
+/// through to Cascade, so a slow Provider cannot make the browser's handshake
+/// fail.
 pub(super) async fn plan_native(request: NativePlanRequest<'_>) -> Option<NativeHandoff> {
     let chat = request.chat;
-    match tokio::time::timeout(NATIVE_START_BUDGET, plan_native_inner(request)).await {
+    let budget = request.server.voice_timings.native_start_budget();
+    match tokio::time::timeout(budget, plan_native_inner(request)).await {
         Ok(handoff) => handoff,
         Err(_) => {
             tracing::warn!(
@@ -181,7 +171,7 @@ pub(super) async fn plan_native(request: NativePlanRequest<'_>) -> Option<Native
     }
 }
 
-/// The native attempt that runs inside [`NATIVE_START_BUDGET`].
+/// The native attempt that runs inside `voice_timings.native_start_budget()`.
 async fn plan_native_inner(request: NativePlanRequest<'_>) -> Option<NativeHandoff> {
     let NativePlanRequest {
         server,
@@ -1482,7 +1472,8 @@ impl TalkerCoordinator {
             return;
         }
         if self.awaiting_usage && !self.session.is_closed() {
-            let deadline = tokio::time::Instant::now() + EXIT_USAGE_SETTLE_TIMEOUT;
+            let deadline =
+                tokio::time::Instant::now() + self.server.voice_timings.exit_usage_settle_timeout();
             while let Ok(event) =
                 tokio::time::timeout_at(deadline, self.session.events().recv()).await
             {
@@ -2290,6 +2281,8 @@ impl TalkerCoordinator {
                 tools_disabled,
             } => {
                 self.begin_response(&response_id, tools_disabled);
+                #[cfg(any(test, feature = "test-support"))]
+                self.server.voice_timings.note_native_response_started();
             }
             RealtimeDialogEvent::OutputStarted {
                 item_id,
@@ -3584,10 +3577,11 @@ impl TalkerCoordinator {
             .turn
             .as_ref()
             .is_some_and(|turn| !turn.closed && !turn.inspected);
+        let inspect_min_interval = self.server.voice_timings.inspect_min_interval();
         if !turn_ready
             || self
                 .inspect_last_at
-                .is_some_and(|last| last.elapsed() < INSPECT_MIN_INTERVAL)
+                .is_some_and(|last| last.elapsed() < inspect_min_interval)
         {
             self.remember_and_send(call_id, tool_error("too_many_requests").to_string(), None)
                 .await;

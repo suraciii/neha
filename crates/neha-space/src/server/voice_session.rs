@@ -16,8 +16,94 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::pin::Pin;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+
+/// Configurable voice session timing budgets.
+///
+/// Production instances use the standard real-time budgets; targeted timeout
+/// and cooldown tests override individual budgets on their own running Space
+/// instance without branching production code on `cfg(test)`.
+pub(crate) struct VoiceSessionTimings {
+    native_start_budget_ms: AtomicU64,
+    inspect_min_interval_ms: AtomicU64,
+    stt_speech_stop_tail_ms: AtomicU64,
+    exit_usage_settle_timeout_ms: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    native_responses_started: AtomicUsize,
+}
+
+impl Default for VoiceSessionTimings {
+    fn default() -> Self {
+        Self {
+            native_start_budget_ms: AtomicU64::new(8_000),
+            inspect_min_interval_ms: AtomicU64::new(2_000),
+            stt_speech_stop_tail_ms: AtomicU64::new(1_500),
+            exit_usage_settle_timeout_ms: AtomicU64::new(500),
+            #[cfg(any(test, feature = "test-support"))]
+            native_responses_started: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl VoiceSessionTimings {
+    pub(crate) fn native_start_budget(&self) -> Duration {
+        Duration::from_millis(self.native_start_budget_ms.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn inspect_min_interval(&self) -> Duration {
+        Duration::from_millis(self.inspect_min_interval_ms.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn stt_speech_stop_tail(&self) -> Duration {
+        Duration::from_millis(self.stt_speech_stop_tail_ms.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn exit_usage_settle_timeout(&self) -> Duration {
+        Duration::from_millis(self.exit_usage_settle_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_native_start_budget(&self, budget: Duration) {
+        let millis = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
+        self.native_start_budget_ms.store(millis, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_inspect_min_interval(&self, interval: Duration) {
+        let millis = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
+        self.inspect_min_interval_ms
+            .store(millis, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_stt_speech_stop_tail(&self, tail: Duration) {
+        let millis = u64::try_from(tail.as_millis()).unwrap_or(u64::MAX);
+        self.stt_speech_stop_tail_ms
+            .store(millis, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_exit_usage_settle_timeout(&self, timeout: Duration) {
+        let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.exit_usage_settle_timeout_ms
+            .store(millis, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn note_native_response_started(&self) {
+        self.native_responses_started
+            .fetch_add(1, Ordering::Release);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn native_responses_started(&self) -> usize {
+        self.native_responses_started.load(Ordering::Acquire)
+    }
+}
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
@@ -833,6 +919,10 @@ async fn serve(setup: SessionSetup) {
         return;
     };
     let started = Instant::now();
+    // Subscribe before checking session liveness and server closure so a
+    // revocation or shutdown racing the initial checks is never missed.
+    let mut revocations = server.revocations.subscribe();
+    let mut stopping = server.subscribe_stopping();
     // A sign-in that ended between the request's authentication and this
     // point must still end the socket: state the session is live before
     // anything is said on it.
@@ -877,10 +967,6 @@ async fn serve(setup: SessionSetup) {
     let (events, mut events_rx) = mpsc::unbounded_channel::<LoopEvent>();
     let (audio, mut audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
     let (epoch, _) = watch::channel(0_u64);
-    // Subscribing first means a sign-in that ended before this point is
-    // still caught, by the record rather than by the broadcast.
-    let mut revocations = server.revocations.subscribe();
-    let mut stopping = server.subscribe_stopping();
     let mut liveness = tokio::time::interval(LIVENESS_INTERVAL);
     liveness.tick().await;
     let mut cascade_slot = Some(slot);

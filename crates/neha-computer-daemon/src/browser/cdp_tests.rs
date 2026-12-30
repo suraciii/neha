@@ -581,6 +581,8 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
                 text: secret.to_owned().into(),
+                allow_http: false,
+                expected_origin: None,
             },
         },
     )
@@ -617,6 +619,8 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
             action: BrowserAction::FillSecret {
                 target: "@e9".to_owned(),
                 text: secret.to_owned().into(),
+                allow_http: false,
+                expected_origin: None,
             },
         },
     )
@@ -681,6 +685,8 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
                 text: secret.to_owned().into(),
+                allow_http: false,
+                expected_origin: None,
             },
         },
     )
@@ -748,6 +754,8 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
                 text: secret.to_owned().into(),
+                allow_http: false,
+                expected_origin: None,
             },
         },
     )
@@ -755,6 +763,281 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     .expect_err("the script refused the changed origin");
     assert!(error.contains("origin changed"), "{error}");
     assert!(!error.contains(secret), "{error}");
+}
+
+#[tokio::test]
+async fn approved_http_fill_checks_origin_and_refuses_non_web_pages() {
+    let secret = "correct-horse-battery-staple";
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let http_mock = spawn_mock(
+        one_page(),
+        Arc::new(|method, params| match method {
+            "Page.getFrameTree" => Ok(json!({"frameTree": {"frame": {"id": "frame-1"}}})),
+            "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
+            "Runtime.evaluate" => {
+                let expression = params
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if expression.contains("__nehaBrowser = state") {
+                    Ok(json!({"result": {"type": "boolean", "value": true}}))
+                } else if expression.contains(".snapshot(") {
+                    Ok(snapshot_value(
+                        "http://127.0.0.1:8080",
+                        "http://127.0.0.1:8080/login",
+                        true,
+                    ))
+                } else if expression.contains("fillSecret") {
+                    Ok(evaluate_value(json!({"ok": true})))
+                } else {
+                    Err((-32601, "unexpected expression".to_owned()))
+                }
+            }
+            other => Err((-32601, format!("unexpected method {other}"))),
+        }),
+    )
+    .await;
+    let mut http_session = http_mock.session();
+    perform(
+        &mut http_session,
+        "bot-1",
+        None,
+        root.path(),
+        &ScreenCommand::BrowserSnapshot { query: None },
+    )
+    .await
+    .expect("an http snapshot");
+    let mark = http_mock.mark();
+    let output = perform(
+        &mut http_session,
+        "bot-1",
+        None,
+        root.path(),
+        &ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: "@e3".to_owned(),
+                text: secret.to_owned().into(),
+                allow_http: true,
+                expected_origin: Some("http://127.0.0.1:8080".to_owned()),
+            },
+        },
+    )
+    .await
+    .expect("the approved http fill");
+    assert_eq!(output, "done");
+    assert!(!output.contains(secret) && !output.contains(&secret.len().to_string()));
+    let expression = http_mock
+        .calls_since(mark)
+        .into_iter()
+        .find(|(method, params)| {
+            method == "Runtime.evaluate"
+                && params["expression"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("fillSecret"))
+        })
+        .expect("the fillSecret script ran");
+    let expression = expression.1["expression"].as_str().unwrap();
+    assert!(expression.contains(secret), "{expression}");
+    assert!(expression.contains(", true)"), "{expression}");
+
+    // An HTTP allowance without a valid pinned `http://` origin is refused
+    // before CDP: the daemon never trusts the Space to pair the fields, and a
+    // bare `http://` origin is not a valid pin.
+    for expected in [
+        None,
+        Some("http://".to_owned()),
+        Some("https://127.0.0.1:8080".to_owned()),
+    ] {
+        let mark = http_mock.mark();
+        let refused = perform(
+            &mut http_session,
+            "bot-1",
+            None,
+            root.path(),
+            &ScreenCommand::BrowserAct {
+                action: BrowserAction::FillSecret {
+                    target: "@e3".to_owned(),
+                    text: secret.to_owned().into(),
+                    allow_http: true,
+                    expected_origin: expected,
+                },
+            },
+        )
+        .await
+        .expect_err("an unpinned HTTP fill is refused");
+        assert!(refused.contains("HTTPS"), "{refused}");
+        assert!(!refused.contains(secret), "{refused}");
+        assert!(
+            http_mock.calls_since(mark).iter().all(|(method, params)| {
+                method != "Runtime.evaluate"
+                    || !params["expression"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("fillSecret"))
+            }),
+            "an unpinned HTTP fill never reaches the page script"
+        );
+    }
+
+    // A pinned origin that no longer matches the snapshot is refused before CDP.
+    let mark = http_mock.mark();
+    let refused = perform(
+        &mut http_session,
+        "bot-1",
+        None,
+        root.path(),
+        &ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: "@e3".to_owned(),
+                text: secret.to_owned().into(),
+                allow_http: true,
+                expected_origin: Some("http://other.example".to_owned()),
+            },
+        },
+    )
+    .await
+    .expect_err("the origin changed");
+    assert!(refused.contains("origin changed"), "{refused}");
+    assert!(!refused.contains(secret), "{refused}");
+    assert!(
+        http_mock.calls_since(mark).iter().all(|(method, params)| {
+            method != "Runtime.evaluate"
+                || !params["expression"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("fillSecret"))
+        }),
+        "a mismatched pinned origin never reaches the page script"
+    );
+
+    // The page script itself refuses a navigation to another http origin.
+    let drift_mock = spawn_mock(
+        one_page(),
+        Arc::new(|method, params| match method {
+            "Page.getFrameTree" => Ok(json!({"frameTree": {"frame": {"id": "frame-1"}}})),
+            "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 11})),
+            "Runtime.evaluate" => {
+                let expression = params
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if expression.contains("__nehaBrowser = state") {
+                    Ok(json!({"result": {"type": "boolean", "value": true}}))
+                } else if expression.contains(".snapshot(") {
+                    Ok(snapshot_value(
+                        "http://127.0.0.1:8080",
+                        "http://127.0.0.1:8080/login",
+                        true,
+                    ))
+                } else if expression.contains("fillSecret") {
+                    Ok(evaluate_value(
+                        json!({"ok": false, "code": "ORIGIN_CHANGED"}),
+                    ))
+                } else {
+                    Err((-32601, "unexpected expression".to_owned()))
+                }
+            }
+            other => Err((-32601, format!("unexpected method {other}"))),
+        }),
+    )
+    .await;
+    let mut drift_session = drift_mock.session();
+    perform(
+        &mut drift_session,
+        "bot-1",
+        None,
+        root.path(),
+        &ScreenCommand::BrowserSnapshot { query: None },
+    )
+    .await
+    .expect("an http snapshot");
+    let error = perform(
+        &mut drift_session,
+        "bot-1",
+        None,
+        root.path(),
+        &ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: "@e3".to_owned(),
+                text: secret.to_owned().into(),
+                allow_http: true,
+                expected_origin: Some("http://127.0.0.1:8080".to_owned()),
+            },
+        },
+    )
+    .await
+    .expect_err("the script refused the changed origin");
+    assert!(error.contains("origin changed"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+
+    // A non-web page is refused before the secret reaches CDP, even with an
+    // HTTP allowance.
+    for (origin, url) in [
+        ("null", "about:blank"),
+        ("null", "file:///tmp/secret.html"),
+        ("null", "data:text/html,hi"),
+        ("null", "blob:http://127.0.0.1:8080/id"),
+        ("null", "javascript:alert(1)"),
+    ] {
+        let mock = spawn_mock(
+            one_page(),
+            Arc::new(move |method, params| match method {
+                "Page.getFrameTree" => Ok(json!({"frameTree": {"frame": {"id": "frame-1"}}})),
+                "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 13})),
+                "Runtime.evaluate" => {
+                    let expression = params
+                        .get("expression")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if expression.contains("__nehaBrowser = state") {
+                        Ok(json!({"result": {"type": "boolean", "value": true}}))
+                    } else if expression.contains(".snapshot(") {
+                        Ok(snapshot_value(origin, url, true))
+                    } else {
+                        Ok(evaluate_value(json!({"ok": true})))
+                    }
+                }
+                other => Err((-32601, format!("unexpected method {other}"))),
+            }),
+        )
+        .await;
+        let mut session = mock.session();
+        perform(
+            &mut session,
+            "bot-1",
+            None,
+            root.path(),
+            &ScreenCommand::BrowserSnapshot { query: None },
+        )
+        .await
+        .expect("the snapshot is allowed");
+        let mark = mock.mark();
+        let refused = perform(
+            &mut session,
+            "bot-1",
+            None,
+            root.path(),
+            &ScreenCommand::BrowserAct {
+                action: BrowserAction::FillSecret {
+                    target: "@e3".to_owned(),
+                    text: secret.to_owned().into(),
+                    allow_http: true,
+                    expected_origin: Some("http://127.0.0.1:8080".to_owned()),
+                },
+            },
+        )
+        .await
+        .expect_err("a non-web page is refused");
+        assert!(refused.contains("HTTPS"), "{url}: {refused}");
+        assert!(!refused.contains(secret), "{url}: {refused}");
+        assert!(
+            mock.calls_since(mark).iter().all(|(method, params)| {
+                method != "Runtime.evaluate"
+                    || !params["expression"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("fillSecret"))
+            }),
+            "{url}: the secret never reaches CDP on a non-web page"
+        );
+    }
 }
 
 #[tokio::test]

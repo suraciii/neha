@@ -3444,13 +3444,20 @@ fn the_vault_request_schema_advertises_its_shapes() {
     );
     assert_eq!(
         field["properties"]["format"]["enum"],
-        serde_json::json!(["uri", "email", "multiline", "one_time_code", "card_number"])
+        serde_json::json!([
+            "uri",
+            "email",
+            "multiline",
+            "one_time_code",
+            "card_number",
+            "plain_secret"
+        ])
     );
     assert!(
         field["properties"]["format"]["description"]
             .as_str()
-            .is_some_and(|d| d.contains("one_time_code")),
-        "format schema documents one_time_code"
+            .is_some_and(|d| d.contains("one_time_code") && d.contains("plain_secret")),
+        "format schema documents one_time_code and plain_secret"
     );
     assert!(
         field["properties"]["x-secret"]["description"]

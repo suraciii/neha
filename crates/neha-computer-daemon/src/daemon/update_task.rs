@@ -445,6 +445,15 @@ async fn wait_for_idle_and_lock(
     sink: &Sink<'_>,
     deadline: Instant,
 ) -> Option<super::work::UpdateGate> {
+    wait_for_idle_and_lock_with_poll(channel, sink, deadline, IDLE_POLL).await
+}
+
+async fn wait_for_idle_and_lock_with_poll(
+    channel: &UpdateChannel,
+    sink: &Sink<'_>,
+    deadline: Instant,
+    poll: Duration,
+) -> Option<super::work::UpdateGate> {
     let mut stop = channel.stop.clone();
     let mut reported = false;
     loop {
@@ -499,7 +508,7 @@ async fn wait_for_idle_and_lock(
         tokio::select! {
             biased;
             _ = stop.changed() => return None,
-            () = tokio::time::sleep(IDLE_POLL) => {}
+            () = tokio::time::sleep(poll) => {}
         }
     }
 }
@@ -602,9 +611,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        IDLE_POLL, IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateCommitGate, UpdateRequest,
-        UpdateSlot, desktop_handoff_event, is_direct_peer_url, manual_reason, serve_update,
-        wait_for_idle_and_lock,
+        IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateCommitGate, UpdateRequest, UpdateSlot,
+        desktop_handoff_event, is_direct_peer_url, manual_reason, serve_update,
+        wait_for_idle_and_lock, wait_for_idle_and_lock_with_poll,
     };
     use crate::daemon::test_support::config;
     use crate::{DeviceFrame, HostFrame, UpdateStage};
@@ -765,6 +774,7 @@ mod tests {
 
     #[tokio::test]
     async fn waiting_for_idle_reports_the_wait_and_fails_at_the_deadline() {
+        let poll = Duration::from_millis(10);
         let (outbound, mut frames) = outbound();
         let busy = Arc::new(AtomicBool::new(true));
         let probe = {
@@ -780,7 +790,7 @@ mod tests {
         };
         // Still busy at the deadline: Failed, and the Run is left alone.
         assert!(
-            wait_for_idle_and_lock(&channel, &sink, Instant::now())
+            wait_for_idle_and_lock_with_poll(&channel, &sink, Instant::now(), poll)
                 .await
                 .is_none()
         );
@@ -792,17 +802,17 @@ mod tests {
             let busy = Arc::clone(&busy);
             let work = Arc::clone(&channel.work);
             async move {
-                tokio::time::sleep(IDLE_POLL).await;
+                tokio::time::sleep(poll).await;
                 let guard = work
                     .try_start()
                     .expect("work gate must stay open while waiting for active Runs to finish");
                 drop(guard);
-                tokio::time::sleep(IDLE_POLL * 2).await;
+                tokio::time::sleep(poll * 2).await;
                 busy.store(false, std::sync::atomic::Ordering::SeqCst);
             }
         });
         let deadline = Instant::now() + Duration::from_secs(10);
-        let gate = wait_for_idle_and_lock(&channel, &sink, deadline)
+        let gate = wait_for_idle_and_lock_with_poll(&channel, &sink, deadline, poll)
             .await
             .expect("returns closed gate once idle");
         assert!(
@@ -831,15 +841,21 @@ mod tests {
         busy.store(true, std::sync::atomic::Ordering::SeqCst);
         _stop.send_replace(true);
         assert!(
-            wait_for_idle_and_lock(&channel, &sink, Instant::now() + Duration::from_secs(10))
-                .await
-                .is_none()
+            wait_for_idle_and_lock_with_poll(
+                &channel,
+                &sink,
+                Instant::now() + Duration::from_secs(10),
+                poll,
+            )
+            .await
+            .is_none()
         );
         assert!(drain(&mut frames).await.is_empty());
     }
 
     #[tokio::test]
     async fn waiting_for_idle_includes_every_counted_request() {
+        let poll = Duration::from_millis(10);
         let (outbound, _frames) = outbound();
         let (channel, _stop) = channel(outbound, Arc::new(|| false));
         let sink = Sink {
@@ -852,9 +868,14 @@ mod tests {
             .try_start()
             .expect("work starts before the update");
         assert!(
-            wait_for_idle_and_lock(&channel, &sink, Instant::now() + Duration::from_millis(20))
-                .await
-                .is_none()
+            wait_for_idle_and_lock_with_poll(
+                &channel,
+                &sink,
+                Instant::now() + Duration::from_millis(20),
+                poll,
+            )
+            .await
+            .is_none()
         );
         drop(work);
         assert!(

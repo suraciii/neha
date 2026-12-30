@@ -2674,6 +2674,7 @@ fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceM
                     .get("review_failed")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                "http_fill_origin": field("http_fill_origin"),
                 "cautions": field("cautions"),
                 "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
                 "cwd": if hide_path { Value::Null } else { field("cwd") },

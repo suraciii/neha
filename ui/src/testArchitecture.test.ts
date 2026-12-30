@@ -392,27 +392,34 @@ function collectRawStrings(value: StaticValue, out: string[]): void {
   }
 }
 
+function textContainsClassToken(text: string): boolean {
+  if (!text.includes(".")) return false;
+  // Replace dynamic interpolation markers before stripping `[...]` so an
+  // interpolated attribute value like `[href="/api/${name}.html"]` keeps its
+  // balanced brackets while `.${cls}` still resolves as a `.class` token.
+  const normalized = text.replaceAll(UNKNOWN_TEXT, "x");
+  return /(?<!\\)\.[a-zA-Z_-]/.test(stripAttributeSelectors(normalized));
+}
+
 function selectorContainsClassToken(file: TsxFile, selectorArg: AstNode): boolean {
   const strings: string[] = [];
   collectRawStrings(evaluateFragments(file, selectorArg), strings);
   for (const text of strings) {
-    // Replace dynamic interpolation markers before stripping `[...]` so an
-    // interpolated attribute value like `[href="/api/${name}.html"]` keeps its
-    // balanced brackets while `.${cls}` still resolves as a `.class` token.
-    const normalized = text.replaceAll(UNKNOWN_TEXT, "x");
-    if (/(?<!\\)\.[a-zA-Z_-]/.test(stripAttributeSelectors(normalized))) return true;
+    if (textContainsClassToken(text)) return true;
   }
   return false;
 }
 
 function countClassSelectorCalls(path: string, source: string): number {
+  if (!/querySelector|closest|\belement\b/.test(source)) return 0;
   const parsed = parseSync(path, source);
   if (parsed.errors.length > 0) {
     throw new Error(`${path}: ${parsed.errors.map((error) => error.message).join("; ")}`);
   }
   const program = parsed.program as unknown as AstNode;
   const constants = new Map<string, AstNode[]>();
-  const selectorArgs: AstNode[] = [];
+  const complexArgs: AstNode[] = [];
+  let count = 0;
 
   walk(program, (node) => {
     if (node.type === "VariableDeclaration" && node.kind === "const") {
@@ -421,7 +428,9 @@ function countClassSelectorCalls(path: string, source: string): number {
         const init = declaration.init as AstNode | null | undefined;
         if (id?.type !== "Identifier" || !init) continue;
         const name = id.name as string;
-        constants.set(name, [...(constants.get(name) ?? []), init]);
+        const existing = constants.get(name);
+        if (existing) existing.push(init);
+        else constants.set(name, [init]);
       }
     } else if (node.type === "CallExpression") {
       const callee = node.callee as AstNode | undefined;
@@ -444,12 +453,16 @@ function countClassSelectorCalls(path: string, source: string): number {
         selectorArg = args.length >= 2 ? args[1] : args[0];
       }
       if (selectorArg && selectorArg.type !== "SpreadElement") {
-        selectorArgs.push(selectorArg);
+        if (selectorArg.type === "Literal" && typeof selectorArg.value === "string") {
+          if (textContainsClassToken(selectorArg.value)) count += 1;
+        } else {
+          complexArgs.push(selectorArg);
+        }
       }
     }
   });
 
-  if (selectorArgs.length === 0) return 0;
+  if (complexArgs.length === 0) return count;
   const file: TsxFile = {
     path,
     source,
@@ -458,8 +471,7 @@ function countClassSelectorCalls(path: string, source: string): number {
     jsxElements: [],
     assignments: [],
   };
-  let count = 0;
-  for (const arg of selectorArgs) {
+  for (const arg of complexArgs) {
     if (selectorContainsClassToken(file, arg)) count += 1;
   }
   return count;

@@ -16,6 +16,7 @@ import {
   hasSensitiveTarget,
   isDestructiveApproval,
   isHighRiskApproval,
+  isVaultFillApproval,
   localScope,
   mergeGroupApprovals,
   parentOf,
@@ -1478,5 +1479,92 @@ describe("approvals", () => {
         },
       }),
     ).toBe(true);
+  });
+
+  it("recognizes browser_act fill_secret approvals and carries the pinned HTTP origin", () => {
+    const browserFill = {
+      tool: "browser_act",
+      arguments: {
+        actions: [
+          { kind: "click", target: "@e1" },
+          { kind: "fill_secret", target: "@e3", entry: "bank", field: "password" },
+        ],
+      },
+      summary: 'browser_act: click @e1 → fill secret "bank" (password) into @e3',
+    };
+    expect(isVaultFillApproval(browserFill)).toBe(true);
+    expect(
+      isVaultFillApproval({
+        tool: "browser_act",
+        arguments: { actions: [{ kind: "fill", target: "@e1", text: "plain" }] },
+      }),
+    ).toBe(false);
+    expect(approvalFactLine(browserFill)).toBe("bank");
+    expect(
+      approvalFactLine({
+        tool: "browser_act",
+        arguments: { actions: [{ kind: "fill_secret", target: "@e3" }] },
+        summary: 'browser_act: fill secret "bank" (password) into @e3',
+      }),
+    ).toBe("bank");
+    expect(isHighRiskApproval(browserFill)).toBe(true);
+    expect(shouldShowDetailsByDefault(browserFill)).toBe(true);
+
+    const baseEvent = (extra: Record<string, unknown> = {}) =>
+      ({
+        seq: "42",
+        kind: "neha.approval.requested",
+        version: 1,
+        at: "2026-01-01T00:00:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        data: {
+          approval: "a42",
+          run: "r42",
+          bot: "b1",
+          chat: "h1",
+          action: "act42",
+          tool: "browser_act",
+          arguments: browserFill.arguments,
+          summary: browserFill.summary,
+          reason: "review",
+          ...extra,
+        },
+      }) as unknown as RecordEvent;
+
+    const https = approvalRequested(baseEvent());
+    if (!https) throw new Error("expected an https approval card");
+    expect(isVaultFillApproval(https)).toBe(true);
+    expect(approvalFactLine(https)).toBe("bank");
+    expect(https).not.toHaveProperty("http_fill_origin");
+    const emptyOrigin = approvalRequested(baseEvent({ http_fill_origin: "" }));
+    expect(emptyOrigin).not.toHaveProperty("http_fill_origin");
+    const http = approvalRequested(baseEvent({ http_fill_origin: "http://127.0.0.1:8080" }));
+    if (!http) throw new Error("expected an http approval card");
+    expect(http).toMatchObject({ http_fill_origin: "http://127.0.0.1:8080" });
+    expect(isHighRiskApproval(http)).toBe(true);
+    expect(shouldShowDetailsByDefault(http)).toBe(true);
+
+    const audienceEvent = {
+      seq: "43",
+      kind: "neha.approval.requested",
+      version: 1,
+      at: "2026-01-01T00:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        approval: "a43",
+        conversation: "h1",
+        bot: "b1",
+        tool: "browser_act",
+        summary: browserFill.summary,
+        arguments: browserFill.arguments,
+        reason: "review",
+        waiting_on: "u1",
+        can_answer: true,
+        http_fill_origin: "http://127.0.0.1:8080",
+      },
+    } as unknown as RecordEvent;
+    expect(approvalAudience(audienceEvent)).toMatchObject({
+      http_fill_origin: "http://127.0.0.1:8080",
+    });
   });
 });

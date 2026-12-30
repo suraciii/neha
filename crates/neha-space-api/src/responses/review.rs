@@ -422,6 +422,11 @@ pub struct ApprovalCardFull {
     /// the card asks the User.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_failed: bool,
+    /// The exact `http://` page origin pinned by a one-time approval for a
+    /// non-card Vault fill on an unencrypted page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub http_fill_origin: Option<String>,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

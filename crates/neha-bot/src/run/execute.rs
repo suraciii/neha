@@ -626,6 +626,38 @@ pub async fn finish_completion(
     tainted: Option<bool>,
     external_taint: Option<bool>,
 ) -> Result<Finished, BotError> {
+    finish_completion_with_post_hook(
+        store,
+        state,
+        pending,
+        outcome,
+        runs,
+        host,
+        tainted,
+        external_taint,
+        None::<fn(&[Event])>,
+    )
+    .await
+}
+
+/// Writes the final events of a run and, when it completes, runs `on_completed`
+/// before releasing the Bot's gate so background pre-compaction is spawned and
+/// tracked before any caller that observed `RunFinished` can acquire the gate.
+#[allow(clippy::too_many_arguments)]
+async fn finish_completion_with_post_hook<F>(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    pending: &PendingRun,
+    outcome: RunOutcome,
+    runs: &RunQueue,
+    host: &dyn BotHost,
+    tainted: Option<bool>,
+    external_taint: Option<bool>,
+    on_completed: Option<F>,
+) -> Result<Finished, BotError>
+where
+    F: FnOnce(&[Event]),
+{
     let (text, usage, succeeded, error_code, error) = match outcome {
         RunOutcome::Reply {
             text,
@@ -765,6 +797,9 @@ pub async fn finish_completion(
             pending.thread_id,
         )
         .await;
+    }
+    if let Some(on_completed) = on_completed {
+        on_completed(&completion.events);
     }
 
     Ok(Finished::Completed(completion.events))
@@ -2839,7 +2874,12 @@ pub async fn execute_run<R: RunActionRuntime>(
                 ..
             }
         );
-        match Box::pin(finish_completion(
+        let spawn_compaction = run_succeeded.then_some(|events: &[Event]| {
+            maybe_spawn_background_compaction(
+                &deps, state, &pending, &offered, &recorder, protocol, events,
+            );
+        });
+        match Box::pin(finish_completion_with_post_hook(
             store,
             state,
             &pending,
@@ -2848,6 +2888,7 @@ pub async fn execute_run<R: RunActionRuntime>(
             recorder.log.host(),
             Some(recorder.tainted),
             Some(recorder.external_taint),
+            spawn_compaction,
         ))
         .await?
         {
@@ -2882,11 +2923,6 @@ pub async fn execute_run<R: RunActionRuntime>(
                 base_usage = next.base_usage;
             }
             Finished::Completed(events) => {
-                if run_succeeded {
-                    maybe_spawn_background_compaction(
-                        &deps, state, &pending, &offered, &recorder, protocol, &events,
-                    );
-                }
                 return Ok(Finished::Completed(events));
             }
             finished => return Ok(finished),

@@ -4145,9 +4145,7 @@ describe("the Bot overview's identity head", () => {
   // keeps the corner rule on direct children only.
   it("positions only the head's own corner buttons, never the name row's pencil", () => {
     const sheet = "pages/chat/ui/ComputerPanel.css";
-    const rules = readAllSheets()
-      .filter((known) => known.path === sheet)
-      .flatMap((known) => flatten(known));
+    const rules = flat.filter((entry) => entry.path === sheet);
     const headIconButton = (selector: string) =>
       /\.icon-btn\b/.test(selector) && /computer__head--identity/.test(selector);
     const positioned: { selector: string; position?: string }[] = [];
@@ -4195,7 +4193,7 @@ describe("the Bot overview's identity head", () => {
   });
 
   it("keeps Bot settings pencil target, mobile share circle, and touch avatar mark consistent", () => {
-    const botPanelTsx = readProduction(".tsx").find(
+    const botPanelTsx = productionTsx.find(
       (f) => f.path === "pages/chat/ui/botPanel/BotInfoTab.tsx",
     );
     expect(botPanelTsx).toBeTruthy();
@@ -4220,9 +4218,7 @@ describe("the Bot overview's identity head", () => {
         : undefined,
     ).toBe("lg");
 
-    const rules = readAllSheets()
-      .filter((known) => known.path === "pages/chat/ui/BotPanel.css")
-      .flatMap((known) => flatten(known));
+    const rules = flat.filter((entry) => entry.path === "pages/chat/ui/BotPanel.css");
     const touchVeil = rules
       .filter(
         (entry) =>
@@ -4243,9 +4239,9 @@ describe("the Bot overview's identity head", () => {
   });
 
   it("never double-pads the Computer execution policy fold body", () => {
-    const rules = readAllSheets()
-      .filter((known) => known.path === "pages/settings/ui/settings/ComputersSection.css")
-      .flatMap((known) => flatten(known));
+    const rules = flat.filter(
+      (entry) => entry.path === "pages/settings/ui/settings/ComputersSection.css",
+    );
     const contentPads = rules
       .filter((entry) =>
         entry.selectors.some((selector) =>
@@ -4425,11 +4421,9 @@ describe("design-system convergence invariants", () => {
   });
 
   it("keeps the phone wait capsule bordered under forced colors", () => {
-    const sheet = readAllSheets().find(
-      (candidate) => candidate.path === "pages/chat/ui/chat/WaitJump.css",
-    );
+    const sheet = sheets.find((candidate) => candidate.path === "pages/chat/ui/chat/WaitJump.css");
     if (!sheet) throw new Error("no WaitJump.css");
-    const entries = flatten(sheet);
+    const entries = flat.filter((entry) => entry.path === sheet.path);
     const phone = entries.find(
       (entry) =>
         entry.media.some((query) => /width\s*<=\s*900px/.test(query)) &&
@@ -4458,7 +4452,7 @@ describe("design-system convergence invariants", () => {
 
   it('requires an explicit variant on every <Button type="submit">', () => {
     const violations: string[] = [];
-    for (const file of readProduction(".tsx")) {
+    for (const file of productionTsx) {
       for (const element of jsxElements(file)) {
         if (element.tag !== "Button") continue;
         const attrs = element.attributes.filter(

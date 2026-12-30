@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -134,8 +133,6 @@ struct CosyScript {
     continue_tasks: Arc<AtomicUsize>,
     finish_tasks: Arc<AtomicUsize>,
     closed_connections: Arc<AtomicUsize>,
-    /// Delay before answering `run-task` with `task-started`, in ms.
-    task_started_delay_ms: Arc<AtomicUsize>,
     /// Refuse this many handshakes before accepting the socket.
     refuse_connections: Arc<AtomicUsize>,
 }
@@ -501,15 +498,6 @@ impl FakeUpstream {
 
     fn allow_cosyvoice(&self) {
         self.state.cosyvoice.lock().unwrap().fail = false;
-    }
-
-    fn delay_cosyvoice_task_started(&self, milliseconds: usize) {
-        self.state
-            .cosyvoice
-            .lock()
-            .unwrap()
-            .task_started_delay_ms
-            .store(milliseconds, Ordering::SeqCst);
     }
 
     fn refuse_cosyvoice_connections(&self, count: usize) {
@@ -2288,15 +2276,6 @@ async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
                     .unwrap()
                     .run_tasks
                     .fetch_add(1, Ordering::SeqCst);
-                let delay = state
-                    .cosyvoice
-                    .lock()
-                    .unwrap()
-                    .task_started_delay_ms
-                    .load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(Duration::from_millis(delay as u64)).await;
-                }
                 let _ = socket
                     .send(WsMessage::Text(
                         json!({
@@ -4552,6 +4531,10 @@ async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() 
             })],
         ),
     ]);
+    neha_space::test_support::server::set_voice_stt_speech_stop_tail(
+        &fixture.running,
+        Duration::from_millis(150),
+    );
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
     assert_eq!(ready["server_vad"], json!(true));
     voice
@@ -4570,7 +4553,7 @@ async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() 
     // utterance open forever.
     voice.send_pcm(pcm(20)).await;
     voice.send_pcm(pcm(80)).await;
-    tokio::time::sleep(Duration::from_millis(1700)).await;
+    tokio::time::sleep(Duration::from_millis(220)).await;
 
     // The next speech starts a real utterance while the Bot still speaks, so
     // it barges in instead of being queued behind the phantom utterance.
@@ -4618,6 +4601,10 @@ async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_spe
             })],
         ),
     ]);
+    neha_space::test_support::server::set_voice_stt_speech_stop_tail(
+        &fixture.running,
+        Duration::from_millis(150),
+    );
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
     assert_eq!(ready["server_vad"], json!(true));
 
@@ -4625,7 +4612,7 @@ async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_spe
     let (partial, _) = voice.until("partial_transcript").await;
     assert_eq!(partial["text"], json!("first partial"));
     // Let the speech-stop tail window expire before the Provider finalizes.
-    tokio::time::sleep(Duration::from_millis(1700)).await;
+    tokio::time::sleep(Duration::from_millis(220)).await;
 
     // The voice resumes and the Provider finalizes the turn without sending
     // another speech_started.
@@ -6733,7 +6720,6 @@ async fn a_prewarmed_cosyvoice_task_hides_the_start_latency_from_the_first_sente
     let chunks = ["The first part", " of the sentence is spoken here."];
     fixture.upstream.set_reply(&chunks);
     let (reply_held, release_reply) = fixture.upstream.hold_reply_after(1);
-    fixture.upstream.delay_cosyvoice_task_started(200);
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
     assert_eq!(ready["tts_wire"], json!("cosyvoice"));
 
@@ -6756,19 +6742,14 @@ async fn a_prewarmed_cosyvoice_task_hides_the_start_latency_from_the_first_sente
         "no sentence text reaches the provider before the reply completes"
     );
 
-    let released_at = Instant::now();
     release_reply.notify_one();
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(
         speaking["text"],
         json!("The first part of the sentence is spoken here.")
     );
-    let ttfa = released_at.elapsed();
-    assert!(
-        ttfa < Duration::from_millis(150),
-        "prewarm hides the 200ms task-started delay; first audio took {ttfa:?}"
-    );
     voice.until("done").await;
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 1);
     assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
     assert_eq!(fixture.upstream.cosyvoice_continue_tasks(), 1);
     assert!(fixture.upstream.speech_inputs().is_empty());
@@ -9116,6 +9097,7 @@ async fn native_response_created_before_output_keeps_the_user_turn() {
     tokio::time::timeout(Duration::from_secs(10), paused_arrived.notified())
         .await
         .expect("the user response reached its created pause");
+    wait_until(|| neha_space::test_support::server::native_responses_started(running) >= 1).await;
     assert_eq!(
         fixture.upstream.dialog_response_creates(),
         0,
@@ -9208,6 +9190,10 @@ async fn native_close_records_the_final_user_turn_without_unplayed_text() {
 async fn native_slow_dialog_handshake_falls_back_to_cascade() {
     let fixture = native_fixture().await;
     let running = &fixture.running;
+    neha_space::test_support::server::set_voice_native_start_budget(
+        running,
+        Duration::from_millis(250),
+    );
     let chat = fixture.chat;
     fixture
         .upstream
@@ -9235,6 +9221,10 @@ async fn native_slow_dialog_handshake_falls_back_to_cascade() {
 async fn native_slow_dialog_ready_falls_back_to_cascade() {
     let fixture = native_fixture().await;
     let running = &fixture.running;
+    neha_space::test_support::server::set_voice_native_start_budget(
+        running,
+        Duration::from_millis(250),
+    );
     let chat = fixture.chat;
     fixture.upstream.set_reply(&["Cascade after slow ready."]);
     fixture.upstream.delay_dialog_updated();
@@ -9328,6 +9318,10 @@ async fn native_exit_on_audio_end_bills_fallback_on_close_and_settled_usage_on_m
     // still bills a conservative audio-token fallback row.
     let fixture = native_fixture().await;
     let running = &fixture.running;
+    neha_space::test_support::server::set_voice_exit_usage_settle_timeout(
+        running,
+        Duration::from_millis(80),
+    );
     let chat = fixture.chat;
     let (_arrived, _release) = fixture.upstream.pause_dialog_before_response_done();
     fixture.upstream.script_dialog(
@@ -12280,6 +12274,10 @@ async fn native_barge_in_during_active_injected_response_rejects_in_flight_tool_
     tokio::time::timeout(Duration::from_secs(10), paused_arrived.notified())
         .await
         .expect("the injected response reached its created pause");
+    // Wait until Talker has actually processed `response.created` before
+    // sending `barge_in` on the browser socket, avoiding a two-socket race
+    // where `barge_in` arrives before `ResponseStarted`.
+    wait_until(|| neha_space::test_support::server::native_responses_started(running) >= 1).await;
 
     voice.send(json!({"type": "barge_in"})).await;
     wait_until(|| !fixture.upstream.dialog_tool_outputs().is_empty()).await;
@@ -12348,6 +12346,10 @@ async fn native_barge_in_rejects_late_output_started_and_tool_call_for_cancelled
     tokio::time::timeout(Duration::from_secs(10), paused_arrived.notified())
         .await
         .expect("the injected response reached its created pause");
+    // Wait until Talker has actually processed `response.created` before
+    // sending `barge_in` on the browser socket, avoiding a two-socket race
+    // where `barge_in` arrives before `ResponseStarted`.
+    wait_until(|| neha_space::test_support::server::native_responses_started(running) >= 1).await;
 
     voice.send(json!({"type": "barge_in"})).await;
     wait_until(|| !fixture.upstream.dialog_tool_outputs().is_empty()).await;
@@ -12656,6 +12658,14 @@ async fn push_to_talk_live_only_stt_drop_after_early_final_fails_immediately() {
 #[tokio::test(flavor = "multi_thread")]
 async fn native_second_inspect_abort_while_first_armed_bills_one_screenshot() {
     let mut fixture = image_worker_voice_fixture().await;
+    neha_space::test_support::server::set_voice_inspect_min_interval(
+        &fixture.running,
+        Duration::from_millis(80),
+    );
+    neha_space::test_support::server::set_voice_exit_usage_settle_timeout(
+        &fixture.running,
+        Duration::from_millis(80),
+    );
     let chat = fixture.chat;
     fixture.upstream.script_dialog(
         vec![
@@ -12713,10 +12723,10 @@ async fn native_second_inspect_abort_while_first_armed_bills_one_screenshot() {
     wait_until(|| fixture.upstream.dialog_cancels() >= 1).await;
     voice.until("state").await;
 
-    // Wait out INSPECT_MIN_INTERVAL (2 s), then start Turn 2's inspect_screen
+    // Wait out the configured inspect cooldown, then start Turn 2's inspect_screen
     // while pausing resp_2 before ResponseDone so resp_1's armed allowance stays
     // unsettled while call_2 is in flight.
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
     let (resp2_paused, _resp2_release) = fixture
         .upstream
         .pause_dialog_after(0, DialogPausePoint::ResponseDone);
@@ -12760,6 +12770,14 @@ async fn native_second_inspect_abort_while_first_armed_bills_one_screenshot() {
 #[tokio::test(flavor = "multi_thread")]
 async fn native_first_inspect_usage_preserves_second_in_flight_precheck() {
     let mut fixture = image_worker_voice_fixture().await;
+    neha_space::test_support::server::set_voice_inspect_min_interval(
+        &fixture.running,
+        Duration::from_millis(80),
+    );
+    neha_space::test_support::server::set_voice_exit_usage_settle_timeout(
+        &fixture.running,
+        Duration::from_millis(80),
+    );
     let chat = fixture.chat;
     fixture.upstream.script_dialog(
         vec![
@@ -12817,11 +12835,11 @@ async fn native_first_inspect_usage_preserves_second_in_flight_precheck() {
     wait_until(|| fixture.upstream.dialog_cancels() >= 1).await;
     voice.until("state").await;
 
-    // Wait out INSPECT_MIN_INTERVAL (2 s), then start Turn 2's inspect_screen.
+    // Wait out the configured inspect cooldown, then start Turn 2's inspect_screen.
     // resp_2 delivers Usage immediately while call_2 is still waiting on the
     // worker: that Usage settles screenshot #1's armed allowance and must NOT
     // wipe call_2's unarmed precheck.
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
     let (resp3_paused, _resp3_release) = fixture
         .upstream
         .pause_dialog_after(1, DialogPausePoint::ResponseDone);

@@ -879,7 +879,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   (card) =>
                     (!("reason" in card) || card.reason !== "cross_computer_pivot") &&
                     (!("reason" in card) || card.reason !== "computer_permission") &&
-                    !("outgoing_draft" in card && card.outgoing_draft != null),
+                    !("outgoing_draft" in card && card.outgoing_draft != null) &&
+                    !("http_fill_origin" in card && card.http_fill_origin != null),
                 )
             }
             pending={chat.session.deciding() === approval().approval}
@@ -904,7 +905,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           (card): card is Approval =>
                             !isAudienceApproval(card) &&
                             card.reason !== "computer_permission" &&
-                            (card.outgoing_draft === undefined || card.outgoing_draft === null),
+                            (card.outgoing_draft === undefined || card.outgoing_draft === null) &&
+                            (card.http_fill_origin === undefined || card.http_fill_origin === null),
                         ),
                     )
             }
