@@ -536,8 +536,7 @@ impl Conversation {
             audio_milliseconds: self
                 .utterance
                 .stream
-                .sent_ms()
-                .saturating_add(STT_STREAM_LOOKAHEAD_MS),
+                .renewal_estimate_ms(STT_STREAM_LOOKAHEAD_MS),
             ..CallEstimate::default()
         };
         let Some(meter) = self.transcription_meter() else {
@@ -937,7 +936,7 @@ impl Conversation {
                     // No recording fallback: deliver the segments the Provider
                     // already finalized instead of failing the utterance.
                     self.finish_streaming(false).await;
-                } else if !self.utterance_has_final_text() {
+                } else {
                     self.fail_transcription().await;
                 }
             }
@@ -952,7 +951,7 @@ impl Conversation {
                     }
                 } else if self.finalizing && self.utterance_has_final_text() {
                     self.finish_streaming(false).await;
-                } else if !self.utterance_has_final_text() {
+                } else {
                     self.fail_transcription().await;
                 }
             }
