@@ -3893,3 +3893,158 @@ async fn background_process_write_marks_external_taint_on_input_and_signal() {
 
     responder.await.unwrap();
 }
+
+/// A Computer without a usable screen refuses `request_control` before any
+/// takeover card is created.
+#[tokio::test]
+async fn request_control_refuses_a_computer_without_a_screen() {
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let directory = tempfile::tempdir().unwrap();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let groups = GroupLocks::default();
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let result = runtime
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::ControlRequest {
+                reason: "Sign in to the bank.".to_owned(),
+            },
+        )
+        .await
+        .expect("the Space serves the call");
+    assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("screen")),
+        "{:?}",
+        result.error
+    );
+    assert!(
+        runtime.standing_aside().is_none(),
+        "a refused call must not create a waiting takeover card"
+    );
+}
+
+/// A draining Computer refuses `request_control` with its drain reason and
+/// creates no waiting card.
+#[tokio::test]
+async fn request_control_refuses_a_draining_computer() {
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+    let _link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            available: Some(true),
+            local_viewing: true,
+            local_control: true,
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .draining_reason = Some("Hosted Compute is paused".to_owned());
+    let directory = tempfile::tempdir().unwrap();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let groups = GroupLocks::default();
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let result = runtime
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::ControlRequest {
+                reason: "Sign in to the bank.".to_owned(),
+            },
+        )
+        .await
+        .expect("the Space serves the call");
+    assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("Hosted Compute is paused"),
+        "the tool error carries the drain reason"
+    );
+    assert!(
+        runtime.standing_aside().is_none(),
+        "a draining Computer creates no waiting takeover card"
+    );
+}
+
+/// A live control-capable Local Computer still accepts `request_control` and
+/// stands the Run aside for the User's takeover.
+#[tokio::test]
+async fn request_control_accepts_a_control_capable_local_computer() {
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+    let _link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            available: Some(true),
+            local_viewing: true,
+            local_control: true,
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let groups = GroupLocks::default();
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let result = runtime
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::ControlRequest {
+                reason: "Sign in to the bank.".to_owned(),
+            },
+        )
+        .await
+        .expect("the Space serves the call");
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(
+        runtime.standing_aside(),
+        Some(neha_loop::Yield::ControlRequest {
+            reason: "Sign in to the bank.".to_owned(),
+        })
+    );
+}

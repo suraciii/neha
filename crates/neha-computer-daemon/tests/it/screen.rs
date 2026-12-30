@@ -320,6 +320,43 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
     );
 }
 
+// The production regression: repeated Bot screen actions must not blacklist
+// the private VNC socket, and attach must still receive the healthy banner.
+#[tokio::test]
+async fn repeated_display_checks_do_not_blacklist_the_vnc_socket() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
+        eprintln!("skipped: this machine has no Xvnc and window manager");
+        return;
+    };
+    let displays = TestDisplays::new(2);
+    let desktops = Desktops::new(root.path(), settings(&displays, &programs));
+    let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    for _ in 0..12 {
+        assert_eq!(
+            desktops
+                .display("bot-1")
+                .await
+                .expect("the cached desktop stays available"),
+            address.display
+        );
+    }
+    let (attached, mut stream) = desktops
+        .attach("bot-1")
+        .await
+        .expect("attach succeeds after repeated display checks");
+    assert_eq!(attached, address);
+    let mut banner = [0u8; 12];
+    tokio::io::AsyncReadExt::read_exact(&mut stream, &mut banner)
+        .await
+        .expect("the desktop greets a viewer");
+    assert_eq!(
+        &banner, b"RFB 003.008\n",
+        "the desktop was not blacklisted by repeated checks"
+    );
+    desktops.stop("bot-1").await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_hosted_desktop_resizes_without_restarting() {

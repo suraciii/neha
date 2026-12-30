@@ -91,7 +91,13 @@ fn log_viewer_refused(
 }
 
 /// Records the first non-empty picture bytes a watch received.
-fn log_viewer_live(bot: Id, computer: Id, is_local: bool, started: std::time::Instant) {
+fn log_viewer_live(
+    bot: Id,
+    computer: Id,
+    is_local: bool,
+    started: std::time::Instant,
+    first_chunk_bytes: usize,
+) {
     tracing::info!(
         target: "neha::screen",
         event = "screen.viewer.live",
@@ -99,8 +105,147 @@ fn log_viewer_live(bot: Id, computer: Id, is_local: bool, started: std::time::In
         computer_id = %computer,
         is_local,
         elapsed_ms = elapsed_ms(started),
+        first_chunk_bytes = u64::try_from(first_chunk_bytes).unwrap_or(u64::MAX),
         "a viewer watch received its first picture bytes"
     );
+}
+
+/// Returns whether one ended watch is a short abnormal close.
+///
+/// A computer-side stop or failure that ended before the viewer received a
+/// usable picture (or before 128 bytes) is a handshake failure, not a normal
+/// session close, so its closing log is promoted to WARN.
+fn viewer_ended_is_warn(end_reason: &str, had_first_bytes: bool, bytes_to_viewer: u64) -> bool {
+    matches!(
+        end_reason,
+        "computer_stopped" | "computer_link_closed" | "computer_failed" | "write_timeout"
+    ) && (!had_first_bytes || bytes_to_viewer < 128)
+}
+
+/// Records the one closing event of every viewer watch.
+#[allow(clippy::too_many_arguments)]
+fn log_viewer_ended(
+    bot: Id,
+    computer: Id,
+    is_local: bool,
+    end_reason: &str,
+    bytes_to_viewer: u64,
+    bytes_to_computer: u64,
+    duration_ms: u64,
+    had_first_bytes: bool,
+    had_control: bool,
+) {
+    let warn = viewer_ended_is_warn(end_reason, had_first_bytes, bytes_to_viewer);
+    if warn {
+        tracing::warn!(
+            target: "neha::screen",
+            event = "screen.viewer.ended",
+            bot_id = %bot,
+            computer_id = %computer,
+            is_local,
+            end_reason,
+            bytes_to_viewer,
+            bytes_to_computer,
+            duration_ms,
+            had_first_bytes,
+            had_control,
+            "a viewer watch ended"
+        );
+    } else {
+        tracing::info!(
+            target: "neha::screen",
+            event = "screen.viewer.ended",
+            bot_id = %bot,
+            computer_id = %computer,
+            is_local,
+            end_reason,
+            bytes_to_viewer,
+            bytes_to_computer,
+            duration_ms,
+            had_first_bytes,
+            had_control,
+            "a viewer watch ended"
+        );
+    }
+}
+
+/// The stable error frame for a screen that closed before its handshake
+/// completed or during its first picture.
+fn screen_disconnected_frame() -> String {
+    serde_json::json!({
+        "error": "the screen connection closed unexpectedly",
+        "code": "screen_disconnected",
+    })
+    .to_string()
+}
+
+/// Whether an unexpected screen close must be reported to the viewer.
+fn should_send_screen_disconnected(
+    server_closed: bool,
+    attaching: bool,
+    bytes_to_viewer: u64,
+) -> bool {
+    !server_closed && (attaching || bytes_to_viewer < 128)
+}
+
+/// Logs one viewer watch's closing event exactly once.
+struct ViewerEndLog {
+    bot: Id,
+    computer: Id,
+    is_local: bool,
+    started: std::time::Instant,
+    end_reason: &'static str,
+    bytes_to_viewer: u64,
+    bytes_to_computer: u64,
+    had_first_bytes: bool,
+    had_control: bool,
+    logged: bool,
+}
+
+impl ViewerEndLog {
+    fn new(bot: Id, computer: Id, is_local: bool, started: std::time::Instant) -> Self {
+        Self {
+            bot,
+            computer,
+            is_local,
+            started,
+            end_reason: "client_closed",
+            bytes_to_viewer: 0,
+            bytes_to_computer: 0,
+            had_first_bytes: false,
+            had_control: false,
+            logged: false,
+        }
+    }
+
+    fn finish(&mut self, end_reason: &'static str) {
+        self.end_reason = end_reason;
+        self.log();
+    }
+
+    fn log(&mut self) {
+        if self.logged {
+            return;
+        }
+        self.logged = true;
+        log_viewer_ended(
+            self.bot,
+            self.computer,
+            self.is_local,
+            self.end_reason,
+            self.bytes_to_viewer,
+            self.bytes_to_computer,
+            elapsed_ms(self.started),
+            self.had_first_bytes,
+            self.had_control,
+        );
+    }
+}
+
+impl Drop for ViewerEndLog {
+    fn drop(&mut self) {
+        self.log();
+    }
 }
 
 /// Records a watch whose screen did not start within the attach limit.
@@ -429,6 +574,7 @@ async fn serve_viewer(
         inherited_control,
         ..
     } = viewer;
+    let mut end = ViewerEndLog::new(bot, computer, is_local, wait_started);
     // A Hosted worker may be asleep: watching it is the demand that wakes it,
     // so the Space waits for its channel rather than refusing the watch.
     let mut revocations = server.revocations.subscribe();
@@ -442,6 +588,7 @@ async fn serve_viewer(
         log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
         refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
         end_session(&server, &session).await;
+        end.finish("unauthorized");
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -458,6 +605,7 @@ async fn serve_viewer(
         // A viewer that stopped reading ends its watch like any other failed
         // write; the session must not wait for a screen nobody sees.
         end_session(&server, &session).await;
+        end.finish("write_timeout");
         return;
     }
     // Frames the viewer sends before its Computer's channel exists are not
@@ -496,12 +644,14 @@ async fn serve_viewer(
             let text = draining_refusal(&drain);
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
+            end.finish(drain.code.as_str());
             return;
         }
         LinkWait::Removed => {
             log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
             refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
             end_session(&server, &session).await;
+            end.finish("unauthorized");
             return;
         }
         LinkWait::PullFailed => {
@@ -516,6 +666,7 @@ async fn serve_viewer(
             .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
+            end.finish("image_pull_failed");
             return;
         }
         LinkWait::QueueExhausted => {
@@ -530,6 +681,17 @@ async fn serve_viewer(
             .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
+            end.finish("queue_exhausted");
+            return;
+        }
+        LinkWait::ClientClosed => {
+            end_session(&server, &session).await;
+            end.finish("client_closed");
+            return;
+        }
+        LinkWait::WriteTimeout => {
+            end_session(&server, &session).await;
+            end.finish("write_timeout");
             return;
         }
         LinkWait::Unavailable => {
@@ -539,6 +701,7 @@ async fn serve_viewer(
                 // to the new Owner instead of reporting an offline Computer.
                 let _ = write_viewer(&mut sink, super::socket::stopping_close(true)).await;
                 end_session(&server, &session).await;
+                end.finish("server_stopping");
                 return;
             }
             // The wait ends on a timeout, a stop, or a move that cancelled the
@@ -547,6 +710,7 @@ async fn serve_viewer(
             let moved = {
                 let Ok(state) = server.state.read() else {
                     discard_viewer_session(&server, &session);
+                    end.finish("state_locked");
                     return;
                 };
                 state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
@@ -567,6 +731,7 @@ async fn serve_viewer(
             .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
+            end.finish(if moved { "moved" } else { "offline" });
             return;
         }
     };
@@ -578,6 +743,7 @@ async fn serve_viewer(
         let current = {
             let Ok(state) = server.state.read() else {
                 discard_viewer_session(&server, &session);
+                end.finish("state_locked");
                 return;
             };
             state.bots.get(&bot).map(|bot| bot.computer)
@@ -591,6 +757,7 @@ async fn serve_viewer(
             .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
+            end.finish("moved");
             return;
         }
         // An asleep worker's screen was a deployment default. The channel
@@ -599,6 +766,7 @@ async fn serve_viewer(
             log_viewer_refused(bot, computer, is_local, "no_screen", wait_started);
             end_session(&server, &session).await;
             refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
+            end.finish("no_screen");
             return;
         }
         if !link.notify(HostFrame::ScreenOpen {
@@ -613,6 +781,7 @@ async fn serve_viewer(
             .to_string();
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
+            end.finish("not_taking_work");
             return;
         }
     }
@@ -629,6 +798,7 @@ async fn serve_viewer(
         link.notify(HostFrame::ScreenClose {
             session: session.clone(),
         });
+        end.finish("write_timeout");
         return;
     }
     // The channel is up and the Computer was asked for this screen: the wait
@@ -647,6 +817,7 @@ async fn serve_viewer(
         link.notify(HostFrame::ScreenClose {
             session: session.clone(),
         });
+        end.finish("write_timeout");
         return;
     }
     let read_only = is_local && !link.supports_local_control();
@@ -659,12 +830,14 @@ async fn serve_viewer(
     // reconnection is ordered before or after the whole step and the Computer
     // is never told about a hold that already ended. The grace deadline is
     // checked under the same guard: a grace that ended grants nothing.
+    let mut had_control = false;
     if inherited_control && !read_only {
         #[cfg(any(test, feature = "test-support"))]
         let outcome = inherit_control_with_pause(&server, &session, pause_inherit).await;
         #[cfg(not(any(test, feature = "test-support")))]
         let outcome = inherit_control(&server, &session).await;
         let controls_now = matches!(outcome, InheritOutcome::Inherited);
+        had_control = controls_now;
         let text = crate::screens::control_state(controls_now);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
     }
@@ -683,6 +856,7 @@ async fn serve_viewer(
         sink,
         pointer: crate::screens::PointerThrottle::new(server.screens.pointer_interval()),
         flushing: false,
+        had_control,
     };
     let flush = tokio::time::sleep(std::time::Duration::from_secs(3600));
     tokio::pin!(flush);
@@ -705,8 +879,13 @@ async fn serve_viewer(
     // The unload path closes the runtime only after the Space's checkpoint is
     // durable; this stop then ends the watch with a 1012 below.
     let mut stopping = server.subscribe_stopping();
+    let mut bytes_to_viewer: u64 = 0;
+    let mut bytes_to_computer: u64 = 0;
+    let mut had_first_bytes = false;
+    let mut end_reason: &'static str = "client_closed";
     loop {
         if server.is_closed() {
+            end_reason = "server_stopping";
             break;
         }
         tokio::select! {
@@ -716,8 +895,13 @@ async fn serve_viewer(
             event = control_events.recv() => match event {
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
                     log_viewer_failed(bot, computer, is_local, &reason, wait_started);
-                    let text = serde_json::json!({ "error": reason }).to_string();
+                    let text = serde_json::json!({
+                        "error": reason,
+                        "code": "desktop_failed",
+                    })
+                    .to_string();
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
+                    end_reason = "computer_failed";
                     break;
                 }
                 Some(crate::screens::ScreenEvent::InputRejected(reason)) => {
@@ -739,25 +923,41 @@ async fn serve_viewer(
                     })
                     .to_string();
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
+                    end_reason = "moved";
                     break;
                 }
                 Some(crate::screens::ScreenEvent::Stopped) | None => {
-                    if is_local && !link.supports_local_control() {
+                    let refused_no_screen = is_local && !link.supports_local_control();
+                    if refused_no_screen {
                         log_viewer_refused(bot, computer, is_local, "no_screen", wait_started);
                         watch
                             .refuse("the Local screen is unavailable", Some("no_screen"))
                             .await;
+                        end_reason = "no_screen";
+                    } else {
+                        end_reason = "computer_stopped";
+                        if should_send_screen_disconnected(
+                            server.is_closed(),
+                            attaching,
+                            bytes_to_viewer,
+                        ) {
+                            let _ = watch
+                                .write_bounded(Message::Text(screen_disconnected_frame().into()))
+                                .await;
+                        }
                     }
                     break;
                 }
                 Some(crate::screens::ScreenEvent::ControlReleased) => {
                     if watch.control_released().await.is_err() {
+                        end_reason = "write_timeout";
                         break;
                     }
                 }
             },
             _ = liveness.tick() => {
                 if watch.refuse_if_ended(account).await {
+                    end_reason = "unauthorized";
                     break;
                 }
             }
@@ -776,6 +976,7 @@ async fn serve_viewer(
                         .await;
                     // The cleanup below ends the session and tells the
                     // Computer, exactly as any other end of the watch does.
+                    end_reason = "unauthorized";
                     break;
                 }
                 continue;
@@ -791,8 +992,14 @@ async fn serve_viewer(
                     )
                     .await
                     {
-                        Ok(Ok(())) => {}
-                        _ => break,
+                        Ok(Ok(())) => {
+                            bytes_to_computer =
+                                bytes_to_computer.saturating_add(bytes.len() as u64);
+                        }
+                        _ => {
+                            end_reason = "write_timeout";
+                            break;
+                        }
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
@@ -805,6 +1012,7 @@ async fn serve_viewer(
                     // Check without extending it before any frame can change
                     // control or reach the Computer.
                     if watch.refuse_if_ended(account).await {
+                        end_reason = "unauthorized";
                         break;
                     }
                     if is_local && !link.supports_local_control() {
@@ -830,8 +1038,12 @@ async fn serve_viewer(
                         }
                     }
                 }
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Err(_)) => break,
+                Some(Ok(Message::Close(_))) | None => {
+                    break;
+                }
+                Some(Err(_)) => {
+                    break;
+                }
                 // A heartbeat or a control frame is not part of the picture;
                 // the picture travels as bytes only.
                 Some(Ok(_)) => {}
@@ -840,7 +1052,10 @@ async fn serve_viewer(
                 match watch.on_flush(account).await {
                     FlushOutcome::Continue => {}
                     FlushOutcome::RetryAt(due) => flush.as_mut().reset(due),
-                    FlushOutcome::Ended => break,
+                    FlushOutcome::Ended => {
+                        end_reason = "unauthorized";
+                        break;
+                    }
                 }
             }
             () = &mut deadline, if attaching => {
@@ -851,10 +1066,26 @@ async fn serve_viewer(
                 })
                 .to_string();
                 let _ = watch.write_bounded(Message::Text(text.into())).await;
+                end_reason = "not_started";
                 break;
             }
-            _ = link_closed.changed() => break,
-            _ = stopping.recv() => break,
+            _ = link_closed.changed() => {
+                end_reason = "computer_link_closed";
+                if should_send_screen_disconnected(
+                    server.is_closed(),
+                    attaching,
+                    bytes_to_viewer,
+                ) {
+                    let _ = watch
+                        .write_bounded(Message::Text(screen_disconnected_frame().into()))
+                        .await;
+                }
+                break;
+            }
+            _ = stopping.recv() => {
+                end_reason = "server_stopping";
+                break;
+            }
             _ = cancelled.changed() => {
                 // A move ends the session by cancelling it. Tell a viewer
                 // that was already watching why, instead of dropping its
@@ -863,6 +1094,7 @@ async fn serve_viewer(
                 let moved = {
                     let Ok(state) = server.state.read() else {
                     discard_viewer_session(&server, &session);
+                    end_reason = "state_locked";
                     break;
                 };
                     state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
@@ -875,6 +1107,9 @@ async fn serve_viewer(
                     })
                     .to_string();
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
+                    end_reason = "moved";
+                } else {
+                    end_reason = "session_cancelled";
                 }
                 break;
             }
@@ -883,7 +1118,10 @@ async fn serve_viewer(
                     // The first non-empty picture bytes are the one live
                     // milestone; `attaching` flips only once.
                     if attaching && !bytes.is_empty() {
-                        log_viewer_live(bot, computer, is_local, wait_started);
+                        log_viewer_live(bot, computer, is_local, wait_started, bytes.len());
+                    }
+                    if !bytes.is_empty() {
+                        had_first_bytes = true;
                     }
                     attaching = false;
                     let bytes_len = bytes.len();
@@ -903,8 +1141,12 @@ async fn serve_viewer(
                     };
                     let took = match watch.send_picture(bytes).await {
                         Ok(took) => took,
-                        Err(()) => break,
+                        Err(()) => {
+                            end_reason = "write_timeout";
+                            break;
+                        }
                     };
+                    bytes_to_viewer = bytes_to_viewer.saturating_add(bytes_len as u64);
                     if let Some(flow) = flow.as_mut() {
                         let took = scripted_took.unwrap_or(took);
                         match flow.observe_chunk(bytes_len, took) {
@@ -916,6 +1158,7 @@ async fn serve_viewer(
                                 let text = crate::screens::flow_lower_quality(quality);
                                 if watch.write_bounded(Message::Text(text.into())).await.is_err()
                                 {
+                                    end_reason = "write_timeout";
                                     break;
                                 }
                             }
@@ -931,15 +1174,33 @@ async fn serve_viewer(
                                         Message::Text(text.into()),
                                     )
                                     .await;
+                                end_reason = "lagging";
                                 break;
                             }
                         }
                     }
                 }
-                None => break,
+                None => {
+                    end_reason = "computer_stopped";
+                    if should_send_screen_disconnected(
+                        server.is_closed(),
+                        attaching,
+                        bytes_to_viewer,
+                    ) {
+                        let _ = watch
+                            .write_bounded(Message::Text(screen_disconnected_frame().into()))
+                            .await;
+                    }
+                    break;
+                }
             },
         }
     }
+    end.bytes_to_viewer = bytes_to_viewer;
+    end.bytes_to_computer = bytes_to_computer;
+    end.had_first_bytes = had_first_bytes;
+    end.had_control = watch.had_control || server.screens.controls(&session);
+    end.finish(end_reason);
     drop(local_viewer);
     #[cfg(any(test, feature = "test-support"))]
     pause_viewer_teardown(bot).await;
@@ -1113,6 +1374,8 @@ struct ViewerSession {
     pointer: crate::screens::PointerThrottle,
     /// Whether a position waits for the loop's timer.
     flushing: bool,
+    /// Whether this watch ever held control of its screen.
+    had_control: bool,
 }
 
 /// What the loop does after its timer woke the session.
@@ -1141,6 +1404,7 @@ impl ViewerSession {
             ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld | ClaimOutcome::TakenOver => {
                 self.pointer.reset();
                 self.flushing = false;
+                self.had_control = true;
                 self.tell_control(true).await;
             }
             ClaimOutcome::Refused(refusal) => {
@@ -1680,7 +1944,7 @@ async fn wait_for_link(
                     .await
                     .is_err()
                 {
-                    return LinkWait::Unavailable;
+                    return LinkWait::WriteTimeout;
                 }
                 told_pulling = true;
             }
@@ -1689,7 +1953,7 @@ async fn wait_for_link(
                     .await
                     .is_err()
                 {
-                    return LinkWait::Unavailable;
+                    return LinkWait::WriteTimeout;
                 }
                 told_queued = true;
             } else if !queued && told_queued {
@@ -1699,7 +1963,7 @@ async fn wait_for_link(
                     .await
                     .is_err()
                 {
-                    return LinkWait::Unavailable;
+                    return LinkWait::WriteTimeout;
                 }
                 told_queued = false;
             }
@@ -1742,7 +2006,7 @@ async fn wait_for_link(
             // Frames it sent first are buffered for the watch loop.
             message = stream.next() => match message {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                    return LinkWait::Unavailable;
+                    return LinkWait::ClientClosed;
                 }
                 Some(Ok(message)) => {
                     if !buffer_viewer_frame(
@@ -1821,6 +2085,10 @@ enum LinkWait {
     /// The Hosted Worker queue refused the start or the wait for a slot ran
     /// out.
     QueueExhausted,
+    /// The viewer closed its connection while the watch was still waiting.
+    ClientClosed,
+    /// A write to the viewer timed out before its Computer came online.
+    WriteTimeout,
     /// The channel did not come: a timeout, a stop, or a cancelled session.
     Unavailable,
 }
@@ -2112,7 +2380,7 @@ mod tests {
 
         log_viewer_refused(bot, computer, false, "moved", started);
         log_viewer_refused(bot, computer, true, "quota_exceeded", started);
-        log_viewer_live(bot, computer, false, started);
+        log_viewer_live(bot, computer, false, started, 46);
         log_viewer_not_started(bot, computer, true, started);
 
         let events = events.0.lock().unwrap();
@@ -2138,6 +2406,17 @@ mod tests {
             "message",
             "target",
         ];
+        let live_fields = vec![
+            "bot_id",
+            "computer_id",
+            "elapsed_ms",
+            "event",
+            "first_chunk_bytes",
+            "is_local",
+            "level",
+            "message",
+            "target",
+        ];
 
         let moved = &events[0];
         assert_eq!(field_names(moved), refused_fields, "{moved:?}");
@@ -2156,13 +2435,14 @@ mod tests {
         assert_eq!(recorded(billing, "code"), Some("quota_exceeded"));
 
         let live = &events[2];
-        assert_eq!(field_names(live), watch_fields, "{live:?}");
+        assert_eq!(field_names(live), live_fields, "{live:?}");
         assert_eq!(recorded(live, "level"), Some("INFO"));
         assert_eq!(recorded(live, "target"), Some("neha::screen"));
         assert_eq!(recorded(live, "event"), Some("screen.viewer.live"));
         assert_eq!(recorded(live, "bot_id"), Some(bot_id.as_str()));
         assert_eq!(recorded(live, "computer_id"), Some(computer_id.as_str()));
         assert_eq!(recorded(live, "is_local"), Some("false"));
+        assert_eq!(recorded(live, "first_chunk_bytes"), Some("46"));
         assert!(recorded(live, "elapsed_ms").is_some_and(|value| value.parse::<u64>().is_ok()));
 
         let not_started = &events[3];
@@ -2176,6 +2456,102 @@ mod tests {
         assert!(
             recorded(not_started, "elapsed_ms").is_some_and(|value| value.parse::<u64>().is_ok())
         );
+    }
+
+    /// A short abnormal stop logs WARN with the closing fields and tells the
+    /// viewer the connection closed unexpectedly.
+    #[test]
+    fn a_short_stopped_watch_logs_warn_and_sends_screen_disconnected() {
+        let (events, _guard) = capture_events();
+        let bot = Id::new();
+        let computer = Id::new();
+        let bot_id = bot.to_string();
+        let computer_id = computer.to_string();
+
+        log_viewer_ended(
+            bot,
+            computer,
+            false,
+            "computer_stopped",
+            46,
+            0,
+            9,
+            true,
+            false,
+        );
+        log_viewer_ended(
+            bot,
+            computer,
+            false,
+            "client_closed",
+            4096,
+            12,
+            5000,
+            true,
+            true,
+        );
+
+        let events = events.0.lock().unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        let stopped = &events[0];
+        assert_eq!(
+            field_names(stopped),
+            vec![
+                "bot_id",
+                "bytes_to_computer",
+                "bytes_to_viewer",
+                "computer_id",
+                "duration_ms",
+                "end_reason",
+                "event",
+                "had_control",
+                "had_first_bytes",
+                "is_local",
+                "level",
+                "message",
+                "target",
+            ],
+            "{stopped:?}"
+        );
+        assert_eq!(recorded(stopped, "level"), Some("WARN"));
+        assert_eq!(recorded(stopped, "target"), Some("neha::screen"));
+        assert_eq!(recorded(stopped, "event"), Some("screen.viewer.ended"));
+        assert_eq!(recorded(stopped, "bot_id"), Some(bot_id.as_str()));
+        assert_eq!(recorded(stopped, "computer_id"), Some(computer_id.as_str()));
+        assert_eq!(recorded(stopped, "is_local"), Some("false"));
+        assert_eq!(recorded(stopped, "end_reason"), Some("computer_stopped"));
+        assert_eq!(recorded(stopped, "bytes_to_viewer"), Some("46"));
+        assert_eq!(recorded(stopped, "bytes_to_computer"), Some("0"));
+        assert_eq!(recorded(stopped, "had_first_bytes"), Some("true"));
+        assert_eq!(recorded(stopped, "had_control"), Some("false"));
+        assert!(recorded(stopped, "duration_ms").is_some_and(|value| value.parse::<u64>().is_ok()));
+
+        let normal = &events[1];
+        assert_eq!(recorded(normal, "level"), Some("INFO"));
+        assert_eq!(recorded(normal, "end_reason"), Some("client_closed"));
+        assert_eq!(recorded(normal, "bytes_to_viewer"), Some("4096"));
+        assert_eq!(recorded(normal, "bytes_to_computer"), Some("12"));
+        assert_eq!(recorded(normal, "had_control"), Some("true"));
+
+        assert!(viewer_ended_is_warn("computer_stopped", false, 0));
+        assert!(viewer_ended_is_warn("computer_failed", true, 127));
+        assert!(viewer_ended_is_warn("computer_link_closed", false, 1024));
+        assert!(viewer_ended_is_warn("write_timeout", true, 46));
+        assert!(!viewer_ended_is_warn("computer_stopped", true, 128));
+        assert!(!viewer_ended_is_warn("client_closed", false, 0));
+
+        let frame: serde_json::Value = serde_json::from_str(&screen_disconnected_frame()).unwrap();
+        assert_eq!(
+            frame,
+            serde_json::json!({
+                "error": "the screen connection closed unexpectedly",
+                "code": "screen_disconnected",
+            })
+        );
+        assert!(should_send_screen_disconnected(false, false, 46));
+        assert!(should_send_screen_disconnected(false, true, 4096));
+        assert!(!should_send_screen_disconnected(true, false, 46));
+        assert!(!should_send_screen_disconnected(false, false, 128));
     }
 
     /// A failed watch logs the scrubbed error, never the raw Computer reason.

@@ -79,6 +79,54 @@ impl RedactingRuntime<'_> {
         worker.draining_reason(target)
     }
 
+    /// Why a `request_control` call cannot promise a usable screen right now.
+    ///
+    /// This is a zero-cold-start check over Space state: it never wakes a
+    /// Worker or probes a VNC socket. A Computer without a screen, a draining
+    /// Worker, a paused/quota-refused Hosted Compute policy, or a closed Space
+    /// refuses the tool call instead of showing a takeover card nobody can use.
+    pub(super) async fn control_request_denial(&self) -> Option<String> {
+        if self.is_closed() {
+            return Some("the Space is closed".to_owned());
+        }
+        let target = self.computer;
+        let (kind, owner) = match self.state.read() {
+            Ok(state) => match state.computers.get(&target) {
+                Some(view) => (view.kind.clone(), view.owner),
+                None => return Some("that Computer does not exist".to_owned()),
+            },
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let links: Option<&dyn neha_bot::ports::BotLinksPort> =
+            self.log.as_ref().map(|log| log.links()).or_else(|| {
+                self.plane
+                    .map(|plane| plane.links.as_ref() as &dyn neha_bot::ports::BotLinksPort)
+            });
+        let screen_available = match kind.as_str() {
+            "hosted" => links.is_some_and(|links| links.offers_screen(target, "hosted")),
+            "local" => links.is_some_and(|links| links.supports_local_control(target)),
+            _ => false,
+        };
+        if !screen_available {
+            return Some(if kind == "local" {
+                "this Local screen is read-only".to_owned()
+            } else {
+                "the Bot's Computer has no screen".to_owned()
+            });
+        }
+        if let Some(reason) = self.draining_denial(target) {
+            return Some(reason);
+        }
+        if kind == "hosted"
+            && let Some(plane) = self.plane
+            && let Some(meter) = plane.compute_meter.as_ref()
+            && let Err(refusal) = meter.check_allowed(owner, self.acting).await
+        {
+            return Some(refusal.message());
+        }
+        None
+    }
+
     /// Why this Run may no longer send a frame to one Computer.
     ///
     /// A lazy Computer bind, a Vault selection, and the audit can each wait;
