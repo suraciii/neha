@@ -19,20 +19,14 @@ Install after User confirmation.
 
 ## Run and resume
 
-- First run (background runs stream NDJSON so a thinking turn never looks silent):
+- First run (stream NDJSON directly; the exit wake and `process_read(view: "conversation")` return the scrubbed reply and `agent_session_id`):
   `agy -p "<task>" --output-format stream-json --mode accept-edits --no-server`
 - Use `--mode plan` for read-only codebase analysis and planning, or `--mode auto` for unattended command execution. `--mode accept-edits` auto-approves file edits only: shell commands still need approval, and in `-p` mode an approval that cannot prompt is auto-denied unless a permissions allow-rule covers it. `--mode auto` auto-approves edits and safe commands under the terminal sandbox and still prompts on irreversible actions; add `--sandbox` to enable terminal sandbox restrictions. Add `--add-dir <path>` for extra workspace directories, and `--model <model>` or `--effort <level>` when choosing a model or effort level.
 - `--no-server` runs an embedded server instead of attaching to a shared local server.
 - Events are keyed by `event` (not `type`), with `conversation_id` at the top level; read `conversation_id` from them. A run succeeds only when the terminal `event:"result"` reports `result.status === "SUCCESS"`, an empty `result.denied_actions`, and no early-stop `finished_reason` such as `print_timeout`—exit `0` alone is not enough. With `--output-format json`, verify the same fields on the single result response (`{"conversation_id":"...","status":"SUCCESS","response":"..."}`).
 - Resume in the same `cwd` (put `--resume <conversation_id>` before `-p` so the Background Processes panel parses it):
   `agy --resume <conversation_id> -p "<follow-up>" --output-format stream-json --mode accept-edits --no-server`
-- `-p` requires a string argument (redirecting `-p < file` fails with `flag needs an argument: -p`). For long or multi-line prompts, pass an inline heredoc instead of `$(cat /path/to/file)` so the Coding Conversation view shows the real prompt text without temp files:
-  ```sh
-  agy --resume <conversation_id> -p "$(cat <<'EOF'
-  <follow-up prompt>
-  EOF
-  )" --output-format stream-json --mode accept-edits --no-server
-  ```
+- `-p` requires a string argument (redirecting `-p < file` fails with `flag needs an argument: -p`). Pass the prompt as a normal quoted argument or an inline heredoc when convenient; the native transcript captures the full instruction regardless of how it was passed, so no temp prompt file is needed. Never append `; echo "EXIT=$?"` or redirect output to a `.log` file: chaining masks the exit code, and the exit wake plus `process_read(view: "conversation")` already return the refined reply and `agent_session_id`.
 - The human handoff command is `agy --resume <conversation_id>` (or `agy --hub` for the local web UI).
 - When `agy` itself runs inside a container or Hosted Worker, the terminal sandbox used by `--sandbox` and Auto mode may be unavailable; rely on the container boundary instead of forcing a nested sandbox, and check the warning when Auto mode falls back. `--dangerously-skip-permissions` auto-approves every tool permission request and is only for environments already sandboxed externally.
 
