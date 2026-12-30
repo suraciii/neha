@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   cargoProfileDirectory,
   identityForFlavor,
+  nightlyUpdateConfig,
   packageVersion,
   parseCargoProfile,
   resolvePackageFlavor,
@@ -249,7 +250,13 @@ function main() {
   fs.copyFileSync(sidecar, path.join(resources, "neha.exe"));
   fs.cpSync(ui, path.join(resources, "ui"), { recursive: true });
 
-  const flavorConfig = identity.isDev ? writeFlavorConfig(desktop, identity) : null;
+  const updateConfig = identity.isDev
+    ? null
+    : nightlyUpdateConfig(process.env, { platform: "win" });
+  const flavorConfig =
+    identity.isDev || updateConfig !== null
+      ? writeFlavorConfig(desktop, identity, updateConfig)
+      : null;
   try {
     run(
       process.platform === "win32"

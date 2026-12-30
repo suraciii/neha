@@ -175,3 +175,26 @@ test("supports side-by-side dev flavor packaging for Windows", async () => {
     "--config.extraMetadata.version=2026.12.1",
   ]);
 });
+
+test("writes the Nightly generic feed overlay for Windows even when unsigned", async () => {
+  const library = await import("../scripts/package-library.mjs");
+  const env = {
+    NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
+    NEHA_NIGHTLY_FEED_URL: "https://updates.example/nightly",
+  };
+  assert.deepEqual(library.nightlyUpdateConfig(env, { platform: "win" }), {
+    publish: [{ provider: "generic", url: "https://updates.example/nightly" }],
+    detectUpdateChannel: false,
+  });
+  assert.equal(
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "stable", NEHA_NIGHTLY_FEED_URL: env.NEHA_NIGHTLY_FEED_URL },
+      { platform: "win" },
+    ),
+    null,
+  );
+  assert.equal(
+    library.nightlyUpdateConfig({ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }, { platform: "win" }),
+    null,
+  );
+});
