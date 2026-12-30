@@ -373,6 +373,7 @@ export default function BotInfoTab(props: BotInfoTabProps) {
   let responseBaseline: ResponseMode = untrack(
     () => props.bot.bot()?.response_mode ?? ("mentions" as ResponseMode),
   );
+  const [responseMode, setResponseMode] = createSignal<ResponseMode>(responseBaseline);
   // Answers that outlive the Bot they were asked for cannot write to the page
   // the User opened since.
   let accessRequest = 0;
@@ -411,6 +412,7 @@ export default function BotInfoTab(props: BotInfoTabProps) {
     setRevoking(false);
     setRevokeError(null);
     responseBaseline = props.bot.bot()?.response_mode ?? "mentions";
+    setResponseMode(responseBaseline);
     nameBaseline = props.bot.bot()?.name ?? "";
     descriptionBaseline = props.bot.bot()?.description ?? "";
     setName(nameBaseline);
@@ -518,11 +520,11 @@ export default function BotInfoTab(props: BotInfoTabProps) {
   // A refused write puts the switch back on what the Space still holds, so the
   // owner can press the other choice again.
   async function chooseResponseMode(next: ResponseMode) {
-    if (props.bot.busy() || responsePending() || next === props.home.draft().responseMode) return;
+    if (props.bot.busy() || responsePending() || next === responseMode()) return;
     const botId = props.bot.bot()?.id;
     const request = ++responseRequest;
     setResponsePending(true);
-    props.home.patch({ responseMode: next });
+    setResponseMode(next);
     let saved = false;
     try {
       saved = (await props.actions.setResponseMode(next)) !== false;
@@ -532,9 +534,7 @@ export default function BotInfoTab(props: BotInfoTabProps) {
     if (request !== responseRequest) return;
     setResponsePending(false);
     if (!saved && props.bot.bot()?.id === botId) {
-      props.home.patch({
-        responseMode: props.bot.bot()?.response_mode ?? responseBaseline,
-      });
+      setResponseMode(props.bot.bot()?.response_mode ?? responseBaseline);
     }
   }
 
@@ -544,15 +544,15 @@ export default function BotInfoTab(props: BotInfoTabProps) {
   createEffect(
     () => ({
       id: props.bot.bot()?.id,
-      responseMode: props.bot.bot()?.response_mode ?? ("mentions" as ResponseMode),
+      next: props.bot.bot()?.response_mode ?? ("mentions" as ResponseMode),
     }),
-    ({ id, responseMode }) => {
+    ({ id, next }) => {
       if (!id || id !== shown) return;
-      if (responseMode !== responseBaseline) {
+      if (next !== responseBaseline) {
         const previous = responseBaseline;
-        responseBaseline = responseMode;
-        if (untrack(() => props.home.draft().responseMode) === previous) {
-          props.home.patch({ responseMode });
+        responseBaseline = next;
+        if (untrack(responseMode) === previous) {
+          setResponseMode(next);
         }
       }
     },
@@ -852,7 +852,7 @@ export default function BotInfoTab(props: BotInfoTabProps) {
   const responseModeControl = () => (
     <SegmentedControl<ResponseMode>
       label={t("bot.response.group")}
-      value={props.home.draft().responseMode}
+      value={responseMode()}
       disabled={props.bot.busy() || responsePending()}
       items={[
         { value: "mentions", label: t("bot.response.mentions") },

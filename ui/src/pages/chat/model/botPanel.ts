@@ -1,7 +1,7 @@
 //! The Bot details panel's draft model: what the User is editing, the Model
 //! the Bot works with, and the thinking level nearest to what it held.
 
-import type { Bot, Computer, Model, ResponseMode, ThinkingLevel } from "@/shared/api";
+import type { Bot, Computer, Model, ThinkingLevel } from "@/shared/api";
 import { isCurrentComputer } from "@/shared/lib/computers";
 import { ruleTargets } from "@/shared/lib/tools";
 
@@ -38,8 +38,6 @@ export interface Draft {
   // The destructive action the User armed with a first press.
   armedReset: boolean;
   armedMove: boolean;
-  // How the Bot answers unaddressed Group Messages.
-  responseMode: ResponseMode;
   // The risk is on screen and waits for the User's answer.
   armedFull: boolean;
   // What the full access switch shows while its write is on its way, or null
@@ -168,7 +166,6 @@ export function draftOf(bot: Bot | null): Draft {
     ruleComputer: "",
     ruleHome: "",
     ruleComputerStale: false,
-    responseMode: bot?.response_mode ?? "mentions",
     armedReset: false,
     armedMove: false,
     armedFull: false,

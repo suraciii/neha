@@ -794,7 +794,6 @@ export default function BotPanel(props: BotPanelPorts) {
                   current={bot}
                   home={{
                     draft,
-                    patch,
                     isOwner,
                     editingBusy,
                     externalBusy,
