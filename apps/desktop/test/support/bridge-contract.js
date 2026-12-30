@@ -487,8 +487,53 @@ class CodeResolver {
       if (node.kind === SyntaxKind.ObjectLiteralExpression) {
         if (!this.isObjectAssignArgument(node)) this.scanObject(node, codes);
       }
-      if (node.kind === SyntaxKind.CallExpression && this.isObjectAssignCall(node)) {
-        this.scanObjectAssign(node, codes);
+      if (node.kind === SyntaxKind.CallExpression) {
+        if (this.isObjectAssignCall(node)) {
+          this.scanObjectAssign(node, codes);
+        } else if (this.contract.memberName(node.expression) === "assign") {
+          this.fail(node, "unrecognized assign call; only Object.assign is supported");
+        }
+      }
+      if (
+        (node.kind === SyntaxKind.PropertyAccessExpression ||
+          node.kind === SyntaxKind.ElementAccessExpression) &&
+        node.expression &&
+        node.expression.kind === SyntaxKind.Identifier &&
+        node.expression.text === "Object"
+      ) {
+        const name = this.contract.memberName(node);
+        if (name === "assign") {
+          const parent = node.parent;
+          const callee =
+            parent && parent.kind === SyntaxKind.CallExpression ? unwrap(parent.expression) : null;
+          if (
+            !callee ||
+            callee.kind !== node.kind ||
+            callee.getStart(this.entry.root) !== node.getStart(this.entry.root)
+          ) {
+            this.fail(node, "Object.assign alias is not supported");
+          }
+        } else if (name === null) {
+          this.fail(node, "computed Object member access cannot be checked");
+        }
+      }
+      if (
+        node.kind === SyntaxKind.VariableDeclaration &&
+        node.initializer &&
+        node.name &&
+        node.name.kind === SyntaxKind.ObjectBindingPattern
+      ) {
+        const initializer = unwrap(node.initializer);
+        if (initializer.kind === SyntaxKind.Identifier && initializer.text === "Object") {
+          for (const element of node.name.elements) {
+            if (
+              (element.propertyName && nameOf(element.propertyName) === "assign") ||
+              (element.name && nameOf(element.name) === "assign")
+            ) {
+              this.fail(element, "Object.assign destructuring alias is not supported");
+            }
+          }
+        }
       }
       if (
         node.kind === SyntaxKind.BinaryExpression &&
@@ -510,12 +555,12 @@ class CodeResolver {
   isObjectAssignCall(call) {
     const callee = unwrap(call.expression);
     return (
-      callee.kind === SyntaxKind.PropertyAccessExpression &&
+      (callee.kind === SyntaxKind.PropertyAccessExpression ||
+        callee.kind === SyntaxKind.ElementAccessExpression) &&
       callee.expression &&
       callee.expression.kind === SyntaxKind.Identifier &&
       callee.expression.text === "Object" &&
-      callee.name &&
-      callee.name.text === "assign"
+      this.contract.memberName(callee) === "assign"
     );
   }
 
@@ -539,14 +584,7 @@ class CodeResolver {
 
   scanObjectAssign(call, codes) {
     const args = call.arguments.map((argument) => unwrap(argument));
-    const hasBridgeResult = args.some(
-      (argument) =>
-        argument.kind === SyntaxKind.ObjectLiteralExpression &&
-        argument.properties.some((property) => {
-          const key = property.name ? nameOf(property.name) : null;
-          return key === "ok" || key === "warningCode";
-        }),
-    );
+    const hasBridgeResult = args.some((argument) => this.objectAssignHasBridgeShape(argument));
     if (!hasBridgeResult) return;
 
     let ok = null;
@@ -554,6 +592,9 @@ class CodeResolver {
     let codeValues = null;
     for (const argument of args) {
       if (argument.kind !== SyntaxKind.ObjectLiteralExpression) {
+        if (argument.kind === SyntaxKind.CallExpression && this.isObjectAssignCall(argument)) {
+          this.fail(argument, "nested Object.assign cannot be checked");
+        }
         this.fail(argument, "Object.assign merges a bridge result with an unresolved argument");
       }
       const props = argument.properties;
@@ -603,6 +644,22 @@ class CodeResolver {
     if (ok === false && codeValues !== null) {
       for (const value of codeValues) codes.add(value);
     }
+  }
+
+  objectAssignHasBridgeShape(argument) {
+    const node = unwrap(argument);
+    if (node.kind === SyntaxKind.SpreadElement) return true;
+    if (node.kind === SyntaxKind.ObjectLiteralExpression) {
+      return node.properties.some((property) => {
+        if (property.name && property.name.kind === SyntaxKind.ComputedPropertyName) return true;
+        const key = property.name ? nameOf(property.name) : null;
+        return key === "ok" || key === "warningCode";
+      });
+    }
+    if (node.kind === SyntaxKind.CallExpression && this.isObjectAssignCall(node)) {
+      return node.arguments.some((arg) => this.objectAssignHasBridgeShape(arg));
+    }
+    return false;
   }
 
   scanObject(object, codes) {

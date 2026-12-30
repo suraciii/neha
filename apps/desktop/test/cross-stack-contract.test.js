@@ -266,6 +266,12 @@ test("code reader follows templates, static literals, and resolved dynamic codes
     'function build() { return Object.assign({ ok: false }, { code: "spaces.add.failed" }); }',
   );
   assert.deepEqual([...assigned], ["spaces.add.failed"]);
+
+  const assignedComputed = contract.bridgeCodesFromSource(
+    "fixture.js",
+    'function build() { return Object["assign"]({ ok: false }, { code: "spaces.add.failed" }); }',
+  );
+  assert.deepEqual([...assignedComputed], ["spaces.add.failed"]);
 });
 
 test("code reader fails closed on interpolated, dynamic, or overriding codes", () => {
@@ -298,6 +304,62 @@ test("code reader fails closed on interpolated, dynamic, or overriding codes", (
       contract.bridgeCodesFromSource(
         "fixture.js",
         "function build(extra) { return Object.assign({ ok: false }, { ...extra }); }",
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build() { return Object.assign({ ["ok"]: false }, { code: "spaces.add.failed" }); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build() { return Object.assign({ [`ok`]: false }, { code: "spaces.add.failed" }); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build() { return Object.assign({ ok: false }, { ["code"]: "spaces.add.failed" }); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build() { const assign = Object.assign; return assign({ ok: false }, { code: "spaces.add.failed" }); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build() { const { assign } = Object; return assign({ ok: false }, { code: "spaces.add.failed" }); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        'function build() { return Object.assign(Object.assign({ ok: false }, {}), { code: "spaces.add.failed" }); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        "function build(args) { return Object.assign(...args); }",
       ),
     ContractSyntaxError,
   );
