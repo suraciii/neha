@@ -652,7 +652,7 @@ mod tests {
 
     async fn subdomain_fixture() -> Fixture {
         let directory = tempdir().expect("a temp directory");
-        let store = HostStore::open(directory.path())
+        let store = HostStore::open_fast_for_test(directory.path())
             .await
             .expect("a Host store");
         let policy = DeploymentPolicy::resolve(

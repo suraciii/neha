@@ -547,4 +547,47 @@ describe("dictation recorder", () => {
     await recorder.stop();
     expect(context.close).toHaveBeenCalledTimes(1);
   });
+
+  it("rejects stop() cleanly when MediaRecorder emits error during stopping", async () => {
+    const getUserMedia = vi.fn(async () => new FakeStream() as unknown as MediaStream);
+    class HangingStopMediaRecorder extends FakeMediaRecorder {
+      override stop = vi.fn(() => {
+        // Simulate a MediaRecorder whose `onerror` fires instead of `onstop`.
+        this.state = "inactive";
+        queueMicrotask(() => this.emitError());
+      });
+    }
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: HangingStopMediaRecorder as unknown as typeof MediaRecorder,
+    });
+    await recorder.start();
+    await expect(recorder.stop()).rejects.toMatchObject({
+      name: "DictationRecorderError",
+      kind: "recording",
+    });
+  });
+
+  it("waits for the final MediaRecorder chunk if the mic track ends during stop()", async () => {
+    const stream = new FakeStream();
+    const getUserMedia = vi.fn(async () => stream as unknown as MediaStream);
+    class DelayedStopMediaRecorder extends FakeMediaRecorder {
+      override stop = vi.fn(() => {
+        this.state = "inactive";
+        // Track ends before MediaRecorder flushes its final chunk + onstop.
+        stream.tracks[0]?.emitEnded();
+        queueMicrotask(() => {
+          this.emit("final-chunk");
+          this.onstop?.();
+        });
+      });
+    }
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: DelayedStopMediaRecorder as unknown as typeof MediaRecorder,
+    });
+    await recorder.start();
+    const take = await recorder.stop();
+    expect(await take.blob.text()).toBe("final-chunk");
+  });
 });

@@ -4,11 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ChatState, emptyChatState } from "@/pages/chat";
 import type { Commands } from "@/shared/api";
 import {
+  COMPANION_START_DICTATION_EVENT,
   COMPANION_START_VOICE_EVENT,
   type CompanionSnapshotPayload,
   preflightDesktopVoiceStart,
   releaseDesktopVoiceStart,
 } from "@/shared/desktop";
+import { dictationVoiceChoice, setDictationVoiceChoice } from "@/shared/dictation";
+import { api } from "@/shared/http";
 import { parseScreenContextMessage } from "@/shared/lib/format";
 import { formatCompanionContextsPrompt, installDesktopCompanion } from "./desktopCompanion";
 import { emptyShellState, type ShellState } from "./store";
@@ -2168,6 +2171,367 @@ describe("desktop companion voice state and stopVoice", () => {
     } finally {
       dispose();
       Reflect.deleteProperty(window, "nehaDesktop");
+    }
+  });
+
+  it("skips streaming-only dictation Models in Companion Bar without erasing the saved preference", async () => {
+    const snapshots: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          snapshots.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const fluxOption = {
+      provider_id: "p-deepgram",
+      provider_name: "Deepgram",
+      provider_scope: "space" as const,
+      model_id: "m-flux",
+      model: "flux-general-en",
+      display_name: "Deepgram Flux",
+      streaming_only: true,
+    };
+    const whisperOption = {
+      provider_id: "p-openai",
+      provider_name: "OpenAI",
+      provider_scope: "space" as const,
+      model_id: "m-whisper",
+      model: "whisper-1",
+      display_name: "Whisper",
+    };
+    setDictationVoiceChoice({ providerId: "p-deepgram", modelId: "m-flux" });
+    const voiceConfig = vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: true,
+      auto: fluxOption,
+      models: [fluxOption, whisperOption],
+    });
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "hello",
+      text: "Hello.",
+    });
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands: {
+          supportsVoiceInput: () => true,
+          supportsVoiceSession: () => true,
+          connectionRevision: () => 0,
+          command: vi.fn(async () => ({})),
+        } as unknown as Commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      relay.send?.({
+        type: "transcribeDictation",
+        requestId: "dict-1",
+        botId: "b1",
+        audioBase64: btoa("abc"),
+        mimeType: "audio/webm",
+        durationMs: 1200,
+      });
+      await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+      expect(transcribe.mock.calls[0]?.[1]).toMatchObject({
+        provider: "p-openai",
+        model: "m-whisper",
+      });
+      // Saved streaming-only choice remains intact for the Space composer.
+      expect(dictationVoiceChoice()).toEqual({ providerId: "p-deepgram", modelId: "m-flux" });
+
+      // When ONLY streaming-only Models exist, report no-model without POSTing.
+      transcribe.mockClear();
+      voiceConfig.mockResolvedValue({
+        available: true,
+        auto: fluxOption,
+        models: [fluxOption],
+      });
+      relay.send?.({
+        type: "transcribeDictation",
+        requestId: "dict-2",
+        botId: "b1",
+        audioBase64: btoa("abc"),
+        mimeType: "audio/webm",
+        durationMs: 1200,
+      });
+      await vi.waitFor(() =>
+        expect(snapshots.at(-1)?.dictation).toMatchObject({
+          requestId: "dict-2",
+          status: "error",
+          errorKind: "no-model",
+          retryable: false,
+        }),
+      );
+      expect(transcribe).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      setDictationVoiceChoice(null);
+      voiceConfig.mockRestore();
+      transcribe.mockRestore();
+    }
+  });
+
+  it("cancels an in-flight startVoice and its retry timers when stopVoice arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const relay: { send: ((command: unknown) => void) | null } = { send: null };
+      Object.defineProperty(window, "nehaDesktop", {
+        configurable: true,
+        value: {
+          openSpaces: vi.fn(),
+          reportCompanionSnapshot: vi.fn(() => Promise.resolve({ ok: true })),
+          onCompanionCommand: (cb: (command: unknown) => void) => {
+            relay.send = cb;
+            return () => {
+              relay.send = null;
+            };
+          },
+        },
+      });
+      const [chatState] = createStore<ChatState>({
+        ...emptyChatState(),
+        bots: [
+          { id: "b1", name: "Grader", primary: true, chat: "c1" },
+        ] as unknown as ChatState["bots"],
+        chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+      });
+      const [shellState] = createStore<ShellState>({
+        ...emptyShellState(),
+        featureFlags: { voice_realtime: true },
+        account: {
+          id: "u1",
+          display_name: "Teacher",
+          is_admin: true,
+          role: "owner",
+          created: 0,
+        } as unknown as NonNullable<ShellState["account"]>,
+      });
+      let resolveOpenChat!: () => void;
+      const openChat = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveOpenChat = resolve;
+          }),
+      );
+      const dispose = createRoot((disposeRoot) => {
+        installDesktopCompanion({
+          commands: {
+            supportsVoiceInput: () => true,
+            supportsVoiceSession: () => true,
+            connectionRevision: () => 0,
+            command: vi.fn(async () => ({})),
+          } as unknown as Commands,
+          chatState,
+          shellState,
+          inFlightMode: () => "queue",
+          openChat,
+          openCompanionSettings: () => {},
+        });
+        return disposeRoot;
+      });
+      const dispatch = vi.spyOn(window, "dispatchEvent");
+      try {
+        flush();
+        relay.send?.({ type: "startVoice", botId: "b1" });
+        await Promise.resolve();
+        relay.send?.({ type: "stopVoice" });
+        resolveOpenChat();
+        await vi.advanceTimersByTimeAsync(700);
+        const startDispatches = dispatch.mock.calls.filter(
+          ([event]) => (event as Event).type === COMPANION_START_VOICE_EVENT,
+        );
+        expect(startDispatches).toHaveLength(0);
+      } finally {
+        dispatch.mockRestore();
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels active retry loops on stopVoice, supersedes older starts, and stops in-flight voice/dictation on cleanup", async () => {
+    vi.useFakeTimers();
+    try {
+      const relay: { send: ((command: unknown) => void) | null } = { send: null };
+      Object.defineProperty(window, "nehaDesktop", {
+        configurable: true,
+        value: {
+          openSpaces: vi.fn(),
+          reportCompanionSnapshot: vi.fn(() => Promise.resolve({ ok: true })),
+          onCompanionCommand: (cb: (command: unknown) => void) => {
+            relay.send = cb;
+            return () => {
+              relay.send = null;
+            };
+          },
+        },
+      });
+      const chatOpenResolvers: Array<(value: unknown) => void> = [];
+      const commands = {
+        supportsVoiceInput: () => true,
+        supportsVoiceSession: () => true,
+        connectionRevision: () => 0,
+        command: vi.fn((name: string) => {
+          if (name === "chat_open") {
+            return new Promise((resolve) => {
+              chatOpenResolvers.push(resolve);
+            });
+          }
+          return Promise.resolve({});
+        }),
+      } as unknown as Commands;
+      const [chatState] = createStore<ChatState>({
+        ...emptyChatState(),
+        bots: [
+          { id: "b1", name: "Grader", primary: true, chat: "c1" },
+          { id: "b2", name: "Planner", primary: false, chat: "c2" },
+        ] as unknown as ChatState["bots"],
+        chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+      });
+      const [shellState] = createStore<ShellState>({
+        ...emptyShellState(),
+        featureFlags: { voice_realtime: true },
+        account: {
+          id: "u1",
+          display_name: "Teacher",
+          is_admin: true,
+          role: "owner",
+          created: 0,
+        } as unknown as NonNullable<ShellState["account"]>,
+      });
+      const openChatResolvers: Array<() => void> = [];
+      const openChat = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            openChatResolvers.push(resolve);
+          }),
+      );
+      const dispose = createRoot((disposeRoot) => {
+        installDesktopCompanion({
+          commands,
+          chatState,
+          shellState,
+          inFlightMode: () => "queue",
+          openChat,
+          openCompanionSettings: () => {},
+        });
+        return disposeRoot;
+      });
+      const voiceEvents: string[] = [];
+      const dictationEvents: string[] = [];
+      const onVoice = (event: Event) => {
+        const detail = (event as CustomEvent<{ botId?: string }>).detail;
+        voiceEvents.push(detail?.botId ?? "");
+      };
+      const onDictation = (event: Event) => {
+        const detail = (event as CustomEvent<{ botId?: string }>).detail;
+        dictationEvents.push(detail?.botId ?? "");
+      };
+      window.addEventListener(COMPANION_START_VOICE_EVENT, onVoice);
+      window.addEventListener(COMPANION_START_DICTATION_EVENT, onDictation);
+      try {
+        flush();
+
+        // 1. stopVoice cancels an active retry loop once dispatching has begun.
+        relay.send?.({ type: "startVoice", botId: "b1" });
+        await Promise.resolve();
+        openChatResolvers.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(voiceEvents).toEqual(["b1"]);
+        relay.send?.({ type: "stopVoice" });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(voiceEvents).toEqual(["b1"]);
+
+        // 2. A newer startVoice supersedes an older in-flight startVoice.
+        voiceEvents.length = 0;
+        relay.send?.({ type: "startVoice", botId: "b2" }); // awaits chat_open
+        await Promise.resolve();
+        relay.send?.({ type: "startVoice", botId: "b1" }); // uses existing c1, awaits openChat
+        await Promise.resolve();
+        const openCountBefore = openChat.mock.calls.length;
+        chatOpenResolvers.shift()?.({ chat: { id: "c2", bot: "b2" } });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(openChat).toHaveBeenCalledTimes(openCountBefore);
+        openChatResolvers.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(voiceEvents).toEqual(["b1"]);
+        relay.send?.({ type: "stopVoice" });
+
+        // 3. A newer startDictation supersedes an older in-flight startDictation.
+        relay.send?.({ type: "startDictation", botId: "b2" }); // awaits chat_open
+        await Promise.resolve();
+        relay.send?.({ type: "startDictation", botId: "b1" }); // uses existing c1, awaits openChat
+        await Promise.resolve();
+        const openCountBeforeDict = openChat.mock.calls.length;
+        chatOpenResolvers.shift()?.({ chat: { id: "c2", bot: "b2" } });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(openChat).toHaveBeenCalledTimes(openCountBeforeDict);
+        openChatResolvers.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(dictationEvents).toEqual(["b1"]);
+
+        // 4. Cleanup cancels both pending async starts and retry loops without leaks.
+        voiceEvents.length = 0;
+        dictationEvents.length = 0;
+        relay.send?.({ type: "startVoice", botId: "b2" }); // awaits chat_open
+        relay.send?.({ type: "startDictation", botId: "b1" }); // awaits openChat
+        await Promise.resolve();
+        const openCountBeforeDispose = openChat.mock.calls.length;
+        dispose();
+        chatOpenResolvers.shift()?.({ chat: { id: "c2", bot: "b2" } });
+        openChatResolvers.shift()?.();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(openChat).toHaveBeenCalledTimes(openCountBeforeDispose);
+        expect(voiceEvents).toEqual([]);
+        expect(dictationEvents).toEqual([]);
+      } finally {
+        window.removeEventListener(COMPANION_START_VOICE_EVENT, onVoice);
+        window.removeEventListener(COMPANION_START_DICTATION_EVENT, onDictation);
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

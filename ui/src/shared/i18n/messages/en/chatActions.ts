@@ -65,6 +65,7 @@ const chatActions = {
     "The transcription was not accepted. Please record again.",
   "chatActions.dictation.failed.empty":
     "No words were recognized. Your recording is kept, so you can Retry or record again.",
+  "chatActions.dictation.failed.recording": "Recording was interrupted. Please record again.",
 
   // Reading a Bot Message aloud on demand. One shared player speaks one Reply
   // at a time, so Stop and failure rows name the same states everywhere.

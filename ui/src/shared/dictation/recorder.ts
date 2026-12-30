@@ -284,7 +284,15 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
   };
 
   const reportInterrupted = (failure: DictationRecorderError | null) => {
-    if (state !== "recording" || cancelled) return;
+    if (cancelled) return;
+    if (state === "stopping") {
+      if (failure !== null) {
+        if (interruptedError === null) interruptedError = failure;
+        settleStopped?.();
+      }
+      return;
+    }
+    if (state !== "recording") return;
     if (failure === null) {
       if (trackEndedReported) return;
       trackEndedReported = true;
@@ -678,6 +686,13 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
     if (cancelled) {
       await release();
       throw new DictationRecorderError("recording", "the recording was cancelled");
+    }
+    if (interruptedError !== null) {
+      await release();
+      state = "stopped";
+      chunks = [];
+      samples = [];
+      throw interruptedError;
     }
     const durationMs = Math.max(0, Math.round(now() - startedAt));
     const blob = new Blob(chunks, { type: mimeType });

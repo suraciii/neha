@@ -14,9 +14,10 @@ use neha::seq::Seq;
 use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 
 use super::{
-    APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE,
-    AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall, BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE,
-    BROWSER_NAMES, CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREATE_TASK,
+    APP_ACT, APP_NAMES, APP_OBSERVE, APP_WINDOWS, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE,
+    AUTOMATION_LIST, AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall,
+    BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BROWSER_ACT, BROWSER_NAMES, BROWSER_NAVIGATE,
+    BROWSER_SNAPSHOT, CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREATE_TASK,
     CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
     DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT,
     HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES, LIST_MY_GROUPS, LOAD_TOOLS,
@@ -1653,6 +1654,7 @@ fn only_broad_tools_advertise_an_optional_summary() {
             .chain(multi_computer_specs())
             .chain(space_management_specs())
             .chain(super::app_specs())
+            .chain(super::browser_specs())
             .chain(std::iter::once(load_tools_spec()))
             .chain(std::iter::once(control_request_spec()))
             .chain(std::iter::once(present_action_spec()))
@@ -1676,11 +1678,10 @@ fn only_broad_tools_advertise_an_optional_summary() {
                 spec.name
             );
             assert!(
-                !spec.parameters["required"]
-                    .as_array()
-                    .expect("a required list")
-                    .iter()
-                    .any(|field| field == "summary"),
+                spec.parameters
+                    .get("required")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|fields| !fields.iter().any(|field| field == "summary")),
                 "summary is optional: {}",
                 spec.name
             );
@@ -1693,6 +1694,8 @@ fn only_broad_tools_advertise_an_optional_summary() {
         specs()
             .into_iter()
             .chain(screen_specs())
+            .chain(super::app_specs())
+            .chain(super::browser_specs())
             .find(|spec| spec.name == name)
             .expect("a built-in schema")
     };
@@ -1719,6 +1722,14 @@ fn only_broad_tools_advertise_an_optional_summary() {
     assert_eq!(
         spec(RUN_SKILL_SCRIPT).parameters["required"],
         serde_json::json!(["skill", "script"])
+    );
+    assert_eq!(
+        spec(APP_ACT).parameters["required"],
+        serde_json::json!(["actions"])
+    );
+    assert_eq!(
+        spec(BROWSER_ACT).parameters["required"],
+        serde_json::json!(["actions"])
     );
     let start = spec(PROCESS_START);
     assert!(
@@ -1807,7 +1818,7 @@ fn a_summary_is_accepted_and_dropped_before_the_call() {
     }
 
     // An external MCP tool's own `summary` argument keeps flowing to its
-    // server unchanged: only the three built-in broad tools are special.
+    // server unchanged: only the built-in broad tools are special.
     let mcp = serde_json::json!({"query": "issues", "summary": "server-owned"});
     assert_eq!(
         parse("mcp__server__tool", &mcp.to_string()).unwrap(),
@@ -1819,8 +1830,91 @@ fn a_summary_is_accepted_and_dropped_before_the_call() {
 }
 
 #[test]
+fn app_and_browser_summaries_are_accepted_only_as_strings() {
+    for (name, base) in [
+        (APP_WINDOWS, serde_json::json!({"query": "notes"})),
+        (APP_OBSERVE, serde_json::json!({"app": "app-1"})),
+        (
+            APP_ACT,
+            serde_json::json!({"actions": [{"kind": "wait", "ms": 1}]}),
+        ),
+        (
+            BROWSER_ACT,
+            serde_json::json!({"actions": [{"kind": "back"}]}),
+        ),
+    ] {
+        let call = parse(name, &base.to_string()).unwrap();
+        let mut with_summary = base.clone();
+        with_summary["summary"] = serde_json::json!("检查窗口");
+        assert_eq!(
+            parse(name, &with_summary.to_string()).unwrap(),
+            call,
+            "{name} drops summary"
+        );
+        let mut with_null = base.clone();
+        with_null["summary"] = serde_json::Value::Null;
+        assert_eq!(
+            parse(name, &with_null.to_string()).unwrap(),
+            call,
+            "{name} treats a null summary as absent"
+        );
+
+        for bad in [
+            serde_json::json!(1),
+            serde_json::json!(true),
+            serde_json::json!(["x"]),
+            serde_json::json!({"text": "x"}),
+        ] {
+            let mut arguments = base.clone();
+            arguments["summary"] = bad.clone();
+            let error =
+                parse(name, &arguments.to_string()).expect_err("a non-string summary is refused");
+            assert!(
+                error.contains("summary must be a string"),
+                "{name}: {error}"
+            );
+        }
+    }
+    // `summary` is the only new key: unknown fields still refuse these calls.
+    for (name, arguments) in [
+        (
+            APP_WINDOWS,
+            serde_json::json!({"query": "notes", "surprise": true}),
+        ),
+        (
+            APP_OBSERVE,
+            serde_json::json!({"app": "app-1", "surprise": true}),
+        ),
+        (
+            APP_ACT,
+            serde_json::json!({
+                "actions": [{"kind": "wait", "ms": 1}],
+                "surprise": true,
+            }),
+        ),
+        (
+            BROWSER_ACT,
+            serde_json::json!({"actions": [{"kind": "back"}], "surprise": true}),
+        ),
+    ] {
+        assert!(
+            parse(name, &arguments.to_string()).is_err(),
+            "{name} still rejects unknown fields"
+        );
+    }
+}
+
+#[test]
 fn takes_summary_marks_only_the_broad_builtin_tools() {
-    for name in [SHELL, SCREEN_ACT, RUN_SKILL_SCRIPT] {
+    for name in [
+        SHELL,
+        SCREEN_ACT,
+        RUN_SKILL_SCRIPT,
+        APP_WINDOWS,
+        APP_OBSERVE,
+        APP_ACT,
+        BROWSER_ACT,
+    ] {
         assert!(super::takes_summary(name), "{name}");
     }
     for name in [
@@ -1829,6 +1923,9 @@ fn takes_summary_marks_only_the_broad_builtin_tools() {
         super::REMEMBER,
         ASK_USER,
         SKILL,
+        BROWSER_NAVIGATE,
+        BROWSER_SNAPSHOT,
+        SCREENSHOT,
         "mcp__server__tool",
         "",
     ] {

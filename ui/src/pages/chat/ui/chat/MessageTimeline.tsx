@@ -51,6 +51,7 @@ import {
   ControlRequestCard,
   CredentialDialog,
   GroupApprovalCard,
+  requestComputerPermissionGuide,
 } from "@/widgets/answer-cards";
 import { appContextKey } from "../../model/appContext";
 import {
@@ -583,11 +584,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.view.waitingByThread ??
       waitingByThread({
         group: chat.team.group(),
-        accountId: chat.workspace.account().id,
         messages: chat.session.messages(),
-        questions: chat.session.questions(),
-        groupApprovals: chat.session.groupApprovals(),
-        credentials: chat.session.credentials(),
+        entries: chat.workspace.attentionEntries() ?? [],
       }),
   );
   // Only the Group's main Stream carries the outside-avatar reading layout.
@@ -880,6 +878,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 .every(
                   (card) =>
                     (!("reason" in card) || card.reason !== "cross_computer_pivot") &&
+                    (!("reason" in card) || card.reason !== "computer_permission") &&
                     !("outgoing_draft" in card && card.outgoing_draft != null),
                 )
             }
@@ -887,6 +886,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             readOnly={unavailable()}
             draftEditable={draftEditable()}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
+            onPermissionGuide={(approval, permission) =>
+              requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
+            }
             stack={props.status.waiting()}
             position={props.timeline.position()}
             onDecide={chat.session.onDecide}
@@ -901,6 +903,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         .filter(
                           (card): card is Approval =>
                             !isAudienceApproval(card) &&
+                            card.reason !== "computer_permission" &&
                             (card.outgoing_draft === undefined || card.outgoing_draft === null),
                         ),
                     )
@@ -913,12 +916,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
+            viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             position={props.timeline.position()}
             total={props.status.waiting().length}
             onNavigate={(step) => props.timeline.show(step)}
             canAnswer={
-              card().can_answer && canPostGroup(chat.team.group(), chat.workspace.account())
+              card().can_answer === true &&
+              (card().direct === true || canPostGroup(chat.team.group(), chat.workspace.account()))
             }
             pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
@@ -1353,11 +1358,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // reader as the acting member.
   const canAnswerQuestion = (question: QuestionView): boolean => {
     const group = chat.team.group();
-    if (!group) return question.acting === chat.workspace.account().id;
+    if (!group) {
+      return question.can_answer ?? question.acting === chat.workspace.account().id;
+    }
     const answerable = chat.session.answerableQuestions();
     return (
-      canPostGroup(group, chat.workspace.account()) &&
-      (answerable === undefined || answerable[question.question] !== undefined)
+      question.can_answer ??
+      (canPostGroup(group, chat.workspace.account()) &&
+        (answerable === undefined || answerable[question.question] !== undefined))
     );
   };
 
@@ -1441,6 +1449,61 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     followGroupFoot(stream);
   }
 
+  const rowStream: MessageRowStream = {
+    chat,
+    get identity() {
+      return props.identity;
+    },
+    get status() {
+      return props.status;
+    },
+    get timeline() {
+      return props.timeline;
+    },
+    visibleRows,
+    rowPositions,
+    firstUnreadMessageId,
+    cardsBefore,
+    summaries,
+    waitingThreadMap,
+    activityIndex,
+    activities,
+    heldAnchorId,
+    anchoredHeld,
+    expandedActivityRun,
+    documentGroups,
+    docContinuation,
+    foldController,
+    skillSaveCards,
+    groupStream,
+    groupPhone,
+    phoneBubbleSheet,
+    compactActions,
+    groupAvatar,
+    groupMentionBots,
+    replyLabel,
+    templateLinkStateFor,
+    templateCardState,
+    activityRow,
+    canAnswerQuestion,
+    canPostCard,
+    canSendCard,
+    sendFromCard,
+    cardConversation,
+    messageMenuAnchor,
+    bubbleMenu,
+    setBubbleMenu,
+    ephemeralSubmitted,
+    setOpenCredentialId,
+    setCredentialTrigger: (trigger) => {
+      credentialTrigger = trigger;
+    },
+    retryingRun,
+    setRetryingRun,
+    unavailable,
+    singleChat,
+  };
+
   const Stream = () => (
     <div
       class={`chat__stream${chat.session.conversationLoaded() ? "" : " chat__stream--loading"}${
@@ -1518,54 +1581,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               index={index}
               view={props.view}
               actions={props.actions}
-              stream={{
-                chat,
-                identity: props.identity,
-                status: props.status,
-                timeline: props.timeline,
-                visibleRows,
-                rowPositions,
-                firstUnreadMessageId,
-                cardsBefore,
-                summaries,
-                waitingThreadMap,
-                activityIndex,
-                activities,
-                heldAnchorId,
-                anchoredHeld,
-                expandedActivityRun,
-                documentGroups,
-                docContinuation,
-                foldController,
-                skillSaveCards,
-                groupStream,
-                groupPhone,
-                phoneBubbleSheet,
-                compactActions,
-                groupAvatar,
-                groupMentionBots,
-                replyLabel,
-                templateLinkStateFor,
-                templateCardState,
-                activityRow,
-                canAnswerQuestion,
-                canPostCard,
-                canSendCard,
-                sendFromCard,
-                cardConversation,
-                messageMenuAnchor,
-                bubbleMenu,
-                setBubbleMenu,
-                ephemeralSubmitted,
-                setOpenCredentialId,
-                setCredentialTrigger: (trigger) => {
-                  credentialTrigger = trigger;
-                },
-                retryingRun,
-                setRetryingRun,
-                unavailable,
-                singleChat,
-              }}
+              stream={rowStream}
             />
           )}
         </For>
@@ -1592,6 +1608,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             <ControlRequestCard
               botName={props.status.botName()}
               botPicture={chat.team.bot()?.picture ?? undefined}
+              waitId={card().request ?? card().run}
               text={card().text}
               accepted={card().accepted}
               pending={chat.session.controlRequestPending()}
@@ -1919,8 +1936,3 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </>
   );
 }
-
-// The boundary a Chat's compaction left. The mark starts closed and shows no
-// summary; choosing it opens the summary the Model reads in place of the
-// compacted span. A record that carries no summary keeps the plain mark: there
-// is nothing to disclose, so the mark offers no control.

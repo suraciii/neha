@@ -4035,7 +4035,7 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
         .await;
         if let Some(card) = pending
             .as_array()
-            .and_then(|cards| cards.iter().find(|card| card["waiting_on"] == json!(eve)))
+            .and_then(|cards| cards.iter().find(|card| card["acting"] == json!(eve)))
         {
             decide_approval(&mut local.socket, id_of(&card["approval"]), true, false).await;
         }

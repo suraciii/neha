@@ -110,11 +110,13 @@ impl PostgresSnapshot {
                 "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
             )));
         }
-        let reader_raw: Option<String> =
-            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
-                .fetch_optional(&mut *connection)
-                .await
-                .map_err(TransferSqlError::database)?;
+        let reader_raw: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+        )
+        .bind(*space_id.as_uuid())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(TransferSqlError::database)?;
         validate_source_reader_floor(reader_raw.as_deref())?;
         {
             let mut exec = crate::db::DbExec::Postgres {

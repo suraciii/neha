@@ -60,6 +60,81 @@ const destructive: ApprovalAudienceView = {
 };
 
 describe("GroupApprovalCard", () => {
+  it("draws no L1 wait notice and distinguishes cover, owner, manager, and ordinary L3 notices", () => {
+    const base: ApprovalAudienceView = { ...review, waiting_on: "u2", can_answer: true };
+    const direct = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: true }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+        canAnswer
+      />
+    ));
+    expect(direct.container.textContent).not.toContain("Waiting for Grace");
+    expect(direct.getByRole("button", { name: "Allow once" })).toBeTruthy();
+    cleanup();
+
+    const cover = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: false }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+        canAnswer
+      />
+    ));
+    expect(cover.container.textContent).toContain(
+      "Waiting for Grace to approve — you can also respond",
+    );
+    expect(cover.getByRole("button", { name: "Allow once" })).toBeTruthy();
+    cleanup();
+
+    const owner = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: false, can_answer: false, owner_only: true }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+      />
+    ));
+    expect(owner.container.textContent).toContain(
+      "Waiting for Grace to approve (computer owner only)",
+    );
+    expect(owner.queryByRole("button", { name: "Allow once" })).toBeNull();
+    cleanup();
+
+    const manager = render(() => (
+      <GroupApprovalCard
+        approval={{
+          ...base,
+          direct: false,
+          can_answer: false,
+          reason: "space_management",
+        }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+      />
+    ));
+    expect(manager.container.textContent).toContain(
+      "Waiting for Grace to approve (requester or owner only)",
+    );
+    cleanup();
+
+    const waiting = render(() => (
+      <GroupApprovalCard
+        approval={{ ...base, direct: false, can_answer: false, reason: "rule" }}
+        botName="Scout"
+        waitingName="Grace"
+        viewer="u1"
+      />
+    ));
+    expect(waiting.container.textContent).toContain("Waiting for Grace to approve");
+    expect(waiting.container.textContent).not.toContain("you can also respond");
+    expect(waiting.container.textContent).not.toContain("only)");
+  });
+
   it("shows a concise fact row and deduplicated detail block", () => {
     const section = render(() => (
       <GroupApprovalCard approval={review} botName="Scout" waitingName="Ada" canAnswer />
@@ -242,7 +317,7 @@ describe("GroupApprovalCard", () => {
   it("shows an outgoing draft read-only to a member who cannot answer, with only Copy", () => {
     const view = render(() => (
       <GroupApprovalCard
-        approval={draftReview}
+        approval={{ ...draftReview, direct: false, can_answer: false }}
         botName="Scout"
         waitingName="Ada"
         canAnswer={false}
@@ -317,5 +392,66 @@ describe("GroupApprovalCard", () => {
     if (!send) throw new Error("no Send button");
     flush(() => fireEvent.click(send));
     expect(onDecide).toHaveBeenCalledWith(draftReview, true, undefined);
+  });
+
+  it("shows the outgoing draft's L1/L2/L3 notices with the matching actions", () => {
+    const labels = (container: HTMLElement) =>
+      [...container.querySelectorAll("button")].map(
+        (button) => button.textContent?.trim() || button.getAttribute("aria-label"),
+      );
+
+    const direct = render(() => (
+      <GroupApprovalCard
+        approval={{ ...draftReview, direct: true }}
+        botName="Scout"
+        waitingName="Ada"
+        viewer="u1"
+        canAnswer
+      />
+    ));
+    expect(direct.container.textContent).not.toContain("Waiting for Ada");
+    expect(labels(direct.container)).toEqual(["Send", "Discard", "Copy"]);
+    cleanup();
+
+    const cover = render(() => (
+      <GroupApprovalCard
+        approval={{ ...draftReview, direct: false }}
+        botName="Scout"
+        waitingName="Ada"
+        viewer="u1"
+        canAnswer
+      />
+    ));
+    expect(cover.container.textContent).toContain(
+      "Waiting for Ada to approve — you can also respond",
+    );
+    expect(labels(cover.container)).toEqual(["Send", "Discard", "Copy"]);
+    cleanup();
+
+    const owner = render(() => (
+      <GroupApprovalCard
+        approval={{ ...draftReview, direct: false, can_answer: false, owner_only: true }}
+        botName="Scout"
+        waitingName="Ada"
+        viewer="u1"
+      />
+    ));
+    expect(owner.container.textContent).toContain(
+      "Waiting for Ada to approve (computer owner only)",
+    );
+    expect(labels(owner.container)).toEqual(["Copy"]);
+    cleanup();
+
+    const waiting = render(() => (
+      <GroupApprovalCard
+        approval={{ ...draftReview, direct: false, can_answer: false }}
+        botName="Scout"
+        waitingName="Ada"
+        viewer="u1"
+      />
+    ));
+    expect(waiting.container.textContent).toContain("Waiting for Ada to approve");
+    expect(waiting.container.textContent).not.toContain("you can also respond");
+    expect(labels(waiting.container)).toEqual(["Copy"]);
   });
 });

@@ -365,9 +365,9 @@ impl SpokenFilter {
         let probe = std::mem::take(&mut self.line_probe);
         self.mode = Mode::Prose;
         for buffered in probe.chars() {
-            self.prose_char(buffered, out);
+            self.push_char(buffered, out);
         }
-        self.prose_char(character, out);
+        self.push_char(character, out);
     }
 
     fn code_line_start_char(&mut self, character: char, out: &mut String) {
@@ -1004,6 +1004,22 @@ mod tests {
     }
 
     #[test]
+    fn replay_probe_stops_speaking_after_a_pipe_in_delimiter_or_fence_info() {
+        for (reply, expected) in [
+            ("- | secret\nVisible.\n", "- \nVisible.\n"),
+            ("- | :\nVisible.\n", "- \nVisible.\n"),
+            ("```a | secret` tail\nVisible.\n", "```a \nVisible.\n"),
+        ] {
+            assert_eq!(feed_whole(reply), expected, "{reply:?}");
+            assert_eq!(
+                feed_by_char(&mut SpokenFilter::new(), reply),
+                expected,
+                "char-by-char split matches whole for {reply:?}"
+            );
+        }
+    }
+
+    #[test]
     fn reset_forgets_an_open_block_and_a_pending_token() {
         let mut filter = SpokenFilter::new();
         assert_eq!(filter.push("```rust\ncode"), "");
@@ -1016,5 +1032,32 @@ mod tests {
         filter.reset();
         assert_eq!(filter.push("Closed."), "");
         assert_eq!(filter.finish(), "Closed.");
+    }
+
+    #[test]
+    fn replay_probe_routes_replayed_chars_through_normal_filtering() {
+        // A line starting like a delimiter probe (`--- `) that turns out not to
+        // be a table delimiter must still filter nested pipe/fence syntax when
+        // replayed.
+        let reply = "--- | bad\nVisible.\n";
+        let whole = feed_whole(reply);
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), reply),
+            whole,
+            "replaying a failed delimiter probe matches whole-input filtering"
+        );
+        assert!(!whole.contains('|'), "pipe must be filtered: {whole:?}");
+
+        let fenced = "```a|b```\nVisible.\n";
+        let whole_fenced = feed_whole(fenced);
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), fenced),
+            whole_fenced,
+            "replaying an inline triple-backtick probe matches whole-input filtering"
+        );
+        assert!(
+            !whole_fenced.contains('|'),
+            "pipe inside replayed inline backticks must be filtered: {whole_fenced:?}"
+        );
     }
 }

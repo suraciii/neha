@@ -100,7 +100,6 @@ required-features = ["test-support"]
 
 # The workspace forbids unsafe code; this crate denies it too, and only the
 # OS FFI leaf modules and narrow syscall helpers allow it locally: killing a
-# shell's whole process group, writing through directory file descriptors so no
-# symlink or hard link is followed, and the platform screen and input FFI.
+# shell's whole process group and the platform screen and input FFI.
 [lints.rust]
 unsafe_code = "deny"

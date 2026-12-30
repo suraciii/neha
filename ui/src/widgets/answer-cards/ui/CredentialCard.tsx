@@ -655,6 +655,7 @@ export default function CredentialCard(props: CredentialCardProps) {
         class="approval credential"
         aria-live="polite"
         data-request={props.request.request}
+        data-wait-card={props.request.request}
         tabindex={-1}
       >
         <div class="credential__row">

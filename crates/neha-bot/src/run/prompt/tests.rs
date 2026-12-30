@@ -1572,6 +1572,7 @@ fn every_guide_body_fits_and_names_only_real_tools() {
         "app",
         "window",
         "query",
+        "summary",
         "target",
         "entry",
         "field",

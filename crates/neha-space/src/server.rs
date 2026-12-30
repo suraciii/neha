@@ -901,6 +901,42 @@ pub mod test_support {
         prepare_start_from_env_lookup, start_with_clock, start_with_external_origin,
         start_with_loopback_push, start_with_options_for_test, start_with_tool_timeout,
     };
+
+    /// Starts a disposable test Space using fast SQLite durability and fast
+    /// master-key creation.
+    pub async fn start_fast_for_test(home: Home, port: u16) -> Result<Running, super::ServerError> {
+        let mut options = super::SpaceOptions::from_env(home)?;
+        options.public_url = super::public_url_from_env()?;
+        options.fast_sqlite_for_test = true;
+        start_with_options_for_test(options, port).await
+    }
+
+    /// Starts a disposable test Space whose Web Push delivery may reach a
+    /// loopback fake device, using fast SQLite durability.
+    pub async fn start_fast_with_loopback_push_for_test(
+        home: Home,
+        port: u16,
+    ) -> Result<Running, super::ServerError> {
+        let mut options = super::SpaceOptions::from_env(home)?;
+        options.public_url = super::public_url_from_env()?;
+        options.allow_loopback_push = true;
+        options.fast_sqlite_for_test = true;
+        start_with_options_for_test(options, port).await
+    }
+
+    /// Starts a disposable test Space with an explicit worker configuration and
+    /// fast SQLite durability.
+    pub async fn start_fast_with_worker_config_for_test(
+        home: Home,
+        port: u16,
+        worker_config: Option<crate::workers::WorkerConfig>,
+    ) -> Result<Running, super::ServerError> {
+        let mut options = super::SpaceOptions::from_env(home)?;
+        options.public_url = super::public_url_from_env()?;
+        options.workers = crate::config::WorkerPlan::from_parts(worker_config, false);
+        options.fast_sqlite_for_test = true;
+        start_with_options_for_test(options, port).await
+    }
     #[cfg(feature = "postgres")]
     mod postgres;
     #[cfg(feature = "postgres")]

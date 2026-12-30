@@ -44,6 +44,7 @@ function fixture(initial: Group | null) {
   const reads = {
     unreadThreads: 0,
     messages: 0,
+    attentionEntries: 0,
     questions: 0,
     groupApprovals: 0,
     credentials: 0,
@@ -58,6 +59,10 @@ function fixture(initial: Group | null) {
     get messages() {
       reads.messages += 1;
       return messages();
+    },
+    get attentionEntries() {
+      reads.attentionEntries += 1;
+      return [];
     },
     get questions() {
       reads.questions += 1;
@@ -143,6 +148,7 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
       expect(reads).toEqual({
         unreadThreads: 0,
         messages: 0,
+        attentionEntries: 0,
         questions: 0,
         groupApprovals: 0,
         credentials: 0,
@@ -171,6 +177,7 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
       expect(reads).toEqual({
         unreadThreads: 0,
         messages: 0,
+        attentionEntries: 0,
         questions: 0,
         groupApprovals: 0,
         credentials: 0,
@@ -200,9 +207,10 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
       expect(groupViewRequestMock).toHaveBeenCalledTimes(2);
       expect(reads.unreadThreads).toBeGreaterThan(0);
       expect(reads.messages).toBeGreaterThan(0);
-      expect(reads.questions).toBeGreaterThan(0);
-      expect(reads.groupApprovals).toBeGreaterThan(0);
-      expect(reads.credentials).toBeGreaterThan(0);
+      expect(reads.attentionEntries).toBeGreaterThan(0);
+      expect(reads.questions).toBe(0);
+      expect(reads.groupApprovals).toBe(0);
+      expect(reads.credentials).toBe(0);
       expect(reads.conversationId).toBeGreaterThan(0);
       expect(reads.account).toBeGreaterThan(0);
       expect(calls.setGroupView).toHaveBeenCalled();

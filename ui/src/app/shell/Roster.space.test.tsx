@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Chat, Computer, Group } from "@/shared/api";
+import type { Account, AttentionEntry, BoardView, Chat, Computer, Group } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -12,6 +12,30 @@ import type { ConsoleLinks } from "./consoleLinks";
 import Roster from "./Roster.testkit";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+
+function waitingEntry(chat: Chat): AttentionEntry {
+  return {
+    kind: "approval",
+    approval: {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: chat.id,
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi",
+      reason: "rule",
+      rule: null,
+      decided: null,
+    },
+    conversation: chat,
+    bot: "b1",
+    botName: "Scout",
+    detail: "",
+    waitingOn: "u1",
+  };
+}
 
 // A roster with no Bots: the chip is the whole of what this test reads.
 const base = {
@@ -185,7 +209,9 @@ describe("the roster's Space chip", () => {
     // assistive technology and as the tooltip, not as a second line.
     expect(chip(view).classList.contains("spacechip--compact")).toBe(true);
     // A reader hears the count in the bridge's one sentence.
-    expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 0 waiting in other Spaces");
+    expect(chip(view).getAttribute("aria-label")).toBe(
+      "Spaces: Acme, 0 waiting for you in other Spaces",
+    );
     expect(chip(view).getAttribute("title")).toBeNull();
     vi.useFakeTimers();
     try {
@@ -193,7 +219,7 @@ describe("the roster's Space chip", () => {
       vi.advanceTimersByTime(400);
       flush();
       expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-        "Spaces: Acme, 0 waiting in other Spaces",
+        "Spaces: Acme, 0 waiting for you in other Spaces",
       );
       fireEvent.mouseLeave(chip(view));
       flush();
@@ -208,7 +234,9 @@ describe("the roster's Space chip", () => {
     await waitFor(() =>
       expect(chip(view).querySelector(".spacechip__count")?.textContent).toBe("3"),
     );
-    expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 3 waiting in other Spaces");
+    expect(chip(view).getAttribute("aria-label")).toBe(
+      "Spaces: Acme, 3 waiting for you in other Spaces",
+    );
     expect(chip(view).getAttribute("title")).toBeNull();
     vi.useFakeTimers();
     try {
@@ -216,7 +244,7 @@ describe("the roster's Space chip", () => {
       vi.advanceTimersByTime(400);
       flush();
       expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-        "Spaces: Acme, 3 waiting in other Spaces",
+        "Spaces: Acme, 3 waiting for you in other Spaces",
       );
       fireEvent.mouseLeave(chip(view));
       flush();
@@ -235,7 +263,7 @@ describe("the roster's Space chip", () => {
     flush(() => shell.tell({ waiting: 2, label: "Acme Studio" }));
     await waitFor(() => expect(chip(view).textContent).toContain("Acme Studio"));
     expect(chip(view).getAttribute("aria-label")).toBe(
-      "Spaces: Acme Studio, 2 waiting in other Spaces",
+      "Spaces: Acme Studio, 2 waiting for you in other Spaces",
     );
     expect(chip(view).querySelector(".spacemark")?.textContent).toBe("A");
   });
@@ -710,6 +738,7 @@ describe("the phone roster rows", () => {
         chats={[space.chat]}
         previews={previews}
         statuses={{ h1: "waiting" }}
+        attention={[waitingEntry(space.chat)]}
         mobile
       />
     ));
@@ -814,6 +843,7 @@ describe("the phone roster rows", () => {
         chats={[space.chat]}
         previews={previews}
         statuses={{ h1: "waiting" }}
+        attention={[waitingEntry(space.chat)]}
         mobile
       />
     ));
@@ -910,6 +940,7 @@ describe("the phone roster rows", () => {
         chats={[space.chat]}
         drafts={drafts}
         statuses={{ h1: "waiting" }}
+        attention={[waitingEntry(space.chat)]}
         mobile
       />
     ));

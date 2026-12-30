@@ -21,6 +21,7 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
+import { type GroupWaiting, groupWaitingForMe as waitingForGroup } from "@/shared/lib/domain";
 import { actionDetail } from "@/shared/lib/tools";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
@@ -379,6 +380,7 @@ export function createChatSelectors({
       // calibration replaces it, and the acting User's own request event adds
       // its id. A Conversation read's placeholder carries no such identity.
       if (!chatState.attention.questions[question.question]) continue;
+      if (question.direct === false) continue;
       const conversation = conversationOf(question.chat);
       push({
         kind: "question",
@@ -388,7 +390,7 @@ export function createChatSelectors({
         bot: question.bot,
         botName: botNameOf(question.bot),
         detail: t("chat.waiting.question"),
-        waitingOn: question.acting,
+        waitingOn: question.waiting_on ?? question.acting,
       });
     }
     for (const approval of Object.values(chatState.pending)) {
@@ -411,9 +413,16 @@ export function createChatSelectors({
       for (const card of cards) {
         if (!isWaitingApproval(card) || card.expired === true) continue;
         if (!chatState.attention.approvals[card.approval]) continue;
-        // The bounded projection says whether this member may answer; a full
-        // Card is the Acting User's own.
-        if (isAudienceApproval(card) ? card.can_answer !== true : card.acting !== mine) continue;
+        // The attention table only lists direct (L1) requests. A bounded
+        // projection additionally carries the Space's own direct flag; an
+        // older Space without it falls back to the waiting owner.
+        if (isAudienceApproval(card)) {
+          const direct =
+            typeof card.direct === "boolean"
+              ? card.direct
+              : card.can_answer === true && card.waiting_on === mine;
+          if (!direct) continue;
+        }
         const conversationId = approvalConversation(card);
         push({
           kind: "approval",
@@ -425,7 +434,7 @@ export function createChatSelectors({
           detail: actionDetail(card.tool, card.summary ?? "", Boolean(card.server), {
             cwd: card.cwd || null,
           }),
-          waitingOn: isAudienceApproval(card) ? card.waiting_on : (card.acting ?? mine),
+          waitingOn: isAudienceApproval(card) ? card.waiting_on : (mine ?? card.acting ?? null),
         });
       }
     }
@@ -472,27 +481,11 @@ export function createChatSelectors({
   // the same answer.
   const computerUpdates = () => chatState.computerUpdates;
 
-  // Waiting is a Group state, but only the Acting User sees “for you”. The
-  // authoritative attention entries place every kind — Question, Approval,
-  // credential request, takeover — in the Group, so the row reads the same
-  // table as the title and the roster.
-  const groupWaitingOn = (group: Group): string | null | undefined => {
-    const entries = attentionEntries().filter((known) => known.conversation?.id === group.id);
-    if (entries.length > 0) {
-      const mine = account()?.id;
-      const own = entries.find((known) => known.waitingOn === mine);
-      return own?.waitingOn ?? entries[0]?.waitingOn ?? null;
-    }
-    if (statusOf(chatState, group, isSubagentRun) !== "waiting") return undefined;
-    const waiting = (chatState.groupApprovals[group.id] ?? []).filter(isWaitingApproval);
-    const own = waiting.find(
-      (card) => (isAudienceApproval(card) ? card.waiting_on : card.acting) === account()?.id,
-    );
-    if (own) return account()?.id ?? null;
-    const another = waiting[0];
-    if (!another) return null;
-    return isAudienceApproval(another) ? another.waiting_on : (another.acting ?? null);
-  };
+  // What directly waits for the signed-in User in one Group. Every surface
+  // reads this one projection from the L1 attention entries, never from the
+  // Group's coarse waiting status or its read-only approval cards.
+  const groupWaitingForMe = (group: Group): GroupWaiting | null =>
+    waitingForGroup(group.id, attentionEntries());
 
   // How many Bots wait on the User: one Bot with an approval and a credential
   // request is one Bot waiting, not two requests. An entry the page cannot
@@ -615,7 +608,7 @@ export function createChatSelectors({
     followedStep,
     groupProgress,
     groupStates,
-    groupWaitingOn,
+    groupWaitingForMe,
     shownActivities,
     shownActivity,
     waitingBots,

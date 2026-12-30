@@ -12,7 +12,11 @@ import {
 } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
-import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
+import {
+  hidesInternalAppSummary,
+  localizeActionFallback,
+  localizeResultHint,
+} from "../model/actionIntent";
 import { firstLine } from "./runTraceSlice";
 
 export function actionStatusLabel(action: TraceAction): string {
@@ -35,8 +39,9 @@ export function actionHeadline(action: TraceAction): ActionHeadline {
   const external = action.server != null;
   const tool = toolDisplayName(action.tool, external);
   const raw = action.summary?.trim() ?? "";
-  const summary = actionSummary(action.tool, raw, external).trim();
-  const displaySummary = localizeScreenActFallback(action.tool, summary, external) ?? summary;
+  const hidden = hidesInternalAppSummary(action.tool, raw, external);
+  const localized = hidden ? "" : (localizeActionFallback(action.tool, raw, external) ?? raw);
+  const displaySummary = hidden ? "" : actionSummary(action.tool, localized, external).trim();
   let lead: string | null = null;
   let body: string | null = null;
   if (displaySummary === "" || displaySummary === tool || displaySummary === action.tool) {

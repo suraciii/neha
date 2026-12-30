@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -221,9 +220,9 @@ fn fake_catalog() -> String {
 }
 
 #[tokio::test]
-async fn the_seed_parses_offline() {
+async fn shipped_seed_invariants() {
     let (_dir, root) = home();
-    let store = open(&root, &config("http://127.0.0.1:9/api.json"));
+    let store = open(&root, &config("http://127.0.0.1:9/api.json")).with_full_seed_for_test();
 
     let catalog = store.catalog().await.unwrap();
     assert!(
@@ -254,6 +253,13 @@ async fn the_seed_parses_offline() {
     assert_eq!(status.provider_count, catalog.provider_count());
     assert_eq!(status.model_count, catalog.model_count());
     assert!(Path::new(&status.cache_path).ends_with("catalog/catalog.json"));
+
+    assert_shipped_seed_protocol_gate(&catalog);
+    assert_shipped_seed_thinking_levels(&catalog);
+    assert_shipped_seed_speech_defaults(&catalog);
+    assert_shipped_seed_search_excludes_speech(&catalog);
+    assert_shipped_seed_defaults_avoid_verticals(&catalog);
+    assert_shipped_seed_vendorless_lookup_and_search(&catalog);
 }
 
 #[tokio::test]
@@ -275,11 +281,7 @@ async fn a_memory_cache_neither_reads_nor_writes_a_local_file() {
     assert_eq!(std::fs::read(&cache).unwrap(), b"not a catalog");
 }
 
-#[tokio::test]
-async fn the_gate_selects_the_providers_the_space_can_speak_to() {
-    let (_dir, root) = home();
-    let catalog = open(&root, &config(DEFAULT_URL)).catalog().await.unwrap();
-
+fn assert_shipped_seed_protocol_gate(catalog: &Catalog) {
     let openai = catalog.provider("openai").unwrap();
     assert_eq!(openai.protocol(), Some(ProviderProtocol::OpenAiResponses));
     assert_eq!(
@@ -311,10 +313,7 @@ async fn the_gate_selects_the_providers_the_space_can_speak_to() {
     assert!(catalog.provider("no-such-vendor").is_none());
 }
 
-#[tokio::test]
-async fn the_seed_offers_only_levels_an_adapter_can_spell() {
-    let (_dir, root) = home();
-    let catalog = open(&root, &config(DEFAULT_URL)).catalog().await.unwrap();
+fn assert_shipped_seed_thinking_levels(catalog: &Catalog) {
     let openai = catalog.provider("openai").unwrap();
 
     let pro = &openai.models["gpt-5.2-pro"];
@@ -418,9 +417,7 @@ fn speech_roles_follow_the_wire_type_or_the_model_name() {
     assert_eq!(models["gpt-4o"].speech, None);
 }
 
-#[test]
-fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
-    let catalog = super::full_seed();
+fn assert_shipped_seed_speech_defaults(catalog: &Catalog) {
     let openai = catalog.provider("openai").unwrap();
     let transcribe = &openai.models["gpt-4o-transcribe"];
     assert_eq!(transcribe.name, "GPT-4o Transcribe");
@@ -666,9 +663,7 @@ fn cartesia_overlay_ships_a_fixed_speech_snapshot_and_price() {
     );
 }
 
-#[test]
-fn search_models_never_returns_speech_models() {
-    let catalog = super::full_seed();
+fn assert_shipped_seed_search_excludes_speech(catalog: &Catalog) {
     assert!(
         catalog
             .search_models("whisper", ProviderProtocol::OpenAiResponses, 10)
@@ -1359,9 +1354,7 @@ fn the_default_model_avoids_vertical_and_cobranded_models() {
     );
 }
 
-#[test]
-fn the_shipped_catalog_defaults_avoid_vertical_and_cobranded_models() {
-    let catalog = super::full_seed();
+fn assert_shipped_seed_defaults_avoid_verticals(catalog: &Catalog) {
     for (vendor, expected, forbidden) in [
         // GLM-4.6V is eight months older than GLM-5.3, so the image
         // preference no longer pulls Zhipu AI back a generation; the
@@ -1600,7 +1593,8 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
     std::fs::write(&cache_path, b"this is not a cache").unwrap();
     let store = open(&root, &config);
     let catalog = store.catalog().await.unwrap();
-    assert!(catalog.provider_count() > 300);
+    assert!(catalog.provider("fake").is_none());
+    assert!(catalog.provider("openai").is_some());
     assert!(store.status().await.unwrap().builtin);
 
     for unsupported_version in [3, 5] {
@@ -1609,7 +1603,8 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
         std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
         let store = open(&root, &config);
         let catalog = store.catalog().await.unwrap();
-        assert!(catalog.provider_count() > 300);
+        assert!(catalog.provider("fake").is_none());
+        assert!(catalog.provider("openai").is_some());
         assert!(store.status().await.unwrap().builtin);
     }
 
@@ -1625,8 +1620,7 @@ async fn a_fresh_home_does_not_fetch_in_the_background() {
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let store = Arc::new(open(&root, &config(&server.url)));
 
-    store.spawn_background();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    store.spawn_background().await.unwrap();
 
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     assert!(!root.join("catalog").join("catalog.json").exists());
@@ -1657,12 +1651,7 @@ fn tolerant_limit_consensus_clusters_decimal_and_binary_and_rejects_splits() {
     assert_eq!(tolerant_limit_consensus(std::iter::empty::<u32>()), None);
 }
 
-#[tokio::test]
-async fn vendorless_lookup_and_search_resolve_custom_provider_models() {
-    let (_dir, root) = home();
-    let store = open(&root, &config(DEFAULT_URL));
-    let catalog = store.catalog().await.unwrap();
-
+fn assert_shipped_seed_vendorless_lookup_and_search(catalog: &Catalog) {
     for spelling in [
         "deepseek-v4.1-flash",
         "deepseek-ai/DeepSeek-V4.1-Flash",

@@ -127,6 +127,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     /** The live voice conversation the page reported, and what onPause defers for it. */
     private final VoiceCallLifecycle voiceCall = new VoiceCallLifecycle();
     private final VoiceCallService.HangUpListener voiceCallHangUpListener = this::hangUpVoiceCall;
+    private Runnable pendingVoiceHangUp;
+    private int voiceCallGeneration;
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -284,6 +286,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         dismissErrorDialog();
         removeExportListener();
         removeVoiceCallListener();
+        cancelPendingVoiceHangUp();
         VoiceCallService.clearHangUpListener(voiceCallHangUpListener);
         VoiceCallService.stop();
         if (directDownload != null) {
@@ -889,6 +892,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             endVoiceCall();
             return;
         }
+        cancelPendingVoiceHangUp();
+        voiceCallGeneration++;
         voiceCall.started();
         reconcileVoiceCallService();
     }
@@ -902,8 +907,17 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (voiceCall.wantsService()) VoiceCallService.start(this);
     }
 
+    /** Cancels any pending deferred hang-up callback from an earlier voice call. */
+    private void cancelPendingVoiceHangUp() {
+        Runnable pending = pendingVoiceHangUp;
+        pendingVoiceHangUp = null;
+        if (pending != null && space != null) space.removeCallbacks(pending);
+    }
+
     /** The conversation ended: the page said so, navigated away, or the Space was left. */
     private void endVoiceCall() {
+        cancelPendingVoiceHangUp();
+        voiceCallGeneration++;
         VoiceCallService.stop();
         if (voiceCall.ended()) {
             // The app was paused with the conversation live and has not
@@ -915,9 +929,31 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     /** The notification's Hang up action: stop the keep-alive and tell the page to end it. */
     private void hangUpVoiceCall() {
-        endVoiceCall();
-        // The page's own ended signal arrives afterwards and finds nothing to do.
-        if (space != null) space.evaluateJavascript(VoiceCallSignal.STOP_JS, null);
+        cancelPendingVoiceHangUp();
+        VoiceCallService.stop();
+        if (space == null || isDestroyed()) {
+            endVoiceCall();
+            return;
+        }
+        // Tell the page to stop its live session before applying any deferred
+        // WebView onPause(), so STOP_JS runs promptly even while backgrounded.
+        // Guard both the JS callback and the 500 ms fallback with the call
+        // generation so a stale hang-up can never terminate a newer call.
+        final int generation = voiceCallGeneration;
+        final Runnable finish = () -> {
+            if (isDestroyed() || voiceCallGeneration != generation) return;
+            pendingVoiceHangUp = null;
+            endVoiceCall();
+        };
+        pendingVoiceHangUp = finish;
+        space.postDelayed(finish, 500L);
+        space.evaluateJavascript(
+            VoiceCallSignal.STOP_JS,
+            ignored -> {
+                if (isDestroyed() || voiceCallGeneration != generation) return;
+                endVoiceCall();
+            }
+        );
     }
 
     private void onExportMessage(

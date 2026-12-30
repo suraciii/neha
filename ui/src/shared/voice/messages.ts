@@ -19,6 +19,8 @@ export function dictationFailureMessageKey(failure: DictationFailure): MessageKe
         : "chatActions.dictation.failed.rejectedFinal";
     case "empty":
       return "chatActions.dictation.failed.empty";
+    case "recording":
+      return "chatActions.dictation.failed.recording";
     default:
       return "chatActions.dictation.failed.upstream";
   }

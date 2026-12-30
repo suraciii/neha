@@ -64,7 +64,6 @@ export interface FlatRosterProps {
   progress: Record<string, PlanProgress>;
   groupStatuses?: Record<string, ChatStatus>;
   groupProgress?: Record<string, PlanProgress>;
-  groupWaitingOn?: (group: Group) => string | null | undefined;
   // The Chats, Groups, and Boards with direct (L2) unread activity or a
   // manual-unread mark.
   unread: Record<string, boolean>;
@@ -258,7 +257,6 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       progress: () => props.progress,
       groupStatuses: () => props.groupStatuses,
       groupProgress: () => props.groupProgress,
-      groupWaitingOn: () => props.groupWaitingOn,
       unread: () => props.unread,
       mentionUnread: () => props.mentionUnread,
       relevantPreviews: () => props.relevantPreviews,

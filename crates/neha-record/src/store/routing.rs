@@ -101,6 +101,16 @@ pub struct ApprovalRouting {
     pub chat: Id,
     /// The Run that waits for the Approval.
     pub run: Id,
+    /// The User the Approval acts for.
+    pub acting: Id,
+    /// The Computer the Approval targets.
+    pub computer: Id,
+    /// The source Computer of a `transfer_file` Approval, when it has one.
+    pub transfer_from: Option<Id>,
+    /// Whether the Approval is a Space management ask.
+    pub management: bool,
+    /// The Bot whose action waits for the Approval.
+    pub bot: Id,
 }
 
 /// The small projection row needed to place one Task.

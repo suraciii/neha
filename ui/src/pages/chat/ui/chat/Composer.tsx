@@ -400,7 +400,12 @@ export default function Composer(props: ComposerProps) {
   }
 
   function openVoiceDock() {
-    if (!voiceSessionAvailable() || voiceSession() !== null) return;
+    if (!voiceSessionAvailable()) return;
+    if (voiceSession() !== null) {
+      const phase = voicePhase();
+      if (phase === "failed" || phase === "closed") retryVoiceDock();
+      return;
+    }
     startVoiceDock();
   }
 

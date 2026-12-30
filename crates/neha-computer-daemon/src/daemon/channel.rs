@@ -5,6 +5,7 @@
 //! and desktop lifecycle belongs to the sibling [`super::screen`] module.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -24,7 +25,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::folder::{PathStyle, normalize_recorded_workspace_for, normalize_workspace_for};
 use neha::record::ScreenGeometry;
-use neha_computer::channel::PlatformOs;
+use neha_computer::channel::{PlatformOs, PlatformPermission};
 use neha_computer::local::mcp::McpHost;
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, watch};
@@ -3083,6 +3084,7 @@ fn spawn_action_worker(
         }
 
         let mut stopped = shared.stop.subscribe();
+        let mut permission_refreshes = tokio::task::JoinSet::new();
         loop {
             if *stopped.borrow() {
                 break;
@@ -3090,6 +3092,13 @@ fn spawn_action_worker(
             tokio::select! {
                 biased;
                 _ = stopped.changed() => break,
+                joined = permission_refreshes.join_next(), if !permission_refreshes.is_empty() => {
+                    if matches!(joined, Some(Err(error)) if error.is_panic()) {
+                        shared.stop.send_replace(true);
+                        break;
+                    }
+                    continue;
+                }
                 frame = incoming.recv() => {
                     let Some((frame, size)) = frame else { break; };
                     let req_id = frame.request_id();
@@ -3116,6 +3125,7 @@ fn spawn_action_worker(
                     };
                     // The reader handles screen open and close frames before
                     // work enters the queue.
+                    let permission_request = matches!(&frame, HostFrame::PermissionRequest { .. });
                     let stop_rx = shared.stop.subscribe();
                     let outcome = {
                         let executing = execute_frame(
@@ -3177,15 +3187,163 @@ fn spawn_action_worker(
                         FrameOutcome::Cancelled => continue,
                         FrameOutcome::Finished(answer) => *answer,
                     };
+                    let refresh_permissions =
+                        permission_refresh_due(permission_request, shared.worker, &answer);
                     if !queue_answer(&answers, &shared.outbound_bytes, answer).await {
                         shared.stop.send_replace(true);
                         break;
                     }
+                    if refresh_permissions {
+                        let local_apps = Arc::clone(&shared.local_apps);
+                        spawn_permission_refresh(
+                            &mut permission_refreshes,
+                            answers.clone(),
+                            Arc::clone(&shared.outbound_bytes),
+                            shared.stop.subscribe(),
+                            move || {
+                                let local_apps = Arc::clone(&local_apps);
+                                async move { local_apps.permissions().await }
+                            },
+                        );
+                    }
                 }
             }
         }
+        permission_refreshes.abort_all();
+        while permission_refreshes.join_next().await.is_some() {}
         shared.stop.send_replace(true);
     })
+}
+
+/// The re-probes after a Local permission request succeeded: a User who
+/// grants the permission in system settings sees the Computer update without
+/// waiting for the next heartbeat.
+const PERMISSION_REPROBE_OFFSETS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(6),
+];
+
+/// How long one permission probe may take before its result is ignored.
+const PERMISSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether a finished frame should publish fresh permissions after its answer.
+///
+/// Only a successful Local permission request does: a Hosted Worker has no
+/// Local permission guide, and a failed request leaves the Space's view alone.
+fn permission_refresh_due(is_permission_request: bool, worker: bool, answer: &DeviceFrame) -> bool {
+    !worker
+        && is_permission_request
+        && matches!(
+            answer,
+            DeviceFrame::Result {
+                status: ActionStatus::Succeeded,
+                ..
+            }
+        )
+}
+
+/// Schedules the permission push and short re-probe window beside the serial
+/// action worker, so a slow probe never holds the next frame.
+fn spawn_permission_refresh<F, Fut>(
+    tasks: &mut tokio::task::JoinSet<()>,
+    answers: mpsc::Sender<(String, usize)>,
+    outbound: Arc<AtomicUsize>,
+    mut stop: watch::Receiver<bool>,
+    probe: F,
+) where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Vec<PlatformPermission>> + Send + 'static,
+{
+    tasks.spawn(async move {
+        push_permission_refresh(
+            &answers,
+            &outbound,
+            &mut stop,
+            probe,
+            &PERMISSION_REPROBE_OFFSETS,
+        )
+        .await;
+    });
+}
+
+/// Publishes the current permission snapshot after a successful Local
+/// permission request, then re-probes a few times in a short window.
+///
+/// The request's Result is already queued; a probe that fails or takes too
+/// long is ignored and never changes it. A re-probe is only published when
+/// the permissions differ from the last snapshot this task pushed.
+async fn push_permission_refresh<F, Fut>(
+    answers: &mpsc::Sender<(String, usize)>,
+    outbound: &AtomicUsize,
+    stop: &mut watch::Receiver<bool>,
+    probe: F,
+    offsets: &[Duration],
+) where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Vec<PlatformPermission>>,
+{
+    let started = tokio::time::Instant::now();
+    let initial = probe_permissions(&probe, stop).await;
+    if *stop.borrow() {
+        return;
+    }
+    let mut last = None;
+    if let Some(permissions) = initial {
+        let frame = DeviceFrame::Permissions {
+            permissions: permissions.clone(),
+        };
+        if !queue_answer(answers, outbound, frame).await {
+            return;
+        }
+        last = Some(permissions);
+    }
+    for offset in offsets {
+        if *stop.borrow() {
+            return;
+        }
+        let deadline = started + *offset;
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            () = tokio::time::sleep_until(deadline) => {}
+        }
+        let Some(permissions) = probe_permissions(&probe, stop).await else {
+            if *stop.borrow() {
+                return;
+            }
+            continue;
+        };
+        if last.as_ref() == Some(&permissions) {
+            continue;
+        }
+        let frame = DeviceFrame::Permissions {
+            permissions: permissions.clone(),
+        };
+        if !queue_answer(answers, outbound, frame).await {
+            return;
+        }
+        last = Some(permissions);
+    }
+}
+
+/// Runs one permission probe, ignoring a timeout or a channel that stopped.
+async fn probe_permissions<F, Fut>(
+    probe: &F,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Vec<PlatformPermission>>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Vec<PlatformPermission>>,
+{
+    if *stop.borrow() {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = stop.changed() => None,
+        permissions = tokio::time::timeout(PERMISSION_PROBE_TIMEOUT, probe()) => permissions.ok(),
+    }
 }
 
 /// The answer a request gets when an update owns the daemon's work gate.
@@ -8711,12 +8869,36 @@ mod working_dir_tests {
 
 #[cfg(test)]
 mod permission_tests {
-    use std::sync::Mutex;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use tokio::sync::{mpsc, watch};
 
     use crate::daemon::test_support::{
         config, empty_runtimes, execute_frame as execute_test_frame,
+        execute_worker_frame as execute_test_worker_frame,
     };
-    use crate::{ActionStatus, DeviceFrame, HostFrame};
+    use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
+    use neha_computer::channel::PlatformPermission;
+
+    use super::{permission_refresh_due, queue_answer, spawn_permission_refresh};
+
+    fn permissions(state: &str) -> Vec<PlatformPermission> {
+        vec![PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: state.to_owned(),
+        }]
+    }
+
+    async fn next_frame(queued: &mut mpsc::Receiver<(String, usize)>) -> DeviceFrame {
+        let (text, _) = tokio::time::timeout(Duration::from_secs(1), queued.recv())
+            .await
+            .expect("a frame is queued")
+            .expect("the answer queue is open");
+        serde_json::from_str(&text).expect("a queued frame is a DeviceFrame")
+    }
 
     #[tokio::test]
     async fn a_permission_request_without_a_driver_answers_a_readable_failure() {
@@ -8755,6 +8937,196 @@ mod permission_tests {
             "{}",
             output.text
         );
+    }
+
+    #[test]
+    fn only_a_successful_local_permission_request_refreshes_permissions() {
+        let succeeded = DeviceFrame::Result {
+            id: 1,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("ok"),
+            picture: None,
+        };
+        let failed = DeviceFrame::Result {
+            id: 1,
+            status: ActionStatus::Failed,
+            output: ToolOutput::full("no"),
+            picture: None,
+        };
+        let snapshot = DeviceFrame::Permissions {
+            permissions: permissions("denied"),
+        };
+        assert!(permission_refresh_due(true, false, &succeeded));
+        assert!(!permission_refresh_due(true, false, &failed));
+        assert!(!permission_refresh_due(true, true, &succeeded));
+        assert!(!permission_refresh_due(false, false, &succeeded));
+        assert!(!permission_refresh_due(true, false, &snapshot));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_local_permission_request_queues_its_result_then_fresh_permissions() {
+        let (answers, mut queued) = mpsc::channel(8);
+        let outbound = Arc::new(AtomicUsize::new(0));
+        let result = DeviceFrame::Result {
+            id: 7,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("opened the permission guide"),
+            picture: None,
+        };
+        assert!(queue_answer(&answers, &outbound, result.clone()).await);
+
+        let denied = permissions("denied");
+        let granted = permissions("granted");
+        let scripted = Arc::new(Mutex::new(VecDeque::from([
+            denied.clone(),
+            granted.clone(),
+            granted.clone(),
+            granted.clone(),
+        ])));
+        let probe = {
+            let scripted = Arc::clone(&scripted);
+            move || {
+                let scripted = Arc::clone(&scripted);
+                async move {
+                    scripted
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("a scripted probe")
+                }
+            }
+        };
+        let (_stop, stop) = watch::channel(false);
+        let mut refreshes = tokio::task::JoinSet::new();
+        spawn_permission_refresh(&mut refreshes, answers, outbound, stop, probe);
+
+        assert_eq!(next_frame(&mut queued).await, result);
+        assert_eq!(
+            next_frame(&mut queued).await,
+            DeviceFrame::Permissions {
+                permissions: denied
+            }
+        );
+
+        // The +2s probe sees the grant the User just made.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            next_frame(&mut queued).await,
+            DeviceFrame::Permissions {
+                permissions: granted
+            }
+        );
+
+        // The +4s and +6s probes see the same grant, so nothing more is sent.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        refreshes
+            .join_next()
+            .await
+            .expect("the refresh task")
+            .unwrap();
+        assert!(scripted.lock().unwrap().is_empty(), "every probe ran");
+        assert!(
+            queued.try_recv().is_err(),
+            "unchanged permissions are not re-sent"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_permission_probe_is_ignored_without_changing_the_result() {
+        let (answers, mut queued) = mpsc::channel(4);
+        let outbound = Arc::new(AtomicUsize::new(0));
+        let result = DeviceFrame::Result {
+            id: 7,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("opened the permission guide"),
+            picture: None,
+        };
+        assert!(queue_answer(&answers, &outbound, result.clone()).await);
+        let (_stop, stop) = watch::channel(false);
+        let mut refreshes = tokio::task::JoinSet::new();
+        spawn_permission_refresh(&mut refreshes, answers, outbound, stop, || {
+            std::future::pending::<Vec<PlatformPermission>>()
+        });
+        refreshes
+            .join_next()
+            .await
+            .expect("the refresh task")
+            .unwrap();
+        assert_eq!(next_frame(&mut queued).await, result);
+        assert!(
+            queued.try_recv().is_err(),
+            "a timed-out probe sends no permissions"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_the_channel_ends_the_permission_reprobes() {
+        let (answers, mut queued) = mpsc::channel(4);
+        let outbound = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probe = {
+            let probes = Arc::clone(&probes);
+            move || {
+                let probes = Arc::clone(&probes);
+                async move {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    permissions("denied")
+                }
+            }
+        };
+        let (stop_tx, stop) = watch::channel(false);
+        let mut refreshes = tokio::task::JoinSet::new();
+        spawn_permission_refresh(&mut refreshes, answers, outbound, stop, probe);
+        assert_eq!(
+            next_frame(&mut queued).await,
+            DeviceFrame::Permissions {
+                permissions: permissions("denied")
+            }
+        );
+        stop_tx.send_replace(true);
+        refreshes
+            .join_next()
+            .await
+            .expect("the refresh task")
+            .unwrap();
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            1,
+            "no probe runs after the channel stops"
+        );
+        assert!(queued.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_worker_permission_request_answers_a_failure_without_refreshing() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config(temp.path().join("workspace"));
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+        let answer = execute_test_worker_frame(
+            &config,
+            &runtimes,
+            &current,
+            HostFrame::PermissionRequest {
+                id: 9,
+                permission: "accessibility".to_owned(),
+                open_settings: false,
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                &answer,
+                DeviceFrame::Result {
+                    id: 9,
+                    status: ActionStatus::Failed,
+                    ..
+                }
+            ),
+            "a worker permission request answers a failed Result: {answer:?}"
+        );
+        assert!(!permission_refresh_due(true, true, &answer));
     }
 
     #[tokio::test]

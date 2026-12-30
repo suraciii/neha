@@ -15,9 +15,8 @@ import {
   type BotState as BotAvatarState,
   MemberPictures,
 } from "@/entities/bot";
-import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
+import type { Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botStateOf } from "@/shared/lib/bots";
 import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -48,6 +47,7 @@ import { backgroundItem, backgroundStatus } from "./background";
 import { useChatView } from "./context";
 import { groupViewItems } from "./groupViewTabs";
 import type { ChatStatusView } from "./status";
+import { WaitJumpButton, type WaitJumpSummary } from "./WaitJump";
 
 function HeaderScreenButton(props: {
   open: boolean;
@@ -100,8 +100,8 @@ function HeaderScreenButton(props: {
 interface ChatHeaderProps {
   status: ChatStatusView;
   groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
-  onJumpToWait: () => void;
-  canJumpToWait: () => boolean;
+  waitJump?: WaitJumpSummary | null;
+  onJumpToWait?: () => void;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
   onExportGroup?: () => void;
@@ -604,24 +604,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
   function pauseOffscreen() {
     for (const instance of pauseTargets()) instance.pause();
   }
-  // The Space's projection of the Chat's Run state. A failed Run keeps its own
-  // terminal pill, so it never reads as work in progress here.
-  // Waiting is a state of its own: a pending Card, Question, Credential, or a
-  // takeover. A failed Run outranks it. The label is always shown; it is a
-  // button only when the stream holds the card it would jump to.
   const pending = () =>
     status.waitingForAnswer() ||
     status.waiting().length > 0 ||
     status.questionWaiting() ||
     status.credentialWaiting() ||
     status.controlRequest() !== null;
-  const projection = (): ChatStatus =>
-    status.failed() ? "failed" : pending() ? "waiting" : view.session.busy() ? "working" : "idle";
-  const state = () =>
-    botStateOf({
-      status: projection(),
-      waiting: status.failed() ? false : pending(),
-    });
   const avatarState = (): BotAvatarState =>
     status.failed() ? "blocked" : pending() ? "waiting" : view.session.busy() ? "working" : "idle";
   const screenReady = () =>
@@ -750,7 +738,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
         badge={
-          view.team.group() && (props.unreadThreadCount ?? 0) > 0 ? (
+          view.team.group() && (props.hasWaitingThread || (props.unreadThreadCount ?? 0) > 0) ? (
             <span
               class={`chat__group-view-dot${props.hasWaitingThread ? " chat__group-view-dot--waiting" : ""}`}
               aria-hidden="true"
@@ -1093,41 +1081,23 @@ export default function ChatHeader(props: ChatHeaderProps) {
             accountId={view.workspace.account().id}
           />
         </Show>
-        <Show when={available() && state().tone === "attention"}>
-          {/* A single Chat names its wait once, on the jobline above the composer;
-            its header pill stays as the compact jump-to-the-Card control. A
-            Group has no jobline and keeps the full label in the header. */}
-          <Show
-            when={props.canJumpToWait()}
-            fallback={
-              <span class="chat__attention" role="status" aria-label={status.attention().long}>
-                <Icon name="alert" size="sm" />
-                <span class={`chat__attention-long${view.team.group() ? "" : " sr-only"}`}>
-                  {status.attention().long}
-                </span>
-                <span class={`chat__attention-short${view.team.group() ? "" : " sr-only"}`}>
-                  {status.attention().short}
-                </span>
-              </span>
-            }
-          >
-            <Button
-              class="chat__attention"
-              variant="primary"
-              size="sm"
-              icon="alert"
-              ariaLabel={status.attention().long}
-              title={status.attention().long}
-              onClick={props.onJumpToWait}
-            >
-              <span class={`chat__attention-long${view.team.group() ? "" : " sr-only"}`}>
-                {status.attention().long}
-              </span>
-              <span class={`chat__attention-short${view.team.group() ? "" : " sr-only"}`}>
-                {status.attention().short}
-              </span>
-            </Button>
-          </Show>
+        <Show
+          when={
+            available() &&
+            props.waitJump &&
+            props.waitJump.offscreen > 0 &&
+            (view.team.group() || !status.failed())
+              ? props.waitJump
+              : null
+          }
+        >
+          {(summary) => (
+            <WaitJumpButton
+              summary={summary()}
+              compact={!view.team.group()}
+              onJump={() => props.onJumpToWait?.()}
+            />
+          )}
         </Show>
         <Show
           when={

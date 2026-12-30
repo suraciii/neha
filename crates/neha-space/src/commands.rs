@@ -113,7 +113,6 @@ pub(crate) mod memory;
 mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
-mod official_install;
 pub mod plane;
 mod remote_mcp_url;
 pub use context::CommandContext;
@@ -132,7 +131,7 @@ use neha_space_api::responses;
 pub(crate) mod retention_loop;
 pub(crate) mod runs;
 #[cfg(test)]
-use crate::commands::mcp_discovery::offered_tools;
+use crate::commands::runs::offered_tools;
 pub(crate) use admission::admit_write_gate;
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;

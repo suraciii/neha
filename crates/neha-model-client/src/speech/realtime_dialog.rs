@@ -179,6 +179,10 @@ pub enum RealtimeDialogEvent {
     ResponseStarted {
         /// The Provider's response identifier.
         response_id: String,
+        /// Whether this response was requested with tools disabled (a spoken
+        /// context injection or an explicit `tool_choice: "none"` from the
+        /// Provider).
+        tools_disabled: bool,
     },
     /// The Provider began one assistant message item; its audio and transcript
     /// events follow. Emitted before the item's first audio frame.
@@ -1051,6 +1055,11 @@ struct DialogState {
     active_response_id: Option<String>,
     /// Whether a response is active (or was asked for and has not ended).
     active_response: bool,
+    /// Whether the `response.create` currently in flight on the wire asked
+    /// for tools to be disabled (set only when `ToolsDisabled` is written,
+    /// never when deferred, and cleared once consumed by `response.created`,
+    /// `response.done`, or `conversation_already_has_active_response`).
+    tools_disabled_in_flight: bool,
     /// A `response.create` waiting for the active response to end.
     pending_response: Option<PendingResponse>,
 }
@@ -1274,6 +1283,7 @@ impl DialogState {
         )
         .await?;
         self.active_response = true;
+        self.tools_disabled_in_flight = matches!(request, PendingResponse::ToolsDisabled);
         Ok(())
     }
 }
@@ -1313,6 +1323,7 @@ async fn request_response(
         // The Provider answers with `response.created`; marking it here keeps
         // a second request from racing ahead of that frame.
         state.active_response = true;
+        state.tools_disabled_in_flight = matches!(request, PendingResponse::ToolsDisabled);
     }
     Ok(())
 }
@@ -1510,6 +1521,12 @@ async fn handle_event(
                 code @ ("response_cancel_not_active" | "conversation_already_has_active_response"),
             ) = value.pointer("/error/code").and_then(Value::as_str)
             {
+                if code == "conversation_already_has_active_response" {
+                    // Our just-sent `response.create` lost a race against an
+                    // already-active response on the Provider; do not carry
+                    // its tools-disabled mark onto a future response.
+                    state.tools_disabled_in_flight = false;
+                }
                 tracing::debug!(
                     target: "neha::model",
                     event = "model.realtime_dialog_benign_race",
@@ -1558,7 +1575,24 @@ async fn handle_event(
                 Some(role) => role == "user",
                 None => item_type.is_none_or(|kind| kind == "message" || kind == "input_audio"),
             };
+            // Only spoken user audio items belong on the speech timeline;
+            // `inspect_screen` sends `role: "user"` messages whose content is
+            // `input_image` / `input_text` and must never poison
+            // `pending_input_item` or `speeches`.
+            let is_spoken_audio = match item.get("content").and_then(Value::as_array) {
+                Some(parts) if !parts.is_empty() => {
+                    let has_image = parts.iter().any(|part| {
+                        part.get("type").and_then(Value::as_str) == Some("input_image")
+                    });
+                    let has_audio = parts.iter().any(|part| {
+                        part.get("type").and_then(Value::as_str) == Some("input_audio")
+                    });
+                    !has_image && has_audio
+                }
+                _ => true,
+            };
             if is_user
+                && is_spoken_audio
                 && !state.name_latest_speech(item_id)
                 && !state
                     .speeches
@@ -1639,8 +1673,17 @@ async fn handle_event(
                 .or_else(|| value.get("response_id").and_then(Value::as_str))
                 .unwrap_or_default()
                 .to_owned();
+            let explicit_none = value
+                .pointer("/response/tool_choice")
+                .and_then(Value::as_str)
+                == Some("none");
+            let tools_disabled =
+                std::mem::take(&mut state.tools_disabled_in_flight) || explicit_none;
             state.active_response_id = (!response_id.is_empty()).then(|| response_id.clone());
-            let _ = events.send(RealtimeDialogEvent::ResponseStarted { response_id });
+            let _ = events.send(RealtimeDialogEvent::ResponseStarted {
+                response_id,
+                tools_disabled,
+            });
         }
         "response.output_item.added" => {
             let Some(item) = value.get("item") else {
@@ -1831,6 +1874,7 @@ async fn handle_event(
             state.tool_calls.clear();
             state.active_item = None;
             state.active_response_id = None;
+            state.tools_disabled_in_flight = false;
             state.transcript_sources.clear();
             state.flush_pending_response(writer).await?;
         }

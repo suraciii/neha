@@ -8,6 +8,7 @@ import type {
   UnreadThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { WAITING_KIND_KEYS } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
@@ -61,9 +62,7 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   const liveCoding = () => props.liveCoding;
   const runningCoding = () => liveCoding()?.running ?? 0;
   const isWaiting = () =>
-    waiting() !== undefined ||
-    props.waitingThreadIds?.has(props.message.id) === true ||
-    summary()?.status === "waiting";
+    waiting() !== undefined || props.waitingThreadIds?.has(props.message.id) === true;
   const isRunning = () => !isWaiting() && (summary()?.status === "working" || runningCoding() > 0);
   const isFailed = () =>
     !isWaiting() &&
@@ -74,16 +73,20 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   const showRow = () => showReplies() || isWaiting() || isRunning() || isFailed();
   const waitingPrompt = () => {
     if (!isWaiting()) return null;
+    const entry = waiting();
     return (
-      (waiting()?.prompt || plainPreview(summary()?.thread.latest?.preview ?? "")).trim() ||
-      t("chat.waiting.short")
+      (entry?.prompt || plainPreview(summary()?.thread.latest?.preview ?? "")).trim() ||
+      (entry ? t(WAITING_KIND_KEYS[entry.kind]) : t("group.directory.waiting"))
     );
   };
   const rowCountLabel = () => {
     if (replyCount() === 0 && !props.draft && state() === "running") {
       return t("chat.working");
     }
-    if (!summary() && state() === "waiting") return t("chat.waiting.short");
+    if (!summary() && state() === "waiting") {
+      const kind = waiting()?.kind;
+      return kind ? t(WAITING_KIND_KEYS[kind]) : t("group.directory.waiting");
+    }
     if (replyCount() === 0 && !props.draft && state() === "failed") {
       return t("chat.failed");
     }

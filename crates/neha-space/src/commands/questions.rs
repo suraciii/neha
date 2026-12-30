@@ -250,10 +250,28 @@ pub(crate) async fn question_list_command(
         .reader()
         .questions_in(conversation, None)
         .await
-        .map_err(store_error)?
+        .map_err(store_error)?;
+    let state = context
+        .core
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let views = views
         .into_iter()
-        .map(|view| serde_json::to_value(view).map_err(json_error))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|view| {
+            let audience = state.question_audience(&view, account.id);
+            let mut value = serde_json::to_value(&view).map_err(json_error)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("direct".to_owned(), serde_json::json!(audience.direct));
+                object.insert(
+                    "can_answer".to_owned(),
+                    serde_json::json!(audience.can_answer),
+                );
+                object.insert("waiting_on".to_owned(), serde_json::json!(view.acting));
+            }
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let result = serde_json::to_value(views).map_err(json_error)?;
     Ok(Outcome {
         committed: None,

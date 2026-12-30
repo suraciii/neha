@@ -363,7 +363,6 @@ export interface ChatTeamPort {
   chat: Accessor<Chat | null | undefined>;
   group: Accessor<Group | null | undefined>;
   bots: Accessor<Bot[] | undefined>;
-  groupWaitingOn: Accessor<string | null | undefined>;
   threadRequest: Accessor<{ group: string; thread: string; request: number } | null | undefined>;
   onClearThreadRequest?: () => void;
   // A Group's Members sheet opened from outside the Chat.

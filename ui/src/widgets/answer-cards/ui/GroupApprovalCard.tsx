@@ -3,8 +3,10 @@ import { BotAvatar } from "@/entities/bot";
 import type { ApprovalAudienceView, BotPicture, OutgoingDraftValues } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
+  type ApprovalNoticeKind,
   approvalFactLine,
   approvalIntent,
+  approvalNoticeKind,
   clippedText,
   formatApprovalCwd,
   hasReadableApprovalFact,
@@ -66,6 +68,9 @@ interface GroupApprovalCardProps {
   approval: ApprovalAudienceView & { expired?: boolean };
   botName: string;
   botPicture?: BotPicture | null;
+  // The signed-in reader, so an older Space without the direct flag still
+  // recognizes the direct owner.
+  viewer?: string;
   waitingName: string;
   position?: number;
   total?: number;
@@ -123,6 +128,13 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   // Group approval cards always keep the system-authored headline and show any
   // model-authored intent underneath as a quiet attributed quote.
   const headline = () => t("group.approval.headline", { name: props.botName, tool: tool() });
+  const noticeKind = () => approvalNoticeKind(props.approval, props.viewer);
+  const noticeText = (kind: ApprovalNoticeKind, name: string) => {
+    if (kind === "cover") return t("group.approval.canCover", { name });
+    if (kind === "owner") return t("group.approval.waitingOwner", { name });
+    if (kind === "manager") return t("group.approval.waitingManager", { name });
+    return t("group.approval.waiting", { name });
+  };
 
   const factLine = () => approvalFactLine(props.approval);
   const displayFact = () => factLine() ?? tool();
@@ -295,6 +307,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               class="approval approval--group approval--settled"
               aria-live="polite"
               data-approval={props.approval.approval}
+              data-wait-card={props.approval.approval}
               tabindex={-1}
             >
               <div class="approval__settled-row">
@@ -369,6 +382,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             class="approval approval--group"
             aria-live="polite"
             data-approval={props.approval.approval}
+            data-wait-card={props.approval.approval}
             tabindex={-1}
           >
             <header class="approval__head">
@@ -448,9 +462,19 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             <Show when={hasReviewAttribution(props.approval)}>
               <ApprovalAttribution approval={props.approval} />
             </Show>
-            <p class="approval__reason" role="status">
-              {t("group.approval.waiting", { name: props.waitingName })}
-            </p>
+            <Show when={noticeKind()}>
+              {(kind) => (
+                <p
+                  class={`request__notice${kind() === "cover" ? " request__notice--cover" : ""}`}
+                  role="status"
+                >
+                  <Show when={kind() === "owner"}>
+                    <Icon name="lock" size="sm" />
+                  </Show>
+                  {noticeText(kind(), props.waitingName)}
+                </p>
+              )}
+            </Show>
 
             <Show when={!detailsOpen() && hasDetails()}>
               <div class="approval__disclosure">
@@ -519,6 +543,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
           class="approval approval--group approval--draft"
           aria-live="polite"
           data-approval={props.approval.approval}
+          data-wait-card={props.approval.approval}
           tabindex={-1}
         >
           <header class="approval__head">
@@ -560,6 +585,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             editable={props.draftEditable !== false}
             showOldServerHint={props.draftEditable === false && props.canAnswer === true}
             canAnswer={props.canAnswer === true}
+            noticeKind={noticeKind()}
             waitingName={props.waitingName}
             onSend={(values) =>
               props.onDecide?.(

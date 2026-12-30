@@ -2,6 +2,9 @@
 // projecting a Chat, guarding Group/Board/Task permissions, and building the
 // package install fixtures. Command modules receive these bound to `space`.
 import type {
+  Approval,
+  ApprovalAudienceView,
+  AttentionItem,
   BoardView,
   Bot,
   BotListEntry,
@@ -10,6 +13,7 @@ import type {
   Computer,
   EventKind,
   Group,
+  GroupApproval,
   GroupRole,
   IndexEntryView,
   InstalledPlugin,
@@ -22,6 +26,7 @@ import type {
   PluginView,
   Provider,
   ProviderView,
+  QuestionView,
   Skill,
   TaskView,
   ThreadSummary,
@@ -557,26 +562,389 @@ export function groupRole(space: FakeSpace, group: Group): GroupRole | null {
   return member?.role ?? group.everyone ?? null;
 }
 
+export function roleInContainer(
+  space: FakeSpace,
+  conversation: string,
+  userId: string,
+): GroupRole | null {
+  const group = space.groups.find((known) => known.id === conversation);
+  if (group) {
+    if (group.owner === userId) return "manage";
+    const member = group.members.find(
+      (known) => known.member.kind === "user" && known.member.id === userId,
+    );
+    return member?.role ?? group.everyone ?? null;
+  }
+  const board = space.boards.find((known) => known.board === conversation);
+  if (board) {
+    if (board.owner === userId) return "manage";
+    const member = board.members.find(
+      (known) => known.member.kind === "user" && known.member.id === userId,
+    );
+    return member?.role ?? board.everyone ?? null;
+  }
+  return null;
+}
+
+export function readsContainer(space: FakeSpace, conversation: string, userId: string): boolean {
+  const group = space.groups.find((known) => known.id === conversation);
+  if (group) {
+    return (
+      group.everyone !== undefined ||
+      group.members.some((known) => known.member.kind === "user" && known.member.id === userId)
+    );
+  }
+  const board = space.boards.find((known) => known.board === conversation);
+  if (board) {
+    return (
+      board.owner === userId ||
+      board.everyone !== undefined ||
+      board.members.some((known) => known.member.kind === "user" && known.member.id === userId)
+    );
+  }
+  return space.chats.some((known) => known.id === conversation && known.owner === userId);
+}
+
+export function botInContainer(space: FakeSpace, conversation: string, botId: string): boolean {
+  const group = space.groups.find((known) => known.id === conversation);
+  if (group) {
+    const member = group.members.find(
+      (known) => known.member.kind === "bot" && known.member.id === botId,
+    );
+    return member !== undefined && member.role !== "read";
+  }
+  const board = space.boards.find((known) => known.board === conversation);
+  if (board) {
+    const member = board.members.find(
+      (known) => known.member.kind === "bot" && known.member.id === botId,
+    );
+    return member !== undefined && member.role !== "read";
+  }
+  return false;
+}
+
+export function containerArchived(space: FakeSpace, conversation: string): boolean {
+  const group = space.groups.find((known) => known.id === conversation);
+  if (group) return group.archived === true;
+  const board = space.boards.find((known) => known.board === conversation);
+  return board?.archived === true;
+}
+
+export function localComputerOwner(space: FakeSpace, id: string | undefined): string | null {
+  if (!id) return null;
+  const known = space.computers.find((computer) => computer.id === id);
+  return known?.kind === "local" ? known.owner : null;
+}
+
+export interface FakeWaitAudience {
+  can_answer: boolean;
+  direct: boolean;
+  waiting_on: string;
+  owner_only: boolean;
+}
+
+// The fake Space's approximation of the server's Approval authority for the
+// current viewer. It follows the same Local-owner, management, ordinary
+// Post/Bot, and orphan-escalation rules as the real record.
+export function fakeApprovalAudience(
+  space: FakeSpace,
+  card: Approval | (ApprovalAudienceView & { expired?: boolean }),
+  viewerId: string,
+): FakeWaitAudience {
+  const audienceCard = "conversation" in card;
+  const conversation = audienceCard ? card.conversation : card.chat;
+  const bot = card.bot;
+  const reason = "reason" in card ? card.reason : undefined;
+  const threaded =
+    space.groups.some((known) => known.id === conversation) ||
+    space.boards.some((known) => known.board === conversation);
+  const localIds = [
+    "computer" in card ? card.computer : undefined,
+    "tool" in card && card.tool === "transfer_file"
+      ? (card as { transfer_from?: string | null }).transfer_from
+      : undefined,
+  ].filter((id): id is string => typeof id === "string" && id !== "");
+  const localOwners = localIds
+    .map((id) => localComputerOwner(space, id))
+    .filter((owner): owner is string => owner !== null);
+  if (audienceCard) {
+    const stored = card as ApprovalAudienceView & {
+      direct?: boolean;
+      owner_only?: boolean;
+    };
+    const can_answer = stored.can_answer === true;
+    const waiting_on = stored.waiting_on || viewerId;
+    const direct =
+      typeof stored.direct === "boolean" ? stored.direct : can_answer && waiting_on === viewerId;
+    return {
+      can_answer,
+      direct,
+      waiting_on,
+      owner_only: stored.owner_only ?? localOwners.length > 0,
+    };
+  }
+  const acting = card.acting ?? viewerId;
+  const botOwner = botFor(space, bot).owner;
+  const role = threaded ? roleInContainer(space, conversation, viewerId) : null;
+  const memberPost =
+    role !== null &&
+    (role === "post" || role === "manage") &&
+    !containerArchived(space, conversation);
+  const botGranted = botInContainer(space, conversation, bot);
+  const ownerOnly = localOwners.length > 0;
+  if (ownerOnly) {
+    const owner = localOwners[0]!;
+    const can = owner === viewerId;
+    return {
+      can_answer: can,
+      direct: can,
+      waiting_on: owner,
+      owner_only: true,
+    };
+  }
+  if (!threaded) {
+    const can = viewerId === acting;
+    return {
+      can_answer: can,
+      direct: can,
+      waiting_on: acting,
+      owner_only: false,
+    };
+  }
+  const reads = readsContainer(space, conversation, viewerId);
+  if (reason === "space_management") {
+    const actingAuthorized =
+      space.users.some((user) => user.id === acting) && readsContainer(space, conversation, acting);
+    const can = reads && (viewerId === acting || viewerId === botOwner);
+    const direct = can && ((viewerId === acting && actingAuthorized) || viewerId === botOwner);
+    const waiting_on = actingAuthorized ? acting : (botOwner ?? acting);
+    return { can_answer: can, direct, waiting_on, owner_only: false };
+  }
+  const can = reads && memberPost && botGranted;
+  const actingRole = roleInContainer(space, conversation, acting);
+  const actingCan =
+    actingRole !== null &&
+    (actingRole === "post" || actingRole === "manage") &&
+    !containerArchived(space, conversation) &&
+    readsContainer(space, conversation, acting) &&
+    botInContainer(space, conversation, bot);
+  const direct = can && (viewerId === acting || !actingCan);
+  return { can_answer: can, direct, waiting_on: acting, owner_only: false };
+}
+
+export function fakeQuestionAudience(
+  space: FakeSpace,
+  question: QuestionView,
+  viewerId: string,
+): { can_answer: boolean; direct: boolean; waiting_on: string } {
+  const threaded =
+    space.groups.some((known) => known.id === question.chat) ||
+    space.boards.some((known) => known.board === question.chat);
+  let can_answer: boolean;
+  let direct: boolean;
+  if (!threaded) {
+    can_answer = question.acting === viewerId;
+    direct = can_answer;
+  } else {
+    const role = roleInContainer(space, question.chat, viewerId);
+    const memberPost =
+      role !== null &&
+      (role === "post" || role === "manage") &&
+      !containerArchived(space, question.chat);
+    can_answer =
+      readsContainer(space, question.chat, viewerId) &&
+      memberPost &&
+      botInContainer(space, question.chat, question.bot);
+    const actingRole = roleInContainer(space, question.chat, question.acting);
+    const actingCan =
+      actingRole !== null &&
+      (actingRole === "post" || actingRole === "manage") &&
+      !containerArchived(space, question.chat) &&
+      readsContainer(space, question.chat, question.acting) &&
+      botInContainer(space, question.chat, question.bot);
+    direct = can_answer && (viewerId === question.acting || !actingCan);
+  }
+  if (typeof question.can_answer === "boolean") can_answer = question.can_answer;
+  if (typeof question.direct === "boolean") direct = question.direct && can_answer;
+  return { can_answer, direct, waiting_on: question.acting };
+}
+
+// The L1 attention items the fake Space answers for one viewer. The real
+// server owns this projection; keeping one helper here keeps attention_list,
+// question_list, approval_list, and digest counts aligned.
+export function fakeAttentionItems(space: FakeSpace, viewerId: string): AttentionItem[] {
+  const at = "2026-01-01T00:00:00.000Z";
+  const kindOf = (id: string): "group" | "board" | "chat" => {
+    if (space.groups.some((group) => group.id === id)) return "group";
+    if (space.boards.some((board) => board.board === id)) return "board";
+    return "chat";
+  };
+  const items: AttentionItem[] = [];
+  for (const question of space.questions) {
+    if (question.decision || question.expired || question.closed === true) continue;
+    const audience = fakeQuestionAudience(space, question, viewerId);
+    if (!audience.direct || !audience.can_answer) continue;
+    items.push({
+      kind: "question",
+      conversation: question.chat,
+      conversation_kind: kindOf(question.chat),
+      bot: question.bot,
+      run: question.run,
+      id: question.question,
+      created_at: at,
+      waiting_on: audience.waiting_on,
+      summary: question.input.text,
+      question: {
+        ...question,
+        direct: true,
+        can_answer: true,
+        waiting_on: audience.waiting_on,
+      } as AttentionItem["question"],
+    });
+  }
+  for (const approval of space.approvals) {
+    if (approval.decided != null || approval.expired === true) continue;
+    const audience = fakeApprovalAudience(space, approval, viewerId);
+    if (!audience.direct || !audience.can_answer) continue;
+    items.push({
+      kind: "approval",
+      conversation: approval.chat,
+      conversation_kind: kindOf(approval.chat),
+      bot: approval.bot,
+      run: approval.run,
+      id: approval.approval,
+      created_at: at,
+      waiting_on: audience.waiting_on,
+      summary: approval.summary,
+      approval: { ...approval },
+    });
+  }
+  for (const card of space.groupApprovals) {
+    if (card.decided != null || card.expired === true) continue;
+    const conversation = "conversation" in card ? card.conversation : card.chat;
+    if (kindOf(conversation) === "chat") continue;
+    const audience = fakeApprovalAudience(space, card, viewerId);
+    if (!audience.direct || !audience.can_answer) continue;
+    const approval =
+      "conversation" in card
+        ? {
+            ...card,
+            waiting_on: audience.waiting_on,
+            can_answer: true,
+            direct: true,
+            ...(audience.owner_only ? { owner_only: true } : {}),
+          }
+        : { ...card };
+    items.push({
+      kind: "approval",
+      conversation,
+      conversation_kind: kindOf(conversation),
+      bot: card.bot,
+      run: "run" in card ? (card.run ?? card.approval) : card.approval,
+      id: card.approval,
+      created_at: at,
+      waiting_on: audience.waiting_on,
+      summary: card.summary ?? "",
+      approval,
+    });
+  }
+  for (const request of space.vaultRequests) {
+    if (request.saved || request.declined || request.expired === true) continue;
+    if ("acting" in request && typeof request.acting === "string" && request.acting !== viewerId) {
+      continue;
+    }
+    items.push({
+      kind: "credential",
+      conversation: request.chat,
+      conversation_kind: kindOf(request.chat),
+      bot: request.bot,
+      run: request.run,
+      id: request.request,
+      created_at: at,
+      waiting_on: viewerId,
+      summary: request.label,
+      request: { ...request },
+    });
+  }
+  for (const [run, wait] of Object.entries(space.waiting)) {
+    if (!wait || wait.reason !== "control_request" || wait.answer === "not_now") continue;
+    const chat = space.chats.find((known) => space.activeRuns[known.id] === run);
+    const boardTask = space.tasks.find(
+      (known) =>
+        known.active_run === run && space.boards.some((board) => board.board === known.group),
+    );
+    if (!chat && !boardTask) continue;
+    items.push({
+      kind: "control_request",
+      conversation: chat?.id ?? boardTask!.group,
+      conversation_kind: chat ? "chat" : "board",
+      bot: chat?.bot ?? boardTask!.claimed_by ?? boardTask!.assignee ?? "b2",
+      run,
+      id: wait.request ?? run,
+      created_at: at,
+      waiting_on: viewerId,
+      summary: wait.text ?? "Take control of the screen",
+      wait: { ...wait },
+    });
+  }
+  return items;
+}
+
+export function fakeApprovalList(
+  space: FakeSpace,
+  viewerId: string,
+  chat?: string,
+): GroupApproval[] {
+  const chatCards = space.approvals
+    .filter((approval) => chat === undefined || approval.chat === chat)
+    .map((approval) => ({ ...approval }));
+  const groupCards: GroupApproval[] = [];
+  for (const card of space.groupApprovals) {
+    const conversation = "conversation" in card ? card.conversation : card.chat;
+    if (chat !== undefined && conversation !== chat) continue;
+    const audience = fakeApprovalAudience(space, card, viewerId);
+    if (audience.direct && audience.can_answer) {
+      groupCards.push({ ...card } as GroupApproval);
+      continue;
+    }
+    if ("conversation" in card) {
+      groupCards.push({
+        ...card,
+        waiting_on: audience.waiting_on,
+        can_answer: audience.can_answer,
+        direct: audience.direct,
+        ...(audience.owner_only ? { owner_only: true } : {}),
+      } as GroupApproval);
+      continue;
+    }
+    groupCards.push({
+      approval: card.approval,
+      conversation: card.chat,
+      ...(card.thread ? { thread: card.thread } : {}),
+      bot: card.bot,
+      ...(card.computer ? { computer: card.computer } : {}),
+      ...(card.action ? { action: card.action } : {}),
+      tool: card.tool,
+      ...(card.arguments ? { arguments: card.arguments } : {}),
+      summary: card.summary,
+      cautions: card.cautions ?? [],
+      waiting_on: audience.waiting_on,
+      decided: card.decided ?? null,
+      ...(card.expires_at ? { expires_at: card.expires_at } : {}),
+      ...(card.expired ? { expired: true } : {}),
+      can_answer: audience.can_answer,
+      direct: audience.direct,
+      ...(audience.owner_only ? { owner_only: true } : {}),
+      ...(card.reason ? { reason: card.reason } : {}),
+    } as GroupApproval);
+  }
+  return [...chatCards, ...groupCards];
+}
+
 // How many requests wait for the caller in the fake Space, for the digest
 // snapshot. It follows the same pending rules `attention_list` applies.
 export function fakeWaitingCount(space: FakeSpace): number {
-  let count = 0;
-  for (const question of space.questions) {
-    if (!question.decision && !question.expired && question.closed !== true) count += 1;
-  }
-  for (const approval of space.approvals) {
-    if (approval.decided == null && approval.expired !== true) count += 1;
-  }
-  for (const card of space.groupApprovals) {
-    if (!("conversation" in card) && card.decided == null && card.expired !== true) count += 1;
-  }
-  for (const request of space.vaultRequests) {
-    if (!request.saved && !request.declined && request.expired !== true) count += 1;
-  }
-  for (const wait of Object.values(space.waiting)) {
-    if (wait && wait.reason === "control_request" && wait.answer !== "not_now") count += 1;
-  }
-  return count;
+  return fakeAttentionItems(space, account.id).length;
 }
 
 export function requireGroupPost(space: FakeSpace, group: Group): void {

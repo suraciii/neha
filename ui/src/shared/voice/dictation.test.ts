@@ -13,6 +13,7 @@ import {
   type DictationOptions,
   hasActiveDictation,
 } from "./dictation";
+import { dictationFailureMessageKey } from "./messages";
 import type { StreamingDictationSocket } from "./streamingDictation";
 
 const recorderMocks = vi.hoisted(() => ({
@@ -395,6 +396,9 @@ describe("the dictation controller", () => {
     for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
     expect(second.dictation.phase()).toBe("failed");
     expect(second.dictation.failure()).toMatchObject({ kind: "recording", retryable: true });
+    expect(dictationFailureMessageKey({ kind: "recording", retryable: true })).toBe(
+      "chatActions.dictation.failed.recording",
+    );
   });
 
   it("intercepts a silent take locally with zero transcription requests", async () => {
@@ -950,5 +954,132 @@ describe("the dictation controller", () => {
       { text: "From blob.", info: { rawText: "from blob", polished: true } },
     ]);
     expect(dictation.phase()).toBe("idle");
+  });
+
+  it("routes streaming-only fallback and retry to an HTTP-capable Model and fails non-retryable without one", async () => {
+    const fluxOption = {
+      provider_id: "p-deepgram",
+      provider_name: "Deepgram",
+      provider_scope: "space" as const,
+      model_id: "m-flux",
+      model: "flux-general-en",
+      display_name: "Deepgram Flux",
+      streaming_only: true,
+    };
+    const whisperOption = {
+      provider_id: "p-openai",
+      provider_name: "OpenAI",
+      provider_scope: "space" as const,
+      model_id: "m-whisper",
+      model: "whisper-1",
+      display_name: "Whisper",
+    };
+
+    // 1. Streaming-only primary with an HTTP-capable fallback: recoverable error
+    //    and non-recoverable Retry both POST the HTTP fallback, never Flux.
+    installRecorder();
+    const socket = installSocket();
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: true,
+      auto: fluxOption,
+      models: [fluxOption, whisperOption],
+    });
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "from whisper",
+      text: "From Whisper.",
+    });
+    const { dictation, inserted } = makeDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    await dictation.start();
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "flux-general-en", streaming: true });
+    emitRecorderPcm(pcmFrame(1, 0.2));
+    const stopping = dictation.stop();
+    await Promise.resolve();
+    socket.socket.frame({
+      type: "error",
+      code: "stt_failed",
+      message: "Flux dropped.",
+      recoverable: false,
+    });
+    await stopping;
+    expect(dictation.phase()).toBe("failed");
+    expect(transcribe).not.toHaveBeenCalled();
+
+    await dictation.retry();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(transcribe.mock.calls[0]?.[1]).toMatchObject({
+      provider: "p-openai",
+      model: "m-whisper",
+    });
+    expect(inserted).toEqual([
+      { text: "From Whisper.", info: { rawText: "from whisper", polished: true } },
+    ]);
+
+    // 2. Streaming-only primary with NO HTTP-capable Model: fails cleanly and
+    //    never POSTs the streaming-only Model to /api/voice/transcribe.
+    transcribe.mockClear();
+    recorderMocks.create.mockReset();
+    installRecorder();
+    const soloSocket = installSocket();
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: true,
+      auto: fluxOption,
+      models: [fluxOption],
+    });
+    const solo = makeDictation({ createDictateSocket: soloSocket.createSocket });
+    await solo.dictation.start();
+    soloSocket.socket.open();
+    soloSocket.socket.frame({ type: "ready", stt: "flux-general-en", streaming: true });
+    emitRecorderPcm(pcmFrame(1, 0.2));
+    const soloStop = solo.dictation.stop();
+    await Promise.resolve();
+    soloSocket.socket.frame({
+      type: "error",
+      code: "stt_failed",
+      message: "Flux dropped.",
+      recoverable: true,
+    });
+    await soloStop;
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(solo.dictation.phase()).toBe("failed");
+    expect(solo.dictation.failure()).toMatchObject({ kind: "upstream", retryable: false });
+    expect(solo.dictation.retryPending()).toBe(false);
+    await solo.dictation.retry();
+    expect(transcribe).not.toHaveBeenCalled();
+
+    // 3. Streaming-only without HTTP fallback also marks non-recoverable errors
+    //    (e.g. rate_limited) and empty transcripts non-retryable while keeping
+    //    their original failure kind instead of showing a dead Retry button.
+    for (const [frame, expectedKind] of [
+      [
+        { type: "error", code: "rate_limited", message: "Busy.", recoverable: false },
+        "rate-limited",
+      ],
+      [{ type: "empty" }, "empty"],
+    ] as const) {
+      recorderMocks.create.mockReset();
+      installRecorder();
+      const nextSocket = installSocket();
+      vi.spyOn(api, "voiceConfig").mockResolvedValue({
+        available: true,
+        auto: fluxOption,
+        models: [fluxOption],
+      });
+      const visit = makeDictation({ createDictateSocket: nextSocket.createSocket });
+      await visit.dictation.start();
+      nextSocket.socket.open();
+      nextSocket.socket.frame({ type: "ready", stt: "flux-general-en", streaming: true });
+      emitRecorderPcm(pcmFrame(1, 0.2));
+      const waitStop = visit.dictation.stop();
+      await Promise.resolve();
+      nextSocket.socket.frame(frame);
+      await waitStop;
+      expect(visit.dictation.phase()).toBe("failed");
+      expect(visit.dictation.failure()).toMatchObject({ kind: expectedKind, retryable: false });
+      expect(visit.dictation.retryPending()).toBe(false);
+      expect(transcribe).not.toHaveBeenCalled();
+    }
   });
 });

@@ -129,7 +129,7 @@ describe("App with a Chat the Space already knows", () => {
 
     expect(element(view, ".chat__state--failed").textContent).toBe("Failed");
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Approval needed" })).toBeNull();
     // The composer takes a new Message: the Run is over.
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false),
@@ -170,7 +170,7 @@ describe("App with a Chat the Space already knows", () => {
     await waitFor(() => expect(space.runShows).toContain("r1"));
     expect(space.runShows).not.toContain("r2");
     // The header marks the wait, not the later Run's work.
-    await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
+    await waitFor(() => expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy());
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
     expect(badges(view)).toContain("Waiting on you: Shell command · printf hi > a.txt");
   });
@@ -201,7 +201,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(element(view, ".roster__state").textContent).toBe(
       "Waiting on you: Shell command · printf hi > a.txt",
     );
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     // The page follows the waiting Run of the Chat on screen.
     await waitFor(() => expect(space.runShows).toContain("r1"));
     expect(space.runShows).not.toContain("r2");
@@ -253,7 +253,7 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The header names the wait, and the approval card is in the stream.
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     await waitFor(() => expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy());
     expect(element(view, ".roster__state").textContent).toBe(
       "Waiting on you: Shell command · printf hi > a.txt",
@@ -285,7 +285,7 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The page starts from what the Space said, without any event landing.
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
     expect(element(view, ".roster__state").textContent).toBe(
       "Waiting on you: Shell command · printf hi > a.txt",
@@ -294,7 +294,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The later Run leaves the queue, and then finishes, while r1 still waits.
     record("neha.run.started", { chat: "h1", run: "r2", bot: "b1", command: "c2", message: "m2" });
-    await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
+    await waitFor(() => expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy());
     record("neha.run.finished", {
       run: "r2",
       status: "succeeded",
@@ -305,7 +305,7 @@ describe("App with a Chat the Space already knows", () => {
     await drain();
 
     // r1 is still the Run the Chat waits on, and its approval still waits.
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
     expect(element(view, ".roster__state").textContent).toBe(
@@ -406,7 +406,7 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The page follows the Run the Space named: its wait is on screen.
-    await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
+    await waitFor(() => expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy());
     expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
     // A calibration reads the Space's word about the Chat: it asks about r1,
     // the Run the Space names, and puts the Run in the page's own projection.
@@ -453,7 +453,7 @@ describe("App with a Chat the Space already knows", () => {
     await drain();
     expect(element(view, ".activity__title").textContent).toBe("Read file…");
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Approval needed" })).toBeNull();
   });
 
   it("follows the Run the Space names when the page followed another", async () => {
@@ -470,7 +470,9 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The page follows the Run the Space named, and waits on its approval.
-    await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "2 waiting for you" })).toBeTruthy(),
+    );
     space.resume([]);
     await waitFor(() => expect(space.runShows).toEqual(["r1", "r1"]));
 
@@ -489,7 +491,7 @@ describe("App with a Chat the Space already knows", () => {
     await drain();
     expect(view.container.querySelector(".activity")).toBeNull();
     // The Chat waits on r2: its approval is the one that asks.
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(view.container.querySelector('[data-approval="a1"]')).toBeNull();
     expect(view.container.querySelector('[data-approval="a2"]')).toBeTruthy();
 
@@ -502,7 +504,7 @@ describe("App with a Chat the Space already knows", () => {
       error: null,
     });
     await drain();
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(view.container.querySelector(".activity")).toBeNull();
     expect(view.container.querySelector('[data-approval="a2"]')).toBeTruthy();
   });
@@ -787,7 +789,7 @@ describe("App with a Chat the Space already knows", () => {
     // The page reads the record about the Run the Bot names, not the older one
     // the list still carried, and the Chat still waits.
     expect(space.runShows[read]).toBe("r2");
-    expect(element(view, ".chat__attention").textContent).toContain("Waiting");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
   });
 
@@ -811,7 +813,7 @@ describe("App with a Chat the Space already knows", () => {
     // The Bot's word is the newest one the page has, so the Chat is idle.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(view.container.querySelector(".activity")).toBeNull();
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Approval needed" })).toBeNull();
     expect(badges(view)).toEqual([]);
   });
 

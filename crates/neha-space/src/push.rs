@@ -1665,9 +1665,9 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
     match event.kind {
         EventKind::RunFinished => finished(event, state, projections).into_iter().collect(),
         EventKind::RunWaiting => takeover(event, state, projections).into_iter().collect(),
-        EventKind::ApprovalRequested => approval(event, state, projections).into_iter().collect(),
+        EventKind::ApprovalRequested => approval(event, state, projections),
         EventKind::VaultRequested => credential(event, state, projections).into_iter().collect(),
-        EventKind::QuestionRequested => question(event, state, projections).into_iter().collect(),
+        EventKind::QuestionRequested => question(event, state, projections),
         EventKind::MessageAdded => mentions(event, state, projections),
         EventKind::TaskStateChanged => task_notice(event, state, projections).into_iter().collect(),
         EventKind::AutomationStopped => stopped(event, state).into_iter().collect(),
@@ -2031,10 +2031,12 @@ fn takeover(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if run.quiet || run.subagent.is_some() {
         return None;
     }
+    if event.acting != Some(run.acting) {
+        return None;
+    }
     let title = projections.bot_names.get(&run.bot)?;
-    waiting_notice(
+    waiting_notice_for(
         state,
-        event.acting?,
         run.acting,
         run.bot,
         run.chat,
@@ -2046,29 +2048,61 @@ fn takeover(event: &Event, state: &State, projections: &PushNotifications) -> Op
     )
 }
 
-fn approval(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
-    let data: ApprovalRequested = serde_json::from_value(event.data.clone()).ok()?;
-    let (run, source) = run_route(projections, data.run)?;
-    let title = projections.bot_names.get(&data.bot)?;
-    waiting_notice(
-        state,
-        event.acting?,
-        data.acting,
-        data.bot,
+fn approval(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
+    let Some(data) = serde_json::from_value::<ApprovalRequested>(event.data.clone()).ok() else {
+        return Vec::new();
+    };
+    if event.acting != Some(data.acting) {
+        return Vec::new();
+    }
+    let Some((run, source)) = run_route(projections, data.run) else {
+        return Vec::new();
+    };
+    let Some(title) = projections.bot_names.get(&data.bot) else {
+        return Vec::new();
+    };
+    let mut computers = vec![data.computer];
+    if data.tool == "transfer_file"
+        && let Some(source) = data.transfer_from
+        && source != data.computer
+    {
+        computers.push(source);
+    }
+    let local_owners: Vec<Id> = computers
+        .into_iter()
+        .filter_map(|computer| state.computers.get(&computer))
+        .filter(|computer| computer.kind == "local")
+        .map(|computer| computer.owner)
+        .collect();
+    let recipients = state.approval_direct_recipients(
         data.chat,
-        "approval",
-        &format!("approval={}", data.approval),
-        run,
-        source,
-        title,
-    )
+        data.bot,
+        data.acting,
+        data.reason == neha::record::ApprovalReason::SpaceManagement,
+        &local_owners,
+    );
+    recipients
+        .into_iter()
+        .filter_map(|account| {
+            waiting_notice_for(
+                state,
+                account,
+                data.bot,
+                data.chat,
+                "approval",
+                &format!("approval={}", data.approval),
+                run,
+                source,
+                title,
+            )
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn waiting_notice(
+fn waiting_notice_for(
     state: &State,
-    event_acting: Id,
-    acting: Id,
+    account: Id,
     bot: Id,
     chat: Id,
     kind: &'static str,
@@ -2077,19 +2111,19 @@ fn waiting_notice(
     source: &PushMessage,
     title: &str,
 ) -> Option<Notice> {
-    if event_acting != acting || run.chat != chat || !state.reads_conversation(chat, acting) {
+    if run.chat != chat || !state.reads_conversation(chat, account) {
         return None;
     }
     let container = state.container_kind(chat)?;
     if container == ContainerKind::Chat {
-        state.can_use_bot(bot, acting)?;
+        state.can_use_bot(bot, account)?;
     }
     let thread = run.thread.or(source.thread).filter(|t| {
         container == ContainerKind::Board || source.reply_to.is_some() || *t != source.id
     });
 
     Some(Notice {
-        account: acting,
+        account,
         actor: None,
         bot: Some(bot),
         conversation: chat,
@@ -2115,11 +2149,13 @@ fn waiting_notice(
 /// where the User answers.
 fn credential(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: VaultRequested = serde_json::from_value(event.data.clone()).ok()?;
+    if event.acting != Some(data.acting) {
+        return None;
+    }
     let (run, source) = run_route(projections, data.run)?;
     let title = projections.bot_names.get(&data.bot)?;
-    waiting_notice(
+    waiting_notice_for(
         state,
-        event.acting?,
         data.acting,
         data.bot,
         data.chat,
@@ -2132,22 +2168,36 @@ fn credential(event: &Event, state: &State, projections: &PushNotifications) -> 
 }
 
 /// A Question the acting User answers in the Chat.
-fn question(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
-    let data: QuestionRequested = serde_json::from_value(event.data.clone()).ok()?;
-    let (run, source) = run_route(projections, data.run)?;
-    let title = projections.bot_names.get(&data.bot)?;
-    waiting_notice(
-        state,
-        event.acting?,
-        data.acting,
-        data.bot,
-        data.chat,
-        "question",
-        &format!("question={}", data.question),
-        run,
-        source,
-        title,
-    )
+fn question(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
+    let Some(data) = serde_json::from_value::<QuestionRequested>(event.data.clone()).ok() else {
+        return Vec::new();
+    };
+    if event.acting != Some(data.acting) {
+        return Vec::new();
+    }
+    let Some((run, source)) = run_route(projections, data.run) else {
+        return Vec::new();
+    };
+    let Some(title) = projections.bot_names.get(&data.bot) else {
+        return Vec::new();
+    };
+    let recipients = state.question_direct_recipients(data.chat, data.bot, data.acting);
+    recipients
+        .into_iter()
+        .filter_map(|account| {
+            waiting_notice_for(
+                state,
+                account,
+                data.bot,
+                data.chat,
+                "question",
+                &format!("question={}", data.question),
+                run,
+                source,
+                title,
+            )
+        })
+        .collect()
 }
 
 fn stopped(event: &Event, state: &State) -> Option<Notice> {

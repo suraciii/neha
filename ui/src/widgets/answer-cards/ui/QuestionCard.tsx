@@ -42,6 +42,9 @@ interface QuestionCardProps {
   // Group Post/Manage readers may answer another member's Question. Chats keep
   // the acting User as the only answerer.
   canAnswer?: boolean;
+  // Whether this viewer is the direct (L1) responder. Absent on an older
+  // Space, where the acting User is the direct responder.
+  waitDirect?: boolean;
   actingName: string;
   pending: boolean;
   closed?: boolean;
@@ -141,6 +144,8 @@ export default function QuestionCard(props: QuestionCardProps) {
   const submittingOption = () => (busy() ? pendingOption() : null);
 
   const mine = () => !props.readOnly && (props.canAnswer ?? props.question.acting === props.viewer);
+  const waitDirect = () =>
+    props.waitDirect ?? props.question.direct ?? props.question.acting === props.viewer;
   const answered = () =>
     props.question.expired !== true && props.question.decision?.kind === "answered";
   const skipped = () =>
@@ -501,6 +506,7 @@ export default function QuestionCard(props: QuestionCardProps) {
       class={`approval question${props.embedded ? " question--embedded" : ""}`}
       aria-live="polite"
       data-question={props.question.question}
+      data-wait-card={props.question.question}
       tabindex={-1}
     >
       <Show when={!props.embedded}>
@@ -528,8 +534,13 @@ export default function QuestionCard(props: QuestionCardProps) {
         </p>
       </Show>
       <Show when={waiting() && !props.readOnly && !mine()}>
-        <p class="question__waiting" role="status">
+        <p class="request__notice" role="status">
           {t("chat.question.waiting", { name: props.actingName })}
+        </p>
+      </Show>
+      <Show when={waiting() && !props.readOnly && mine() && !waitDirect()}>
+        <p class="request__notice request__notice--cover" role="status">
+          {t("group.question.canCover", { name: props.actingName })}
         </p>
       </Show>
       <Show when={answered()}>

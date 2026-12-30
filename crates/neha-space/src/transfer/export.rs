@@ -3874,6 +3874,56 @@ mod tests {
                     .unwrap();
             assert_eq!(summary.manifest.meta.last_seq, 4);
             assert_eq!(summary.manifest.meta.projection_seq, 4);
+
+            // Even on a connection that bypasses RLS (`&admin`), the pre-trust
+            // `min_reader_version` check must scope to `space_id` so another
+            // tenant's pre-78 floor cannot refuse this Space's snapshot or export.
+            let other_space = Id::new();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'min_reader_version', '77') \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*other_space.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            sqlx::query(
+                "DELETE FROM meta WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'projection_seq', '4') \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            // With `other_space` holding the only `min_reader_version` row ('77'),
+            // an unscoped query on `&admin` would deterministically fail here.
+            neha_record_sql::transfer::export::PostgresSnapshot::open(&admin, space_id)
+                .await
+                .unwrap()
+                .finish()
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'min_reader_version', '78') \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            let bypass_rls = out_dir.path().join("pg-export-bypass-rls.tar.gz");
+            let summary = export_postgres_snapshot(&admin, space_id, &blobs, &meta, &bypass_rls)
+                .await
+                .unwrap();
+            assert_eq!(summary.manifest.meta.last_seq, 4);
+            assert_eq!(summary.manifest.meta.projection_seq, 4);
             admin.close().await;
         }
     }

@@ -7,15 +7,24 @@
 
 import { type MessageKey, t } from "@/shared/i18n";
 import {
+  APP_ACTION_KINDS,
+  BROWSER_ACTION_KINDS,
   clippedText,
   intentText,
+  localizeAppActionFallback,
   oneLine,
   SCREEN_ACTION_KINDS,
   screenKindChain,
 } from "@/shared/lib/chat";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL, webSearchSourcesFromOutput } from "@/shared/lib/tools";
 
-export { clippedText, isFreeIntentSummary, normalizeFreeIntent } from "@/shared/lib/chat";
+export {
+  clippedText,
+  hidesInternalAppSummary,
+  isAppDefaultSummary,
+  isFreeIntentSummary,
+  normalizeFreeIntent,
+} from "@/shared/lib/chat";
 
 // The longest general summary.
 const MAX_SUMMARY_CHARS = 180;
@@ -34,7 +43,15 @@ const MAX_PROCESS_SESSION_CHARS = 128;
 
 // The broad built-in tools whose model intent phrase is the `summary`
 // argument. `process_start` reuses its own `label` field instead.
-const BROAD_SUMMARY_TOOLS = new Set(["shell", "screen_act", "run_skill_script"]);
+const BROAD_SUMMARY_TOOLS = new Set([
+  "shell",
+  "screen_act",
+  "run_skill_script",
+  "app_windows",
+  "app_observe",
+  "app_act",
+  "browser_act",
+]);
 
 // The argument keys an MCP call may carry its display phrase in, in priority
 // order. The list mirrors the Space's own `MCP_ARGUMENT_KEYS`.
@@ -118,6 +135,36 @@ export function localizeScreenActFallback(
       return key === undefined ? kind : t(key);
     })
     .join(" → ");
+}
+
+/**
+ * Localizes the deterministic app/browser action-kind chain the Space writes
+ * (`click → type`, `Google Chrome · click → type`) and the safe default
+ * phrases for the app-control tools. A model-authored phrase, an unknown
+ * token, or another tool's summary comes back untouched.
+ */
+export function localizeAppActFallback(
+  tool: string,
+  summary: string | null | undefined,
+  external = false,
+): string | null {
+  return localizeAppActionFallback(tool, summary, external);
+}
+
+/**
+ * Localizes any deterministic action-kind fallback: the screen chain for
+ * `screen_act`, and the app/browser chains for the app tools. Everything else
+ * stays as written.
+ */
+export function localizeActionFallback(
+  tool: string,
+  summary: string | null | undefined,
+  external = false,
+): string | null {
+  if (summary === null || summary === undefined) return null;
+  if (external) return summary;
+  if (tool === "screen_act") return localizeScreenActFallback(tool, summary, external);
+  return localizeAppActionFallback(tool, summary, external);
 }
 
 /**
@@ -245,6 +292,30 @@ function screenActSummary(argumentsValue: Record<string, unknown>): string | nul
   return clippedText(oneLine(parts.join(" → ")), MAX_SUMMARY_CHARS);
 }
 
+// Summarizes an `app_act` or `browser_act` batch by its first action kinds;
+// targets, typed text, coordinates, and Vault entry names never enter the
+// summary.
+function actionKindsSummary(
+  argumentsValue: Record<string, unknown>,
+  kinds: Record<string, string>,
+): string | null {
+  const actions = argumentsValue.actions;
+  if (!Array.isArray(actions) || actions.length === 0) return null;
+  const raw = actions
+    .slice(0, 4)
+    .map((action) =>
+      isRecord(action) && typeof action.kind === "string" ? action.kind.trim() : "",
+    );
+  const parts: string[] = [];
+  for (const kind of raw.slice(0, 3)) {
+    if (kind === "") continue;
+    parts.push(kinds[kind] ?? kind);
+  }
+  if (parts.length === 0) return null;
+  if ((raw[3] ?? "") !== "") parts.push("…");
+  return clippedText(oneLine(parts.join(" → ")), MAX_SUMMARY_CHARS);
+}
+
 function sensitiveArgumentKey(key: string): boolean {
   const lower = key.toLowerCase();
   return (
@@ -352,6 +423,16 @@ export function liveActionSummary(
       return shellSummary(argumentString(argumentsValue, "command"));
     case "screen_act":
       return screenActSummary(argumentsValue);
+    case "app_windows":
+      return "List app windows";
+    case "app_observe":
+      // A live observation names no app or window handle before the Space
+      // answers: the row keeps the safe tool phrase instead.
+      return "Observe app";
+    case "app_act":
+      return actionKindsSummary(argumentsValue, APP_ACTION_KINDS) ?? "App action";
+    case "browser_act":
+      return actionKindsSummary(argumentsValue, BROWSER_ACTION_KINDS) ?? "Browser action";
     // A web search row names the query; a page read row names the URL. Both
     // are the Model's own arguments, bounded to one line.
     case WEB_SEARCH_TOOL:

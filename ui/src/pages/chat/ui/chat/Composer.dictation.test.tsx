@@ -185,7 +185,6 @@ function mount(
         queue: null,
         waiting: null,
         waitingRun: null,
-        groupWaitingOn: null,
       } as Parameters<typeof createChatStatus>[0],
       identity,
     );
@@ -1048,5 +1047,25 @@ describe("the composer's voice dictation", () => {
       ),
     );
     expect(screen.draft()).toBe("live words");
+  });
+
+  it("shows mid-recording interruption copy without a Retry button when the recorder fails", async () => {
+    installRecorder();
+    const screen = mount();
+    flush(() =>
+      fireEvent.click(screen.view.getByRole("button", { name: t("chatActions.dictation.start") })),
+    );
+    await screen.view.findByRole("button", { name: t("chatActions.dictation.done") });
+
+    const options = recorderMocks.create.mock.calls.at(-1)?.[0] as
+      | { onInterrupted?: (failure: unknown) => void }
+      | undefined;
+    flush(() => options?.onInterrupted?.(new Error("microphone stream ended")));
+
+    const alert = await screen.view.findByRole("alert");
+    expect(alert.textContent).toContain(t("chatActions.dictation.failed.recording"));
+    expect(
+      screen.view.queryByRole("button", { name: t("chatActions.dictation.retry") }),
+    ).toBeNull();
   });
 });

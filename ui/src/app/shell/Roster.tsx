@@ -37,7 +37,13 @@ import {
   watchAppInstalled,
 } from "@/shared/lib/browser";
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
-import { compareBotIds, projectAttentionGroups } from "@/shared/lib/domain";
+import {
+  compareBotIds,
+  compareWaitingEntries,
+  type GroupWaiting,
+  groupWaitingForMe,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness, deploymentCreditGateOf } from "@/shared/lib/models";
@@ -184,8 +190,10 @@ export default function Roster(props: RosterPorts) {
   const attentionByConversation = createMemo(() => {
     const map = new Map<string, AttentionEntry>();
     for (const entry of props.data.attention()) {
-      const id = entry.conversation?.id;
-      if (id !== undefined && !map.has(id)) map.set(id, entry);
+      const id = entry.conversation?.id ?? entry.conversationId;
+      if (!id) continue;
+      const existing = map.get(id);
+      if (!existing || compareWaitingEntries(entry, existing) < 0) map.set(id, entry);
     }
     return map;
   });
@@ -193,8 +201,17 @@ export default function Roster(props: RosterPorts) {
     const map = new Map<string, AttentionEntry>();
     for (const entry of props.data.attention()) {
       if (entry.bot === null || entry.conversation === null) continue;
-      if (!isGroup(entry.conversation) || map.has(entry.bot)) continue;
-      map.set(entry.bot, entry);
+      if (!isGroup(entry.conversation)) continue;
+      const existing = map.get(entry.bot);
+      if (!existing || compareWaitingEntries(entry, existing) < 0) map.set(entry.bot, entry);
+    }
+    return map;
+  });
+  const groupWaitingByConversation = createMemo(() => {
+    const map = new Map<string, GroupWaiting>();
+    for (const group of props.data.groups() ?? []) {
+      const waiting = groupWaitingForMe(group.id, props.data.attention());
+      if (waiting) map.set(group.id, waiting);
     }
     return map;
   });
@@ -275,23 +292,6 @@ export default function Roster(props: RosterPorts) {
     if (refused === null) closeRowMenu();
     else setRowMenuError(refused);
   }
-
-  // The Board row menu's single panel keeps its data hooks in step when the
-  // reader opens another Board's menu without closing the first.
-  let boardMenuPanel: HTMLDivElement | undefined;
-  createEffect(
-    () => rowMenu(),
-    (menu) => {
-      if (boardMenuPanel === undefined) return;
-      if (menu?.kind === "board") {
-        boardMenuPanel.dataset.boardMenu = menu.id;
-        boardMenuPanel.dataset.boardMenuPanel = menu.id;
-      } else {
-        delete boardMenuPanel.dataset.boardMenu;
-        delete boardMenuPanel.dataset.boardMenuPanel;
-      }
-    },
-  );
 
   function noteResidentMenu(open: boolean) {
     setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
@@ -474,11 +474,11 @@ export default function Roster(props: RosterPorts) {
       }
       const status = props.data.statuses()[chat.id] ?? null;
       return botStateOf({
-        status,
-        waiting:
-          entry !== undefined ||
-          status === "waiting" ||
-          (chat.background ?? []).some((item) => item.status === "waiting"),
+        // A Bot row marks waiting only for its own L1 entry; the coarse Chat
+        // status also reflects another member's shared wait and must not tint
+        // this list.
+        status: status === "waiting" ? null : status,
+        waiting: entry !== undefined,
         unread: props.data.unread()[chat.id] === true,
         detail: entry?.detail ?? null,
         progress: props.data.progress()[chat.id] ?? null,
@@ -924,6 +924,7 @@ export default function Roster(props: RosterPorts) {
   // scope, and the draft preview helper.
   const groupsRows: RosterGroupsRows = {
     attentionByConversation,
+    groupWaitingByConversation,
     chatSurfaceActive,
     rowPressHandlers,
     rowMenuFor,
@@ -1207,7 +1208,6 @@ export default function Roster(props: RosterPorts) {
         error={rowMenuError()}
         restoring={restoringBoard() === boardMenuBoard()?.board}
         panelRef={(element) => {
-          boardMenuPanel = element;
           const menu = rowMenu();
           if (menu?.kind === "board") {
             element.dataset.boardMenu = menu.id;

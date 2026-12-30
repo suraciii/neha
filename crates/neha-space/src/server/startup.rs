@@ -328,15 +328,17 @@ async fn open_services(
     security: SecurityPolicy,
     deployment: DeploymentMode,
     kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
+    secret_durability: crate::secrets::SecretDurability,
 ) -> Result<(Arc<Secrets>, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let record = store.record();
     let secrets = Arc::new(
-        Secrets::load_with_kek(
+        Secrets::load_with_kek_and_durability(
             home,
             record.clone(),
             store.space_scope().to_owned(),
             deployment,
             kek,
+            secret_durability,
         )
         .await?,
     );
@@ -458,6 +460,11 @@ pub struct SpaceOptions {
     /// fake device beside it.
     #[cfg(any(test, feature = "test-support"))]
     pub allow_loopback_push: bool,
+    /// Opens local SQLite stores and master-key creation with fast test
+    /// durability (`PRAGMA synchronous = OFF`, skipping master-key `sync_all`)
+    /// for disposable test Spaces.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fast_sqlite_for_test: bool,
     /// The clock unattended waits, expiry, presence, token lifetimes, and
     /// background backoff read.
     pub clock: Arc<dyn neha_record::clock::Clock>,
@@ -489,6 +496,8 @@ impl SpaceOptions {
             allow_sqlite_cluster: false,
             #[cfg(any(test, feature = "test-support"))]
             allow_loopback_push: false,
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: false,
             clock: Arc::new(crate::clock::SystemClock),
             delegated: None,
         }
@@ -561,6 +570,8 @@ impl SpaceOptions {
             allow_sqlite_cluster,
             #[cfg(any(test, feature = "test-support"))]
             allow_loopback_push: false,
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: false,
             clock: Arc::new(crate::clock::SystemClock),
             delegated: None,
         })
@@ -805,6 +816,8 @@ impl SpaceServer {
             allow_sqlite_cluster,
             #[cfg(any(test, feature = "test-support"))]
             allow_loopback_push,
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test,
             clock,
             worker_space_url,
             delegated,
@@ -971,6 +984,15 @@ impl SpaceServer {
         });
         crate::metrics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
+        #[allow(unused_mut)]
+        let mut sqlite_options = neha_record_sql::store::SqliteOpenOptions::durable();
+        #[allow(unused_mut)]
+        let mut secret_durability = crate::secrets::SecretDurability::Durable;
+        #[cfg(any(test, feature = "test-support"))]
+        if fast_sqlite_for_test {
+            sqlite_options = neha_record_sql::store::SqliteOpenOptions::fast_for_test();
+            secret_durability = crate::secrets::SecretDurability::Fast;
+        }
         #[cfg(feature = "postgres")]
         let pg_pool = match &database {
             neha_record_sql::postgres::Database::Postgres(pools) => Some((*pools.business).clone()),
@@ -1031,10 +1053,12 @@ impl SpaceServer {
                 }
             }
             neha_record_sql::postgres::Database::Sqlite => {
-                let record = Store::open_with_space(&home, space_id.as_deref()).await?;
+                let record =
+                    Store::open_with_options(&home, space_id.as_deref(), sqlite_options).await?;
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
                 let store = record.open_projected_with_clock(Arc::clone(&clock)).await?;
-                let identity = Identity::open(&home).await?;
+                let identity =
+                    Identity::open_with_durability(&home, sqlite_options.durability).await?;
                 postgres::OpenedSpace {
                     store,
                     record,
@@ -1055,10 +1079,11 @@ impl SpaceServer {
             Arc<dyn neha_record::ownership::OwnershipGuard>,
             Backend,
         ) = {
-            let record = Store::open_with_space(&home, space_id.as_deref()).await?;
+            let record =
+                Store::open_with_options(&home, space_id.as_deref(), sqlite_options).await?;
             apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
             let store = record.open_projected_with_clock(Arc::clone(&clock)).await?;
-            let identity = Identity::open(&home).await?;
+            let identity = Identity::open_with_durability(&home, sqlite_options.durability).await?;
             (
                 store,
                 record,
@@ -1166,6 +1191,7 @@ impl SpaceServer {
             policy.security.clone(),
             deployment_mode,
             kek,
+            secret_durability,
         )
         .await?;
         #[cfg(any(test, feature = "test-support"))]

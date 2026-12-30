@@ -38,17 +38,26 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
     for chunk in batch_chunks(exec.dialect(), &ids.approvals) {
         let approval_ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT approval_id, chat_id, run_id FROM approvals WHERE ")
+        q.push("SELECT approval_id, chat_id, run_id, card_json FROM approvals WHERE ")
             .where_space()
             .push("approval_id ")
             .in_strings(&approval_ids);
         for row in exec.fetch_all(q).await? {
             let approval = required_id(row.get_str("approval_id")?)?;
+            let card_json = row.get_str("card_json")?;
+            let view = super::detail::decode_approval_card(&card_json)?;
             routing.approvals.insert(
                 approval,
                 ApprovalRouting {
                     chat: required_id(row.get_str("chat_id")?)?,
                     run: required_id(row.get_str("run_id")?)?,
+                    acting: view.acting,
+                    computer: view.computer,
+                    transfer_from: (view.tool == "transfer_file")
+                        .then_some(view.transfer_from)
+                        .flatten(),
+                    management: view.reason == neha::record::ApprovalReason::SpaceManagement,
+                    bot: view.bot,
                 },
             );
         }

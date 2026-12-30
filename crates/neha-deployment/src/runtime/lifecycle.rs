@@ -552,6 +552,10 @@ impl DeploymentRuntime {
         options.database_plan = Some(self.database_plan.clone());
         options.protected_ui_paths = neha_space::server::protected_ui_paths_from_env();
         options.worker_space_url = neha_space::server::worker_space_url_from_env();
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            options.fast_sqlite_for_test = self.fast_sqlite_for_test;
+        }
         options.delegated = Some(neha_space::server::DelegatedSpaceOptions {
             authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
             directory: self.directory(),

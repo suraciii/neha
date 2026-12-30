@@ -1471,7 +1471,7 @@ fn question_payload(run: Id, chat: Id, bot: Id, acting: Id, question: Id) -> Wai
 }
 
 #[test]
-fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
+fn board_and_group_approvals_reach_only_their_direct_responder() {
     let fixture = permission_fixture();
     let board_payload = approval_payload(
         fixture.board_run,
@@ -1483,7 +1483,8 @@ fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
     let board = waiting_recipients(&fixture.state, &board_payload)
         .into_iter()
         .collect::<HashSet<_>>();
-    assert_eq!(board, HashSet::from([fixture.owner, fixture.post]));
+    assert_eq!(board, HashSet::from([fixture.owner]));
+    assert!(!board.contains(&fixture.post));
     assert!(!board.contains(&fixture.read));
     assert!(!board.contains(&fixture.outsider));
 
@@ -1497,13 +1498,14 @@ fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
     let group = waiting_recipients(&fixture.state, &group_payload)
         .into_iter()
         .collect::<HashSet<_>>();
-    assert_eq!(group, HashSet::from([fixture.owner, fixture.post]));
+    assert_eq!(group, HashSet::from([fixture.owner]));
+    assert!(!group.contains(&fixture.post));
     assert!(!group.contains(&fixture.read));
     assert!(!group.contains(&fixture.outsider));
 }
 
 #[test]
-fn a_board_question_reaches_post_members_and_hides_from_readers() {
+fn a_board_question_reaches_its_direct_responder_and_hides_from_others() {
     let fixture = permission_fixture();
     let payload = question_payload(
         fixture.question_run,
@@ -1515,7 +1517,8 @@ fn a_board_question_reaches_post_members_and_hides_from_readers() {
     let recipients = waiting_recipients(&fixture.state, &payload)
         .into_iter()
         .collect::<HashSet<_>>();
-    assert_eq!(recipients, HashSet::from([fixture.owner, fixture.post]));
+    assert_eq!(recipients, HashSet::from([fixture.owner]));
+    assert!(!recipients.contains(&fixture.post));
     assert!(!recipients.contains(&fixture.read));
     assert!(!recipients.contains(&fixture.outsider));
 }
@@ -1692,7 +1695,7 @@ fn an_answered_or_expired_card_drops_from_the_permission_gate() {
 }
 
 #[test]
-fn another_readers_board_card_hides_the_local_path_and_never_offers_always() {
+fn a_non_direct_board_card_never_reaches_a_channel_and_the_owner_offers_no_always() {
     let fixture = permission_fixture();
     let payload = approval_payload(
         fixture.board_run,
@@ -1701,28 +1704,18 @@ fn another_readers_board_card_hides_the_local_path_and_never_offers_always() {
         fixture.owner,
         fixture.board_approval,
     );
-    let post_card = ready_waiting(
-        &fixture.state,
-        &payload,
-        fixture.post,
-        ContainerKind::Board,
-        Some(fixture.bot),
-        &card_facts_from_state(&fixture.state, &payload.card),
-    )
-    .expect("a Post member is a recipient");
-    let PendingCard::Approval {
-        summary,
-        cwd,
-        lasting_scope,
-        ..
-    } = post_card.card
-    else {
-        panic!("an approval card");
-    };
-    assert!(!summary.contains("/secret/board"));
-    assert_eq!(summary, "shell: ls");
-    assert_eq!(cwd, None);
-    assert_eq!(lasting_scope, None);
+    assert!(
+        ready_waiting(
+            &fixture.state,
+            &payload,
+            fixture.post,
+            ContainerKind::Board,
+            Some(fixture.bot),
+            &card_facts_from_state(&fixture.state, &payload.card),
+        )
+        .is_none(),
+        "a Post member who may only cover the acting User's card is L2"
+    );
 
     let owner_card = ready_waiting(
         &fixture.state,

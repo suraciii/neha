@@ -10,8 +10,12 @@ import "./QuestionDock.css";
 
 interface QuestionDockProps {
   question: QuestionView;
+  // The signed-in reader, so a Question without `direct` still recognizes
+  // the acting User as the direct responder.
+  viewer: string;
   heading: string;
   authorName: string;
+  actingName: string;
   authorPicture?: BotPicture | null;
   // Pending Questions left in this Thread, including the current one.
   count: number;
@@ -76,9 +80,10 @@ export default function QuestionDock(props: QuestionDockProps) {
         <QuestionCard
           question={props.question}
           text={props.heading}
-          viewer=""
+          viewer={props.viewer}
           canAnswer
-          actingName={props.authorName}
+          waitDirect={props.question.direct}
+          actingName={props.actingName}
           pending={props.pending || confirmSkip()}
           embedded
           initialDraft={props.initialDraft}

@@ -668,6 +668,9 @@ impl Dictation {
                             error_kind = error.transport_kind().unwrap_or("upstream"),
                             "a realtime dictation session did not open; the recording endpoint serves"
                         );
+                        if self.http_target.is_none() {
+                            return self.handle_realtime_failure().await;
+                        }
                     }
                 }
                 false
@@ -821,7 +824,13 @@ impl Dictation {
         };
         let reservation = self.reservation.take();
         let measured_ms = (self.pcm.len() / PCM16_BYTES_PER_MS) as u64;
-        let billed_ms = duration_ms.filter(|ms| *ms > 0).unwrap_or(measured_ms);
+        // When earlier segments finalized mid-recording, the closing Final's
+        // duration covers only the final segment; bill the full recorded audio.
+        let billed_ms = if !self.committed_segments.is_empty() {
+            measured_ms
+        } else {
+            duration_ms.filter(|ms| *ms > 0).unwrap_or(measured_ms)
+        };
         meter
             .record_transcription_attempt(0, Usage::default(), billed_ms, None)
             .await;

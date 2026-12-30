@@ -286,16 +286,39 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         listed[3]["question"]["input"]["text"],
         "Choose the release channel."
     );
+    assert_eq!(listed[3]["question"]["direct"], json!(true));
+    assert_eq!(listed[3]["question"]["can_answer"], json!(true));
+    assert_eq!(id_of(&listed[3]["question"]["waiting_on"]), acting);
     assert_eq!(listed[4]["wait"]["reason"], "control_request");
 
-    // The other member with Post may answer the Group Question, but the
-    // Local Computer's Approval belongs to the machine's owner, and they read
-    // neither the acting User's Chat Question, takeover, nor credential
+    // The other member with Post may cover the Group Question (L2) through
+    // its own Question list, but L2 never enters the global attention list;
+    // the Local Computer's Approval belongs to the machine's owner, and they
+    // read neither the acting User's Chat Question, takeover, nor credential
     // request.
     let member_items = attention(&mut reader).await;
-    assert_eq!(ids(&member_items), vec![group_question]);
-    assert_eq!(member_items[0]["conversation"], json!(group));
-    assert_eq!(member_items[0]["conversation_kind"], "group");
+    assert!(
+        member_items.is_empty(),
+        "another member's L2 Question stays out of global attention"
+    );
+    let member_questions = command(
+        &mut reader,
+        Id::new(),
+        CommandCall::QuestionList {
+            conversation: group,
+        },
+    )
+    .await;
+    let member_question = member_questions
+        .as_array()
+        .expect("a Question list")
+        .iter()
+        .find(|question| id_of(&question["question"]) == group_question)
+        .expect("the Group Question is still readable");
+    assert_eq!(member_question["chat"], json!(group));
+    assert_eq!(member_question["can_answer"], json!(true));
+    assert_eq!(member_question["direct"], json!(false));
+    assert_eq!(id_of(&member_question["waiting_on"]), acting);
     let group_cards = command(
         &mut reader,
         Id::new(),
@@ -349,7 +372,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         ids(&attention(&mut owner).await),
         vec![request, group_question, takeover]
     );
-    assert_eq!(ids(&attention(&mut reader).await), vec![group_question]);
+    assert!(attention(&mut reader).await.is_empty());
     command(&mut owner, Id::new(), CommandCall::VaultDecline { request }).await;
     assert_eq!(
         ids(&attention(&mut owner).await),

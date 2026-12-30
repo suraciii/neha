@@ -128,3 +128,13 @@ export {
   taskTitle,
   unknownNeeds,
 } from "./tasks";
+export {
+  attentionEntryConversation,
+  compareWaitingEntries,
+  type GroupWaiting,
+  groupWaitingForMe,
+  WAITING_KIND_KEYS,
+  WAITING_ORDER,
+  type WaitingKind,
+  waitingPriority,
+} from "./waiting";

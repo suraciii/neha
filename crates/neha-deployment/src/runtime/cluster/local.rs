@@ -161,6 +161,7 @@ impl ImportTarget {
 }
 
 /// Resolves the deployment database and placement at startup.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_backend(
     database_plan: &DatabasePlan,
     _deployment: DeploymentMode,
@@ -169,12 +170,20 @@ pub(crate) async fn open_backend(
     _pool_config: &ComputePoolConfig,
     _hosts_spaces: bool,
     _addr: SocketAddr,
+    #[cfg(any(test, feature = "test-support"))] fast_sqlite_for_test: bool,
 ) -> Result<OpenedBackend, HostingError> {
     if database_plan.is_postgres() {
         return Err(HostingError::Message(
             "this build has no PostgreSQL backend; rebuild with the postgres feature".to_owned(),
         ));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    let store = if fast_sqlite_for_test {
+        HostStore::open_fast_for_test(&config.root).await?
+    } else {
+        HostStore::open(&config.root).await?
+    };
+    #[cfg(not(any(test, feature = "test-support")))]
     let store = HostStore::open(&config.root).await?;
     let space_backend: Arc<dyn SpaceBackend> = Arc::new(
         neha_space::space_backend::SqliteSpaceBackend::new(config.root.join("spaces")),

@@ -997,6 +997,26 @@ export default function CompanionBar() {
             setDictationLevel(level);
           }
         },
+        onInterrupted: (failure) => {
+          if (gen !== dictationGen || dictationRecorder !== rec) return;
+          if (dictationPhase() !== "recording") return;
+          if (failure === null) {
+            void finishInBarDictation();
+            return;
+          }
+          dictationRecorder = null;
+          dictationHold = false;
+          dictationHeardSpeech = false;
+          clearDictationTimer();
+          setDictationLevel(0);
+          setDictationPhase("idle");
+          setDictationNotice({
+            message: t("companion.bar.dictateFailed"),
+            kind: "recording",
+            retryable: false,
+          });
+          void rec.cancel().catch(() => {});
+        },
       });
     } catch {
       closeDictationAudioContext(primed);

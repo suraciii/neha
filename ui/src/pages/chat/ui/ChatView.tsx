@@ -10,7 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import { runFailure } from "@/pages/chat/model/runs";
-import type { BotPicture, Message, TaskView } from "@/shared/api";
+import type { AttentionEntry, BotPicture, Group, Message, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { cardSummary, createFoldController } from "@/shared/lib/chat";
@@ -25,6 +25,7 @@ import {
   canManageGroup,
   canPostBoard,
   canPostGroup,
+  groupWaitingForMe,
   inferThreadTaskTitle,
   planPlainGroupReady,
   taskBotOwner,
@@ -48,6 +49,7 @@ import { CodingSummaryBar } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
+import { attentionId } from "../model/attention";
 import { isRequestClosed } from "../model/credentials";
 import {
   type GroupMainView,
@@ -56,6 +58,7 @@ import {
   writeGroupViewPreference,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import { threadForEntry } from "../model/threadWaiting";
 import type { ModelPickerHandle } from "./BotModelPicker";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -67,7 +70,10 @@ import { ChatViewProvider } from "./chat/context";
 import DigestCard from "./chat/DigestCard";
 import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
-import MessageTimeline, { type MessageTimelineView } from "./chat/MessageTimeline";
+import MessageTimeline, {
+  type MessageTimelineActions,
+  type MessageTimelineView,
+} from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import { useChatModelQuota } from "./chat/useChatModelQuota";
@@ -87,6 +93,8 @@ import { useGroupWorkspace } from "./chat/useGroupWorkspace";
 import { useLocalComputerBanner } from "./chat/useLocalComputerBanner";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import { createVermilionChatMotion } from "./chat/vermilionChatMotion";
+import { WaitJumpButton, type WaitJumpSummary } from "./chat/WaitJump";
+import { createWaitCardVisibility } from "./chat/waitVisibility";
 import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
 import "./ChatView.css";
@@ -451,9 +459,6 @@ export default function ChatView(props: ChatViewProps) {
     },
     get waitingRun() {
       return ports.session.waitingRun();
-    },
-    get groupWaitingOn() {
-      return ports.team.groupWaitingOn();
     },
     get localComputerId() {
       return ports.session.localComputerId();
@@ -1063,6 +1068,13 @@ export default function ChatView(props: ChatViewProps) {
     message: string;
     seq: number;
   } | null>(null);
+  let threadWaitFocusSerial = 0;
+  const [threadWaitFocus, setThreadWaitFocus] = createSignal<{
+    thread: string;
+    id: string;
+    kind: AttentionEntry["kind"];
+    seq: number;
+  } | null>(null);
   function returnToChatMessage(origin: string) {
     if (ports.team.group() && groupView() !== "stream") setGroupView("stream");
     queueMicrotask(() => {
@@ -1245,6 +1257,182 @@ export default function ChatView(props: ChatViewProps) {
     });
   });
 
+  // The signed-in User's L1 waits in this Conversation, and which of their
+  // cards the main stream currently shows in full. A card in another Thread,
+  // another Group view, or only partly in the viewport stays off-screen.
+  const conversationWaiting = createMemo(() =>
+    groupWaitingForMe(
+      ports.team.group()?.id ?? ports.session.conversationId(),
+      ports.workspace.attentionEntries() ?? [],
+    ),
+  );
+  const waitCardIds = createMemo(() =>
+    (conversationWaiting()?.entries ?? []).map((entry) => attentionId(entry)),
+  );
+  const visibleWaitCards = createWaitCardVisibility({
+    container: () =>
+      chatSection?.querySelector<HTMLElement>(".chat__conversation .chat__stream") ?? undefined,
+    ids: waitCardIds,
+    active: () =>
+      ports.chrome.retiring() !== true && (!ports.team.group() || groupView() === "stream"),
+    revision: () =>
+      `${ports.session.messages().length}|${ports.session.groupApprovals()?.length ?? 0}|${ports.session.approvals().length}|${Object.keys(ports.session.questions()).length}|${ports.session.credentials().length}|${groupView()}|${threadId() ?? ""}|${status.waiting().length}|${status.controlRequest()?.run ?? ""}|${ports.session.conversationLoaded() ? 1 : 0}`,
+  });
+  const offscreenWaiting = createMemo(() => {
+    const waiting = conversationWaiting();
+    if (!waiting) return [];
+    const visible = visibleWaitCards();
+    return waiting.entries.filter((entry) => !visible.has(attentionId(entry)));
+  });
+  const headerWaitJump = createMemo<WaitJumpSummary | null>(() => {
+    const waiting = conversationWaiting();
+    if (!waiting) return null;
+    const offscreen = offscreenWaiting();
+    if (offscreen.length === 0) return null;
+    return {
+      total: waiting.count,
+      offscreen: offscreen.length,
+      kind: offscreen[0]?.kind ?? waiting.primaryKind,
+    };
+  });
+  const waitBarEntries = createMemo(() =>
+    ports.team.group() && groupPhone() ? offscreenWaiting() : [],
+  );
+  const unreadBarList = createMemo(() =>
+    waitBarEntries().length > 0 ? [] : offscreenUnreadThreads(),
+  );
+  let waitFocusToken = 0;
+  onCleanup(() => {
+    waitFocusToken++;
+  });
+  function waitCardElement(id: string): HTMLElement | null {
+    const root = chatSection;
+    if (!root) return null;
+    for (const element of root.querySelectorAll<HTMLElement>("[data-wait-card]")) {
+      if (element.dataset.waitCard === id && element.isConnected) return element;
+    }
+    return null;
+  }
+  function focusWaitCardNow(id: string): boolean {
+    const card = waitCardElement(id);
+    if (!card) return false;
+    const reduce =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof card.scrollIntoView === "function") {
+      card.scrollIntoView({
+        block: "center",
+        inline: "nearest",
+        behavior: reduce ? "auto" : "smooth",
+      });
+    }
+    card.focus({ preventScroll: true });
+    return true;
+  }
+  function focusWaitCardWhenMounted(id: string, remaining = 80) {
+    const token = waitFocusToken;
+    const tryFocus = (left: number) => {
+      if (token !== waitFocusToken || ports.chrome.retiring() === true) return;
+      if (focusWaitCardNow(id)) return;
+      if (left <= 0) return;
+      window.setTimeout(() => tryFocus(left - 1), 25);
+    };
+    tryFocus(remaining);
+  }
+  // The Thread a jump target actually lives in. A Question or Approval on a
+  // root Message is drawn in the main stream even though the root id also
+  // names its Thread; only replies and Thread-anchored Cards open a Thread.
+  function jumpThreadOf(entry: AttentionEntry, group: Group): string | null {
+    if (entry.kind === "question") {
+      const mapped = threadForEntry(entry, group, ports.session.messages());
+      if (mapped !== entry.question.message) return mapped;
+      const message = ports.session.messages().find((known) => known.id === entry.question.message);
+      return message?.thread_id && message.thread_id !== message.id ? message.thread_id : null;
+    }
+    if (entry.kind === "approval") {
+      const approval = entry.approval;
+      if ("thread" in approval && approval.thread) return approval.thread;
+      const run = "run" in approval ? approval.run : null;
+      return group.active_runs.find((known) => known.run === run)?.thread_id ?? null;
+    }
+    if (entry.kind === "credential") {
+      return (
+        entry.request.thread ||
+        group.active_runs.find((known) => known.run === entry.request.run)?.thread_id ||
+        null
+      );
+    }
+    return group.active_runs.find((known) => known.run === entry.run)?.thread_id ?? null;
+  }
+  function jumpToWaiting(entry?: AttentionEntry) {
+    const target = entry ?? offscreenWaiting()[0] ?? conversationWaiting()?.entries[0];
+    if (!target) return;
+    const id = attentionId(target);
+    if (!ports.team.group()) {
+      if (target.kind === "approval") {
+        const index = status
+          .waiting()
+          .findIndex((card) => card.approval === target.approval.approval);
+        if (index !== -1) timeline.show(index);
+      }
+      focusWaitCardWhenMounted(id);
+      return;
+    }
+    const thread = jumpThreadOf(target, ports.team.group()!);
+    if (groupView() !== "stream") chooseGroupView("stream");
+    if (thread !== null) {
+      if (threadId() !== thread) openThread(thread);
+      setThreadWaitFocus({
+        thread,
+        id,
+        kind: target.kind,
+        seq: ++threadWaitFocusSerial,
+      });
+    } else if (threadId() !== null && compactThread()) {
+      closeThread();
+    }
+    if (thread === null && target.kind === "approval") {
+      const index = status
+        .waiting()
+        .findIndex((card) => card.approval === target.approval.approval);
+      if (index !== -1) timeline.show(index);
+    }
+    focusWaitCardWhenMounted(id);
+  }
+
+  // A Group row, notification, or attention-list jump names one L1 entry.
+  // A Thread entry opens its Thread first (and lets ThreadView reveal the
+  // approval stack); a main-stream entry switches the Group back to its stream.
+  createEffect(
+    () => {
+      const focus = ports.session.focus();
+      if (!focus || !ports.team.group() || ports.chrome.retiring() === true) return null;
+      return focus;
+    },
+    (focus) => {
+      if (!focus) return;
+      untrack(() => {
+        const group = ports.team.group();
+        if (!group) return;
+        const entry = (conversationWaiting()?.entries ?? []).find(
+          (candidate) => attentionId(candidate) === focus,
+        );
+        if (!entry) return;
+        const thread = jumpThreadOf(entry, group);
+        if (groupView() !== "stream") chooseGroupView("stream");
+        if (thread !== null) {
+          if (threadId() !== thread) openThread(thread);
+          setThreadWaitFocus({
+            thread,
+            id: focus,
+            kind: entry.kind,
+            seq: ++threadWaitFocusSerial,
+          });
+        }
+      });
+    },
+  );
+
   const streamContent = () => (
     <>
       <Show when={!unavailable()}>
@@ -1267,82 +1455,73 @@ export default function ChatView(props: ChatViewProps) {
           commands={ports.workspace.commands}
         />
       </Show>
-      <Show when={ports.team.group() && offscreenUnreadThreads().length > 0}>
-        {(() => {
-          const list = () => offscreenUnreadThreads();
-          const single = () => (list().length === 1 ? list()[0] : null);
-          const label = () => {
-            const only = single();
-            if (only) {
-              const preview = plainPreview(only.root_preview || only.latest_preview);
-              return t("group.threads.offscreen.one", { preview });
-            }
-            return t("group.threads.offscreen.other", { count: list().length });
-          };
-          return (
+      <Show
+        when={ports.team.group() && (waitBarEntries().length > 0 || unreadBarList().length > 0)}
+      >
+        <Show
+          when={waitBarEntries().length > 0}
+          fallback={
             <div class="chat__offscreen-threads" data-offscreen-unread-threads="true">
-              <button
-                type="button"
-                class="chat__offscreen-threads-btn"
-                onClick={() => {
+              {(() => {
+                const list = () => unreadBarList();
+                const single = () => (list().length === 1 ? list()[0] : null);
+                const label = () => {
                   const only = single();
-                  if (only) openThread(only.thread);
-                  else chooseGroupView("threads");
-                }}
-              >
-                <span
-                  class={`chat__offscreen-threads-dot${offscreenHasWaiting() ? " chat__offscreen-threads-dot--waiting" : ""}`}
-                  aria-hidden="true"
-                />
-                <span class="chat__offscreen-threads-text">{label()}</span>
-                <span class="chat__offscreen-threads-action">
-                  {t("group.threads.offscreen.open")}
-                </span>
-              </button>
+                  if (only) {
+                    const preview = plainPreview(only.root_preview || only.latest_preview);
+                    return t("group.threads.offscreen.one", { preview });
+                  }
+                  return t("group.threads.offscreen.other", { count: list().length });
+                };
+                return (
+                  <button
+                    type="button"
+                    class="chat__offscreen-threads-btn"
+                    onClick={() => {
+                      const only = single();
+                      if (only) openThread(only.thread);
+                      else chooseGroupView("threads");
+                    }}
+                  >
+                    <span
+                      class={`chat__offscreen-threads-dot${offscreenHasWaiting() ? " chat__offscreen-threads-dot--waiting" : ""}`}
+                      aria-hidden="true"
+                    />
+                    <span class="chat__offscreen-threads-text">{label()}</span>
+                    <span class="chat__offscreen-threads-action">
+                      {t("group.threads.offscreen.open")}
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
-          );
-        })()}
+          }
+        >
+          {(() => {
+            const entries = () => waitBarEntries();
+            const summary = (): WaitJumpSummary => ({
+              total: conversationWaiting()?.count ?? entries().length,
+              offscreen: entries().length,
+              kind: entries()[0]?.kind ?? "approval",
+            });
+            return (
+              <div class="chat__offscreen-threads wait-slot" data-offscreen-wait="true">
+                <WaitJumpButton
+                  summary={summary()}
+                  bar
+                  onJump={() => jumpToWaiting(entries()[0])}
+                />
+              </div>
+            );
+          })()}
+        </Show>
       </Show>
       <MessageTimeline
         timeline={timeline}
         identity={identity}
         status={status}
         view={timelineView}
-        actions={{
-          onSend: sendFromView,
-          onOpenPage: showPage,
-          onSuggest: (text) => {
-            composer.edit(text);
-            composer.focus();
-          },
-          onPrompt: composer.appendPrompt,
-          onQuoteSelection:
-            !ports.team.group() && !unavailable() && ports.session.onQuote
-              ? composer.quoteSelection
-              : undefined,
-          onReply: (message) => {
-            if (ports.team.group()) openThread(message.thread_id ?? message.id, true);
-            else composer.replyTo(message);
-          },
-          onOpenThread: openThread,
-          onPromoteTask: (root) => {
-            if (ports.team.group()) void quickPromoteGroupRoot(root);
-            else setTaskForm({ mode: "create-from-chat", root });
-          },
-          onEditTask: (task, options) =>
-            setTaskForm({
-              mode: "edit",
-              task,
-              ...(options?.thenSetReady ? { thenSetReady: true } : {}),
-            }),
-          onTaskChanged: () => {
-            const group = ports.team.group();
-            if (group) {
-              void loadTasks(group.id);
-              void loadThreads(group.id);
-            }
-          },
-        }}
+        actions={timelineActions}
       />
       <Show when={ports.chrome.digest()}>
         {(digest) => (
@@ -1405,7 +1584,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const hasWaitingGroupThread = createMemo(() => {
     if (!ports.team.group()) return false;
-    return threadWaitingByThread().size > 0 || waitingThreadIds().size > 0;
+    return threadWaitingByThread().size > 0;
   });
   const groupSwitchShown = () =>
     showGroupViewSwitch({
@@ -1647,6 +1826,45 @@ export default function ChatView(props: ChatViewProps) {
     },
   };
 
+  // The stream's action port as one stable object so reading an unrelated
+  // callback never re-allocates or subscribes to group/availability signals.
+  const timelineActions: MessageTimelineActions = {
+    onSend: sendFromView,
+    onOpenPage: showPage,
+    onSuggest: (text) => {
+      composer.edit(text);
+      composer.focus();
+    },
+    onPrompt: composer.appendPrompt,
+    get onQuoteSelection() {
+      return !ports.team.group() && !unavailable() && ports.session.onQuote
+        ? composer.quoteSelection
+        : undefined;
+    },
+    onReply: (message) => {
+      if (ports.team.group()) openThread(message.thread_id ?? message.id, true);
+      else composer.replyTo(message);
+    },
+    onOpenThread: openThread,
+    onPromoteTask: (root) => {
+      if (ports.team.group()) void quickPromoteGroupRoot(root);
+      else setTaskForm({ mode: "create-from-chat", root });
+    },
+    onEditTask: (task, options) =>
+      setTaskForm({
+        mode: "edit",
+        task,
+        ...(options?.thenSetReady ? { thenSetReady: true } : {}),
+      }),
+    onTaskChanged: () => {
+      const group = ports.team.group();
+      if (group) {
+        void loadTasks(group.id);
+        void loadThreads(group.id);
+      }
+    },
+  };
+
   return (
     <ChatViewProvider value={ports}>
       <section
@@ -1693,8 +1911,8 @@ export default function ChatView(props: ChatViewProps) {
             canvasOpen={canvasOpen()}
             onCanvasToggle={openCanvas}
             onRestoreGroup={ports.team.onRestoreGroup ? restoreArchivedGroup : undefined}
-            onJumpToWait={() => timeline.jumpToWait()}
-            canJumpToWait={() => timeline.hasWaitTarget()}
+            waitJump={headerWaitJump()}
+            onJumpToWait={() => jumpToWaiting()}
             audioPlayback={audioPlayback}
             firstRunWelcome={firstRunWelcome()}
             narrowColumn={chatNarrow()}
@@ -2200,6 +2418,10 @@ export default function ChatView(props: ChatViewProps) {
                     }
                     onLocateMessageHandled={(seq) =>
                       setThreadLocateRequest((current) => (current?.seq === seq ? null : current))
+                    }
+                    focusWait={threadWaitFocus()?.thread === thread ? threadWaitFocus() : null}
+                    onFocusWaitHandled={(seq) =>
+                      setThreadWaitFocus((current) => (current?.seq === seq ? null : current))
                     }
                     threadComposerState={() => threadComposerSlot(thread)}
                     onThreadComposerPublish={(field, value, base, options) =>
