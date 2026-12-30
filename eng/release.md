@@ -4,6 +4,15 @@
 
 `YYYY` must be between 2026 and 2214, `M` between 1 and 12, `N` between 0 and 999, and `K` between 1 and 98, with no leading zeros.
 
+## Release cadence, channels, and branching
+
+- **Pure CalVer:** Every Stable release (`2026.12.4`, `2027.1.0`, etc.) is an equal normal release; Neha does not distinguish major vs. minor versions, does not use `alpha`/`rc` tiers, and ships one unified version across server images, Desktop, Android, CLI, and Relay.
+- **Routine tiers:** Day-to-day delivery moves from `Nightly` (continuous `main` dogfooding) directly to `Stable` (`vYYYY.M.N`). `Beta` (`vYYYY.M.N-beta.K` / `:beta`) remains supported in the pipeline for opt-in external previews of high-risk changes rather than routine cuts.
+- **One-way code flow (`main` -> `release/<YYYY.M.N>`):** Land every fix on `main` first, then cherry-pick onto `release/<YYYY.M.N>` when stabilizing a release. Never merge `release/*` back into `main`.
+- **`main` version floor:** Keep `[workspace.package].version` on `main` as a valid CalVer (never `0.0.0-dev`, because plugin engine compatibility checks and Local Computer version comparisons require valid CalVer). Only bump `Cargo.toml` on `main` at a month rollover or when plugins or protocols require a higher floor.
+- **Hotfixes:** Branch `release/<YYYY.M.(N+1)>` from the previous Stable tag `vYYYY.M.N`, cherry-pick the fix commit(s) from `main`, cut `YYYY.M.(N+1)`, and release as a new immutable version. Never overwrite or force-push a published tag or image.
+- **Post-release sync and branch retirement:** After releasing from a `release/*` branch, sync only `CHANGELOG.md` and `CHANGELOG.zh-CN.md` back to `main` via a docs-only PR. Keep at most one active `release/*` branch and delete retired `release/*` branches once superseded.
+
 ## Platform packaging and version codes
 
 - Desktop packaging must inject the workspace version into `extraMetadata.version`. A Beta build must package the workspace Beta version and use the Beta update channel.
@@ -27,14 +36,23 @@ The release workflow validates the tag format, confirms the tagged commit is on 
 - Publishing must change the draft to published in one transition with non-empty release notes, and Beta release notes must carry the `neha deployment backup` preview warning. A Beta must publish as a prerelease with `latest` false; a Stable must publish as not a prerelease, with `latest` set only when it is the newest Stable release.
 - Missing Android signing secrets must fail the release job; a debug APK must not substitute for the signed release APK.
 - Missing `NEHA_RELEASE_SIGNING_KEY` must fail the `publish` job, and the generated `manifest.json.sig` must verify against the compiled-in `OFFICIAL_RELEASE_PUBKEY` before upload.
-- Container jobs merge and smoke-test only the immutable `<version>` multi-architecture manifests. Channel tags (`:latest` and `:beta`) are promoted inside `publish` only after every platform asset and signature check passes. A Beta moves `:beta` only when no newer published Beta or Stable release exists; a Stable moves `:latest` only when it is the newest Stable release, and moves `:beta` only when no newer published Beta or Stable release exists.
-- Dispatching `release.yml` with `keep_draft=true` runs the full build, smoke, signing, and 23-asset verification pipeline into the draft release without promoting GHCR channel tags, publishing the GitHub Release, or firing downstream deployment webhooks.
+- Container jobs merge and smoke-test only the immutable `<version>` multi-architecture manifests. Channel tags (`:latest` and `:beta`) are promoted only after every platform asset and signature check passes. A Beta moves `:beta` only when no newer published Beta or Stable release exists; a Stable moves `:latest` only when it is the newest Stable release, and moves `:beta` only when no newer published Beta or Stable release exists.
+
+### Progressive same-image rollout (`keep_draft=true` + `release-promote.yml`)
+
+When an operator wants to soak the exact immutable `ghcr.io/suraciii/*:<version>` container images before exposing the public GitHub Release and `:latest` channel tags:
+
+1. Dispatch `.github/workflows/release.yml` with `tag=v<version>` and `keep_draft=true`. This runs the full build, smoke, signing, and 23-asset verification pipeline into the Draft Release and publishes only the immutable `:<version>` multi-architecture container manifests—without moving `:latest`/`:beta`, publishing the GitHub Release, or firing downstream deployment webhooks.
+2. Deploy and verify `ghcr.io/suraciii/*:<version>` on staging and/or hosted production.
+3. Dispatch `.github/workflows/release-promote.yml` with `tag=v<version>` (and `notify_deploy=false` if hosted production already runs `<version>`, or `true` to fire `neha-release-published`). `release-promote.yml` re-verifies tag provenance, all 23 draft assets, the Ed25519 manifest signature against `OFFICIAL_RELEASE_PUBKEY` (without mounting any signing key), and all 6 multi-architecture GHCR manifests, then promotes `:latest`/`:beta` and flips the Draft Release to Published with zero rebuild.
+
+Keep the unpromoted Draft window short once hosted servers run `<version>`, because Local Computers and clients fetch `manifest.json` from the published GitHub Release.
 
 ## Cutting a release
 
 For drafting user-facing bilingual release notes and walking through human confirmation before cutting, follow [release-neha](../.agents/skills/release-neha/SKILL.md).
 
-1. Prepare a version bump and cut both `CHANGELOG.md` and `CHANGELOG.zh-CN.md` when advancing to a new version:
+1. Prepare a version bump and cut both `CHANGELOG.md` and `CHANGELOG.zh-CN.md` on `main` or `release/<YYYY.M.N>`:
 
    ```bash
    just release-cut <version>
@@ -42,16 +60,33 @@ For drafting user-facing bilingual release notes and walking through human confi
    just release-notes <version> --previous-tag <prev-tag>
    ```
 
-2. Merge the release-cut PR to `main` (or push the matching `release/<YYYY.M.N>` branch, which is shared by Stable `vYYYY.M.N` and Beta `vYYYY.M.N-beta.K` tags) and wait for `CI` and `Cross-platform` to pass on the target commit.
+2. Land the commit on `main` (via reviewed PR) or push `release/<YYYY.M.N>` (shared by Stable `vYYYY.M.N` and Beta `vYYYY.M.N-beta.K` tags), and wait for `CI` and `Cross-platform` to pass on the target commit.
 3. Verify local and GitHub release readiness before tagging:
 
    ```bash
    just release-check --online
    ```
 
-4. Create and push the annotated release tag (`v<version>`) to trigger `.github/workflows/release.yml`:
+4. Publish via either mode:
+   - **Standard one-shot publish:** push the annotated tag to trigger `.github/workflows/release.yml` (publishes immediately once all builds and checks pass):
 
-   ```bash
-   git tag -a v<version> -m "Release v<version>"
-   git push origin v<version>
-   ```
+     ```bash
+     git tag -a v<version> -m "Release v<version>"
+     git push origin v<version>
+     ```
+
+   - **Progressive same-image rollout:** dispatch `.github/workflows/release.yml` on the verified branch (`main` or `release/<YYYY.M.N>`) with `keep_draft=true` (do not push the tag manually, because a tag push triggers immediate publishing; `release.yml` creates the annotated tag itself via `GITHUB_TOKEN` after verifying branch ancestry, green CI, and `Cargo.toml`):
+
+     ```bash
+     gh workflow run release.yml --ref <main|release/YYYY.M.N> -f tag=v<version> -f keep_draft=true
+     ```
+
+     After deploying and soaking `ghcr.io/suraciii/*:<version>`, promote the verified draft without rebuilding:
+
+     ```bash
+     gh workflow run release-promote.yml -f tag=v<version> -f notify_deploy=false
+     ```
+
+     Pass `-f notify_deploy=true` (the default) if the downstream deployment repository should deploy `<version>` upon promotion.
+
+5. If the release was cut on `release/<YYYY.M.N>`, open a docs-only PR syncing `CHANGELOG.md` and `CHANGELOG.zh-CN.md` back to `main`, and delete any superseded remote `release/*` branch.
