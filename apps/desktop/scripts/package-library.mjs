@@ -104,11 +104,32 @@ export function nightlyUpdateConfig(env = process.env, { platform = "win", signi
   const feedUrl =
     typeof env.NEHA_NIGHTLY_FEED_URL === "string" ? env.NEHA_NIGHTLY_FEED_URL.trim() : "";
   if (feedUrl === "") return null;
+  let parsedFeedUrl;
+  try {
+    parsedFeedUrl = new URL(feedUrl);
+  } catch {
+    throw new Error(`NEHA_NIGHTLY_FEED_URL is not a valid URL: ${feedUrl}`);
+  }
+  if (parsedFeedUrl.protocol !== "https:") {
+    throw new Error(`NEHA_NIGHTLY_FEED_URL must use https: ${feedUrl}`);
+  }
+  if (
+    parsedFeedUrl.username ||
+    parsedFeedUrl.password ||
+    parsedFeedUrl.search ||
+    parsedFeedUrl.hash ||
+    /[?#]/.test(feedUrl)
+  ) {
+    throw new Error(
+      `NEHA_NIGHTLY_FEED_URL must not include credentials, query, or fragment: ${feedUrl}`,
+    );
+  }
+  const normalizedFeedUrl = parsedFeedUrl.toString().replace(/\/+$/, "");
   if (platform === "darwin" && !(signing?.signed && signing?.notarize)) {
     return { publish: null };
   }
   return {
-    publish: [{ provider: "generic", url: feedUrl }],
+    publish: [{ provider: "generic", url: normalizedFeedUrl }],
     detectUpdateChannel: false,
   };
 }

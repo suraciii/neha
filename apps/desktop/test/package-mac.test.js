@@ -803,3 +803,24 @@ test("resolves the Nightly generic feed overlay only for signed and notarized ma
     unsigned.cleanup();
   }
 });
+
+test("rejects non-HTTPS or malformed Nightly feed URLs and normalizes trailing slashes", () => {
+  const nightly = (feedUrl) =>
+    library.nightlyUpdateConfig(
+      { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", NEHA_NIGHTLY_FEED_URL: feedUrl },
+      { platform: "darwin", signing: { signed: true, notarize: true } },
+    );
+  assert.deepEqual(nightly("https://updates.example/nightly/"), {
+    publish: [{ provider: "generic", url: "https://updates.example/nightly" }],
+    detectUpdateChannel: false,
+  });
+  for (const feedUrl of [
+    "http://updates.example/nightly",
+    "updates.example/nightly",
+    "https://updates.example/nightly?channel=nightly",
+    "https://updates.example/nightly#feed",
+    "https://user:secret@updates.example/nightly",
+  ]) {
+    assert.throws(() => nightly(feedUrl), undefined, feedUrl);
+  }
+});

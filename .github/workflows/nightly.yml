@@ -94,11 +94,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
-      NIGHTLY_R2_BUCKET: ${{ secrets.NIGHTLY_R2_BUCKET }}
-      NIGHTLY_R2_ENDPOINT: ${{ secrets.NIGHTLY_R2_ENDPOINT }}
-      NIGHTLY_R2_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_R2_ACCESS_KEY_ID }}
-      NIGHTLY_R2_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_R2_SECRET_ACCESS_KEY }}
+      NIGHTLY_R2_CONFIGURED: ${{ vars.NEHA_NIGHTLY_FEED_URL != '' && secrets.NIGHTLY_R2_BUCKET != '' && secrets.NIGHTLY_R2_ENDPOINT != '' && secrets.NIGHTLY_R2_ACCESS_KEY_ID != '' && secrets.NIGHTLY_R2_SECRET_ACCESS_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,8 +145,28 @@ jobs:
           NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          REQUIRE_WIN_SIGNING: ${{ vars.REQUIRE_WIN_SIGNING }}
         run: pnpm --dir apps/desktop package:win -- --profile release-fast
+
+      - name: Verify the Windows update manifest
+        shell: pwsh
+        env:
+          NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
+        run: |
+          $manifest = "apps/desktop/dist/win-unpacked/resources/app-update.yml"
+          if (-not (Test-Path $manifest)) { throw "the packaged update manifest is missing: $manifest" }
+          $feed = "$env:NEHA_NIGHTLY_FEED_URL".Trim() -replace '/+$', ''
+          if (-not $feed) {
+            Write-Host "No Nightly feed URL configured; skipping the generic provider check."
+            exit 0
+          }
+          $content = Get-Content -Raw $manifest
+          if (-not $content.Contains("provider: generic")) {
+            throw "the update manifest does not use the generic provider"
+          }
+          if (-not $content.Contains($feed)) {
+            throw "the update manifest does not point at $feed"
+          }
+          Write-Host "verified $manifest"
 
       - name: Upload the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -360,17 +376,18 @@ jobs:
           success() &&
           github.ref == 'refs/heads/main' &&
           github.event_name != 'pull_request' &&
-          env.NEHA_NIGHTLY_FEED_URL != '' &&
-          env.NIGHTLY_R2_BUCKET != '' &&
-          env.NIGHTLY_R2_ENDPOINT != '' &&
-          env.NIGHTLY_R2_ACCESS_KEY_ID != '' &&
-          env.NIGHTLY_R2_SECRET_ACCESS_KEY != ''
+          env.NIGHTLY_R2_CONFIGURED == 'true'
         shell: bash
         env:
+          NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
+          NIGHTLY_R2_BUCKET: ${{ secrets.NIGHTLY_R2_BUCKET }}
+          NIGHTLY_R2_ENDPOINT: ${{ secrets.NIGHTLY_R2_ENDPOINT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
           AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           VERSION: ${{ needs.changes.outputs.version }}
         run: |
           set -euo pipefail
@@ -378,11 +395,11 @@ jobs:
             echo "::error::AWS CLI is required to publish the Nightly feed."
             exit 1
           }
-          feed="${NEHA_NIGHTLY_FEED_URL%/}"
+          feed="$NEHA_NIGHTLY_FEED_URL"
+          while [ "${feed%/}" != "$feed" ]; do feed="${feed%/}"; done
           case "$feed" in
             https://*) host_path="${feed#https://}" ;;
-            http://*) host_path="${feed#http://}" ;;
-            *) echo "::error::NEHA_NIGHTLY_FEED_URL must be an http(s) URL"; exit 1 ;;
+            *) echo "::error::NEHA_NIGHTLY_FEED_URL must be an https:// URL"; exit 1 ;;
           esac
           case "$host_path" in
             */*) prefix="${host_path#*/}/" ;;
@@ -396,7 +413,7 @@ jobs:
           test -f "$dist/$installer"
           test -f "$dist/$blockmap"
           test -f "$dist/latest.yml"
-          grep -Eq "^version: ['\"]?${VERSION}['\"]?$" "$dist/latest.yml"
+          tr -d '\r' < "$dist/latest.yml" | grep -Eq "^version: ['\"]?${VERSION}['\"]?$"
 
           # Step 1: upload immutable versioned binaries and blockmaps first.
           aws --endpoint-url "$endpoint" s3 cp "$dist/$installer" "s3://$bucket/${prefix}${installer}" \
@@ -428,18 +445,20 @@ jobs:
             echo "::warning::Could not parse Windows Nightly versions; skipping retention cleanup."
             exit 0
           fi
-          keep="$(printf '%s\n' "$versions" | awk -F'[.-]' '{print $3 "\t" $0}' | sort -k1,1nr | head -n 5 | cut -f2)"
+          keep="$(printf '%s\n' "$versions" | awk -F'[.-]' '{print $3 "\t" $0}' | sort -k1,1nr | awk 'NR <= 5 { print $2 }')"
           while IFS= read -r key; do
             [ -n "$key" ] || continue
             rel="${key#"$prefix"}"
             version="$(printf '%s\n' "$rel" | sed -nE 's/^Neha-Setup-(0\.0\.[1-9][0-9]*-ci\.g[0-9a-f]+)\.exe(\.blockmap)?$/\1/p')"
             [ -n "$version" ] || continue
-            if printf '%s\n' "$keep" | grep -Fxq "$version"; then continue; fi
-            if printf '%s\n' "$protected" | grep -Fxq "$rel" || printf '%s\n' "$protected" | grep -Fxq "${rel%.blockmap}"; then
+            if grep -Fxq "$version" <<< "$keep"; then continue; fi
+            if grep -Fxq "$rel" <<< "$protected" || grep -Fxq "${rel%.blockmap}" <<< "$protected"; then
               continue
             fi
             echo "Removing old Nightly asset: $key"
-            aws --endpoint-url "$endpoint" s3 rm "s3://$bucket/$key" --only-show-errors
+            if ! aws --endpoint-url "$endpoint" s3 rm "s3://$bucket/$key" --only-show-errors; then
+              echo "::warning::Failed to remove old Nightly asset: $key"
+            fi
           done <<< "$keys"
 
   macos:
@@ -457,11 +476,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
-      NIGHTLY_R2_BUCKET: ${{ secrets.NIGHTLY_R2_BUCKET }}
-      NIGHTLY_R2_ENDPOINT: ${{ secrets.NIGHTLY_R2_ENDPOINT }}
-      NIGHTLY_R2_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_R2_ACCESS_KEY_ID }}
-      NIGHTLY_R2_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_R2_SECRET_ACCESS_KEY }}
+      NIGHTLY_R2_CONFIGURED: ${{ vars.NEHA_NIGHTLY_FEED_URL != '' && secrets.NIGHTLY_R2_BUCKET != '' && secrets.NIGHTLY_R2_ENDPOINT != '' && secrets.NIGHTLY_R2_ACCESS_KEY_ID != '' && secrets.NIGHTLY_R2_SECRET_ACCESS_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -602,8 +617,10 @@ jobs:
           if [ "$update_manifest" = "true" ]; then
             test -f "$app/Contents/Resources/app-update.yml"
             if [ -n "${NEHA_NIGHTLY_FEED_URL:-}" ]; then
+              feed="$NEHA_NIGHTLY_FEED_URL"
+              while [ "${feed%/}" != "$feed" ]; do feed="${feed%/}"; done
               grep -Fq "provider: generic" "$app/Contents/Resources/app-update.yml"
-              grep -Fq "$NEHA_NIGHTLY_FEED_URL" "$app/Contents/Resources/app-update.yml"
+              grep -Fq "$feed" "$app/Contents/Resources/app-update.yml"
             fi
           else
             test ! -e "$app/Contents/Resources/app-update.yml"
@@ -778,29 +795,35 @@ jobs:
           success() &&
           github.ref == 'refs/heads/main' &&
           github.event_name != 'pull_request' &&
-          env.NEHA_NIGHTLY_FEED_URL != '' &&
-          env.NIGHTLY_R2_BUCKET != '' &&
-          env.NIGHTLY_R2_ENDPOINT != '' &&
-          env.NIGHTLY_R2_ACCESS_KEY_ID != '' &&
-          env.NIGHTLY_R2_SECRET_ACCESS_KEY != ''
+          env.NIGHTLY_R2_CONFIGURED == 'true'
         shell: bash
         env:
+          NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
+          NIGHTLY_R2_BUCKET: ${{ secrets.NIGHTLY_R2_BUCKET }}
+          NIGHTLY_R2_ENDPOINT: ${{ secrets.NIGHTLY_R2_ENDPOINT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
           AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           VERSION: ${{ needs.changes.outputs.version }}
         run: |
           set -euo pipefail
+          dist="apps/desktop/dist"
+          if [ ! -f "$dist/latest-mac.yml" ]; then
+            echo "::notice::No latest-mac.yml for this unsigned or unnotarized macOS Nightly; skipping R2 feed publish."
+            exit 0
+          fi
           command -v aws >/dev/null 2>&1 || {
             echo "::error::AWS CLI is required to publish the Nightly feed."
             exit 1
           }
-          feed="${NEHA_NIGHTLY_FEED_URL%/}"
+          feed="$NEHA_NIGHTLY_FEED_URL"
+          while [ "${feed%/}" != "$feed" ]; do feed="${feed%/}"; done
           case "$feed" in
             https://*) host_path="${feed#https://}" ;;
-            http://*) host_path="${feed#http://}" ;;
-            *) echo "::error::NEHA_NIGHTLY_FEED_URL must be an http(s) URL"; exit 1 ;;
+            *) echo "::error::NEHA_NIGHTLY_FEED_URL must be an https:// URL"; exit 1 ;;
           esac
           case "$host_path" in
             */*) prefix="${host_path#*/}/" ;;
@@ -808,7 +831,6 @@ jobs:
           esac
           bucket="$NIGHTLY_R2_BUCKET"
           endpoint="$NIGHTLY_R2_ENDPOINT"
-          dist="apps/desktop/dist"
           zip="Neha-${VERSION}-mac-arm64.zip"
           dmg="Neha-${VERSION}-mac-arm64.dmg"
           test -f "$dist/$zip"
@@ -820,14 +842,10 @@ jobs:
             aws --endpoint-url "$endpoint" s3 cp "$dist/$name" "s3://$bucket/${prefix}${name}" \
               --cache-control "public, max-age=31536000, immutable"
           done
-          # Step 2: overwrite the platform pointer last when an update manifest exists.
-          if [ -f "$dist/latest-mac.yml" ]; then
-            grep -Eq "^version: ['\"]?${VERSION}['\"]?$" "$dist/latest-mac.yml"
-            aws --endpoint-url "$endpoint" s3 cp "$dist/latest-mac.yml" "s3://$bucket/${prefix}latest-mac.yml" \
-              --cache-control "no-cache"
-          else
-            echo "::notice::No latest-mac.yml for this unsigned macOS Nightly; leaving the feed pointer unchanged."
-          fi
+          # Step 2: overwrite the platform pointer last.
+          grep -Eq "^version: ['\"]?${VERSION}['\"]?$" "$dist/latest-mac.yml"
+          aws --endpoint-url "$endpoint" s3 cp "$dist/latest-mac.yml" "s3://$bucket/${prefix}latest-mac.yml" \
+            --cache-control "no-cache"
 
           # Retain the newest five macOS versions and protect the pointer's files.
           pointer="$(aws --endpoint-url "$endpoint" s3 cp "s3://$bucket/${prefix}latest-mac.yml" - 2>/dev/null || true)"
@@ -850,18 +868,20 @@ jobs:
             echo "::warning::Could not parse macOS Nightly versions; skipping retention cleanup."
             exit 0
           fi
-          keep="$(printf '%s\n' "$versions" | awk -F'[.-]' '{print $3 "\t" $0}' | sort -k1,1nr | head -n 5 | cut -f2)"
+          keep="$(printf '%s\n' "$versions" | awk -F'[.-]' '{print $3 "\t" $0}' | sort -k1,1nr | awk 'NR <= 5 { print $2 }')"
           while IFS= read -r key; do
             [ -n "$key" ] || continue
             rel="${key#"$prefix"}"
             version="$(printf '%s\n' "$rel" | sed -nE 's/^Neha-(0\.0\.[1-9][0-9]*-ci\.g[0-9a-f]+)-mac-arm64\.(zip|dmg)(\.blockmap)?$/\1/p')"
             [ -n "$version" ] || continue
-            if printf '%s\n' "$keep" | grep -Fxq "$version"; then continue; fi
-            if printf '%s\n' "$protected" | grep -Fxq "$rel" || printf '%s\n' "$protected" | grep -Fxq "${rel%.blockmap}"; then
+            if grep -Fxq "$version" <<< "$keep"; then continue; fi
+            if grep -Fxq "$rel" <<< "$protected" || grep -Fxq "${rel%.blockmap}" <<< "$protected"; then
               continue
             fi
             echo "Removing old Nightly asset: $key"
-            aws --endpoint-url "$endpoint" s3 rm "s3://$bucket/$key" --only-show-errors
+            if ! aws --endpoint-url "$endpoint" s3 rm "s3://$bucket/$key" --only-show-errors; then
+              echo "::warning::Failed to remove old Nightly asset: $key"
+            fi
           done <<< "$keys"
 
       - name: Remove the notarization key
