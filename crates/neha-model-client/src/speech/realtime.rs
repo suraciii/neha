@@ -908,6 +908,25 @@ async fn stt_task(
                                 }
                             }
                         }
+                        Some(SttFrame::DeepgramUtteranceEnd) => {
+                            if !deepgram_turn.text.is_empty() {
+                                let text = deepgram_turn.finish("");
+                                let duration_ms = final_duration(
+                                    vad,
+                                    &mut committed,
+                                    &mut since_final_bytes,
+                                    &mut speech_starts,
+                                    vad_audio_bytes,
+                                );
+                                let _ = events.send(SttEvent::Final { text, duration_ms });
+                                let _ = events.send(SttEvent::SpeechStopped);
+                                if close_after_final {
+                                    break Ok(());
+                                }
+                            } else {
+                                let _ = events.send(SttEvent::SpeechStopped);
+                            }
+                        }
                         Some(SttFrame::ItemFailed(error)) => {
                             if vad {
                                 // One item failed; the session and its next
@@ -1142,6 +1161,9 @@ enum SttFrame {
     Final(String),
     /// One Deepgram `Results` frame, accumulated into the turn by the task.
     Deepgram(DeepgramResult),
+    /// Deepgram's `UtteranceEnd` marker: flushes any accumulated finalized
+    /// segments before announcing speech stopped.
+    DeepgramUtteranceEnd,
     ItemFailed(ModelError),
     Finished,
     Failed(ModelError),
@@ -1204,7 +1226,7 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     match kind {
         "Results" => return deepgram_results(value),
         "SpeechStarted" => return Some(SttFrame::SpeechStarted),
-        "UtteranceEnd" => return Some(SttFrame::SpeechStopped),
+        "UtteranceEnd" => return Some(SttFrame::DeepgramUtteranceEnd),
         "Error" => return Some(SttFrame::Failed(deepgram_error(value, secrets))),
         "CloseStream" => return Some(SttFrame::Finished),
         "Metadata" => return None,

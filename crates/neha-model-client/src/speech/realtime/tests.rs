@@ -2536,7 +2536,7 @@ fn deepgram_frames_map_results_speech_and_errors() {
             &json!({"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 1.0}),
             &secrets
         ),
-        Some(SttFrame::SpeechStopped)
+        Some(SttFrame::DeepgramUtteranceEnd)
     ));
     assert!(
         stt_frame(
@@ -2571,4 +2571,96 @@ fn deepgram_frames_map_results_speech_and_errors() {
     assert_eq!(turn.finish("world"), "hello world");
     assert_eq!(turn.finish(""), "");
     assert_eq!(turn.finish("again"), "again");
+}
+
+#[tokio::test]
+async fn deepgram_utterance_end_flushes_accumulated_segments_and_skips_empty_silence() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let first = next_binary(&mut socket, &seen).await;
+        assert_eq!(first, ramp());
+        // Turn 1: finalized window without speech_final, then UtteranceEnd.
+        send_json(&mut socket, &json!({"type": "SpeechStarted"})).await;
+        let rest = read_binary_at_least(&mut socket, &seen, ramp().len()).await;
+        assert_eq!(rest, ramp());
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": "hello"}]},
+                "is_final": true,
+                "speech_final": false,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": "world"}]},
+                "is_final": true,
+                "speech_final": false,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 1.0}),
+        )
+        .await;
+
+        // Turn 2: empty finalized silence followed by UtteranceEnd must NOT emit Final.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": ""}]},
+                "is_final": true,
+                "speech_final": false,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 2.0}),
+        )
+        .await;
+
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(&mut socket, &json!({"type": "CloseStream"})).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = deepgram_request(&base);
+    request.turn_detection = Some(SttTurnDetection::ServerVad);
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    session.send_pcm16(&ramp());
+    assert_eq!(partial(next_stt(session.events()).await), "hello");
+    assert_eq!(partial(next_stt(session.events()).await), "hello world");
+    // UtteranceEnd flushes the accumulated segments as Final, then SpeechStopped.
+    let (text, duration_ms) = final_(next_stt(session.events()).await);
+    assert_eq!(text, "hello world");
+    assert!(duration_ms.is_some());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStopped
+    ));
+    // Empty silence + UtteranceEnd emits only SpeechStopped, never an empty Final.
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStopped
+    ));
+
+    session.finish();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
 }

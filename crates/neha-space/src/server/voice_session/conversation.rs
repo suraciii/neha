@@ -203,6 +203,19 @@ impl Conversation {
     /// conversation opened. The frames follow `ready`, so the client has a
     /// session to attach them to.
     pub(super) async fn announce_hydrated_waits(&mut self) {
+        let controlled = crate::commands::screen_control_snapshot(
+            &self.server.command_context().workspace_env(),
+            self.account.id,
+            self.bot,
+        )
+        .is_some_and(|snapshot| snapshot.controlled);
+        if controlled {
+            self.send(text_frame(VoiceServerFrame::ScreenControl {
+                controlled: true,
+                open_screen: false,
+            }))
+            .await;
+        }
         if self.waiting.is_empty() {
             return;
         }
@@ -1144,7 +1157,10 @@ impl Conversation {
     /// Handles one record event of the Space, following this Chat's Runs.
     pub(super) async fn on_record_event(&mut self, event: Arc<Event>) {
         if event.kind == EventKind::ScreenControl {
-            if id_at(&event.data, "bot") == Some(self.bot)
+            if id_at(&event.data, "controller") == Some(self.account.id)
+                && let Some(event_bot) = id_at(&event.data, "bot")
+                && (event_bot == self.bot
+                    || record_tail::same_local_screen(&self.server.state, self.bot, event_bot))
                 && let Some(action) = str_at(&event.data, "action")
             {
                 self.send(text_frame(VoiceServerFrame::ScreenControl {
