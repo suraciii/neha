@@ -859,6 +859,61 @@ describe("the composer's voice conversation entry", () => {
     expect(screen.view.getByRole("button", { name: "Hang up" })).toBeTruthy();
   });
 
+  it("restarts a failed voice session on a Companion start event while leaving a live session alone", async () => {
+    const screen = mount();
+    const firstHandled = vi.fn();
+    flush(() =>
+      window.dispatchEvent(
+        new CustomEvent(COMPANION_START_VOICE_EVENT, {
+          detail: { botId: "b1", onHandled: firstHandled },
+        }),
+      ),
+    );
+    await waitFor(() => expect(firstHandled).toHaveBeenCalledTimes(1));
+    expect(opened).toHaveLength(1);
+    const first = latestSession();
+    const callbacks = first.options.callbacks as VoiceSessionCallbacks;
+
+    // A live session stays untouched when another Companion start arrives.
+    flush(() => callbacks.onPhase?.("listening"));
+    const liveHandled = vi.fn();
+    flush(() =>
+      window.dispatchEvent(
+        new CustomEvent(COMPANION_START_VOICE_EVENT, {
+          detail: { botId: "b1", onHandled: liveHandled },
+        }),
+      ),
+    );
+    expect(liveHandled).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveLength(1);
+    expect(first.session.hangUp).not.toHaveBeenCalled();
+
+    // Once the session fails, a Companion start recovers by opening a fresh one.
+    const failure = { kind: "network" as const, recoverable: true };
+    flush(() => {
+      callbacks.onError?.(failure);
+      callbacks.onPhase?.("failed");
+      callbacks.onClose?.({ reason: "failed", failure });
+    });
+    expect(screen.view.getByRole("alert").textContent).toContain(
+      t("chatActions.voiceDock.sessionFailed"),
+    );
+
+    const retryHandled = vi.fn();
+    flush(() =>
+      window.dispatchEvent(
+        new CustomEvent(COMPANION_START_VOICE_EVENT, {
+          detail: { botId: "b1", onHandled: retryHandled },
+        }),
+      ),
+    );
+    await waitFor(() => expect(opened).toHaveLength(2));
+    expect(retryHandled).toHaveBeenCalledTimes(1);
+    expect(first.session.hangUp).toHaveBeenCalled();
+    expect(opened[1]?.session.start).toHaveBeenCalledTimes(1);
+    expect(screen.view.getByRole("button", { name: "Hang up" })).toBeTruthy();
+  });
+
   it("tracks IME composition on the Group composer field", () => {
     const onComposingChange = vi.fn();
     const screen = mount({ group: baseGroup, onComposingChange });

@@ -193,36 +193,37 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   // before sign-out from acting in the next session.
   let sessionToken = {};
   let dictationSeq = 0;
-  let voiceStartSeq = 0;
   let lastCompanionSnapshot: CompanionSnapshotPayload | null = null;
   let dictationAbortController: AbortController | null = null;
-  const pendingCompanionStarts = new Set<() => void>();
-  const pendingVoiceStarts = new Set<() => void>();
-  function cancelPendingVoiceStarts(): void {
-    voiceStartSeq += 1;
-    for (const cancel of pendingVoiceStarts) cancel();
-    pendingVoiceStarts.clear();
+  let disposed = false;
+  const startTokens: Record<"voice" | "dictation", number> = { voice: 0, dictation: 0 };
+  const cancelPendingStart: Record<"voice" | "dictation", (() => void) | null> = {
+    voice: null,
+    dictation: null,
+  };
+  function cancelCompanionStart(kind: "voice" | "dictation"): void {
+    startTokens[kind] += 1;
+    const cancel = cancelPendingStart[kind];
+    cancelPendingStart[kind] = null;
+    cancel?.();
   }
   onCleanup(() => {
-    cancelPendingVoiceStarts();
-    for (const cancel of pendingCompanionStarts) cancel();
-    pendingCompanionStarts.clear();
+    disposed = true;
+    cancelCompanionStart("voice");
+    cancelCompanionStart("dictation");
   });
 
-  function dispatchCompanionStart(eventName: string, botId: string): void {
+  function dispatchCompanionStart(
+    kind: "voice" | "dictation",
+    eventName: string,
+    botId: string,
+  ): void {
+    const prior = cancelPendingStart[kind];
+    cancelPendingStart[kind] = null;
+    prior?.();
     let settled = false;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const isVoice = eventName === COMPANION_START_VOICE_EVENT;
-    const cancel = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      settled = true;
-      pendingCompanionStarts.delete(cancel);
-      if (isVoice) pendingVoiceStarts.delete(cancel);
-    };
     const finish = () => {
       if (settled) return;
       settled = true;
@@ -230,11 +231,11 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         clearTimeout(timer);
         timer = null;
       }
-      pendingCompanionStarts.delete(cancel);
-      if (isVoice) pendingVoiceStarts.delete(cancel);
+      if (cancelPendingStart[kind] === finish) {
+        cancelPendingStart[kind] = null;
+      }
     };
-    pendingCompanionStarts.add(cancel);
-    if (isVoice) pendingVoiceStarts.add(cancel);
+    cancelPendingStart[kind] = finish;
     const attempt = () => {
       if (settled) return;
       attempts += 1;
@@ -833,17 +834,21 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
     if (command.type === "startVoice" || command.type === "startDictation") {
-      const isVoice = command.type === "startVoice";
-      const eventName = isVoice ? COMPANION_START_VOICE_EVENT : COMPANION_START_DICTATION_EVENT;
-      if (isVoice) cancelPendingVoiceStarts();
-      const startSeq = isVoice ? voiceStartSeq : 0;
+      const kind = command.type === "startVoice" ? "voice" : "dictation";
+      const eventName =
+        command.type === "startVoice"
+          ? COMPANION_START_VOICE_EVENT
+          : COMPANION_START_DICTATION_EVENT;
+      cancelCompanionStart(kind);
+      const token = startTokens[kind];
+      const isStale = () =>
+        disposed || startTokens[kind] !== token || deps.shellState.account === null;
       void (async () => {
         const chat = await ensureChatForBot(command.botId);
-        if (isVoice && startSeq !== voiceStartSeq) return;
+        if (isStale()) return;
         if (chat) await deps.openChat(chat, null);
-        if (isVoice && startSeq !== voiceStartSeq) return;
-        if (deps.shellState.account === null) return;
-        dispatchCompanionStart(eventName, command.botId);
+        if (isStale()) return;
+        dispatchCompanionStart(kind, eventName, command.botId);
       })();
       return;
     }
@@ -856,7 +861,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     if (command.type === "stopVoice") {
       // Stopping the call leaves the Bot's Run and any waiting Card alone;
       // the Composer closes the Dock through the session's normal onClose.
-      cancelPendingVoiceStarts();
+      cancelCompanionStart("voice");
       cancelVoicePreflight();
       stopVoiceSession();
     }
@@ -869,7 +874,6 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     (signedOut) => {
       if (!signedOut) return;
       sessionToken = {};
-      cancelPendingVoiceStarts();
       activeSend = null;
       inFlightSends.clear();
       trackedRunId = null;
@@ -878,8 +882,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       awaitingRunId = false;
       pendingRunEvents = [];
       lastPromptSummary = "";
-      for (const cancel of pendingCompanionStarts) cancel();
-      pendingCompanionStarts.clear();
+      cancelCompanionStart("voice");
+      cancelCompanionStart("dictation");
       abortActiveDictation();
       cancelVoicePreflight();
       stopVoiceSession();
