@@ -572,7 +572,7 @@ const CONTAINER_OFFICE_PYTHON: &str = "/usr/bin/python3";
 /// stripped with every other `NEHA_*` entry, then the verified interpreter is
 /// set from [`super::super::office_runtime::managed_office_python`] after the
 /// request environment.
-pub(super) fn is_neha_env_key(key: &OsStr) -> bool {
+pub(in super::super) fn is_neha_env_key(key: &OsStr) -> bool {
     key.as_encoded_bytes()
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"NEHA_"))

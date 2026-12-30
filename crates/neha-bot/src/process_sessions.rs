@@ -2356,6 +2356,7 @@ mod tests {
                 text: "new".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk {
                 cursor: 12,
@@ -2363,6 +2364,7 @@ mod tests {
                 text: "er".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             exited: false,
             exit_code: None,
@@ -2408,6 +2410,7 @@ mod tests {
                 text: delivered,
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2454,6 +2457,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2478,6 +2482,7 @@ mod tests {
                 text: format!("{suffix}xxxx"),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: true,
@@ -2517,6 +2522,7 @@ mod tests {
                 text: part1.to_owned(),
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2547,6 +2553,7 @@ mod tests {
                 text: format!("{part2}xxxx"),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: true,
@@ -2591,6 +2598,7 @@ mod tests {
                 text: "1234567890s1234567890s".to_owned(),
                 lost_bytes: 1,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -2624,6 +2632,7 @@ mod tests {
                 text: "1234567890s".to_owned(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: true,
@@ -2734,6 +2743,7 @@ mod tests {
                 text: "hello".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: neha::computer::Chunk {
                 cursor: 7,
@@ -2741,6 +2751,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             exited: false,
             exit_code: None,
@@ -2806,6 +2817,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             stderr: neha::computer::Chunk {
                 cursor: 7,
@@ -2813,6 +2825,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: true,
+                full_output_path: None,
             },
             exited: true,
             exit_code: Some(0),
@@ -3021,6 +3034,7 @@ mod tests {
                 text: "hello".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk {
                 cursor: 7,
@@ -3028,6 +3042,7 @@ mod tests {
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             exited: false,
             exit_code: None,
@@ -3077,6 +3092,7 @@ mod tests {
                         text: secret[..half].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3130,6 +3146,7 @@ mod tests {
                         text: secret[half..].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3169,6 +3186,7 @@ mod tests {
                         text: secret[..half].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3215,6 +3233,7 @@ mod tests {
                         text: "xyz".to_owned(),
                         lost_bytes: 0,
                         at_end: false,
+                        full_output_path: None,
                     },
                     stderr: Chunk::default(),
                     exited: false,
@@ -3287,6 +3306,7 @@ mod tests {
                 text: "ok".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
+                full_output_path: None,
             },
             stderr: Chunk::default(),
             exited: false,
@@ -3355,6 +3375,7 @@ mod tests {
                     text: piece.to_owned(),
                     lost_bytes: 0,
                     at_end: index == 399,
+                    full_output_path: None,
                 },
                 stderr: Chunk::default(),
                 exited: index == 399,
@@ -3384,5 +3405,44 @@ mod tests {
             (computer_cursor, 0),
             "the final cursor accounts for every raw byte exactly once"
         );
+    }
+
+    #[test]
+    fn windowed_preserves_full_output_path_on_evicted_chunk() {
+        use neha::computer::{Chunk, ProcessReply};
+
+        let scrubber = crate::run::redaction::Scrubbed::new(None, &[]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let reply = ProcessReply {
+            watch_id: None,
+            session: "session-spilled".to_owned(),
+            stdout: Chunk {
+                cursor: 0,
+                next_cursor: 1030,
+                text: "tail\n!".to_owned(),
+                lost_bytes: 1024,
+                at_end: true,
+                full_output_path: Some(".neha-outputs/session-spilled.stdout.log".to_owned()),
+            },
+            stderr: Chunk::default(),
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+            conversation: None,
+        };
+        let windowed = sessions
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
+            .expect("windowed preserves spill pointer");
+        assert_eq!(
+            windowed.stdout.full_output_path.as_deref(),
+            Some(".neha-outputs/session-spilled.stdout.log")
+        );
+        assert_eq!(windowed.stdout.lost_bytes, 1024);
+        assert_eq!(windowed.stderr.full_output_path, None);
     }
 }

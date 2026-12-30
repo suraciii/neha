@@ -38,6 +38,7 @@ mod fs;
 pub(crate) use fs::normalize_dos_path;
 pub mod mcp;
 pub mod office_runtime;
+mod output_spill;
 mod process;
 mod process_sessions;
 #[cfg(unix)]
