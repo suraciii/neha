@@ -23,6 +23,69 @@ pub const MAX_REPLIES_BYTES: usize = 16 * 1024;
 /// The longest business session id one agent may name.
 pub const MAX_SESSION_ID_BYTES: usize = 128;
 
+/// Why a conversation view has no structured turn to answer with.
+pub const CONVERSATION_NOT_AGENT_NOTE: &str = "This session does not run a recognized coding agent, so it has no structured coding conversation. Read its raw output with process_read view: \"stream\".";
+/// Why a Computer returned no structured conversation for a session.
+pub const CONVERSATION_UNAVAILABLE_NOTE: &str = "This Computer returned no structured coding conversation for this session. Read its raw output with process_read view: \"stream\".";
+/// Why an older Computer cannot answer the conversation view.
+pub const CONVERSATION_OLD_COMPUTER_NOTE: &str = "This Computer cannot read a structured coding conversation because its software is older. Read its raw output with process_read view: \"stream\".";
+/// Why a recorded turn has no prompt or reply.
+pub const CONVERSATION_NO_TURN_NOTE: &str = "The coding agent exited before recording a turn in its transcript, so there is no prompt or reply. Read its raw output with process_read view: \"stream\".";
+/// Why a finished turn has a prompt but no reply.
+pub const CONVERSATION_NO_REPLY_NOTE: &str = "The coding agent recorded an instruction but no natural-language reply for this turn. Read its raw output with process_read view: \"stream\".";
+/// Why a turn has neither a prompt nor a reply.
+pub const CONVERSATION_NO_CONTENT_NOTE: &str = "The coding agent recorded no natural-language prompt or reply for this turn. Read its raw output with process_read view: \"stream\".";
+/// The non-blocking reminder for a coding-agent command that masks its exit code.
+pub const EXIT_CODE_MASKED_NOTE: &str = "A trailing command such as `; echo \"EXIT=$?\"` replaces the coding agent's exit code with 0, hiding failures; run the agent directly and read its result with process_read(view: \"conversation\").";
+
+/// Builds the conversation-view reply a Computer cannot answer with a turn.
+///
+/// The reply keeps the normal `ProcessReply` shape and carries a readable
+/// explanation in `note` instead of an empty conversation object.
+#[must_use]
+pub fn unavailable_conversation_reply(session: &str, note: &str) -> crate::computer::ProcessReply {
+    crate::computer::ProcessReply {
+        session: session.to_owned(),
+        stdout: Default::default(),
+        stderr: Default::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: false,
+        screen: None,
+        conversation: None,
+        written: 0,
+        note: Some(note.to_owned()),
+        watch_id: None,
+    }
+}
+
+/// Returns the degradation note for a turn with no natural-language content.
+///
+/// A turn with replies needs no note. An exited turn with only a prompt or
+/// neither field points the Bot at the raw stream; a running turn with a
+/// prompt is still structured enough to answer without one.
+#[must_use]
+pub fn conversation_degradation_note(
+    turn: &CodingConversationTurn,
+    exited: bool,
+) -> Option<&'static str> {
+    if turn.no_turn_recorded {
+        return Some(CONVERSATION_NO_TURN_NOTE);
+    }
+    if turn.replies.iter().any(|reply| !reply.trim().is_empty()) {
+        return None;
+    }
+    let has_prompt = turn
+        .prompt
+        .as_deref()
+        .is_some_and(|prompt| !prompt.trim().is_empty());
+    if !has_prompt {
+        return Some(CONVERSATION_NO_CONTENT_NOTE);
+    }
+    exited.then_some(CONVERSATION_NO_REPLY_NOTE)
+}
+
 /// The agent that produced one conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]

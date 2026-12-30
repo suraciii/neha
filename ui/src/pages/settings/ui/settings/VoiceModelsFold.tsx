@@ -180,12 +180,15 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
   // Only the speech Models and the Providers that own them decide the voice
   // answer. Their own names and enabled state are the whole fingerprint, so a
   // Chat Model's switch never asks the voice routes anything.
-  const speechRoles = createMemo(() => (props.models ?? []).filter((model) => model.speech));
+  const speechRoles = createMemo(() =>
+    (props.models ?? []).filter((model) => Boolean(model.speech || model.realtime)),
+  );
   const registry = createMemo(() => {
     const owners = new Set(speechRoles().map((model) => model.provider));
     return [
       ...speechRoles().map(
-        (model) => `${model.id}:${model.speech ?? ""}:${modelEnabled(model) ? "on" : "off"}`,
+        (model) =>
+          `${model.id}:${model.speech ?? ""}:${model.realtime ?? ""}:${modelEnabled(model) ? "on" : "off"}`,
       ),
       ...(props.providers ?? [])
         .filter((provider) => owners.has(provider.id))

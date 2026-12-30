@@ -933,14 +933,11 @@ impl ProcessManager {
     /// Reads one session's output, waiting up to `wait` (capped at [`MAX_WAIT`])
     /// for new output or, when `wait_for_exit` is true, for the process to exit.
     ///
-    /// `view` selects the raw streams or the rendered terminal. A screen read
-    /// touches no cursor: it answers what the terminal shows now and leaves the
-    /// stream boundary exactly where it was. A read may also arm or spend a
-    /// one-shot watch in the same call.
-    ///
-    /// A conversation view is refused here: it is a snapshot of the whole
-    /// retained stream, not a cursor page, so it is asked for with
-    /// [`peek`](Self::peek) instead.
+    /// `view` selects the raw streams, the rendered terminal, or the coding
+    /// agent's natural-language conversation. A screen or conversation read
+    /// touches no cursor: it answers the snapshot now and leaves the stream
+    /// boundary exactly where it was. A read may also arm or spend a one-shot
+    /// watch in the same call.
     #[allow(clippy::too_many_arguments)]
     pub async fn read<'a>(
         &self,
@@ -953,22 +950,27 @@ impl ProcessManager {
         watch: Option<WatchUpdate>,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner.into(), session)?;
-        if view == ProcessReadView::Conversation {
-            return Err(
-                "a conversation read is a snapshot and does not wait; use a peek".to_owned(),
-            );
-        }
         // Every validation and the whole wait come before the watch change: a
         // read the session refuses must leave the armed watch exactly as it
         // found it, so a retry does not spend a wake the caller never got.
         if !view.is_stream() {
             if wait_for_exit {
-                return Err(
-                    "a screen read shows the screen now and does not wait for exit; read the stream to wait"
-                        .to_owned(),
-                );
+                return Err(match view {
+                    ProcessReadView::Conversation => {
+                        "a conversation read is a snapshot and does not wait for exit; read the stream to wait"
+                            .to_owned()
+                    }
+                    ProcessReadView::Screen | ProcessReadView::Stream => {
+                        "a screen read shows the screen now and does not wait for exit; read the stream to wait"
+                            .to_owned()
+                    }
+                });
             }
-            let mut reply = session.screen_reply()?;
+            let mut reply = match view {
+                ProcessReadView::Screen => session.screen_reply()?,
+                ProcessReadView::Conversation => session.conversation_reply().await?,
+                ProcessReadView::Stream => unreachable!("a stream view waits above"),
+            };
             // A read that reaches a session which just ended still answers
             // what it read; only the watch it asked to arm is refused, and
             // the reply carries the exit that explains why.

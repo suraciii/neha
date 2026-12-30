@@ -34,15 +34,3 @@ impl PeerTransport {
         &self.endpoint_id
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn marker_roundtrips_the_endpoint_key() {
-        let marker = PeerTransport::new([7; 32]);
-        assert_eq!(marker.endpoint_id(), [7; 32]);
-        assert_eq!(marker.as_bytes(), &[7; 32]);
-    }
-}

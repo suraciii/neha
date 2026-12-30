@@ -421,7 +421,8 @@
   /* A native web activity row: the same quiet line as a tool action, with a
      search or globe mark in place of a status dot, and its sources folded
      under a smaller trigger so the row reads as one unit. */
-  .activity__web-mark {
+  .activity__web-mark,
+  .activity__app-mark {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -429,6 +430,18 @@
     width: var(--sp-4);
     height: var(--sp-4);
     color: var(--ink-4);
+  }
+
+  .activity__app-mark--running {
+    color: var(--accent-2);
+  }
+
+  .activity__app-mark--succeeded {
+    color: var(--success);
+  }
+
+  .activity__app-mark--failed {
+    color: var(--danger);
   }
 
   .activity__sources {

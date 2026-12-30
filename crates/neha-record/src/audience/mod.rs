@@ -511,6 +511,9 @@ pub struct Visibility {
     pub readable_runs: HashSet<Id>,
     /// The Conversation that holds each Approval.
     pub approval_conversations: HashMap<Id, Id>,
+    /// The routing facts of each Approval named by a record page, so terminal
+    /// projections resolve the same direct responder as `approval_list`.
+    pub approval_facts: HashMap<Id, ApprovalAudienceFacts>,
     /// The Conversation that holds each Run.
     pub run_conversations: HashMap<Id, Id>,
     /// The Subagent title of each Run that has one.
@@ -534,6 +537,19 @@ pub struct Visibility {
     /// recorded Home Computer is not Local. Absent when neither the Run nor
     /// its recorded Computer names a known machine.
     pub run_local_owners: HashMap<Id, Option<Id>>,
+    /// The owner of each Bot named by the events.
+    pub bot_owners: HashMap<Id, Id>,
+    /// The Space Users named as acting Users by the events.
+    pub known_users: HashSet<Id>,
+    /// The (Conversation, User) pairs where the User holds `Post` in a
+    /// writable Group or Board.
+    pub container_post_users: HashSet<(Id, Id)>,
+    /// Writable Groups or Boards whose `everyone` role includes `Post`.
+    pub public_post_containers: HashSet<Id>,
+    /// The (Conversation, User) pairs where the User may read a Group or Board.
+    pub container_read_users: HashSet<(Id, Id)>,
+    /// Groups or Boards whose `everyone` role includes `Read`.
+    pub public_read_containers: HashSet<Id>,
     /// The Pages the account may read.
     pub readable_pages: HashSet<Id>,
     /// The source Chat, Group, or Board of each Page a page event names.
@@ -597,7 +613,22 @@ struct RunFacts {
 /// The routing facts resolved for one Approval.
 struct ApprovalFacts {
     chat: Id,
+    run: Id,
     acting: Option<Id>,
+    computer: Option<Id>,
+    transfer_from: Option<Id>,
+    management: bool,
+    bot: Option<Id>,
+}
+
+/// The Approval facts one projection snapshot needs to judge its audience.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApprovalAudienceFacts {
+    pub computer: Id,
+    pub transfer_from: Option<Id>,
+    pub management: bool,
+    pub bot: Id,
+    pub acting: Id,
 }
 
 /// The routing facts resolved for one Question or Vault request.
@@ -609,6 +640,7 @@ struct RequestFacts {
 struct ApprovalPage {
     conversations: HashMap<Id, Id>,
     runs: HashMap<Id, Id>,
+    facts: HashMap<Id, ApprovalAudienceFacts>,
 }
 
 impl AudienceContext<'_> {
@@ -732,14 +764,26 @@ impl AudienceContext<'_> {
         if let Some(view) = self.cold_approval(approval) {
             return Some(ApprovalFacts {
                 chat: view.chat,
+                run: view.run,
                 acting: Some(view.acting),
+                computer: Some(view.computer),
+                transfer_from: (view.tool == "transfer_file")
+                    .then_some(view.transfer_from)
+                    .flatten(),
+                management: view.reason == neha::record::ApprovalReason::SpaceManagement,
+                bot: Some(view.bot),
             });
         }
         match self {
             Self::Live { routing, .. } => routing.and_then(|meta| {
                 meta.approvals.get(&approval).map(|route| ApprovalFacts {
                     chat: route.chat,
+                    run: route.run,
                     acting: Some(route.acting),
+                    computer: Some(route.computer),
+                    transfer_from: route.transfer_from,
+                    management: route.management,
+                    bot: Some(route.bot),
                 })
             }),
             Self::CatchUp {
@@ -751,7 +795,12 @@ impl AudienceContext<'_> {
                 .get(&approval)
                 .map(|route| ApprovalFacts {
                     chat: route.chat,
-                    acting: None,
+                    run: route.run,
+                    acting: Some(route.acting),
+                    computer: Some(route.computer),
+                    transfer_from: route.transfer_from,
+                    management: route.management,
+                    bot: Some(route.bot),
                 }),
             Self::CatchUp { .. } | Self::FullState(_) => None,
         }
@@ -894,6 +943,14 @@ impl Visibility {
         let mut bots = HashSet::new();
         let mut boards = HashSet::new();
         for event in events {
+            for acting in [event.acting, event_id(event, "acting")]
+                .into_iter()
+                .flatten()
+            {
+                if state.users.contains_key(&acting) {
+                    view.known_users.insert(acting);
+                }
+            }
             for key in ["chat", "source_chat", "group"] {
                 if let Some(conversation) = event_id(event, key) {
                     conversations.insert(conversation);
@@ -925,6 +982,13 @@ impl Visibility {
                 view.local_computer_owners
                     .insert_known(computer, (value.kind == "local").then_some(value.owner));
             }
+            if event.data.get("tool").and_then(Value::as_str) == Some("transfer_file")
+                && let Some(computer) = event_id(event, "transfer_from")
+                && let Some(value) = state.computers.get(&computer)
+            {
+                view.local_computer_owners
+                    .insert_known(computer, (value.kind == "local").then_some(value.owner));
+            }
             if let Some(board) = event_id(event, "board") {
                 boards.insert(board);
             }
@@ -943,6 +1007,22 @@ impl Visibility {
             if let Some(run) = approval_page.runs.get(approval) {
                 view.approval_runs.insert(*approval, *run);
                 runs.insert(*run);
+            }
+        }
+        for (approval, facts) in &approval_page.facts {
+            view.approval_facts.insert(*approval, *facts);
+            if state.users.contains_key(&facts.acting) {
+                view.known_users.insert(facts.acting);
+            }
+            bots.insert(facts.bot);
+            for computer in [Some(facts.computer), facts.transfer_from]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(value) = state.computers.get(&computer) {
+                    view.local_computer_owners
+                        .insert_known(computer, (value.kind == "local").then_some(value.owner));
+                }
             }
         }
 
@@ -1006,6 +1086,7 @@ impl Visibility {
         let bot_ids: Vec<Id> = bots.iter().copied().collect();
         for bot in bots {
             if let Some(bot) = state.bots.get(&bot) {
+                view.bot_owners.insert(bot.id, bot.owner);
                 if bot.access.allows(bot.owner, account) {
                     view.usable_bots.insert(bot.id);
                 }
@@ -1041,6 +1122,30 @@ impl Visibility {
                 if !board.archived && grants.can_post(account) {
                     view.posting_boards.insert(conversation);
                 }
+                for member in &board.members {
+                    if let GroupMemberRef::User { id } = member.member {
+                        if member.role.includes(neha::record::GroupRole::Read) {
+                            view.container_read_users.insert((conversation, id));
+                        }
+                        if !board.archived && member.role.includes(neha::record::GroupRole::Post) {
+                            view.container_post_users.insert((conversation, id));
+                        }
+                    }
+                }
+                view.container_read_users
+                    .insert((conversation, board.owner));
+                if !board.archived {
+                    view.container_post_users
+                        .insert((conversation, board.owner));
+                }
+                if let Some(everyone) = board.everyone {
+                    if everyone.includes(neha::record::GroupRole::Read) {
+                        view.public_read_containers.insert(conversation);
+                    }
+                    if !board.archived && everyone.includes(neha::record::GroupRole::Post) {
+                        view.public_post_containers.insert(conversation);
+                    }
+                }
                 for bot in &bot_ids {
                     if grants.bot_role(*bot).is_some() {
                         view.board_bots.insert((conversation, *bot));
@@ -1057,6 +1162,30 @@ impl Visibility {
                         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     view.posting_groups.insert(conversation);
+                }
+                for member in &group.members {
+                    if let GroupMemberRef::User { id } = member.member {
+                        if member.role.includes(neha::record::GroupRole::Read) {
+                            view.container_read_users.insert((conversation, id));
+                        }
+                        if !group.archived && member.role.includes(neha::record::GroupRole::Post) {
+                            view.container_post_users.insert((conversation, id));
+                        }
+                    }
+                }
+                view.container_read_users
+                    .insert((conversation, group.owner));
+                if !group.archived {
+                    view.container_post_users
+                        .insert((conversation, group.owner));
+                }
+                if let Some(everyone) = group.everyone {
+                    if everyone.includes(neha::record::GroupRole::Read) {
+                        view.public_read_containers.insert(conversation);
+                    }
+                    if !group.archived && everyone.includes(neha::record::GroupRole::Post) {
+                        view.public_post_containers.insert(conversation);
+                    }
                 }
                 for bot in &bot_ids {
                     if state.bot_role(conversation, *bot).is_some() {
@@ -1082,50 +1211,30 @@ fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPag
     let mut page = ApprovalPage {
         conversations: HashMap::new(),
         runs: HashMap::new(),
+        facts: HashMap::new(),
     };
     if requested.is_empty() {
         return page;
     }
     for approval in &requested {
-        if let Some(view) = context.cold_approval(*approval) {
-            page.conversations.insert(*approval, view.chat);
-            page.runs.insert(*approval, view.run);
+        let Some(facts) = context.approval(*approval) else {
+            continue;
+        };
+        page.conversations.insert(*approval, facts.chat);
+        page.runs.insert(*approval, facts.run);
+        if let (Some(computer), Some(bot), Some(acting)) = (facts.computer, facts.bot, facts.acting)
+        {
+            page.facts.insert(
+                *approval,
+                ApprovalAudienceFacts {
+                    computer,
+                    transfer_from: facts.transfer_from,
+                    management: facts.management,
+                    bot,
+                    acting,
+                },
+            );
         }
-    }
-    match context {
-        AudienceContext::Live {
-            routing: Some(meta),
-            ..
-        } => {
-            for approval in &requested {
-                if page.conversations.contains_key(approval) {
-                    continue;
-                }
-                if let Some(route) = meta.approvals.get(approval) {
-                    page.conversations.insert(*approval, route.chat);
-                    page.runs.insert(*approval, route.run);
-                }
-            }
-        }
-        AudienceContext::CatchUp {
-            authority: Some(authority),
-            ..
-        } => {
-            for approval in &requested {
-                if page.conversations.contains_key(approval) {
-                    continue;
-                }
-                if let Some(route) = authority.routing.approvals.get(approval) {
-                    page.conversations.insert(*approval, route.chat);
-                    page.runs.insert(*approval, route.run);
-                }
-            }
-        }
-        AudienceContext::Live { routing: None, .. }
-        | AudienceContext::CatchUp {
-            authority: None, ..
-        }
-        | AudienceContext::FullState(_) => {}
     }
     page
 }
@@ -2158,12 +2267,34 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
     let board_deleted = event.kind == EventKind::BoardDeleted;
     let bot_deleted = event.kind == EventKind::BotDeleted
         && event.data.get("groups").is_some_and(Value::is_array);
-    let group_approval = matches!(
+    let threaded_approval = matches!(
         event.kind,
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
-    ) && event.acting != Some(account)
-        && conversation_of_event(event, view)
-            .is_some_and(|conversation| view.knows_threaded(conversation));
+    )
+    .then(|| conversation_of_event(event, view))
+    .flatten()
+    .filter(|conversation| view.knows_threaded(*conversation));
+    let approval_projection = threaded_approval
+        .map(|conversation| approval_projection(event, view, account, conversation));
+    // A threaded Approval reaches every reader as the bounded audience shape,
+    // except the direct responder whose full card is the one they answer. The
+    // acting User is not always that responder (another User's Local Computer
+    // or a lost Group role), and terminal events carry no answerable card.
+    let group_approval = approval_projection
+        .as_ref()
+        .is_some_and(|projection| match event.kind {
+            EventKind::ApprovalRequested => !(projection.direct && projection.can_answer),
+            EventKind::ApprovalDecided => event.acting != Some(account),
+            EventKind::ApprovalExpired => {
+                if projection.facts_known {
+                    !projection.direct
+                } else {
+                    event.acting != Some(account)
+                }
+            }
+            _ => false,
+        });
+    let question_projection = event.kind == EventKind::QuestionRequested;
     let vault_projection = event.kind == EventKind::VaultRequested;
     let message_thread = if event.kind == EventKind::MessageAdded
         && event.data.get("thread_id").is_none_or(Value::is_null)
@@ -2180,6 +2311,7 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         || board_deleted
         || bot_deleted
         || group_approval
+        || question_projection
         || vault_projection
         || message_thread.is_some())
     {
@@ -2266,58 +2398,60 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         });
         modified = true;
     }
-    if group_approval && let Some(conversation) = conversation_of_event(&projected, view) {
-        let management =
-            projected.data.get("reason").and_then(Value::as_str) == Some("space_management");
-        let id = |field: &str| {
-            projected
-                .data
-                .get(field)
-                .and_then(Value::as_str)
-                .and_then(|id| id.parse::<Id>().ok())
+    if question_projection && let Some(conversation) = conversation_of_event(&projected, view) {
+        let acting = event_id(&projected, "acting");
+        let bot = event_id(&projected, "bot").or(match projected.author {
+            Author::Bot(bot) => Some(bot),
+            _ => None,
+        });
+        let bot_granted = bot.is_some_and(|bot| {
+            view.group_bots.contains(&(conversation, bot))
+                || view.board_bots.contains(&(conversation, bot))
+        });
+        let threaded = view.knows_threaded(conversation);
+        let can_answer = if threaded {
+            (view.posting_groups.contains(&conversation)
+                || view.posting_boards.contains(&conversation))
+                && bot_granted
+        } else {
+            acting == Some(account)
+                && view.readable_chats.contains(&conversation)
+                && bot.is_some_and(|bot| view.usable_bots.contains(&bot))
         };
-        let local_computer_owner = id("computer")
-            .and_then(|computer| view.local_computer_owners.get(&computer))
-            .flatten();
-        let hide_path = hides_approval_event(&projected, view, account);
-        // The Group's own rule, built from the projection's snapshot exactly as
-        // `State::approval_refusal` builds it from Hot state. A Bot removed from
-        // the Group closes the answer here too.
-        let can_answer = match (id("acting"), id("bot")) {
-            (Some(acting), Some(bot)) => crate::state::GroupApprovalFacts {
-                management,
-                acting,
-                bot,
-                member_post: view.posting_groups.contains(&conversation)
-                    || view.posting_boards.contains(&conversation),
-                bot_in_group: view.group_bots.contains(&(conversation, bot))
-                    || view.board_bots.contains(&(conversation, bot)),
-                owns_bot: view.owned_bots.contains(&bot),
-                local_computer_owner,
+        let acting_can = if threaded {
+            acting.is_some_and(|acting| {
+                view.known_users.contains(&acting)
+                    && (view.container_post_users.contains(&(conversation, acting))
+                        || view.public_post_containers.contains(&conversation))
+                    && bot_granted
+            })
+        } else {
+            can_answer
+        };
+        let direct = can_answer && (acting == Some(account) || !acting_can);
+        if let Some(data) = projected.data.as_object_mut() {
+            data.insert("direct".to_owned(), serde_json::json!(direct));
+            data.insert("can_answer".to_owned(), serde_json::json!(can_answer));
+            if let Some(acting) = acting {
+                data.insert("waiting_on".to_owned(), serde_json::json!(acting));
             }
-            .refusal(account)
-            .is_none(),
-            _ => false,
-        };
-        let approval = event_id(&projected, "approval");
-        let run = event_id(&projected, "run")
-            .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
-        let title = run.and_then(|run| view.run_subagent_titles.get(&run));
-        let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
-        let review_context = (projected.kind == EventKind::ApprovalRequested
-            && projected.data.get("reason").and_then(Value::as_str) == Some("review"))
-        .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
-        .flatten();
+        }
+        modified = true;
+    }
+    if group_approval && let Some(projection) = approval_projection.as_ref() {
         let data = approval_audience_data(
             projected.kind,
             &projected.data,
             ApprovalAudienceMeta {
-                conversation,
-                can_answer,
-                subagent_title: title.map(String::as_str),
-                thread,
-                review_context,
-                hide_path,
+                conversation: projection.conversation,
+                can_answer: projection.can_answer,
+                waiting_on: projection.waiting_on,
+                direct: projection.direct,
+                owner_only: projection.owner_only,
+                subagent_title: projection.subagent_title.as_deref(),
+                thread: projection.thread,
+                review_context: projection.review_context,
+                hide_path: projection.hide_path,
             },
         );
         projected.data = data;
@@ -2329,9 +2463,168 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
     Some(ProjectedEvent::Custom(projected))
 }
 
+struct ApprovalProjection {
+    conversation: Id,
+    can_answer: bool,
+    waiting_on: Id,
+    direct: bool,
+    owner_only: bool,
+    subagent_title: Option<String>,
+    thread: Option<Id>,
+    review_context: Option<crate::state::ApprovalReviewContext>,
+    hide_path: bool,
+    facts_known: bool,
+}
+
+/// Computes the bounded audience of one threaded Approval event from the
+/// projection snapshot. `State::approval_audience` reads the same facts from
+/// Hot state, so live, catch-up, and list projections agree.
+fn approval_projection(
+    event: &Event,
+    view: &Visibility,
+    account: Id,
+    conversation: Id,
+) -> ApprovalProjection {
+    let id = |field: &str| {
+        event
+            .data
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<Id>().ok())
+    };
+    let approval = event_id(event, "approval");
+    let expired_facts = (event.kind == EventKind::ApprovalExpired)
+        .then(|| approval.and_then(|approval| view.approval_facts.get(&approval).copied()))
+        .flatten();
+    let facts_known = event.kind != EventKind::ApprovalExpired || expired_facts.is_some();
+    let (computer, transfer_from, management, bot, acting) = match expired_facts {
+        Some(facts) => (
+            Some(facts.computer),
+            facts.transfer_from,
+            facts.management,
+            Some(facts.bot),
+            Some(facts.acting),
+        ),
+        None => {
+            let management =
+                event.data.get("reason").and_then(Value::as_str) == Some("space_management");
+            let tool = event
+                .data
+                .get("tool")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            (
+                id("computer"),
+                (tool == "transfer_file")
+                    .then_some(id("transfer_from"))
+                    .flatten(),
+                management,
+                id("bot"),
+                id("acting"),
+            )
+        }
+    };
+    let local_owners: Vec<Id> = computer
+        .into_iter()
+        .chain(transfer_from)
+        .filter_map(|computer| {
+            view.local_computer_owners
+                .get(&computer)
+                .and_then(|owner| owner)
+        })
+        .collect();
+    let bot_owner = bot.and_then(|bot| view.bot_owners.get(&bot).copied());
+    let local_owner_matches = local_owners.iter().all(|owner| *owner == account);
+    let hide_path = hides_approval_event(event, view, account);
+    // The Group's own rule, built from the projection's snapshot exactly as
+    // `State::approval_refusal` builds it from Hot state. A Bot removed from
+    // the Group closes the answer here too.
+    let can_answer = match (acting, bot) {
+        (Some(acting), Some(bot)) => {
+            local_owner_matches
+                && crate::state::GroupApprovalFacts {
+                    management,
+                    acting,
+                    bot,
+                    member_post: view.posting_groups.contains(&conversation)
+                        || view.posting_boards.contains(&conversation),
+                    bot_in_group: view.group_bots.contains(&(conversation, bot))
+                        || view.board_bots.contains(&(conversation, bot)),
+                    owns_bot: view.owned_bots.contains(&bot),
+                    local_computer_owner: local_owners.first().copied(),
+                }
+                .refusal(account)
+                .is_none()
+        }
+        _ => false,
+    };
+    let acting_authorized = management
+        && acting.is_some_and(|acting| {
+            view.known_users.contains(&acting)
+                && (view.container_read_users.contains(&(conversation, acting))
+                    || view.public_read_containers.contains(&conversation))
+        });
+    let waiting_on = if let Some(owner) = local_owners.first() {
+        *owner
+    } else if management {
+        if acting_authorized {
+            acting.unwrap_or(account)
+        } else {
+            bot_owner.or(acting).unwrap_or(account)
+        }
+    } else {
+        acting.unwrap_or(account)
+    };
+    let direct = if can_answer {
+        if !local_owners.is_empty() {
+            local_owners.iter().all(|owner| *owner == account)
+        } else if management {
+            (account == acting.unwrap_or(account) && acting_authorized)
+                || bot_owner == Some(account)
+        } else {
+            let acting_can = acting.is_some_and(|acting| {
+                let can_post = view.known_users.contains(&acting)
+                    && (view.container_post_users.contains(&(conversation, acting))
+                        || view.public_post_containers.contains(&conversation));
+                let bot_granted = bot.is_some_and(|bot| {
+                    view.group_bots.contains(&(conversation, bot))
+                        || view.board_bots.contains(&(conversation, bot))
+                });
+                can_post && bot_granted
+            });
+            account == acting.unwrap_or(account) || !acting_can
+        }
+    } else {
+        false
+    };
+    let run = event_id(event, "run")
+        .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
+    let subagent_title = run.and_then(|run| view.run_subagent_titles.get(&run).cloned());
+    let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
+    let review_context = (event.kind == EventKind::ApprovalRequested
+        && event.data.get("reason").and_then(Value::as_str) == Some("review"))
+    .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
+    .flatten();
+    ApprovalProjection {
+        conversation,
+        can_answer,
+        waiting_on,
+        direct,
+        owner_only: !local_owners.is_empty(),
+        subagent_title,
+        thread,
+        review_context,
+        hide_path,
+        facts_known,
+    }
+}
+
 struct ApprovalAudienceMeta<'a> {
     conversation: Id,
     can_answer: bool,
+    waiting_on: Id,
+    direct: bool,
+    owner_only: bool,
     subagent_title: Option<&'a str>,
     thread: Option<Id>,
     review_context: Option<crate::state::ApprovalReviewContext>,
@@ -2343,6 +2636,9 @@ fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceM
     let ApprovalAudienceMeta {
         conversation,
         can_answer,
+        waiting_on,
+        direct,
+        owner_only,
         subagent_title,
         thread,
         review_context,
@@ -2382,12 +2678,18 @@ fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceM
                 "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
                 "cwd": if hide_path { Value::Null } else { field("cwd") },
                 "path_style": field("path_style"),
-                "waiting_on": field("acting"),
+                "waiting_on": waiting_on,
                 "decided": Value::Null,
                 "expires_at": field("expires_at"),
                 "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
                 "can_answer": can_answer,
             });
+            if direct {
+                value["direct"] = serde_json::json!(true);
+            }
+            if owner_only {
+                value["owner_only"] = serde_json::json!(true);
+            }
             if let Some(context) = review_context {
                 value["review_context"] = serde_json::json!(context);
             }

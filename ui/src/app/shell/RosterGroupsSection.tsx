@@ -6,6 +6,7 @@ import type { Accessor } from "solid-js";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { AttentionEntry, NotificationScope } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { GroupWaiting } from "@/shared/lib/domain";
 import IconButton from "@/shared/ui/IconButton";
 import type { PopoverPoint } from "@/shared/ui/Popover";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -20,6 +21,7 @@ import type { RowPressBinding } from "./rowPress";
 
 export interface RosterGroupsRows {
   attentionByConversation: Accessor<Map<string, AttentionEntry>>;
+  groupWaitingByConversation: Accessor<Map<string, GroupWaiting>>;
   chatSurfaceActive: Accessor<boolean>;
   rowPressHandlers: (kind: "group", id: () => string, activate: () => void) => RowPressBinding;
   rowMenuFor: (
@@ -88,7 +90,9 @@ export default function RosterGroupsSection(props: RosterGroupsSectionProps) {
       >
         <For each={visibleGroups()}>
           {(group) => {
-            const entry = () => props.rows.attentionByConversation().get(group.id);
+            const waiting = () => props.rows.groupWaitingByConversation().get(group.id) ?? null;
+            const entry = () =>
+              waiting()?.targetEntry ?? props.rows.attentionByConversation().get(group.id);
             const press = props.rows.rowPressHandlers(
               "group",
               () => group.id,
@@ -116,7 +120,7 @@ export default function RosterGroupsSection(props: RosterGroupsSectionProps) {
                   hasMention={props.data.mentionUnread()?.[group.id] === true}
                   muted={props.chrome.notifications.muted(scope())}
                   unread={props.data.unread()[group.id] === true}
-                  waitingOn={props.data.groupWaitingOn()?.(group)}
+                  waiting={waiting()}
                   onOpen={() => props.actions.onGroup?.(group, entry())}
                   triggers={press.handlers}
                   mobile={props.chrome.mobile()}

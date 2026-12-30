@@ -115,6 +115,10 @@ pub enum ScreenEvent {
     Failed(String),
     /// The Computer refused one input event without ending the screen.
     InputRejected(String),
+    /// The Computer's picture socket closed; the viewer gives the control
+    /// channel a brief grace window to deliver `Failed` or `Stopped` before
+    /// treating the close as an unexpected disconnect.
+    PictureClosed,
     /// The screen ended.
     Stopped,
     /// The Bot moved to another Computer, so this watch can no longer see its

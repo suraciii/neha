@@ -31,8 +31,9 @@ function withScreenIntent(
   started = false,
   summary: string | null = null,
   at: string | null = null,
+  waited = false,
 ): ToolAction[] {
-  if (!screen && !summary && !at) return actions;
+  if (!screen && !summary && !at && !waited) return actions;
   let changed = false;
   const next = actions.map((entry) => {
     if (entry.action !== action) return entry;
@@ -47,7 +48,8 @@ function withScreenIntent(
         promote);
     const nextSummary = summary && !entry.summary?.trim() ? summary : null;
     const nextAt = at && !entry.at ? at : null;
-    if (!screenChanged && !nextSummary && !nextAt) return entry;
+    const nextWaited = waited && entry.waited !== true;
+    if (!screenChanged && !nextSummary && !nextAt && !nextWaited) return entry;
     changed = true;
     return {
       ...entry,
@@ -55,6 +57,7 @@ function withScreenIntent(
       ...(promote ? { status: "running" as const } : {}),
       ...(nextSummary ? { summary: nextSummary } : {}),
       ...(nextAt ? { at: nextAt } : {}),
+      ...(nextWaited ? { waited: true } : {}),
     };
   });
   return changed ? next : actions;
@@ -102,6 +105,10 @@ export function createRunActivity(deps: RunActivityDeps) {
   // the restored action prove it is running without trusting run_show alone.
   const actionIntents = new Map<string, ScreenIntent>();
   const actionIntentKey = (run: string, action: string) => `${run}\u0000${action}`;
+  // Actions whose Approval wait was seen, keyed by action id (the id is unique
+  // across Runs; a Group audience card names no Run, so its value stays null).
+  // A live `ActionStarted` reads this to mark the action `waited`.
+  const waitedActions = new Map<string, string | null>();
   // Pending `process_start` labels awaiting their `neha.action.finished` output
   // (which names the spawned session). Storing `null` for an unlabeled start
   // lets a reused session id clear a stale label, matching the Space's
@@ -288,6 +295,62 @@ export function createRunActivity(deps: RunActivityDeps) {
     actionIntents.delete(actionIntentKey(run, action));
   }
 
+  // Marks one action that waited for an Approval. A live `ActionStarted` reads
+  // this map to set `waited`; an action already present (restored, or started
+  // before a replayed approval event) is marked at once.
+  function noteApprovalWait(run: string | null, action: string) {
+    const id = action.trim();
+    if (id === "") return;
+    const known = waitedActions.get(id);
+    if (known === undefined || (known === null && run !== null)) waitedActions.set(id, run);
+    while (waitedActions.size > MAX_ACTION_INTENTS) {
+      const oldest = waitedActions.keys().next().value;
+      if (oldest === undefined) break;
+      waitedActions.delete(oldest);
+    }
+    markActionWaited(id);
+  }
+
+  function markActionWaited(action: string) {
+    const mark = (actions: ToolAction[]): ToolAction[] => {
+      let changed = false;
+      const next = actions.map((entry) => {
+        if (entry.action !== action || entry.waited === true) return entry;
+        changed = true;
+        return { ...entry, waited: true };
+      });
+      return changed ? next : actions;
+    };
+    setActivity((current) => {
+      if (!current) return current;
+      const actions = mark(current.actions);
+      return actions === current.actions
+        ? current
+        : withRunState(current.run, { ...current, actions });
+    });
+    setStoppedActivity((current) => {
+      if (!current) return current;
+      const actions = mark(current.actions);
+      return actions === current.actions
+        ? current
+        : withRunState(current.run, { ...current, actions });
+    });
+    setGroupActivities((current) => {
+      let changed = false;
+      const next: Record<string, RunActivity> = {};
+      for (const [run, activity] of Object.entries(current)) {
+        const actions = mark(activity.actions);
+        if (actions !== activity.actions) {
+          changed = true;
+          next[run] = { ...activity, actions };
+        } else {
+          next[run] = activity;
+        }
+      }
+      return changed ? next : current;
+    });
+  }
+
   function rememberProcessStart(run: string, action: string, label: string | null) {
     const key = actionIntentKey(run, action);
     pendingProcessStarts.delete(key);
@@ -354,6 +417,9 @@ export function createRunActivity(deps: RunActivityDeps) {
     const prefix = `${run}\u0000`;
     for (const key of actionIntents.keys()) {
       if (key.startsWith(prefix)) actionIntents.delete(key);
+    }
+    for (const [action, waitedRun] of waitedActions) {
+      if (waitedRun === run) waitedActions.delete(action);
     }
     forgetRunProcessLabels(run);
   }
@@ -458,7 +524,13 @@ export function createRunActivity(deps: RunActivityDeps) {
     screen?: ScreenIntent | null,
     summary: string | null = null,
     at: string | null = null,
+    waited = false,
   ) {
+    const isWaited = waited || waitedActions.has(action);
+    if (isWaited) {
+      const knownWait = waitedActions.get(action);
+      if (knownWait === undefined || knownWait === null) waitedActions.set(action, run);
+    }
     const startedEntry: ToolAction = {
       action,
       step,
@@ -471,6 +543,7 @@ export function createRunActivity(deps: RunActivityDeps) {
       ...(screen ? { screen } : {}),
       ...(summary ? { summary } : {}),
       ...(at ? { at } : {}),
+      ...(isWaited ? { waited: true } : {}),
     };
     setActivity((current) => {
       if (!current || current.run !== run) return current;
@@ -479,7 +552,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         return withRunState(run, {
           ...current,
           step: Math.max(current.step, step),
-          actions: withScreenIntent(current.actions, action, screen, true, summary, at),
+          actions: withScreenIntent(current.actions, action, screen, true, summary, at, isWaited),
         });
       }
       return withRunState(run, {
@@ -495,7 +568,15 @@ export function createRunActivity(deps: RunActivityDeps) {
           ? {
               ...current,
               step: Math.max(current.step, step),
-              actions: withScreenIntent(current.actions, action, screen, true, summary, at),
+              actions: withScreenIntent(
+                current.actions,
+                action,
+                screen,
+                true,
+                summary,
+                at,
+                isWaited,
+              ),
             }
           : null;
       }
@@ -529,6 +610,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     resultHint: string | null = null,
     sources: WebSource[] | null = null,
   ) {
+    const waited = waitedActions.has(action);
     setActivity((current) => {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
@@ -548,6 +630,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         image: image ?? known?.image ?? null,
         ...(resultHint ? { resultHint } : {}),
         ...(sources && sources.length > 0 ? { sources } : {}),
+        ...(waited ? { waited: true } : {}),
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
@@ -573,6 +656,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         image: image ?? known?.image ?? null,
         ...(resultHint ? { resultHint } : {}),
         ...(sources && sources.length > 0 ? { sources } : {}),
+        ...(waited ? { waited: true } : {}),
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
@@ -610,6 +694,7 @@ export function createRunActivity(deps: RunActivityDeps) {
                 image: image ?? entry.image,
                 ...(resultHint ? { resultHint } : {}),
                 ...(sources && sources.length > 0 ? { sources } : {}),
+                ...(waitedActions.has(action) ? { waited: true } : {}),
               }
             : entry,
         ),
@@ -656,6 +741,7 @@ export function createRunActivity(deps: RunActivityDeps) {
 
   function reset() {
     actionIntents.clear();
+    waitedActions.clear();
     pendingProcessStarts.clear();
     processLabelsByRun.clear();
     startedAtByRun.clear();
@@ -686,6 +772,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     rememberActionIntent,
     cachedActionIntent,
     forgetActionIntent,
+    noteApprovalWait,
     forgetRunIntents,
     rememberProcessStart,
     takeProcessStart,

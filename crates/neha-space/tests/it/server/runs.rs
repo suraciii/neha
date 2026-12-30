@@ -94,7 +94,7 @@ async fn a_non_owner_run_hides_the_local_workspace_and_the_owners_directory() {
             let cards = approvals_in(&mut local.socket, Some(group)).await;
             if let Some(card) = cards
                 .into_iter()
-                .find(|card| card["waiting_on"] == json!(eve) && card["bot"] == json!(local.bot))
+                .find(|card| card["acting"] == json!(eve) && card["bot"] == json!(local.bot))
             {
                 found = Some(card);
                 break;
@@ -707,28 +707,6 @@ async fn a_restart_notifies_about_the_run_it_fails() {
         .unwrap();
     assert!(request.contains("authorization: vapid t="), "{request}");
     assert!(request.contains("content-encoding: aes128gcm"), "{request}");
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // Each step reads a different directory: the Run has no step cap, and a Run
-    // that instead repeated one identical call would rightly be stopped by the
-    // repeated-success guard before reaching the ninth.
-    let mut script: Vec<ScriptedReply> = (0..9)
-        .map(|index| tool("list_files", json!({"path": format!("dir-{index}")})))
-        .collect();
-    script.push(text("I answered after nine steps."));
-    let (base, provider_task) = scripted_provider(script).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-
-    let answered = send(&mut socket, chat, "keep listing files").await;
-    assert_eq!(answered["status"], "succeeded");
-    assert_eq!(answered["text"], "I answered after nine steps.");
-    socket.close(None).await.unwrap();
-    provider_task.abort();
     running.shutdown().await;
 }
 

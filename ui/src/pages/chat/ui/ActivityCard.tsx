@@ -58,9 +58,11 @@ import Spinner from "@/shared/ui/Spinner";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import WebSources from "@/shared/ui/WebSources";
 import {
+  hidesInternalAppSummary,
+  isAppDefaultSummary,
   isFreeIntentSummary,
+  localizeActionFallback,
   localizeResultHint,
-  localizeScreenActFallback,
   normalizeFreeIntent,
 } from "../model/actionIntent";
 import { isComputerTool } from "../model/computer";
@@ -258,8 +260,112 @@ function mergeIdentity(action: ToolAction): string {
   ]);
 }
 
-// Consecutive succeeded actions with the same identity read as one row; any
-// other outcome, another Computer or intent, and every Subagent node break
+// The built-in desktop-app family: consecutive actions on one Computer with
+// the same user-facing intent (or, without one, the same app/probe step) read
+// as one row.
+const DESKTOP_APP_TOOLS = new Set(["app_windows", "app_observe", "app_act"]);
+
+function isDesktopAppAction(action: ToolAction): boolean {
+  return action.server == null && DESKTOP_APP_TOOLS.has(action.tool);
+}
+
+// The model-authored intent phrase of a desktop-app action, when it has one.
+function desktopAppIntent(action: ToolAction): string | null {
+  const summary = actionSummary(action);
+  if (!summary) return null;
+  if (hidesInternalAppSummary(action.tool, summary)) return null;
+  if (!isFreeIntentSummary(action.tool, action.server, summary)) return null;
+  const normalized = normalizeFreeIntent(summary);
+  return normalized === "" ? null : normalized;
+}
+
+// The identity of a desktop-app action without a model intent. Only a probe
+// step or an app name that can be read from the summary may merge: a bare
+// action chain (`click → type`) names no application, so two different apps
+// must not collapse into one row.
+function desktopAppStepIdentity(action: ToolAction): string | null {
+  const computer = (action as LocatedAction).computer ?? null;
+  const summary = actionSummary(action);
+  // A hidden legacy handle still identifies the same recorded target.
+  if (summary && hidesInternalAppSummary(action.tool, summary)) {
+    return JSON.stringify(["desktop_app_handle", computer, action.tool, summary]);
+  }
+  // The safe defaults and a missing summary name a default probe; consecutive
+  // probes of the same tool merge.
+  if (!summary || isAppDefaultSummary(action.tool, summary)) {
+    return JSON.stringify(["desktop_app_probe", computer, action.tool]);
+  }
+  if (action.tool === "app_windows") {
+    // `List app windows · query` is the same probe step for the same query.
+    return JSON.stringify(["desktop_app_probe", computer, action.tool, summary]);
+  }
+  if (action.tool === "app_act") {
+    // A bare action chain names no app: keep each call on its own row. A
+    // resolved `AppName · click → type` merges by the app-name prefix.
+    const marker = summary.indexOf(" · ");
+    if (marker <= 0) return null;
+    const app = summary.slice(0, marker).trim();
+    if (app === "" || hidesInternalAppSummary(action.tool, app)) return null;
+    if (!isFreeIntentSummary(action.tool, action.server, app)) return null;
+    return JSON.stringify(["desktop_app_app", computer, action.tool, app]);
+  }
+  return JSON.stringify(["desktop_app_probe", computer, action.tool, summary]);
+}
+
+function desktopAppIdentity(action: ToolAction): string | null {
+  const computer = (action as LocatedAction).computer ?? null;
+  const intent = desktopAppIntent(action);
+  if (intent !== null) return JSON.stringify(["desktop_app_intent", computer, intent]);
+  return desktopAppStepIdentity(action);
+}
+
+// A desktop-app group is all succeeded, or earlier succeeded with its last
+// action still running. A failed, waiting, or unknown action breaks the group.
+function mergeableDesktopGroup(items: readonly ToolAction[]): boolean {
+  if (items.length === 0) return false;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (!item || !isDesktopAppAction(item)) return false;
+    // A wait starts a new group, so only its first action may carry the mark.
+    if (item.waited === true && index !== 0) return false;
+    if (item.status === "succeeded") continue;
+    if (item.status === "running" && index === items.length - 1) continue;
+    return false;
+  }
+  return true;
+}
+
+function canMergeStandard(items: readonly ToolAction[], action: ToolAction): boolean {
+  const first = items[0];
+  if (!first || isDesktopAppAction(first) || isDesktopAppAction(action)) return false;
+  return (
+    action.waited !== true &&
+    action.status === "succeeded" &&
+    items.every(
+      (item, index) => item.status === "succeeded" && (item.waited !== true || index === 0),
+    ) &&
+    mergeIdentity(first) === mergeIdentity(action)
+  );
+}
+
+function canMergeDesktopApp(items: readonly ToolAction[], action: ToolAction): boolean {
+  const first = items[0];
+  if (!first || !isDesktopAppAction(action)) return false;
+  // An action that waited for an Approval starts its own group.
+  if (action.waited === true) return false;
+  if (!mergeableDesktopGroup(items)) return false;
+  // A running action is already the tail; nothing merges into it until it ends.
+  if (items.at(-1)?.status === "running") return false;
+  if (action.status !== "succeeded" && action.status !== "running") return false;
+  const firstIdentity = desktopAppIdentity(first);
+  const actionIdentity = desktopAppIdentity(action);
+  return firstIdentity !== null && firstIdentity === actionIdentity;
+}
+
+// Consecutive actions with the same identity read as one row. Desktop-app
+// actions use the family rule above; every other tool keeps the same-tool
+// rule. Any failed or waiting outcome, an action that waited for an Approval
+// before starting, another Computer or intent, and every Subagent node break
 // the run.
 function mergeAdjacent(entries: readonly FlowItem[]): FlowItem[] {
   const result: FlowItem[] = [];
@@ -273,12 +379,11 @@ function mergeAdjacent(entries: readonly FlowItem[]): FlowItem[] {
     const first = last?.kind === "action" ? last.items[0] : undefined;
     if (
       action &&
-      action.status === "succeeded" &&
       last?.kind === "action" &&
       last.items.length > 0 &&
-      last.items.every((known) => known.status === "succeeded") &&
       first !== undefined &&
-      mergeIdentity(first) === mergeIdentity(action)
+      ((isDesktopAppAction(action) && canMergeDesktopApp(last.items, action)) ||
+        (!isDesktopAppAction(action) && canMergeStandard(last.items, action)))
     ) {
       last.items.push(action);
     } else {
@@ -299,12 +404,15 @@ function actionSummary(action: ToolAction): string | null {
   return value ? value : null;
 }
 
-// The summary a surface displays: screen_act's deterministic English kind
-// chain is localized, while a model-authored phrase stays as written.
+// The summary a surface displays: a deterministic kind chain is localized,
+// while a model-authored phrase stays as written. A recorded live handle is
+// never shown; the row falls back to the tool's own name.
 function displaySummary(action: ToolAction): string | null {
   const summary = actionSummary(action);
   if (!summary) return null;
-  return localizeScreenActFallback(action.tool, summary, action.server != null) ?? summary;
+  const external = action.server != null;
+  if (hidesInternalAppSummary(action.tool, summary, external)) return null;
+  return localizeActionFallback(action.tool, summary, external) ?? summary;
 }
 
 // The human label of one action row: the tool's name and its intent phrase,
@@ -804,11 +912,51 @@ export default function ActivityCard(props: ActivityCardProps) {
 
   const ActionRow = (row: { item: FlowActionItem }) => {
     const first = () => row.item.items[0];
-    const status = () => first()?.status ?? "unknown";
+    const desktopApp = () => {
+      const action = first();
+      return action ? isDesktopAppAction(action) : false;
+    };
+    // A merged desktop-app row shows the live tail's state rather than the
+    // state its first action settled in.
+    const status = () => {
+      const items = row.item.items;
+      if (items.some((item) => item.status === "running")) return "running";
+      if (items.some((item) => item.status === "failed")) return "failed";
+      return first()?.status ?? "unknown";
+    };
+    // The Action the full record lands on: the group's first action, or its
+    // latest failure if one ever belongs to the row.
+    const focusAction = () => {
+      const items = row.item.items;
+      for (let index = items.length - 1; index >= 0; index -= 1) {
+        const action = items[index];
+        if (action?.status === "failed") return action.action;
+      }
+      return items[0]?.action;
+    };
     const sources = () => (row.item.items.length === 1 ? webSourcesOf(first()?.sources) : []);
+    const desktopIntent = () => {
+      const action = first();
+      return action && desktopApp() ? desktopAppIntent(action) : null;
+    };
     const label = () => {
       const action = first();
       if (!action) return "";
+      if (desktopApp()) {
+        const name = t("chat.activity.computerActions");
+        const count = row.item.items.length;
+        const intent = desktopIntent();
+        if (intent !== null) {
+          return count > 1
+            ? t("chat.activity.computerActions.intentCount", {
+                label: name,
+                count,
+                intent,
+              })
+            : t("chat.activity.computerActions.intent", { label: name, intent });
+        }
+        return count > 1 ? t("chat.activity.computerActions.count", { label: name, count }) : name;
+      }
       if (row.item.items.length > 1) {
         return mergedText(actionLabel(action), row.item.items.length);
       }
@@ -849,11 +997,24 @@ export default function ActivityCard(props: ActivityCardProps) {
         .join(" ");
     const body = () => (
       <>
-        <span
-          class={`activity__mark activity__mark--${markClass(status())}`}
-          role="img"
-          aria-label={statusLabel(status())}
-        />
+        <Show
+          when={desktopApp()}
+          fallback={
+            <span
+              class={`activity__mark activity__mark--${markClass(status())}`}
+              role="img"
+              aria-label={statusLabel(status())}
+            />
+          }
+        >
+          <span
+            class={`activity__app-mark activity__app-mark--${markClass(status())}`}
+            role="img"
+            aria-label={statusLabel(status())}
+          >
+            <Icon name="pointer" size="sm" />
+          </span>
+        </Show>
         <Show when={computer()}>
           {(name) => (
             <span class="activity__computer">
@@ -889,7 +1050,7 @@ export default function ActivityCard(props: ActivityCardProps) {
               data-action={first()?.action}
               data-status={status()}
               data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
-              onClick={(event) => open()(props.activity.run, event.currentTarget, first()?.action)}
+              onClick={(event) => open()(props.activity.run, event.currentTarget, focusAction())}
             >
               {body()}
               <Icon name="chevron-down" size="sm" class="activity__row-chev" />

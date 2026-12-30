@@ -54,6 +54,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.dictation.failed.rejected": "这次转写没有被接受，录音已保留，可以重试。",
   "chatActions.dictation.failed.rejectedFinal": "这次转写没有被接受，请重新录音。",
   "chatActions.dictation.failed.empty": "没有听清内容，录音已保留，可以重试或重新录音。",
+  "chatActions.dictation.failed.recording": "录音中断了，请重新录音。",
 
   // 按需朗读 Bot 回复：同一个播放器一次只读一条，停止与失败提示在各处保持一致。
   "chatActions.speech.play": "朗读",

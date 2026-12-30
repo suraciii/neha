@@ -13,6 +13,7 @@ use neha::surface::{
 use neha_loop::tools;
 
 use crate::commands::ensure_result_size;
+use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{ActionView, MessageView, RunStatus, RunView, State, StateAccess};
@@ -279,7 +280,14 @@ pub(crate) async fn run_trace(
         .map_err(store_error)?;
     ensure_resolved_readable(context.core.state, account.id, &root)?;
     let outcome = read_command_state(context.core.state, |state| {
-        let result = trace(state, account.id, &plan, &summaries, &reasoning_text)?;
+        let result = trace(
+            state,
+            account.id,
+            &plan,
+            &summaries,
+            &reasoning_text,
+            context.computers.links,
+        )?;
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run trace exceeds one frame")?;
@@ -332,6 +340,7 @@ pub(crate) async fn fill_run_summaries(
     store: &neha_record_sql::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     account: Id,
+    links: &ComputerLinks,
     messages: &mut [MessageView],
 ) -> Result<(), ApiError> {
     let ids = summary_run_ids(messages);
@@ -399,7 +408,7 @@ pub(crate) async fn fill_run_summaries(
                 .get(&run.run().id)
                 .is_some_and(|metadata| metadata.has_reasoning);
         let (actions, action_counts, failed_count) =
-            read_state(state, |state| Ok(summary_actions(state, run)))?;
+            read_state(state, |state| Ok(summary_actions(state, run, links)))?;
         let duration_ms = (!actions.is_empty())
             .then(|| run_duration_ms(run.run()))
             .flatten();
@@ -466,6 +475,7 @@ fn created_bots(
 fn summary_actions(
     state: &State,
     run: &ResolvedRun,
+    links: &ComputerLinks,
 ) -> (
     Vec<neha::surface::RunSummaryAction>,
     Vec<neha::surface::RunSummaryActionCount>,
@@ -477,6 +487,15 @@ fn summary_actions(
     ) {
         return (Vec::new(), Vec::new(), None);
     }
+    let view = run.run();
+    let home = view
+        .computer
+        .or_else(|| state.bots.get(&view.bot).map(|bot| bot.computer));
+    let app = summary::AppSummaryContext {
+        links,
+        bot: view.bot,
+        home,
+    };
     let calls: Vec<neha::surface::RunSummaryAction> = match run {
         ResolvedRun::Hot(run) => {
             let process_labels = summary::ProcessLabels::from_actions(&run.actions);
@@ -484,7 +503,7 @@ fn summary_actions(
                 .iter()
                 .filter(|action| visible(action))
                 .map(|action| {
-                    let charms = summary::for_action(state, action, &process_labels);
+                    let charms = summary::for_action(state, action, &process_labels, Some(&app));
                     neha::surface::RunSummaryAction {
                         tool: action.tool.clone(),
                         server: action.server,
@@ -504,7 +523,7 @@ fn summary_actions(
                 .iter()
                 .filter(|action| summary::visible_tool(&action.tool, action.server))
                 .map(|action| {
-                    let charms = summary::for_snapshot(state, action, &process_labels);
+                    let charms = summary::for_snapshot(state, action, &process_labels, Some(&app));
                     neha::surface::RunSummaryAction {
                         tool: action.tool.clone(),
                         server: action.server,
@@ -1050,6 +1069,9 @@ struct TracePage<'a> {
     summaries: &'a HashMap<u32, ReasoningSummary>,
     reasoning_text: &'a HashMap<u32, String>,
     process_labels: &'a summary::ProcessLabels,
+    links: &'a ComputerLinks,
+    bot: Id,
+    home: Option<Id>,
 }
 
 /// One Step of a trace page, with its first included call and total count.
@@ -1079,7 +1101,11 @@ fn build_steps(
         summaries,
         reasoning_text,
         process_labels,
+        links,
+        bot,
+        home,
     } = page;
+    let app = summary::AppSummaryContext { links, bot, home };
     let mut plans = Vec::new();
     for step in steps {
         let filtered = run
@@ -1180,6 +1206,7 @@ fn build_steps(
                 serde_json::to_string(&action.arguments).map_err(json_error)?,
                 &mut inline,
                 process_labels,
+                Some(&app),
             ));
         }
         let used = plan.end.saturating_sub(plan.start);
@@ -1259,8 +1286,9 @@ fn trace_action(
     arguments: String,
     inline: &mut InlinePage,
     process_labels: &summary::ProcessLabels,
+    app: Option<&summary::AppSummaryContext<'_>>,
 ) -> TraceAction {
-    let charms = summary::for_action(state, action, process_labels);
+    let charms = summary::for_action(state, action, process_labels, app);
     TraceAction {
         action: action.id,
         computer: action.computer,
@@ -1343,6 +1371,7 @@ fn trace(
     plan: &TracePlan,
     summaries: &HashMap<u32, ReasoningSummary>,
     reasoning_text: &HashMap<u32, String>,
+    links: &ComputerLinks,
 ) -> Result<RunTraceResult, ApiError> {
     let arguments = &plan.arguments;
     let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
@@ -1351,6 +1380,9 @@ fn trace(
     let step_count = plan.all_steps.len();
     let displayable_count = plan.displayable_count;
     let process_labels = summary::ProcessLabels::from_actions(&run.actions);
+    let home = run
+        .computer
+        .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer));
     let (start, end) = (plan.start, plan.end);
 
     // A page must stay well inside one frame even when every field needs JSON
@@ -1371,6 +1403,9 @@ fn trace(
                 summaries,
                 reasoning_text,
                 process_labels: &process_labels,
+                links,
+                bot: run.bot,
+                home,
             },
         )?;
         let first_start = built.first().map_or(0, |step| step.start);

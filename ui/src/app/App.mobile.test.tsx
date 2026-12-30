@@ -652,7 +652,7 @@ describe("the mobile client", () => {
     expect(identityButtons[0]).toBe(identity.querySelector(".chat__name"));
     expect(identity.querySelector(".chat__name .chat__avatar")).toBeTruthy();
     expect(identity.querySelector(".chat__name-chev")).toBeNull();
-    expect(element(view, ".chat__attention")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(element(view, ".chat__stop")).toBeTruthy();
 
     // The waiting pill leads to the Card that asked.
@@ -663,7 +663,7 @@ describe("the mobile client", () => {
     };
     try {
       await waitFor(() => expect(view.baseElement.querySelector(".approval")).toBeTruthy());
-      flush(() => fireEvent.click(element(view, ".chat__attention")));
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Approval needed" })));
       await waitFor(() => expect(scrolled).toContain("a1"));
     } finally {
       if (original) Element.prototype.scrollIntoView = original;
@@ -755,7 +755,7 @@ describe("the mobile client", () => {
     // holding the picture and the truncated name, even while the controls wait
     // beside it.
     expect(element(view, ".chat__back")).toBeTruthy();
-    expect(element(view, ".chat__attention")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(element(view, ".chat__stop")).toBeTruthy();
     expect(identity.querySelectorAll("button")).toHaveLength(1);
     expect(identity.parentElement?.classList.contains("chat__head")).toBe(true);

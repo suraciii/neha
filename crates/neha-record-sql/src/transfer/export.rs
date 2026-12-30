@@ -117,10 +117,6 @@ fn validate_sensitive_columns(
     Ok(())
 }
 
-/// Refuses a source whose canonical projection state is not trusted at
-/// `last_seq` (unfinished offline rebuild, pruned history shape, a fresh Space
-/// with saved rows, or a stale compatibility marker). The check runs on the
-/// same snapshot connection the export reads from.
 /// Refuses a source whose saved reader floor is older than the fallbacks this
 /// build still carries, before any projection trust marker is consulted.
 pub(super) fn validate_source_reader_floor(raw: Option<&str>) -> Result<(), TransferSqlError> {
@@ -141,6 +137,10 @@ pub(super) fn validate_source_reader_floor(raw: Option<&str>) -> Result<(), Tran
     Ok(())
 }
 
+/// Refuses a source whose canonical projection state is not trusted at
+/// `last_seq` (unfinished offline rebuild, pruned history shape, a fresh Space
+/// with saved rows, or a stale compatibility marker). The check runs on the
+/// same snapshot connection the export reads from.
 async fn validate_source_projection_trust(
     exec: &mut crate::db::DbExec<'_>,
 ) -> Result<(), TransferSqlError> {

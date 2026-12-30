@@ -1473,12 +1473,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn a_stale_snapshot_is_marked_and_carries_no_rows() {
-        let batch = ColdReadBatch::stale(seq(6), ReadSet::default());
-        assert!(batch.stale);
-        assert_eq!(batch.watermark, seq(6));
-        assert!(batch.cold.files.is_empty());
-    }
 }

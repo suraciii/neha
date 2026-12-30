@@ -3,13 +3,13 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   type Setter,
   untrack,
 } from "solid-js";
 import type { Message, TaskView, ThreadSummary, UnreadThreadSummary } from "@/shared/api";
 import { noTaskFilter, type TaskFilter } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { isRequestClosed } from "../../model/credentials";
 import {
   clearGroupViewRequest,
   type GroupMainView,
@@ -80,44 +80,19 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     if (!isGroup()) return EMPTY_UNREAD_THREADS;
     return Object.values(ports.session.unreadThreads() ?? {});
   });
-  const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
-    if (!isGroup()) return EMPTY_WAITING_IDS;
-    const ids = new Set<string>();
-    const runThreads = new Map<string, string>();
-    for (const run of ports.team.group()?.active_runs ?? []) {
-      if (run.thread_id) runThreads.set(run.run, run.thread_id);
-    }
-    for (const summary of summaries()) {
-      if (summary.status === "waiting") ids.add(summary.thread.id);
-    }
-    for (const approval of ports.session.groupApprovals() ?? []) {
-      if (approval.decided == null && approval.expired !== true) {
-        const thread =
-          ("thread" in approval && approval.thread) ||
-          ("run" in approval ? runThreads.get(approval.run) : undefined);
-        if (thread) ids.add(thread);
-      }
-    }
-    for (const request of ports.session.credentials() ?? []) {
-      if (!isRequestClosed(request)) {
-        const thread = request.thread || runThreads.get(request.run);
-        if (thread) ids.add(thread);
-      }
-    }
-    return ids;
-  });
-  // Waiting decisions from Questions, Approvals, and credential requests,
-  // computed once and shared by the Stream rows and the Threads workbench.
+  // Waiting decisions are the signed-in User's L1 attention entries only;
+  // another member's waiting Run never marks a Thread.
   const threadWaitingByThread = createMemo<ReadonlyMap<string, ThreadWaiting>>(() => {
     if (!isGroup()) return EMPTY_WAITING_BY_THREAD;
     return waitingByThread({
       group: ports.team.group(),
-      accountId: ports.workspace.account().id,
       messages: ports.session.messages(),
-      questions: ports.session.questions(),
-      groupApprovals: ports.session.groupApprovals(),
-      credentials: ports.session.credentials(),
+      entries: ports.workspace.attentionEntries() ?? [],
     });
+  });
+  const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
+    if (!isGroup()) return EMPTY_WAITING_IDS;
+    return new Set(threadWaitingByThread().keys());
   });
   // Tracks which unread Thread roots currently rendered in the Group stream
   // have scrolled outside the visible viewport. Roots absent from the loaded
@@ -223,6 +198,10 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   // The Group the held Threads belong to, so another Group never inherits them.
   const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
   let taskGeneration = 0;
+  onCleanup(() => {
+    summaryGeneration += 1;
+    taskGeneration += 1;
+  });
   async function loadThreads(group: string) {
     const current = ++summaryGeneration;
     if (group !== untrack(summariesGroup)) {
@@ -367,6 +346,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         // cannot make this Group's list empty, and a return to the same Group
         // starts from its own first read again.
         summaryGeneration += 1;
+        taskGeneration += 1;
         setSummariesGroup(null);
         setSummaries([]);
         setSummariesLoaded(false);

@@ -328,6 +328,7 @@ pub(crate) fn wake_status_is_transient(status: StatusCode) -> bool {
 }
 
 /// Resolves the deployment database and backend-specific state at startup.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_backend(
     database_plan: &DatabasePlan,
     deployment: DeploymentMode,
@@ -336,6 +337,7 @@ pub(crate) async fn open_backend(
     pool_config: &ComputePoolConfig,
     hosts_spaces: bool,
     addr: SocketAddr,
+    #[cfg(any(test, feature = "test-support"))] fast_sqlite_for_test: bool,
 ) -> Result<OpenedBackend, HostingError> {
     backend::open_backend(
         database_plan,
@@ -345,6 +347,8 @@ pub(crate) async fn open_backend(
         pool_config,
         hosts_spaces,
         addr,
+        #[cfg(any(test, feature = "test-support"))]
+        fast_sqlite_for_test,
     )
     .await
 }

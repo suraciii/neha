@@ -6,6 +6,7 @@ import type {
   ApprovalAudienceView,
   ApprovalReason,
   ApprovalScope,
+  AudienceApproval,
   Caution,
   GroupApproval,
   RecordEvent,
@@ -13,7 +14,11 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
 import { compareSeq } from "@/shared/lib/primitives";
-import { approvalIntent } from "./approvalIntent";
+import {
+  approvalIntent,
+  hidesInternalAppSummary,
+  localizeAppActionFallback,
+} from "./approvalIntent";
 import { readOutgoingDraft, readOutgoingDraftValues } from "./outgoingDraft";
 
 // Approvals arrive in order of their identifiers, which carry the time.
@@ -23,12 +28,37 @@ export function byApproval(left: Approval, right: Approval): number {
 
 // The Group audience projection has a Conversation where a complete Approval
 // has a Chat. The shape itself is the authority for which one the Space sent.
-export function isAudienceApproval(card: GroupApproval): card is ApprovalAudienceView {
+export function isAudienceApproval(card: GroupApproval): card is AudienceApproval {
   return "conversation" in card;
 }
 
 export function approvalConversation(card: GroupApproval): string {
   return isAudienceApproval(card) ? card.conversation : card.chat;
+}
+
+// How a waiting Group Approval card addresses its reader: L1 has no state
+// line, L2 names the member it waits for and keeps the controls, and L3
+// explains who can answer or why this viewer cannot.
+export type ApprovalNoticeKind = "cover" | "waiting" | "owner" | "manager";
+
+export function approvalNoticeKind(
+  card: AudienceApproval,
+  viewerId?: string,
+): ApprovalNoticeKind | null {
+  if (card.decided != null || card.expired === true) return null;
+  const direct =
+    typeof card.direct === "boolean"
+      ? card.direct
+      : viewerId !== undefined && card.waiting_on === viewerId && card.can_answer === true;
+  if (direct) return null;
+  if (card.can_answer === true) return "cover";
+  if (
+    card.owner_only === true ||
+    (card.owner_only === undefined && card.reason === "first_use_local")
+  )
+    return "owner";
+  if (card.reason === "space_management") return "manager";
+  return "waiting";
 }
 
 export function byGroupApproval(left: GroupApproval, right: GroupApproval): number {
@@ -123,6 +153,7 @@ const APPROVAL_REASONS = new Set<ApprovalReason>([
   "review",
   "cross_computer_pivot",
   "ssh_action",
+  "computer_permission",
 ]);
 
 const REVIEW_CONTEXTS = new Set<string>([
@@ -253,7 +284,7 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   const tool = text("tool");
   const waitingOn = text("waiting_on");
   if (!approval || !conversation || !bot || !tool || !waitingOn) return null;
-  const view: ApprovalAudienceView = {
+  const view: AudienceApproval = {
     approval,
     conversation,
     bot,
@@ -263,6 +294,8 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
     decided: data.decided === true ? true : data.decided === false ? false : null,
     can_answer: data.can_answer === true,
   };
+  if (data.direct === true) view.direct = true;
+  if (data.owner_only === true) view.owner_only = true;
   // The server's bounded projection names the same machine, action, and
   // scrubbed arguments the full ask carries. Passing them through keeps a
   // live Group Card identical to the history a refresh reads.
@@ -1189,7 +1222,7 @@ function localizeRawDetailClauses(tool: string, text: string, external: boolean)
       t("tool.summary.typeSecret", { entry }),
     );
   }
-  return out;
+  return localizeAppActionFallback(tool, out, external) ?? out;
 }
 
 /**
@@ -1227,6 +1260,7 @@ export function rawApprovalDetail(
       }
     }
   }
+  if (hidesInternalAppSummary(approval.tool, body, external)) return toolLabel;
   return localizeRawDetailClauses(approval.tool, body, external);
 }
 

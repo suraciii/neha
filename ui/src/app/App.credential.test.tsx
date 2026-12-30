@@ -152,7 +152,7 @@ describe("App with credential requests", () => {
     expect(input.value).toBe("");
 
     await waitFor(() =>
-      expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your answer"),
+      expect(view.getByRole("button", { name: "Credential needed" })).toBeTruthy(),
     );
     expect(element(view, ".composer__pending").textContent).toBe(
       "Sending a Message queues another request for Scout.",
@@ -186,7 +186,7 @@ describe("App with credential requests", () => {
         "Waiting on you:",
       ),
     );
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Credential needed" })).toBeNull();
   });
 
   it("declines with Decline and the Run keeps going", async () => {
@@ -203,7 +203,7 @@ describe("App with credential requests", () => {
     expect(space.vaultSubmits).toHaveLength(0);
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
     await waitFor(() => expect(view.container.querySelector(".roster__state--waiting")).toBeNull());
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Credential needed" })).toBeNull();
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
 
     record("neha.run.step", { run: "r1", step: 1, tool_calls: [] });
@@ -501,7 +501,7 @@ describe("App with credential requests", () => {
         "Waiting on you:",
       ),
     );
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.queryByRole("button", { name: "Credential needed" })).toBeNull();
   });
 
   it("uses the scoped command for a one-off single value and marks it Submitted", async () => {

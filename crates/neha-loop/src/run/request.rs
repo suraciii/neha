@@ -330,7 +330,7 @@ where
     let mut active_silent_nudge: Option<String> = None;
     // Prose accumulated across in-run continuations after a long-reply
     // truncation. It survives every later failure so an early draft is never
-    // lost, and is cleared if a Steer preempts the step.
+    // lost.
     let mut accumulated_prose: Option<String> = None;
     // Whether the request just sent was the prose-continuation shape
     // `[..., assistant(accumulated_prose), user(PROSE_CONTINUATION_HINT)]`.
@@ -437,6 +437,7 @@ where
         let sent_has_continuation = continuation.is_some();
         let sent_messages = std::mem::take(&mut projection.messages);
         let can_preempt = !disable_tools
+            && accumulated_prose.is_none()
             && preempts_this_step < MAX_STEER_PREEMPTS_PER_STEP
             && *steer_preempts < MAX_STEER_PREEMPTS_PER_RUN;
         let attempt = model.complete(ModelRequest {
@@ -495,8 +496,7 @@ where
                     truncation_base = None;
                     active_silent_nudge = None;
                 }
-                accumulated_prose = None;
-                request_carries_prose = false;
+                debug_assert!(accumulated_prose.is_none() && !request_carries_prose);
                 projection = rebuild_projection(
                     messages,
                     anchor.as_ref(),
@@ -652,7 +652,10 @@ where
                                 *anchor = None;
                                 truncation_base = None;
                                 rebuild_with_anchor = false;
-                                request_carries_prose = false;
+                                if request_carries_prose {
+                                    model.reset_text_stream();
+                                    request_carries_prose = false;
+                                }
                                 projection = candidate;
                                 continue;
                             }
@@ -710,7 +713,10 @@ where
                             *anchor = None;
                             truncation_base = None;
                             rebuild_with_anchor = false;
-                            request_carries_prose = false;
+                            if request_carries_prose {
+                                model.reset_text_stream();
+                                request_carries_prose = false;
+                            }
                             projection = candidate;
                             continue;
                         }
@@ -729,9 +735,13 @@ where
                         .as_deref()
                         .is_some_and(|text| !text.trim().is_empty())
                 {
-                    let was_continuing = accumulated_prose.is_some();
+                    let was_continuing = request_carries_prose && accumulated_prose.is_some();
                     let (combined, added_non_whitespace) = stitch_prose_continuation(
-                        accumulated_prose.as_deref().unwrap_or_default(),
+                        if was_continuing {
+                            accumulated_prose.as_deref().unwrap_or_default()
+                        } else {
+                            ""
+                        },
                         failure.partial_text.as_deref().unwrap_or_default(),
                     );
                     accumulated_prose = Some(combined);

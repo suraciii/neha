@@ -1707,7 +1707,7 @@ mod tests {
     async fn offered(harness: &Harness, bot: Id, chat: Id, run: Id) -> neha_bot::run::OfferedTools {
         let oauth = crate::oauth::OAuthClient::new();
         let deployment = Vec::new();
-        crate::commands::mcp_discovery::offered_tools(
+        crate::commands::runs::offered_tools(
             &harness.space.plane.state,
             harness.space.plane.store.backend(),
             crate::config::SecurityPolicy::default(),

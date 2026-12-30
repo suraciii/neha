@@ -7,7 +7,10 @@
 //!
 //! Phase 2 ([`check_app_and_secret_screen`]) runs after SSH read-only,
 //! process-lifecycle, and Skill script resolution, enforcing Local app-control
-//! readiness (`offers_apps`) and Vault entry/field availability.
+//! availability (`offers_apps`, which follows a present driver) and Vault
+//! entry/field availability. A missing operating-system permission is not a
+//! preflight refusal: [`app_permission_sentence`] gives the planner the guide
+//! sentence for a `ComputerPermission` card instead.
 
 use neha::id::Id;
 use neha_loop::RecordedCall as LoopCall;
@@ -160,6 +163,10 @@ pub(super) fn check_target_capabilities(
 /// Enforces exact refusal precedence:
 /// 1. App-control availability (`offers_apps` -> [`neha::computer::LOCAL_APP_CONTROL_REFUSAL`])
 /// 2. Vault secret entry availability and field-key validation
+///
+/// A present driver with an operating-system permission still missing passes
+/// here: the planner answers it with a `ComputerPermission` guide card rather
+/// than a refusal, so the Model can reach the in-conversation guide.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_app_and_secret_screen(
     state: &State,
@@ -227,8 +234,55 @@ pub(super) fn check_app_and_secret_screen(
     Ok(AppSecretPreflight { forced_secret_fill })
 }
 
+/// Returns the complete sentence a system-permission guide card shows when one
+/// Local app call still lacks the operating-system permission it needs.
+///
+/// Accessibility (or Linux `atspi`) is required for every app call; a macOS
+/// `app_observe` with `screenshot: true` also requires screen recording. An
+/// unknown permission observation fails closed as missing. Windows names the
+/// unlock-and-sign-in guide instead of a system-settings permission.
+pub(super) fn app_permission_sentence(
+    links: &dyn BotLinksPort,
+    computer: Id,
+    computer_name: &str,
+    call: &LoopCall,
+) -> Option<String> {
+    let accessibility = links.permission_granted(computer, "accessibility") == Some(true)
+        || links.permission_granted(computer, "atspi") == Some(true);
+    let platform_os = links.platform_os(computer);
+    let screenshot = call.tool == neha::tool::APP_OBSERVE
+        && call.arguments.get("screenshot").and_then(Value::as_bool) == Some(true);
+    let screen_recording = !(screenshot && platform_os == Some("macos"))
+        || links.permission_granted(computer, "screen_recording") == Some(true);
+    if accessibility && screen_recording {
+        return None;
+    }
+    if platform_os == Some("windows") {
+        if accessibility {
+            return None;
+        }
+        return Some(format!(
+            "要在「{computer_name}」上查看和操作桌面应用，请先解锁并登录这台电脑，然后重新连接。"
+        ));
+    }
+    let sentence = match (accessibility, screen_recording) {
+        (false, false) => format!(
+            "要在「{computer_name}」上查看和操作桌面应用，请先在系统设置中开启可访问性权限和屏幕录制权限。"
+        ),
+        (false, true) => format!(
+            "要在「{computer_name}」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。"
+        ),
+        (true, false) => format!(
+            "要在「{computer_name}」上查看和操作桌面应用，请先在系统设置中开启屏幕录制权限。"
+        ),
+        (true, true) => return None,
+    };
+    Some(sentence)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     use futures_util::future::BoxFuture;
@@ -249,8 +303,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AppSecretPreflight, LOCAL_OWNER_ONLY_REFUSAL, check_app_and_secret_screen,
-        check_target_capabilities,
+        AppSecretPreflight, LOCAL_OWNER_ONLY_REFUSAL, app_permission_sentence,
+        check_app_and_secret_screen, check_target_capabilities,
     };
     use crate::error::BotError;
     use crate::ports::{BotComputerAccess, BotLinksPort, BotQuotaPort};
@@ -298,6 +352,8 @@ mod tests {
         version: Option<u32>,
         offers_apps: bool,
         status: Option<neha::computer::ComputerUpdateStatus>,
+        permissions: HashMap<&'static str, bool>,
+        platform_os: Option<&'static str>,
         revocations: Arc<tokio::sync::Mutex<()>>,
     }
 
@@ -308,8 +364,20 @@ mod tests {
                 version,
                 offers_apps,
                 status: None,
+                permissions: HashMap::new(),
+                platform_os: None,
                 revocations: Arc::new(tokio::sync::Mutex::new(())),
             }
+        }
+
+        fn with_permission(mut self, kind: &'static str, granted: bool) -> Self {
+            self.permissions.insert(kind, granted);
+            self
+        }
+
+        fn with_platform_os(mut self, platform_os: &'static str) -> Self {
+            self.platform_os = Some(platform_os);
+            self
         }
     }
 
@@ -374,6 +442,14 @@ mod tests {
 
         fn offers_apps(&self, _state: &State, _computer: &ComputerView, _acting: Id) -> bool {
             self.offers_apps
+        }
+
+        fn permission_granted(&self, _computer: Id, kind: &str) -> Option<bool> {
+            self.permissions.get(kind).copied()
+        }
+
+        fn platform_os(&self, _computer: Id) -> Option<&'static str> {
+            self.platform_os
         }
 
         fn supports_local_control(&self, _computer: Id) -> bool {
@@ -913,6 +989,123 @@ mod tests {
             AppSecretPreflight {
                 forced_secret_fill: true
             }
+        );
+    }
+
+    #[test]
+    fn a_present_driver_passes_preflight_while_the_permission_guide_is_pending() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let computer_id = Id::new();
+        let computer = computer_view(computer_id, owner, "local", "Desk Mac");
+        let state = State::default();
+        // A driver is present and the owner watches, but no permission was
+        // observed: the planner answers with a ComputerPermission card, not
+        // preflight with a refusal.
+        let links = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true);
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &links,
+                owner,
+                bot,
+                run,
+                &computer,
+                &call(neha_loop::tools::APP_WINDOWS, json!({})),
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_system_permission_names_the_exact_guide_sentence() {
+        let computer = Id::new();
+        let app_windows = call(neha_loop::tools::APP_WINDOWS, json!({}));
+        let screenshot_observe = call(neha_loop::tools::APP_OBSERVE, json!({"screenshot": true}));
+        let text_observe = call(neha_loop::tools::APP_OBSERVE, json!({}));
+        let app_act = call(neha_loop::tools::APP_ACT, json!({"actions": []}));
+        let name = "Desk Mac";
+
+        // macOS: accessibility is missing; screen recording is only required
+        // for a screenshot observation.
+        let macos = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_platform_os("macos");
+        assert_eq!(
+            app_permission_sentence(&macos, computer, name, &app_windows).as_deref(),
+            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+        );
+        assert_eq!(
+            app_permission_sentence(&macos, computer, name, &text_observe).as_deref(),
+            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+        );
+        assert_eq!(
+            app_permission_sentence(&macos, computer, name, &screenshot_observe).as_deref(),
+            Some(
+                "要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限和屏幕录制权限。"
+            )
+        );
+        assert_eq!(
+            app_permission_sentence(&macos, computer, name, &app_act).as_deref(),
+            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+        );
+
+        // macOS with accessibility granted: only a screenshot observation
+        // still asks for screen recording.
+        let macos_accessibility = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_platform_os("macos")
+            .with_permission("accessibility", true);
+        assert_eq!(
+            app_permission_sentence(&macos_accessibility, computer, name, &screenshot_observe)
+                .as_deref(),
+            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启屏幕录制权限。")
+        );
+        assert_eq!(
+            app_permission_sentence(&macos_accessibility, computer, name, &text_observe),
+            None
+        );
+        let macos_ready = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_platform_os("macos")
+            .with_permission("accessibility", true)
+            .with_permission("screen_recording", true);
+        assert_eq!(
+            app_permission_sentence(&macos_ready, computer, name, &screenshot_observe),
+            None
+        );
+
+        // Windows names the unlock-and-sign-in guide instead of system
+        // settings, and never requires screen recording.
+        let windows = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_platform_os("windows");
+        assert_eq!(
+            app_permission_sentence(&windows, computer, name, &screenshot_observe).as_deref(),
+            Some("要在「Desk Mac」上查看和操作桌面应用，请先解锁并登录这台电脑，然后重新连接。")
+        );
+        let windows_ready = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_platform_os("windows")
+            .with_permission("accessibility", true);
+        assert_eq!(
+            app_permission_sentence(&windows_ready, computer, name, &screenshot_observe),
+            None
+        );
+
+        // Linux grants accessibility through atspi; an unknown OS keeps the
+        // macOS accessibility sentence and never enforces screen recording.
+        let linux_atspi = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_platform_os("linux")
+            .with_permission("atspi", true);
+        assert_eq!(
+            app_permission_sentence(&linux_atspi, computer, name, &app_windows),
+            None
+        );
+        let unknown = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true);
+        assert_eq!(
+            app_permission_sentence(&unknown, computer, name, &screenshot_observe).as_deref(),
+            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
         );
     }
 }

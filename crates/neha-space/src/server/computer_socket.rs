@@ -197,11 +197,11 @@ async fn serve_screen_line(
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
-                    let _ = control_tx.send(crate::screens::ScreenEvent::Stopped);
+                    let _ = control_tx.send(crate::screens::ScreenEvent::PictureClosed);
                     break;
                 }
                 Some(Err(_)) => {
-                    let _ = control_tx.send(crate::screens::ScreenEvent::Stopped);
+                    let _ = control_tx.send(crate::screens::ScreenEvent::PictureClosed);
                     break;
                 }
                 Some(Ok(_)) => {}
@@ -209,6 +209,7 @@ async fn serve_screen_line(
             bytes = from_viewer.recv() => match bytes {
                 Some(bytes) => {
                     if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                        let _ = control_tx.send(crate::screens::ScreenEvent::PictureClosed);
                         break;
                     }
                 }
@@ -614,6 +615,22 @@ fn screen_declaration(
     }
 }
 
+/// Whether a greeting's machine has an application-control driver.
+///
+/// A current daemon names its driver explicitly: `Some(None)` means neither
+/// `dsh-cua` nor `agent-desktop` is usable. A legacy daemon omits the field
+/// and only says whether it supports app control; for that protocol the
+/// support flag is the readiness proxy.
+fn greeting_has_app_driver(
+    driver: Option<neha::computer::AppControlDriver>,
+    supports_app_control: bool,
+) -> bool {
+    match driver {
+        Some(driver) => !driver.is_none(),
+        None => supports_app_control,
+    }
+}
+
 /// Serves one Computer's channel until it goes away.
 ///
 /// The first frame must be a `Hello` naming the Computer the token belongs to,
@@ -934,7 +951,7 @@ async fn handle_computer_socket(
                                 supports_local_viewing,
                                 supports_local_control,
                                 supports_app_control,
-                                !app_control_driver.is_some_and(|driver| driver.is_none()),
+                                greeting_has_app_driver(app_control_driver, supports_app_control),
                                 supports_text_input,
                                 supports_horizontal_wheel,
                                 supports_app_scroll_target,
@@ -2449,9 +2466,11 @@ mod tests {
 mod wire_tests {
     use super::{
         CLOSE_POLICY, COMPUTER_VERSION_CLOSE_REASON, HandshakeRoute, MAINTENANCE_BUSY_CLOSE_REASON,
-        SPACE_OUTDATED_CLOSE_REASON, handshake_route, handshake_route_for, hello_rejected_frame,
-        serialize_host_frame, version_close_frame, welcome_frame,
+        SPACE_OUTDATED_CLOSE_REASON, greeting_has_app_driver, handshake_route, handshake_route_for,
+        hello_rejected_frame, screen_declaration, serialize_host_frame, version_close_frame,
+        welcome_frame,
     };
+    use neha::computer::AppControlDriver;
     use neha_computer::channel::{
         CHANNEL_VERSION, ChannelMode, ControlEvent, HelloRejectReason, HostFrame,
         MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, WireAction,
@@ -2702,5 +2721,41 @@ mod wire_tests {
             text.is_empty(),
             "the source secret is cleared after serialization"
         );
+    }
+
+    #[test]
+    fn a_greeting_without_a_driver_field_uses_its_app_control_support_as_proxy() {
+        let declaration = |supports_app_control: bool, driver: Option<AppControlDriver>| {
+            screen_declaration(
+                Some(true),
+                false,
+                false,
+                supports_app_control,
+                greeting_has_app_driver(driver, supports_app_control),
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+            )
+        };
+
+        // Legacy daemons omit `app_control_driver`: the support flag is the
+        // only readiness signal they have.
+        let legacy_supported = declaration(true, None);
+        assert!(legacy_supported.has_app_driver);
+        assert!(legacy_supported.apps);
+        let legacy_unsupported = declaration(false, None);
+        assert!(!legacy_unsupported.has_app_driver);
+        assert!(!legacy_unsupported.apps);
+
+        // Current daemons name the driver explicitly; `Some(None)` is an
+        // explicit "no driver", and `apps` still requires support.
+        let current_driver_unsupported = declaration(false, Some(AppControlDriver::DshCua));
+        assert!(current_driver_unsupported.has_app_driver);
+        assert!(!current_driver_unsupported.apps);
+        let current_no_driver = declaration(true, Some(AppControlDriver::None));
+        assert!(!current_no_driver.has_app_driver);
+        assert!(!current_no_driver.apps);
     }
 }

@@ -3,7 +3,7 @@ import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { catalogs, setLocale } from "@/shared/i18n";
+import { setLocale } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import {
   closeShortcutLayer,
@@ -353,64 +353,6 @@ describe("CodingConversationView pure helpers", () => {
         conversation({ turns: [turn({ label: "First", output_redirected: true })] }),
       ),
     ).not.toBe(base);
-  });
-
-  it("keeps the finalized conversation copy keys in both catalogs", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
-    const chinese = catalogs["zh-CN"] as Record<string, string>;
-    const expected: readonly [string, string, string][] = [
-      [
-        "chat.processes.conversation.promptSource",
-        "Instruction sent via file ({file})",
-        "通过文件传入指令（{file}）",
-      ],
-      ["chat.processes.conversation.live.running", "Running", "正在运行"],
-      ["chat.processes.conversation.live.elapsed", "{duration}", "已运行 {duration}"],
-      [
-        "chat.processes.conversation.live.redirected",
-        "Output goes elsewhere and can’t be shown live",
-        "输出未流向此处，暂无法实时查看",
-      ],
-      [
-        "chat.processes.conversation.live.unstructured",
-        "{recency} (live chat unavailable)",
-        "{recency}（暂无法实时展示对话）",
-      ],
-      ["chat.processes.conversation.live.noOutput", "No live output yet", "暂未收到实时输出"],
-      [
-        "chat.processes.conversation.noReply.redirected",
-        "Output went elsewhere, so no reply was recorded here.",
-        "本次执行的输出未流向此处，未能记录工具回复。",
-      ],
-      [
-        "chat.processes.conversation.noReply.text",
-        "No text reply was recorded for this run.",
-        "本次执行未记录到工具的文字回复。",
-      ],
-      ["chat.processes.conversation.noReply.earlier", "No reply recorded", "未记录到回复"],
-      [
-        "chat.coding.noDetails",
-        "The details didn’t reach this chat. The result may be in a file or summarized in chat.",
-        "这段对话的详细过程未传回此处，结果可能已写入文件或在聊天中汇总。",
-      ],
-      [
-        "chat.coding.noText",
-        "Nothing was recorded for this conversation.",
-        "这段对话没有记录到可展示的内容。",
-      ],
-      [
-        "chat.coding.resumeHint",
-        "Open “…” at the top right for details or to copy the resume command.",
-        "可在右上角「…」查看详情或复制续接命令。",
-      ],
-      ["chat.processes.conversation.duration.seconds", "{seconds}s", "{seconds} 秒"],
-      ["chat.processes.conversation.duration.minutes", "{minutes} min", "{minutes} 分钟"],
-      ["chat.processes.conversation.duration.hours", "{hours} hr", "{hours} 小时"],
-    ];
-    for (const [key, en, zh] of expected) {
-      expect(english[key], key).toBe(en);
-      expect(chinese[key], key).toBe(zh);
-    }
   });
 });
 

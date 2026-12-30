@@ -138,7 +138,8 @@ const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, comm
 const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'edit_file', 'list_files'";
 
 /// Broad built-in tools whose `arguments_json.summary` may carry intent.
-const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script'";
+const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script', 'app_windows', \
+    'app_observe', 'app_act', 'browser_act'";
 
 /// Listing tools whose complete output feeds count result hints.
 const LISTING_OUTPUT_TOOLS: &str =

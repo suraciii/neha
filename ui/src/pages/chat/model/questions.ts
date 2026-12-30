@@ -25,6 +25,9 @@ export function questionRequested(event: RecordEvent): QuestionView | null {
     closed: false,
     expires_at: data.expires_at,
     seq: event.seq,
+    ...(typeof data.direct === "boolean" ? { direct: data.direct } : {}),
+    ...(typeof data.can_answer === "boolean" ? { can_answer: data.can_answer } : {}),
+    ...(typeof data.waiting_on === "string" ? { waiting_on: data.waiting_on } : {}),
   };
 }
 

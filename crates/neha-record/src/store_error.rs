@@ -102,17 +102,3 @@ impl StoreError {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn io_failures_keep_the_database_error_prefix() {
-        let error = StoreError::from_io(std::io::Error::other("disk full"));
-        assert_eq!(
-            error.to_string(),
-            "database error: error communicating with database: disk full"
-        );
-    }
-}

@@ -14,6 +14,7 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botHomeIsLocal } from "@/shared/lib/computers";
+import { type GroupWaiting, WAITING_KIND_KEYS } from "@/shared/lib/domain";
 import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
@@ -41,7 +42,7 @@ interface GroupRowProps {
   hasMention?: boolean;
   muted?: boolean;
   unread: boolean;
-  waitingOn: string | null | undefined;
+  waiting?: GroupWaiting | null;
   collapsed?: boolean;
   // A phone moves the row's time and status dot to the trailing column.
   mobile?: boolean;
@@ -67,15 +68,7 @@ export interface GroupRowTriggers {
 
 export function GroupRow(props: GroupRowProps) {
   const statusState = (): "waiting" | "working" | null =>
-    props.status === "waiting" ||
-    (props.group.background ?? []).some((item) => item.status === "waiting") ||
-    // The authoritative attention entry names this Group even when its status
-    // list has not caught up; the row still says why it waits.
-    props.waitingOn !== undefined
-      ? "waiting"
-      : props.status === "working"
-        ? "working"
-        : null;
+    props.waiting ? "waiting" : props.status === "working" ? "working" : null;
   const dotKind = (): "waiting" | "unread" | null =>
     statusState() === "waiting" ? "waiting" : props.unread ? "unread" : null;
   const userName = (id: string) =>
@@ -87,9 +80,11 @@ export function GroupRow(props: GroupRowProps) {
   const stateLabel = () => {
     const current = statusState();
     if (current === "waiting") {
-      if (props.waitingOn === props.account.id) return t("group.waiting.you");
-      if (props.waitingOn) return t("group.waiting.other", { name: userName(props.waitingOn) });
-      return t("group.waiting.another");
+      const waiting = props.waiting;
+      if (!waiting) return "";
+      return waiting.count === 1
+        ? t(WAITING_KIND_KEYS[waiting.primaryKind])
+        : t("group.waiting.many", { count: waiting.count });
     }
     if (current === "working") {
       const progress = props.progress;
@@ -161,7 +156,7 @@ export function GroupRow(props: GroupRowProps) {
     <>
       <button
         ref={setRowEl}
-        class={`roster__row roster__row--group${props.active ? " is-active" : ""}${props.unread && statusState() !== "waiting" ? " is-unread" : ""}${props.muted ? " is-muted" : ""}`}
+        class={`roster__row roster__row--group${props.active ? " is-active" : ""}${props.unread && statusState() !== "waiting" ? " is-unread" : ""}${statusState() === "waiting" ? " is-waiting" : ""}${props.muted ? " is-muted" : ""}`}
         type="button"
         aria-current={props.active ? "page" : undefined}
         aria-keyshortcuts="ContextMenu Shift+F10"

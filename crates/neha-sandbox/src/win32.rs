@@ -194,10 +194,18 @@ fn resume_suspended_child_impl(pid: u32) -> bool {
             if !thread.is_null() {
                 // SAFETY: `thread` is the live handle just opened and has the
                 // suspend/resume access right `ResumeThread` needs.
-                resumed = unsafe { ResumeThread(thread) } != u32::MAX;
+                // `ResumeThread` returns the previous suspend count (`u32::MAX`
+                // on error, `0` when the thread was not suspended). Keep
+                // scanning until a suspended thread is actually resumed so an
+                // injected non-suspended thread cannot leave the primary thread
+                // frozen.
+                let previous_count = unsafe { ResumeThread(thread) };
                 // SAFETY: `thread` is owned here and is not used after.
                 unsafe { CloseHandle(thread) };
-                break;
+                if previous_count != u32::MAX && previous_count > 0 {
+                    resumed = true;
+                    break;
+                }
             }
         }
         // SAFETY: `snapshot` is live and `entry` is the sized struct the

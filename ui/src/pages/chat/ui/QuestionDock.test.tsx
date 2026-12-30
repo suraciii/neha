@@ -36,8 +36,10 @@ function renderDock(initialDraft?: Partial<QuestionDraft>) {
   const screen = render(() => (
     <QuestionDock
       question={question}
+      viewer="u1"
       heading="Plan the release"
       authorName="Scout"
+      actingName="Ada"
       count={2}
       pending={false}
       initialDraft={initialDraft}

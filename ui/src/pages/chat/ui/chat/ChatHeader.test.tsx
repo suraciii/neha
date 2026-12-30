@@ -26,6 +26,7 @@ import { type ChatFlatProps, chatPortsFromFlat } from "./chatPorts.testkit";
 import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
+import type { WaitJumpSummary } from "./WaitJump";
 
 // The preload is a chunk download, not the header's own work: the tests check
 // when the header asks for it, and leave the download to the browser.
@@ -129,7 +130,7 @@ function header(
     approvals?: Approval[];
     busy?: boolean;
     canStop?: boolean;
-    canJump?: boolean;
+    waitJump?: WaitJumpSummary | null;
     group?: Group;
     groupView?: HeaderProps["groupView"];
     onGroupView?: HeaderProps["onGroupView"];
@@ -209,7 +210,7 @@ function header(
     onBot: vi.fn(),
     onBotSettings: vi.fn(),
     onJumpToWait: vi.fn(),
-    canJumpToWait: () => options.canJump ?? true,
+    waitJump: options.waitJump ?? null,
     onOpenMembers: vi.fn(),
     onGroupAction: vi.fn(),
     onGroupSettings,
@@ -233,7 +234,6 @@ function header(
     queue: null,
     waiting: null,
     waitingRun: null,
-    groupWaitingOn: null,
     approvals: options.approvals ?? [],
     credentials: [],
     questions: {},
@@ -258,7 +258,7 @@ function header(
           status={status}
           groupNotifications={groupNotifications}
           onJumpToWait={base.onJumpToWait}
-          canJumpToWait={base.canJumpToWait}
+          waitJump={base.waitJump}
           onOpenMembers={base.onOpenMembers}
           onGroupAction={base.onGroupAction}
           groupView={base.groupView}
@@ -510,50 +510,62 @@ describe("ChatHeader Subagent control", () => {
 
 describe("ChatHeader state precedence", () => {
   it("names a waiting Card before the Chat's projection catches up", () => {
-    const view = header({ status: "idle", approvals: [firstUse] });
-    expect(element(view.container, ".chat__attention")).toBeTruthy();
+    const view = header({
+      status: "idle",
+      approvals: [firstUse],
+      waitJump: { total: 1, offscreen: 1, kind: "approval" },
+    });
+    expect(element(view.container, ".wait-jump")).toBeTruthy();
     expect(view.container.querySelector(".chat__state")).toBeNull();
   });
 
   it("shows no working pill while the Chat works, and a wait still shows", () => {
     const working = header({ status: "working", busy: true });
     expect(working.container.querySelector(".chat__state")).toBeNull();
-    expect(working.container.querySelector(".chat__attention")).toBeNull();
+    expect(working.container.querySelector(".wait-jump")).toBeNull();
 
-    const waiting = header({ status: "working", busy: true, approvals: [firstUse] });
+    const waiting = header({
+      status: "working",
+      busy: true,
+      approvals: [firstUse],
+      waitJump: { total: 1, offscreen: 1, kind: "approval" },
+    });
     expect(waiting.container.querySelector(".chat__state")).toBeNull();
-    expect(element(waiting.container, ".chat__attention")).toBeTruthy();
+    expect(element(waiting.container, ".wait-jump")).toBeTruthy();
   });
 
-  it("shows a noninteractive waiting label when no card is answerable", () => {
-    const view = header({ status: "waiting", canJump: false });
-    const attention = element(view.container, ".chat__attention");
-    expect(attention.tagName).not.toBe("BUTTON");
-    expect(attention.getAttribute("role")).toBe("status");
+  it("renders no wait control when every direct card is on screen", () => {
+    const view = header({ status: "waiting", waitJump: null });
+    expect(view.container.querySelector(".wait-jump")).toBeNull();
   });
 
-  it("keeps a single Chat's wait text for assistive tech while the jobline names it", () => {
-    const view = header({ status: "waiting", approvals: [firstUse], canJump: true });
-    const pill = element<HTMLButtonElement>(view.container, ".chat__attention");
-    // The header pill stays the jump-to-the-Card control; its visible words
-    // are hidden because the single Chat's jobline carries the one visible
-    // wait name.
-    expect(pill.getAttribute("aria-label")).toBe("Waiting for your approval");
-    expect(pill.querySelector(".chat__attention-long")?.classList.contains("sr-only")).toBe(true);
-    expect(pill.querySelector(".chat__attention-short")?.classList.contains("sr-only")).toBe(true);
+  it("names a single Chat's compact jump control for assistive tech", () => {
+    const view = header({
+      status: "waiting",
+      approvals: [firstUse],
+      waitJump: { total: 1, offscreen: 1, kind: "approval" },
+    });
+    const pill = element<HTMLButtonElement>(view.container, ".wait-jump");
+    expect(pill.getAttribute("aria-label")).toBe("Approval needed");
+    expect(pill.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-shield");
+    expect(pill.querySelector(".sr-only")?.textContent).toBe("Approval needed");
   });
 
   it("keeps a failed Run ahead of a pending card", () => {
-    const view = header({ status: "failed", approvals: [firstUse], canJump: true });
+    const view = header({
+      status: "failed",
+      approvals: [firstUse],
+      waitJump: { total: 1, offscreen: 1, kind: "approval" },
+    });
     expect(element(view.container, ".chat__state--failed")).toBeTruthy();
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.container.querySelector(".wait-jump")).toBeNull();
   });
 
   it("keeps the failed pill as the only state", () => {
     const view = header({ status: "failed", busy: true });
     const failed = element(view.container, ".chat__state--failed");
     expect(failed.textContent).toContain("Failed");
-    expect(view.container.querySelector(".chat__attention")).toBeNull();
+    expect(view.container.querySelector(".wait-jump")).toBeNull();
     expect(view.container.querySelector(".chat__state:not(.chat__state--failed)")).toBeNull();
   });
 });
@@ -807,7 +819,7 @@ describe("ChatHeader Group surface controls", () => {
       hasWaitingThread: true,
       unreadThreadCount: 2,
     });
-    const waitingThreads = waiting.getByRole("button", { name: "Threads — Waiting" });
+    const waitingThreads = waiting.getByRole("button", { name: "Threads — Waiting on you" });
     expect(
       waitingThreads.querySelector("span[aria-hidden='true']")?.getAttribute("class"),
     ).toContain("segmented__dot--waiting");
@@ -990,17 +1002,20 @@ describe("ChatHeader unified control geometry", () => {
     expect(pill.textContent).toBe("Failed");
   });
 
-  it("shows a jumpable wait as a primary Button and an unjumpable wait as a status label", () => {
-    const jumpable = header({ status: "waiting" });
-    const button = element<HTMLButtonElement>(jumpable.container, ".chat__attention");
+  it("renders the warm jump capsule only while a direct card is off-screen", () => {
+    const onJump = vi.fn();
+    const jumpable = header({
+      status: "waiting",
+      waitJump: { total: 1, offscreen: 1, kind: "approval" },
+    });
+    const button = element<HTMLButtonElement>(jumpable.container, ".wait-jump");
     expect(button.tagName).toBe("BUTTON");
-    expect(button.classList.contains("btn--primary")).toBe(true);
-    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-alert");
+    expect(button.classList.contains("wait-jump--compact")).toBe(true);
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-shield");
+    expect(button.getAttribute("aria-label")).toBe("Approval needed");
 
-    const fixed = header({ status: "waiting", canJump: false });
-    const label = element(fixed.container, ".chat__attention");
-    expect(label.tagName).not.toBe("BUTTON");
-    expect(label.getAttribute("role")).toBe("status");
+    const fixed = header({ status: "waiting", waitJump: null });
+    expect(fixed.container.querySelector(".wait-jump")).toBeNull();
   });
 });
 
@@ -1045,13 +1060,14 @@ describe("ChatHeader narrow controls", () => {
       status: "waiting",
       busy: true,
       canStop: true,
+      waitJump: { total: 1, offscreen: 1, kind: "approval" },
       processes: [running],
     });
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("background_process_list", { chat: "h1" }),
     );
 
-    expect(element(view.container, ".chat__attention")).toBeTruthy();
+    expect(element(view.container, ".wait-jump")).toBeTruthy();
     expect(element(view.container, ".chat__stop")).toBeTruthy();
     expect(view.container.querySelector(".chat__background")).toBeNull();
     expect(view.container.querySelector(".chat__processes")).toBeNull();

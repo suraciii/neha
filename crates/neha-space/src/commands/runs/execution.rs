@@ -16,7 +16,9 @@ use neha_computer::{ComputerRuntime, LocalRuntime};
 use neha_loop::{LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcome};
 use serde_json::json;
 
-use crate::commands::mcp_discovery::offered_tools_with;
+use super::mcp::discover_tools;
+use super::runtime::{bot_template, self_containers, skill_save};
+use crate::commands::mcp_discovery::CommandMcp;
 use crate::commands::plane::CommandPlane;
 use crate::commands::runs::{RunRuntime, ssh_runtime};
 use crate::commands::store_error;
@@ -1754,6 +1756,158 @@ pub(crate) fn offer_multi_computer_tools(
         .extend(neha_loop::tools::multi_computer_specs());
 }
 
+/// Builds the tools one run offers through the command surface's MCP capabilities.
+///
+/// `context_window` is the Run's Model window in tokens, so the Skills index can
+/// keep its descriptions within a share of it; it is passed through to
+/// `discover_tools` unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn offered_tools(
+    state: neha_record::state::StateRef<'_>,
+    store: &dyn neha_record_sql::store::RecordBackend,
+    security: crate::config::SecurityPolicy,
+    oauth: &crate::oauth::OAuthClient,
+    deployment: &[crate::config::OAuthClientConfig],
+    mcp_tools: Option<&crate::commands::mcp_discovery::McpToolsCache>,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    instructions_only: bool,
+    solo_local: bool,
+    screens: neha_bot::run::ScreenOffer,
+    chat: Option<Id>,
+    run: Option<Id>,
+    links: Option<&dyn neha_bot::ports::BotLinksPort>,
+    run_token: Option<&str>,
+    context_window: u32,
+    interactive_widgets: bool,
+) -> OfferedTools {
+    offered_tools_with(
+        state,
+        store,
+        security,
+        oauth,
+        deployment,
+        mcp_tools,
+        secrets,
+        bot,
+        acting,
+        instructions_only,
+        solo_local,
+        screens,
+        chat,
+        run,
+        links,
+        run_token,
+        context_window,
+        interactive_widgets,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn offered_tools_with(
+    state: neha_record::state::StateRef<'_>,
+    store: &dyn neha_record_sql::store::RecordBackend,
+    security: crate::config::SecurityPolicy,
+    oauth: &crate::oauth::OAuthClient,
+    deployment: &[crate::config::OAuthClientConfig],
+    mcp_tools: Option<&crate::commands::mcp_discovery::McpToolsCache>,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    instructions_only: bool,
+    solo_local: bool,
+    screens: neha_bot::run::ScreenOffer,
+    chat: Option<Id>,
+    run: Option<Id>,
+    links: Option<&dyn neha_bot::ports::BotLinksPort>,
+    run_token: Option<&str>,
+    context_window: u32,
+    interactive_widgets: bool,
+    webhook_triggers: bool,
+) -> OfferedTools {
+    let mut offered = discover_tools(
+        state,
+        store,
+        secrets,
+        bot,
+        acting,
+        instructions_only,
+        solo_local,
+        screens,
+        run,
+        chat,
+        links,
+        run_token,
+        &CommandMcp {
+            security,
+            oauth,
+            deployment,
+            mcp_tools,
+        },
+        context_window,
+        interactive_widgets,
+        webhook_triggers,
+    )
+    .await;
+    // Thread history, Tasks and handoffs are available on Boards too.
+    let in_group = chat.is_some_and(|chat| {
+        state.read().is_ok_and(|state| {
+            neha_record::state::StateAccess::is_threaded_container(&*state, chat)
+        })
+    });
+    if !in_group {
+        offered.tools.retain(|tool| {
+            tool.name != neha_loop::tools::HANDOFF_TO_BOT
+                && !neha_loop::tools::is_task(&tool.name)
+                && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
+                && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
+        });
+    }
+    // The Skill save and Bot template tools are offered on demand only to an
+    // eligible owner 1:1 Chat. Each gate reads Hot state and fails closed; the
+    // execution handlers re-check it. The loader schema is added when a group
+    // is present but nothing else already offered it.
+    let skill_open = skill_save::skill_save_tools_open(state, bot, acting, chat, run);
+    let template_open = bot_template::bot_template_tools_open(state, bot, acting, chat, run);
+    let containers_open =
+        self_containers::self_containers_tools_open(state, bot, acting, chat, run);
+    attach_authoring_groups(&mut offered, skill_open, template_open, containers_open);
+    offered
+}
+
+/// Adds the on-demand authoring groups one Run may load.
+///
+/// The caller decides each group's gate. The loader schema is added when the
+/// catalog needs a loader and no other group already offered it, so a Run can
+/// never see a group line without `load_tools` to load it.
+fn attach_authoring_groups(
+    offered: &mut OfferedTools,
+    skill_open: bool,
+    template_open: bool,
+    containers_open: bool,
+) {
+    if skill_open {
+        offered.mcp = offered.mcp.clone().with_skill_group();
+    }
+    if template_open {
+        offered.mcp = offered.mcp.clone().with_template_group();
+    }
+    if containers_open {
+        offered.mcp = offered.mcp.clone().with_containers_group();
+    }
+    if offered.mcp.needs_loader()
+        && !offered
+            .tools
+            .iter()
+            .any(|tool| tool.name == neha_loop::tools::LOAD_TOOLS)
+    {
+        offered.tools.push(neha_loop::tools::load_tools_spec());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
@@ -1762,8 +1916,9 @@ mod tests {
     use neha_loop::tools::LoadToolsCall;
     use serde_json::json;
 
-    use super::{OfferedTools, offer_subagent_tools, worker_computer_availability};
-    use crate::commands::mcp_discovery::attach_authoring_groups;
+    use super::{
+        OfferedTools, attach_authoring_groups, offer_subagent_tools, worker_computer_availability,
+    };
     use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime};
     use neha_bot::run::HostedComputerAvailability;
 

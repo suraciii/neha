@@ -1414,7 +1414,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_space_departures_use_the_backend_without_a_local_directory() {
         let directory = tempdir().unwrap();
-        let store = neha_host::store::HostStore::open(directory.path())
+        let store = neha_host::store::HostStore::open_fast_for_test(directory.path())
             .await
             .unwrap();
         let owner = store
@@ -1570,7 +1570,7 @@ mod tests {
     #[tokio::test]
     async fn offline_remove_rechecks_caller_target_and_owner_roles_under_directory_lock() {
         let directory = tempdir().unwrap();
-        let store = neha_host::store::HostStore::open(directory.path())
+        let store = neha_host::store::HostStore::open_fast_for_test(directory.path())
             .await
             .unwrap();
         let owner = store

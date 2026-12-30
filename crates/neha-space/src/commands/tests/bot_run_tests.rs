@@ -4963,6 +4963,520 @@ mod approval {
             assert!(card.lasting_scope.is_none());
         }
     }
+
+    /// Connects the panel's Local Home Computer with an app driver and missing
+    /// accessibility permission, and enables the Local app-control flag.
+    async fn app_permission_panel() -> (Panel, Arc<crate::computer_link::ComputerLink>) {
+        let panel = panel_with("local", false, None).await;
+        let (frames, _incoming) = tokio::sync::mpsc::channel(4);
+        let link = panel.space.plane.links.connect_with_version(
+            panel.computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration {
+                available: Some(true),
+                local_viewing: true,
+                local_control: true,
+                apps: true,
+                has_app_driver: true,
+                permissions: vec![neha_computer::channel::PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..Default::default()
+            },
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_labs_override(
+                (
+                    neha::flags::LabsScope::User,
+                    Some(panel.acting),
+                    "local_app_control".to_owned(),
+                ),
+                neha_record::state::LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        (panel, link)
+    }
+
+    fn app_act_call(call_id: &str, arguments: serde_json::Value) -> neha_loop::RecordedCall {
+        neha_loop::RecordedCall {
+            call: call_id.to_owned(),
+            tool: neha_loop::tools::APP_ACT.to_owned(),
+            server: None,
+            tool_name: None,
+            arguments,
+            refused: None,
+        }
+    }
+
+    async fn approval_for_action(panel: &Panel, action: Id) -> neha_record::state::ApprovalView {
+        panel
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(panel.run.id, action)
+            .await
+            .expect("the approval reads")
+            .expect("an approval card was recorded")
+    }
+
+    async fn answer_allow(panel: &Panel, approval: Id, fingerprint: &str) {
+        let mut owner = account(true);
+        owner.id = panel.acting;
+        crate::commands::approvals::approval_decide(
+            &panel.space.context().approvals_env(),
+            &owner,
+            Id::new(),
+            fingerprint.to_owned(),
+            approval,
+            true,
+            false,
+            None,
+        )
+        .await
+        .expect("the approval answer records");
+    }
+
+    /// Allows the system-permission card and grants accessibility, returning
+    /// the recorder ready for the resumed action's authorization.
+    async fn answer_permission_and_grant(
+        panel: &Panel,
+        recorder: &mut neha_bot::run::journal::RunRecorder<'_, '_>,
+        call: &neha_loop::RecordedCall,
+        action: Id,
+        link: &Arc<crate::computer_link::ComputerLink>,
+        fingerprint: &str,
+    ) -> neha_record::state::ApprovalView {
+        use neha_loop::Recorder as _;
+
+        assert!(matches!(
+            recorder
+                .approve(1, call, action, &[], false)
+                .await
+                .expect("the planner resolves"),
+            neha_loop::Authorization::Wait(_)
+        ));
+        let approval = approval_for_action(panel, action).await;
+        assert_eq!(approval.reason, ApprovalReason::ComputerPermission);
+        answer_allow(panel, approval.approval, fingerprint).await;
+        // The permission is still missing: replanning refuses instead of
+        // dispatching.
+        match recorder
+            .authorized_action(action, call)
+            .await
+            .expect("the resumed authorization resolves")
+        {
+            neha_loop::Authorization::Refuse(message) => {
+                assert!(message.contains("still not granted"), "{message}");
+                assert!(message.contains("did not run"), "{message}");
+            }
+            other => panic!("a missing permission must not dispatch: {other:?}"),
+        }
+        panel.space.plane.links.update_permissions(
+            link,
+            vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "granted".to_owned(),
+            }],
+        );
+        approval
+    }
+
+    #[tokio::test]
+    async fn a_computer_permission_allow_replans_and_keeps_an_explicit_ask_rule() {
+        use neha_loop::Recorder as _;
+
+        let (panel, link) = app_permission_panel().await;
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(neha_record::state::RuleView {
+                rule: Id::new(),
+                bot: panel.bot.id,
+                user: panel.acting,
+                effect: RuleEffect::Ask,
+                tool: neha_loop::tools::APP_ACT.to_owned(),
+                command_prefix: None,
+                path_prefix: None,
+                server: None,
+                skill: None,
+                script: None,
+                screen: false,
+                app_computer: None,
+                computer: Some(panel.computer),
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+            });
+        let call = app_act_call(
+            "app-ask",
+            json!({"app": "WeChat", "actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
+        );
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = super::super::test_support::vault_recorder(
+            &panel.space,
+            &model,
+            (panel.acting, panel.bot.id, panel.bot.chat, panel.run.id),
+            vec![call.clone()],
+        );
+        let action = Id::new();
+        answer_permission_and_grant(
+            &panel,
+            &mut recorder,
+            &call,
+            action,
+            &link,
+            "allow-permission-ask",
+        )
+        .await;
+
+        // Permission is granted, but the explicit Ask rule still needs its
+        // confirmation: the resumed action refuses and asks the Model to retry.
+        match recorder
+            .authorized_action(action, &call)
+            .await
+            .expect("the resumed authorization resolves")
+        {
+            neha_loop::Authorization::Refuse(message) => {
+                assert!(
+                    message.contains("still needs the user's confirmation"),
+                    "{message}"
+                );
+                assert!(message.contains("Call the same tool again"), "{message}");
+            }
+            other => panic!("an explicit Ask rule must not be bypassed: {other:?}"),
+        }
+
+        // The retried call shows the Ask confirmation card; its answer allows
+        // the action.
+        let retry_action = Id::new();
+        assert!(matches!(
+            recorder
+                .approve(1, &call, retry_action, &[], false)
+                .await
+                .expect("the planner resolves"),
+            neha_loop::Authorization::Wait(_)
+        ));
+        let retry = approval_for_action(&panel, retry_action).await;
+        assert_eq!(retry.reason, ApprovalReason::Rule);
+        answer_allow(&panel, retry.approval, "allow-ask").await;
+        assert!(matches!(
+            recorder
+                .authorized_action(retry_action, &call)
+                .await
+                .expect("the answered Ask resumes"),
+            neha_loop::Authorization::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_computer_permission_allow_resumes_when_no_other_gate_applies() {
+        use neha_loop::Recorder as _;
+
+        let (panel, link) = app_permission_panel().await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        let call = app_act_call(
+            "app-allow",
+            json!({"app": "WeChat", "actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
+        );
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = super::super::test_support::vault_recorder(
+            &panel.space,
+            &model,
+            (panel.acting, panel.bot.id, panel.bot.chat, panel.run.id),
+            vec![call.clone()],
+        );
+        let action = Id::new();
+        let approval = answer_permission_and_grant(
+            &panel,
+            &mut recorder,
+            &call,
+            action,
+            &link,
+            "allow-permission-resume",
+        )
+        .await;
+
+        // Permission is granted and no other gate applies: the replan allows
+        // the waiting call on the Computer the card named.
+        match recorder
+            .authorized_action(action, &call)
+            .await
+            .expect("the resumed authorization resolves")
+        {
+            neha_loop::Authorization::Allow(dispatched) => {
+                assert_eq!(
+                    dispatched.computer.unwrap_or(panel.computer),
+                    approval.computer
+                );
+            }
+            other => panic!("a granted permission with no other gate must resume: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_computer_permission_allow_replans_and_keeps_a_saved_vault_blind_fill() {
+        use neha_loop::Recorder as _;
+
+        let (panel, link) = app_permission_panel().await;
+        let entry = Id::new();
+        let sealed = Id::new();
+        let ciphertext = panel
+            .space
+            .plane
+            .secrets
+            .seal_vault_value(entry, panel.acting, sealed, "hunter2")
+            .expect("the test secret seals");
+        panel
+            .space
+            .record(
+                Id::new(),
+                "app-permission-user",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(panel.acting),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+                json!({}),
+            )
+            .await;
+        panel
+            .space
+            .record_with_vault(
+                Id::new(),
+                "saved-deploy-secret",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(panel.acting),
+                        json!({
+                            "entry": entry,
+                            "owner": panel.acting,
+                            "kind": "secret",
+                            "name": "deploy-login",
+                            "label": "Deploy",
+                            "hint": "Deployment login",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                            "sealed": sealed,
+                        }),
+                    )
+                    .acting(panel.acting),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry,
+                    owner: panel.acting,
+                    sealed,
+                    ciphertext,
+                }],
+            )
+            .await;
+        let call = app_act_call(
+            "app-secret",
+            json!({
+                "app": "WeChat",
+                "actions": [{
+                    "kind": "type_secret",
+                    "target": "@obs-1:e1",
+                    "entry": "deploy-login"
+                }]
+            }),
+        );
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = super::super::test_support::vault_recorder(
+            &panel.space,
+            &model,
+            (panel.acting, panel.bot.id, panel.bot.chat, panel.run.id),
+            vec![call.clone()],
+        );
+        let action = Id::new();
+        answer_permission_and_grant(
+            &panel,
+            &mut recorder,
+            &call,
+            action,
+            &link,
+            "allow-permission-secret",
+        )
+        .await;
+
+        // Permission is granted, but the saved Vault blind fill is still a
+        // hard one-time confirmation: the resumed action refuses and asks the
+        // Model to retry.
+        match recorder
+            .authorized_action(action, &call)
+            .await
+            .expect("the resumed authorization resolves")
+        {
+            neha_loop::Authorization::Refuse(message) => {
+                assert!(
+                    message.contains("still needs the user's confirmation"),
+                    "{message}"
+                );
+                assert!(message.contains("Call the same tool again"), "{message}");
+            }
+            other => panic!("a saved Vault blind fill must not be bypassed: {other:?}"),
+        }
+
+        // The retried call shows the one-time confirmation card; its answer
+        // allows the action.
+        let retry_action = Id::new();
+        assert!(matches!(
+            recorder
+                .approve(1, &call, retry_action, &[], false)
+                .await
+                .expect("the planner resolves"),
+            neha_loop::Authorization::Wait(_)
+        ));
+        let retry = approval_for_action(&panel, retry_action).await;
+        assert_eq!(retry.reason, ApprovalReason::Review);
+        answer_allow(&panel, retry.approval, "allow-secret").await;
+        assert!(matches!(
+            recorder
+                .authorized_action(retry_action, &call)
+                .await
+                .expect("the answered confirmation resumes"),
+            neha_loop::Authorization::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_computer_permission_allow_never_targets_another_computer_after_a_home_move() {
+        use neha_loop::Recorder as _;
+
+        let (panel, _link) = app_permission_panel().await;
+        let call = app_act_call(
+            "app-moved",
+            json!({"app": "WeChat", "actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
+        );
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = super::super::test_support::vault_recorder(
+            &panel.space,
+            &model,
+            (panel.acting, panel.bot.id, panel.bot.chat, panel.run.id),
+            vec![call.clone()],
+        );
+        let action = Id::new();
+        assert!(matches!(
+            recorder
+                .approve(1, &call, action, &[], false)
+                .await
+                .expect("the planner resolves"),
+            neha_loop::Authorization::Wait(_)
+        ));
+        let approval = approval_for_action(&panel, action).await;
+        assert_eq!(approval.reason, ApprovalReason::ComputerPermission);
+        answer_allow(&panel, approval.approval, "allow-permission-moved").await;
+
+        // Move the Bot's Home to another Local Computer while keeping the old
+        // Computer granted, so the existing grant revalidation passes and the
+        // replan is what names the new target.
+        let other = Id::new();
+        let mut view = neha_record::entities::recorded_computer(
+            other,
+            panel.acting,
+            "local".to_owned(),
+            "/srv-other".to_owned(),
+            "New Box".to_owned(),
+            ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+        )
+        .expect("a local Computer view");
+        view.execution_policy = Some(LocalExecutionPolicy::Allow);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.computers.insert(other, view);
+            state.computer_order.push(other);
+            state.insert_computer_grant((panel.computer, panel.bot.id));
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.computer = None;
+            state.bots.get_mut(&panel.bot.id).expect("the Bot").computer = other;
+        }
+        let (frames, _incoming) = tokio::sync::mpsc::channel(4);
+        let other_link = panel.space.plane.links.connect_with_version(
+            other,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration {
+                available: Some(true),
+                local_viewing: true,
+                local_control: true,
+                apps: true,
+                has_app_driver: true,
+                permissions: vec![neha_computer::channel::PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..Default::default()
+            },
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        // Replanning names the new Home Computer: the old permission answer
+        // never authorizes it, whether the replan waits or allows.
+        match recorder
+            .authorized_action(action, &call)
+            .await
+            .expect("the resumed authorization resolves")
+        {
+            neha_loop::Authorization::Refuse(message) => {
+                assert!(
+                    message.contains("no longer the action's target"),
+                    "{message}"
+                );
+            }
+            other => panic!("a moved Home must not reuse the old permission answer: {other:?}"),
+        }
+        panel.space.plane.links.update_permissions(
+            &other_link,
+            vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "granted".to_owned(),
+            }],
+        );
+        match recorder
+            .authorized_action(action, &call)
+            .await
+            .expect("the resumed authorization resolves")
+        {
+            neha_loop::Authorization::Refuse(message) => {
+                assert!(
+                    message.contains("no longer the action's target"),
+                    "{message}"
+                );
+            }
+            other => panic!("an Allow for another Home must not dispatch: {other:?}"),
+        }
+    }
 }
 
 mod resolution {
@@ -7140,6 +7654,10 @@ mod journal {
         let seq_before = neha::seq::Seq::ZERO;
 
         let baseline_receivers = space.plane.events.receiver_count();
+        // Hold the Bot's main pump so the providerless test fixture cannot race
+        // to execute and fail the queued SubagentDelivery before we inspect the
+        // event log (which would trigger a second reconciliation delivery).
+        let _pause = neha_bot::run::pause_work_for_test(bot);
         let deps = space.deps().clone();
         let enqueue = tokio::spawn(async move {
             neha_bot::run::enqueue_delivery_for_test(&deps, bot, &child_view).await

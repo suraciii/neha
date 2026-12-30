@@ -49,6 +49,7 @@ interface ViewOptions {
   canAnswer?: boolean;
   embedded?: boolean;
   direct?: boolean;
+  waitDirect?: boolean;
   initialDraft?: Partial<QuestionDraft>;
 }
 
@@ -89,6 +90,7 @@ function view(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
       canAnswer={options.canAnswer}
       embedded={options.embedded}
       direct={options.direct}
+      waitDirect={options.waitDirect}
       initialDraft={options.initialDraft}
       onDraftChange={onDraftChange}
       onDecide={decide}
@@ -158,6 +160,22 @@ afterEach(() => {
 });
 
 describe("QuestionCard", () => {
+  it("draws no L1 wait notice and distinguishes cover and ordinary L3 notices", () => {
+    const direct = view({}, { viewer: "u1", waitDirect: true, canAnswer: true });
+    expect(direct.container.textContent).not.toContain("Waiting for Ada to answer");
+    cleanup();
+
+    const cover = view({}, { viewer: "u2", waitDirect: false, canAnswer: true });
+    expect(cover.container.textContent).toContain("Waiting for Ada to answer — you can also reply");
+    expect(cover.getByRole("button", { name: "Send" })).toBeTruthy();
+    cleanup();
+
+    const waiting = view({}, { viewer: "u2", waitDirect: false, canAnswer: false });
+    expect(waiting.container.textContent).toContain("Waiting for Ada to answer");
+    expect(waiting.container.textContent).not.toContain("you can also reply");
+    expect(waiting.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
   it("shows the recorded question and lets only the acting User answer", () => {
     const mine = view();
     expect(mine.container.querySelector("h2")?.textContent).toBe("Which environment?");

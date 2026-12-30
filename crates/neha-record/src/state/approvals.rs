@@ -720,6 +720,158 @@ impl GroupApprovalFacts {
 }
 
 impl State {
+    /// Returns whether the Acting User still has authority to answer a Space
+    /// management Approval.
+    ///
+    /// Management cards skip the Post rule, but the Acting User must still be
+    /// a Space User who can read the Conversation; once they leave, the Bot's
+    /// owner takes over as the direct responder.
+    fn management_acting_authorized(&self, view: &ApprovalView) -> bool {
+        self.users.contains_key(&view.acting) && self.reads_conversation(view.chat, view.acting)
+    }
+
+    /// Returns the User an Approval authoritatively waits for.
+    ///
+    /// A Local Computer Approval waits for the machine's owner. A Space
+    /// management Approval waits for its Acting User while they retain
+    /// authority, otherwise for the Bot's owner. Every other Approval waits
+    /// for its Acting User, even when other Group writers may also answer.
+    #[must_use]
+    pub fn approval_waiting_on(&self, view: &ApprovalView) -> Id {
+        let local_ends = local_approval_computers(self, view);
+        if let Some((_, owner)) = local_ends.first() {
+            return *owner;
+        }
+        if view.reason == ApprovalReason::SpaceManagement {
+            if self.management_acting_authorized(view) {
+                return view.acting;
+            }
+            if let Some(owner) = self.bot(&view.bot).map(|bot| bot.owner) {
+                return owner;
+            }
+        }
+        view.acting
+    }
+
+    /// Returns whether `account` is the direct (L1) responder for an Approval.
+    ///
+    /// Only a direct responder may be named by the global attention list and
+    /// push notifications. The check shares [`State::approval_refusal`] with
+    /// the answering command so a viewer who cannot answer is never direct.
+    #[must_use]
+    pub fn approval_direct(&self, view: &ApprovalView, account: Id) -> bool {
+        if view.decided.is_some()
+            || view.expired
+            || !self.users.contains_key(&account)
+            || self.approval_refusal(view, account).is_some()
+        {
+            return false;
+        }
+        let local_ends = local_approval_computers(self, view);
+        if !local_ends.is_empty() {
+            return local_ends.iter().all(|(_, owner)| *owner == account);
+        }
+        if view.reason == ApprovalReason::SpaceManagement {
+            if !self.is_threaded_container(view.chat) {
+                return account == view.acting;
+            }
+            let owner = self.bot(&view.bot).map(|bot| bot.owner);
+            return (account == view.acting && self.management_acting_authorized(view))
+                || owner == Some(account);
+        }
+        if self.is_threaded_container(view.chat) {
+            let acting_can = self.users.contains_key(&view.acting)
+                && self.approval_refusal(view, view.acting).is_none();
+            return account == view.acting || !acting_can;
+        }
+        account == view.acting
+    }
+
+    /// Returns every User who is a direct (L1) responder for one pending
+    /// Approval, using the same authority as [`Self::approval_direct`].
+    ///
+    /// `local_owners` names the owners of the Local Computers the action
+    /// touches. The caller derives it from the event's Computer and source.
+    #[must_use]
+    pub fn approval_direct_recipients(
+        &self,
+        chat: Id,
+        bot: Id,
+        acting: Id,
+        management: bool,
+        local_owners: &[Id],
+    ) -> Vec<Id> {
+        let threaded = self.is_threaded_container(chat);
+        let bot_owner = self.bot(&bot).map(|view| view.owner);
+        let local_owner = local_owners.first().copied();
+        let can_answer = |user: Id| -> bool {
+            if !self.users.contains_key(&user) {
+                return false;
+            }
+            if local_owners.iter().any(|owner| *owner != user) {
+                return false;
+            }
+            if !self.reads_conversation(chat, user) {
+                return false;
+            }
+            if threaded {
+                GroupApprovalFacts {
+                    management,
+                    acting,
+                    bot,
+                    member_post: self
+                        .container_role(chat, user)
+                        .is_some_and(|role| role.includes(GroupRole::Post))
+                        && !self.container_archived(chat),
+                    bot_in_group: self.bot_container_role(chat, bot).is_some(),
+                    owns_bot: bot_owner == Some(user),
+                    local_computer_owner: local_owner,
+                }
+                .refusal(user)
+                .is_none()
+            } else if user != acting {
+                false
+            } else if management {
+                self.may_answer_space_management(bot, acting, user)
+            } else {
+                self.can_act_in_conversation(chat, bot, user)
+            }
+        };
+        let acting_can = can_answer(acting);
+        let acting_authorized =
+            management && self.users.contains_key(&acting) && self.reads_conversation(chat, acting);
+        let direct = |user: Id| -> bool {
+            if !can_answer(user) {
+                return false;
+            }
+            if !local_owners.is_empty() {
+                return local_owners.iter().all(|owner| *owner == user);
+            }
+            if management {
+                if !threaded {
+                    return user == acting;
+                }
+                return (user == acting && acting_authorized) || bot_owner == Some(user);
+            }
+            if threaded {
+                user == acting || !acting_can
+            } else {
+                user == acting
+            }
+        };
+        let mut recipients: Vec<Id> = if threaded {
+            self.users
+                .keys()
+                .copied()
+                .filter(|user| direct(*user))
+                .collect()
+        } else {
+            [acting].into_iter().filter(|user| direct(*user)).collect()
+        };
+        recipients.sort_unstable();
+        recipients
+    }
+
     /// Returns whether a Bot's first Local use for a User on one Computer was
     /// allowed.
     ///
@@ -1001,6 +1153,10 @@ impl State {
         // fail closed for everyone but the Bot's owner, like RunContext. The
         // stored summary is recomputed without the hidden directory too.
         let visible = self.approval_for_viewer(view, account);
+        let can_answer = self.approval_refusal(view, account).is_none()
+            && view.decided.is_none()
+            && !view.expired;
+        let owner_only = !local_approval_computers(self, view).is_empty();
         Some(ApprovalAudienceView {
             approval: view.approval,
             conversation: view.chat,
@@ -1024,13 +1180,13 @@ impl State {
             cautions: view.cautions.clone(),
             lasting_scope: visible.lasting_scope,
             cwd: visible.cwd,
-            waiting_on: view.acting,
+            waiting_on: self.approval_waiting_on(view),
             decided: view.decided,
             expires_at: view.expires_at,
             expired: view.expired,
-            can_answer: self.approval_refusal(view, account).is_none()
-                && view.decided.is_none()
-                && !view.expired,
+            can_answer,
+            direct: can_answer && self.approval_direct(view, account),
+            owner_only,
         })
     }
 

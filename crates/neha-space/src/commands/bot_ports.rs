@@ -733,6 +733,27 @@ impl BotLinksPort for CommandPlane {
                 .is_enabled(flag, state.labs_override_for(acting, flag.as_key()))
     }
 
+    fn has_app_driver(&self, computer: Id) -> bool {
+        self.links.has_app_driver(computer, "local")
+    }
+
+    fn permission_granted(&self, computer: Id, kind: &str) -> Option<bool> {
+        self.links.permission_granted(computer, kind)
+    }
+
+    fn platform_os(&self, computer: Id) -> Option<&'static str> {
+        platform_os_wire(self.links.platform_os(computer))
+    }
+
+    fn resolve_app_target(
+        &self,
+        computer: Id,
+        bot: Id,
+        arguments: &serde_json::Value,
+    ) -> Option<neha::computer::ResolvedAppTarget> {
+        self.links.resolve_app_target(computer, bot, arguments)
+    }
+
     fn supports_local_control(&self, computer: Id) -> bool {
         self.links.supports_local_control(computer)
     }
@@ -807,6 +828,16 @@ fn runtime_resetting(runtime: &crate::state::SharedRuntime, computer: Id) -> boo
     runtime
         .lock()
         .map_or(true, |runtime| runtime.is_resetting(computer))
+}
+
+/// Spells one Computer platform as the Bot port's wire name.
+fn platform_os_wire(os: Option<neha_computer::channel::PlatformOs>) -> Option<&'static str> {
+    use neha_computer::channel::PlatformOs;
+    match os? {
+        PlatformOs::Macos => Some("macos"),
+        PlatformOs::Windows => Some("windows"),
+        PlatformOs::Linux => Some("linux"),
+    }
 }
 
 /// Returns one Computer's access capabilities in the Bot's own shape.
@@ -955,6 +986,27 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         // through `CommandPlane` so `FeatureFlag::LocalAppControl` is always
         // enforced. Fail closed here if ever called directly.
         false
+    }
+
+    fn has_app_driver(&self, computer: Id) -> bool {
+        ComputerLinks::has_app_driver(self, computer, "local")
+    }
+
+    fn permission_granted(&self, computer: Id, kind: &str) -> Option<bool> {
+        ComputerLinks::permission_granted(self, computer, kind)
+    }
+
+    fn platform_os(&self, computer: Id) -> Option<&'static str> {
+        platform_os_wire(ComputerLinks::platform_os(self, computer))
+    }
+
+    fn resolve_app_target(
+        &self,
+        computer: Id,
+        bot: Id,
+        arguments: &serde_json::Value,
+    ) -> Option<neha::computer::ResolvedAppTarget> {
+        ComputerLinks::resolve_app_target(self, computer, bot, arguments)
     }
 
     fn supports_local_control(&self, computer: Id) -> bool {

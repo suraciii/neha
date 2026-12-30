@@ -17,12 +17,14 @@ use crate::approval::{
     display_scope, grant_folder_for, lasting_scope_at, persistable_grant_for, read_grant_for,
     rule_matches_at_for_target, rule_specificity, script_call,
 };
+use neha_record::approval_text::AppApprovalContext;
 use neha_record::state::{RuleView, State};
 
 use super::RunLog;
 pub use super::preflight::LOCAL_OWNER_ONLY_REFUSAL;
 use super::preflight::{
-    check_app_and_secret_screen, check_target_capabilities, screen_secret_fills,
+    app_permission_sentence, check_app_and_secret_screen, check_target_capabilities,
+    screen_secret_fills,
 };
 use neha_loop::LoopError;
 
@@ -72,6 +74,9 @@ pub struct ApprovalCard {
     pub review_only: bool,
     /// The editable outgoing draft this card asks to send, when it sends one.
     pub outgoing_draft: Option<neha::record::OutgoingDraft>,
+    /// The resolved application target or permission-guide sentence this card
+    /// shows, when the call is an app tool or a system-permission guide.
+    pub app_context: Option<AppApprovalContext>,
     pub dispatched: Dispatched,
 }
 
@@ -127,6 +132,73 @@ pub enum ApprovalPlan {
     /// The action waits for the User; the recorder writes the card. Boxed so
     /// the plan does not carry the card's fields through every action.
     Wait(Box<ApprovalCard>),
+}
+
+/// The refusal a resumed `ComputerPermission` answer gets when replanning still
+/// finds the operating-system permission missing.
+pub const COMPUTER_PERMISSION_STILL_MISSING: &str = "The system permission for app \
+    control is still not granted, so the action did not run. Ask the user to enable it in the \
+    Computer's permission settings, then try again.";
+
+/// The refusal a resumed `ComputerPermission` answer gets when replanning finds
+/// the permission granted but another human confirmation still required.
+pub const COMPUTER_PERMISSION_RECONFIRM: &str = "The system permission is now granted, but \
+    this action still needs the user's confirmation and did not run. Call the same tool again \
+    to show the confirmation card.";
+
+/// The refusal a resumed `ComputerPermission` answer gets when replanning names
+/// a different Computer than the card the User answered.
+pub const COMPUTER_PERMISSION_TARGET_CHANGED: &str =
+    "the Computer this card named is no longer the action's target";
+
+/// Whether the Computer a resumed permission answer would dispatch to is the
+/// one the User's card named.
+///
+/// `current_home` must be read from fresh state after the replan: a Bot that
+/// moved while the replan awaited cannot let a stale Home pass this check.
+pub fn permission_target_matches(
+    dispatched_computer: Option<Id>,
+    current_home: Id,
+    approval_computer: Id,
+) -> bool {
+    dispatched_computer.unwrap_or(current_home) == approval_computer
+}
+
+/// Builds the system-permission guide card for one Local app call.
+///
+/// The card is a hard human wait: it offers no lasting answer, Auto review
+/// never judges it, and Minimal prompts never skips it. Its summary is the
+/// complete sentence the User reads, carried through `app_context`.
+fn computer_permission_card(
+    sentence: String,
+    bot: Id,
+    computer: Id,
+    chat: Id,
+    style: PathStyle,
+    dispatched: Dispatched,
+) -> Box<ApprovalCard> {
+    Box::new(ApprovalCard {
+        bot,
+        computer,
+        path_style: style,
+        chat,
+        reason: ApprovalReason::ComputerPermission,
+        ambiguous: false,
+        rule: None,
+        lasting_scope: None,
+        lasting_scope_display: None,
+        grant_folder: None,
+        read_grant_folder: None,
+        transfer_from: None,
+        cwd: None,
+        ssh_settings: None,
+        transfer_from_settings: None,
+        auto_review: false,
+        review_only: false,
+        dispatched,
+        outgoing_draft: None,
+        app_context: Some(AppApprovalContext::Permission { sentence }),
+    })
 }
 
 /// Reads any cold external-taint evidence (Subagent history or evicted consumed
@@ -620,6 +692,7 @@ fn plan_approval_bound_with_taint(
                     effective_arguments: None,
                 },
                 outgoing_draft: None,
+                app_context: None,
             }))
         };
         // Another User's Local action waits for the machine's owner every
@@ -840,6 +913,7 @@ fn plan_approval_bound_with_taint(
                 computer: (computer != home).then_some(computer),
                 effective_arguments: None,
             },
+            app_context: None,
         })));
     }
     let script_first = script
@@ -988,6 +1062,30 @@ fn plan_approval_bound_with_taint(
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
         };
+        // A Local app call whose operating-system permission is still missing
+        // stops at a permission guide card before any first-use, rule, review,
+        // or prompt-mode decision. The card is a hard human wait: Minimal
+        // prompts never skips it and Auto review never judges it.
+        if app_tool
+            && let Some(sentence) =
+                app_permission_sentence(log.links(), computer, &computer_view.name, call)
+        {
+            return Ok(ApprovalPlan::Wait(computer_permission_card(
+                sentence,
+                bot.id,
+                computer,
+                run.chat,
+                style,
+                local_dispatched(),
+            )));
+        }
+        let app_context = app_tool
+            .then(|| {
+                log.links()
+                    .resolve_app_target(computer, log.bot, &call.arguments)
+            })
+            .flatten()
+            .map(AppApprovalContext::Target);
         let attended = state.attended_for_management(&run);
         let local_card = |reason: ApprovalReason,
                           lasting: Option<ApprovalScope>,
@@ -1022,6 +1120,7 @@ fn plan_approval_bound_with_taint(
                 review_only,
                 dispatched: local_dispatched(),
                 outgoing_draft: None,
+                app_context: app_context.clone(),
             }))
         };
         // (b) Hard red lines and the User's own Ask rules decide before any
@@ -1069,6 +1168,7 @@ fn plan_approval_bound_with_taint(
                 review_only: false,
                 dispatched: local_dispatched(),
                 outgoing_draft: None,
+                app_context: app_context.clone(),
             })));
         }
         if forced_secret_fill {
@@ -1367,6 +1467,7 @@ fn plan_approval_bound_with_taint(
                     effective_arguments: None,
                 },
                 outgoing_draft: None,
+                app_context: None,
             })));
         }
         // A Hosted Computer is an isolated sandbox, so its built-in actions
@@ -1489,6 +1590,7 @@ fn plan_approval_bound_with_taint(
                         effective_arguments: None,
                     },
                     outgoing_draft: None,
+                    app_context: None,
                 })));
             }
             return Ok(ApprovalPlan::Allow(Dispatched {
@@ -1651,6 +1753,9 @@ fn plan_approval_bound_with_taint(
         // The cross-boundary ask is a one-time confirmation for this Run and
         // never becomes a lasting rule.
         ApprovalReason::CrossComputerPivot => None,
+        // A system-permission guide only allows the one call that waited for
+        // it; it never becomes a lasting rule or a machine policy.
+        ApprovalReason::ComputerPermission => None,
     };
     let lasting_scope = if forced_secret_fill {
         None
@@ -1696,6 +1801,7 @@ fn plan_approval_bound_with_taint(
             effective_arguments: None,
         },
         outgoing_draft: None,
+        app_context: None,
     })))
 }
 
@@ -1963,4 +2069,84 @@ fn transfer_precheck(
         }
     }
     Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_system_permission_card_is_a_one_time_human_wait() {
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let sentence =
+            "要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。".to_owned();
+        let card = computer_permission_card(
+            sentence.clone(),
+            bot,
+            computer,
+            chat,
+            PathStyle::Posix,
+            Dispatched {
+                script: None,
+                mcp: None,
+                computer: Some(computer),
+                effective_arguments: None,
+            },
+        );
+        assert_eq!(card.reason, ApprovalReason::ComputerPermission);
+        assert_eq!(card.bot, bot);
+        assert_eq!(card.computer, computer);
+        assert_eq!(card.chat, chat);
+        assert!(
+            !card.auto_review,
+            "Auto review never judges a system-permission card"
+        );
+        assert!(!card.review_only);
+        assert!(card.rule.is_none());
+        assert!(card.lasting_scope.is_none());
+        assert!(card.lasting_scope_display.is_none());
+        assert!(card.cwd.is_none());
+        assert_eq!(card.dispatched.computer, Some(computer));
+        assert_eq!(
+            card.app_context,
+            Some(AppApprovalContext::Permission {
+                sentence: sentence.clone()
+            })
+        );
+        // The card summary is the complete sentence, never a tool prefix or
+        // the Run's working directory.
+        let summary = neha_record::approval_text::approval_summary_with(
+            "app_observe",
+            &json!({"screenshot": true}),
+            Some("/home/ada/private"),
+            PathStyle::Posix,
+            card.app_context.as_ref(),
+        );
+        assert_eq!(summary, sentence);
+        assert!(!summary.contains("app_observe"), "{summary}");
+        assert!(!summary.contains("/home/ada"), "{summary}");
+    }
+
+    #[test]
+    fn a_resumed_permission_answer_only_matches_the_computer_the_user_answered() {
+        let answered = Id::new();
+        let current_home = Id::new();
+        assert!(permission_target_matches(None, answered, answered));
+        assert!(permission_target_matches(
+            Some(answered),
+            current_home,
+            answered
+        ));
+        // A stale Home captured before the replan awaited must not let a Home
+        // move dispatch under the old card's answer.
+        assert!(!permission_target_matches(None, current_home, answered));
+        assert!(!permission_target_matches(
+            Some(current_home),
+            answered,
+            answered
+        ));
+    }
 }

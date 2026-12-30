@@ -1320,7 +1320,7 @@ mod tests {
     async fn local_hosting_with_space(
         root: &std::path::Path,
     ) -> (Arc<DeploymentRuntime>, HostAccount) {
-        let store = neha_host::store::HostStore::open(root)
+        let store = neha_host::store::HostStore::open_fast_for_test(root)
             .await
             .expect("the Host store");
         let hosting = super::super::Hosting::for_test(test_config(root), store);
@@ -1705,7 +1705,7 @@ mod tests {
     #[tokio::test]
     async fn production_direct_codes_are_minted_only_for_the_space_owner() {
         let directory = tempfile::tempdir().unwrap();
-        let store = neha_host::store::HostStore::open(directory.path())
+        let store = neha_host::store::HostStore::open_fast_for_test(directory.path())
             .await
             .unwrap();
         let hosting = super::super::Hosting::for_test(
