@@ -41,15 +41,22 @@ Space's session and a provider sign-in still work.
   conversation is live `onPause` leaves the Space WebView and a direct Space's
   bridge running, so the microphone and the Space's socket survive switching
   apps or locking the screen; ending the conversation applies the pause that
-  was skipped. The notification's **Hang up** action returns to the app, stops
-  the service, and tells the page through a `neha:voice-call-stop` event; its
-  intent carries a token only the process knows, so another app cannot forge
-  it. The service starts only while the app is in the foreground and
-  `RECORD_AUDIO` is granted (Android 12+ refuses a background start and
-  Android 14+ throws without the permission); a refused start leaves the
+  was skipped. The notification's **Hang up** action goes directly to the
+  service, stops the keep-alive, and tells the page through a
+  `neha:voice-call-stop` event without opening the app or requiring the screen
+  to be unlocked; its intent carries a token only the process knows, so another
+  app cannot forge it. The service starts only while the app is in the
+  foreground and `RECORD_AUDIO` is granted (Android 12+ refuses a background
+  start and Android 14+ throws without the permission); a refused start leaves the
   conversation running without keep-alive. A new document in the WebView, a
   Space switch, or leaving the Space ends the conversation's keep-alive as
   well, and the service never carries conversation content.
+  Android 13+ asks for notification permission only when the User enables
+  notifications for a Space in the chooser; starting a voice call does not
+  prompt. Without that permission Android can hide the call notification and
+  its **Hang up** action, while the in-app **Hang up** still ends the call.
+  Allow notifications for Neha in Android's app settings to keep the action
+  available.
 - **Saved Spaces**, up to 20, with one active Space at a time. Android's cookie
   jar is scoped by hostname rather than port or scheme, so another address for
   the same hostname is refused rather than silently replacing the saved origin.

@@ -21,8 +21,8 @@ final class VoiceCallServiceState {
         /** Android's {@code startForegroundService()}; throws when Android refuses. */
         void startForegroundService();
 
-        /** The live, promoted service's {@code stopSelf()}. */
-        void stopSelf();
+        /** The live, promoted service's {@code stopSelf(int)}, scoped to its latest start. */
+        void stopSelf(int startId);
     }
 
     private final Host host;
@@ -34,6 +34,8 @@ final class VoiceCallServiceState {
     private boolean attached;
     /** {@code startForeground()} succeeded. */
     private boolean promoted;
+    /** The most recent {@code onStartCommand} ID Android delivered. */
+    private int latestStartId;
 
     VoiceCallServiceState(Host host) {
         this.host = host;
@@ -68,7 +70,7 @@ final class VoiceCallServiceState {
         if (stopRequested && !startRequested) return;
         startRequested = false;
         stopRequested = true;
-        if (attached && promoted) host.stopSelf();
+        if (attached && promoted) host.stopSelf(latestStartId);
     }
 
     /** The service's {@code onCreate}. */
@@ -81,18 +83,21 @@ final class VoiceCallServiceState {
         attached = false;
         promoted = false;
         startRequested = false;
+        latestStartId = 0;
     }
 
     /**
      * The service's {@code onStartCommand}, after it tried
-     * {@code startForeground()} with the given outcome. Returns whether the
-     * service must {@code stopSelf()} now: because the promotion failed, or
-     * because a stop arrived while it was starting.
+     * {@code startForeground()} with the given outcome and Android start ID.
+     * Returns whether the service must {@code stopSelf(startId)} now: because
+     * the promotion failed, or because a stop arrived while it was starting.
      */
-    boolean promoted(boolean success) {
+    boolean promoted(boolean success, int startId) {
+        latestStartId = startId;
         if (!success) {
             // Android refused; a later ask retries.
             startRequested = false;
+            promoted = false;
             return true;
         }
         promoted = true;

@@ -190,6 +190,7 @@ export interface VoiceSession {
   pressStart(): void;
   pressEnd(): void;
   bargeIn(): void;
+  stopWork(): void;
   setMode(mode: VoiceSessionMode): void;
   setMuted(muted: boolean): void;
   // Switches the live microphone without ending the conversation; resolves
@@ -385,6 +386,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     pressStart: () => coordinator.pressStart(),
     pressEnd: () => coordinator.pressEnd(),
     bargeIn: () => coordinator.bargeIn(),
+    stopWork: () => coordinator.stopWork(),
     setMode: (mode) => coordinator.setMode(mode),
     setMuted: (muted) => coordinator.setMuted(muted),
     setInputDevice: (deviceId) => capture.setInputDevice(deviceId),

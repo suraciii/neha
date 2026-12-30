@@ -72,6 +72,10 @@ export async function listMicrophones(
       // No label means no permission yet; no id means the input cannot be
       // chosen by preference (the system default already covers it).
       if (label === "" || deviceId === "") continue;
+      // Chromium/Electron expose two aliases for the system default beside the
+      // physical input. The selector already offers "System default" first, so
+      // these aliases would make a single microphone look like a choice.
+      if (deviceId === "default" || deviceId === "communications") continue;
       inputs.push({ deviceId, label });
     }
     return inputs;

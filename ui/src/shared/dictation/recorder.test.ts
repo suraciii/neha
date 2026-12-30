@@ -11,6 +11,21 @@ import {
 class FakeTrack {
   stop = vi.fn();
   kind = "audio";
+  private listeners = new Map<string, Set<() => void>>();
+
+  addEventListener(type: string, listener: () => void) {
+    const set = this.listeners.get(type) ?? new Set();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: () => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emitEnded() {
+    for (const listener of [...(this.listeners.get("ended") ?? [])]) listener();
+  }
 }
 
 class FakeStream {
@@ -94,6 +109,7 @@ class FakeMediaRecorder {
   mimeType: string;
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   start = vi.fn((_timeslice?: number) => {
     this.state = "recording";
   });
@@ -109,6 +125,10 @@ class FakeMediaRecorder {
 
   emit(bytes: string) {
     this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) });
+  }
+
+  emitError() {
+    this.onerror?.();
   }
 }
 
@@ -309,6 +329,46 @@ describe("dictation recorder", () => {
     });
     expect(localStorage.getItem("neha.voice.mic")).toBeNull();
     await second.cancel();
+  });
+
+  it("notifies when the microphone track ends mid-recording and still returns the take", async () => {
+    const onInterrupted = vi.fn();
+    const getUserMedia = vi.fn(async () => new FakeStream() as unknown as MediaStream);
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
+      onInterrupted,
+    });
+    await recorder.start();
+    const stream = (await getUserMedia.mock.results[0]?.value) as FakeStream;
+    stream.tracks[0]?.emitEnded();
+    expect(onInterrupted).toHaveBeenCalledWith(null);
+
+    FakeMediaRecorder.instances[0]?.emit("voice");
+    const take = await recorder.stop();
+    expect(take.silent).toBe(false);
+    expect(take.blob.size).toBeGreaterThan(0);
+  });
+
+  it("reports a MediaRecorder error and fails a later stop cleanly", async () => {
+    const onInterrupted = vi.fn();
+    const getUserMedia = vi.fn(async () => new FakeStream() as unknown as MediaStream);
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      onInterrupted,
+    });
+    await recorder.start();
+    FakeMediaRecorder.instances[0]?.emitError();
+    expect(onInterrupted).toHaveBeenCalledTimes(1);
+    expect(onInterrupted.mock.calls[0]?.[0]).toMatchObject({
+      name: "DictationRecorderError",
+      kind: "recording",
+    });
+    await expect(recorder.stop()).rejects.toMatchObject({ kind: "recording" });
+    const stream = (await getUserMedia.mock.results[0]?.value) as FakeStream;
+    expect(stream.tracks[0]?.stop).toHaveBeenCalledTimes(1);
   });
 
   it("maps a refused microphone to permission and closes the context", async () => {

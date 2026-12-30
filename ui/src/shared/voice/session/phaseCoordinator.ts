@@ -97,6 +97,7 @@ export interface PhaseCoordinator {
   pressEnd(): void;
   stop(): void;
   bargeIn(): void;
+  stopWork(): void;
   releaseScreenControl(): void;
 }
 
@@ -284,6 +285,9 @@ export function createPhaseCoordinator(deps: PhaseCoordinatorDeps): PhaseCoordin
     // and a normal turn ends with `done` first, so its tail still renders.
     const serverInterrupted = (serverVad || nativeEngine()) && !replyDone && state === "listening";
     if (serverInterrupted && (playback.localPlaybackActive() || playback.speakingSeq() !== null)) {
+      // Report the last rendered position before the interruption drops the
+      // playback clock, so the Space truncates at the real cut point.
+      playback.flushPlaybackReport();
       playback.clearPlayback();
     }
     if (state !== "listening" && state !== "waiting") replyDone = false;
@@ -378,7 +382,8 @@ export function createPhaseCoordinator(deps: PhaseCoordinatorDeps): PhaseCoordin
   // numbering. Drop local VAD state, queued native audio, and the playback
   // clock so a cascade turn starts clean and never reuses a native seq mark.
   function resetForEngineSwitch(): void {
-    clearScreenControlled();
+    // Screen control outlives an engine switch: the Space retains the paused
+    // Screen session and sends the authoritative ScreenControl frame.
     serverVad = false;
     if (ready !== null) ready = { ...ready, serverVad: false };
     gate.reset();
@@ -504,6 +509,11 @@ export function createPhaseCoordinator(deps: PhaseCoordinatorDeps): PhaseCoordin
     playback.clearPlayback();
   }
 
+  function stopWork(): void {
+    if (deps.closed() || !deps.transportOpen() || !deps.wsOpen()) return;
+    deps.sendFrame({ type: "stop_work" });
+  }
+
   return {
     phase: () => phase,
     state: () => serverState,
@@ -565,6 +575,7 @@ export function createPhaseCoordinator(deps: PhaseCoordinatorDeps): PhaseCoordin
     pressEnd,
     stop,
     bargeIn,
+    stopWork,
     releaseScreenControl,
   };
 }

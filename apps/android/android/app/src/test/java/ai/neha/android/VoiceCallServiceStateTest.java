@@ -23,15 +23,15 @@ public final class VoiceCallServiceStateTest {
         }
 
         @Override
-        public void stopSelf() {
-            calls.add("stopSelf");
+        public void stopSelf(int startId) {
+            calls.add("stopSelf:" + startId);
         }
     }
 
     /** Android's own sequence for a service that comes up: onCreate, then a good promotion. */
-    private static void comesUpPromoted(VoiceCallServiceState state) {
+    private static void comesUpPromoted(VoiceCallServiceState state, int startId) {
         state.attached();
-        assertFalse(state.promoted(true));
+        assertFalse(state.promoted(true, startId));
     }
 
     private static List<String> list(String... calls) {
@@ -51,28 +51,50 @@ public final class VoiceCallServiceStateTest {
         assertFalse(state.isRequested());
 
         state.attached();
-        assertTrue(state.promoted(true));
+        assertTrue(state.promoted(true, 1));
+        assertEquals(list("startForegroundService"), host.calls);
         state.detached();
         assertFalse(state.isRequested());
     }
 
     @Test
-    public void aRunningServiceStopsAtOnceAndComesBackOnTheNextStart() {
+    public void aRunningServiceStopsWithItsStartIdAndComesBackOnTheNextStart() {
         Host host = new Host();
         VoiceCallServiceState state = new VoiceCallServiceState(host);
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 1);
 
         state.stop();
-        assertEquals(list("startForegroundService", "stopSelf"), host.calls);
+        assertEquals(list("startForegroundService", "stopSelf:1"), host.calls);
 
         // Stop and start in one turn: the old instance's onDestroy lands after
         // the new ask, and the new instance still comes up and stays.
         state.start();
         assertTrue(state.isRequested());
         state.detached();
-        comesUpPromoted(state);
-        assertEquals(list("startForegroundService", "stopSelf", "startForegroundService"), host.calls);
+        comesUpPromoted(state, 2);
+        assertEquals(list("startForegroundService", "stopSelf:1", "startForegroundService"), host.calls);
+    }
+
+    @Test
+    public void aQuickRestartOnTheSameInstanceIsNotStoppedByTheOlderStartId() {
+        Host host = new Host();
+        VoiceCallServiceState state = new VoiceCallServiceState(host);
+        state.start();
+        comesUpPromoted(state, 1);
+
+        // Android may deliver the restart before the old instance's onDestroy.
+        // stopSelf(1) must not cancel the service after start ID 2 arrives.
+        state.stop();
+        state.start();
+        assertFalse(state.promoted(true, 2));
+        assertEquals(list("startForegroundService", "stopSelf:1", "startForegroundService"), host.calls);
+
+        state.stop();
+        assertEquals(
+            list("startForegroundService", "stopSelf:1", "startForegroundService", "stopSelf:2"),
+            host.calls
+        );
     }
 
     @Test
@@ -84,7 +106,7 @@ public final class VoiceCallServiceStateTest {
         assertTrue(host.calls.isEmpty());
 
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 1);
         assertTrue(state.isRequested());
         assertEquals(list("startForegroundService"), host.calls);
     }
@@ -94,11 +116,11 @@ public final class VoiceCallServiceStateTest {
         Host host = new Host();
         VoiceCallServiceState state = new VoiceCallServiceState(host);
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 1);
         state.stop();
         state.stop();
         state.stop();
-        assertEquals(list("startForegroundService", "stopSelf"), host.calls);
+        assertEquals(list("startForegroundService", "stopSelf:1"), host.calls);
     }
 
     @Test
@@ -107,7 +129,7 @@ public final class VoiceCallServiceStateTest {
         VoiceCallServiceState state = new VoiceCallServiceState(host);
         state.start();
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 1);
         state.start();
         assertEquals(list("startForegroundService"), host.calls);
     }
@@ -126,7 +148,7 @@ public final class VoiceCallServiceStateTest {
         host.refuseStart = false;
         state.start();
         assertTrue(state.isRequested());
-        comesUpPromoted(state);
+        comesUpPromoted(state, 1);
         assertEquals(list("startForegroundService"), host.calls);
     }
 
@@ -136,12 +158,13 @@ public final class VoiceCallServiceStateTest {
         VoiceCallServiceState state = new VoiceCallServiceState(host);
         state.start();
         state.attached();
-        assertTrue(state.promoted(false));
+        assertTrue(state.promoted(false, 1));
+        assertEquals(list("startForegroundService"), host.calls);
         assertFalse(state.isRequested());
         state.detached();
 
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 2);
         assertEquals(list("startForegroundService", "startForegroundService"), host.calls);
     }
 
@@ -150,13 +173,13 @@ public final class VoiceCallServiceStateTest {
         Host host = new Host();
         VoiceCallServiceState state = new VoiceCallServiceState(host);
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 1);
         // The User stops the service from the system's active-apps list.
         state.detached();
         assertFalse(state.isRequested());
 
         state.start();
-        comesUpPromoted(state);
+        comesUpPromoted(state, 2);
         assertEquals(list("startForegroundService", "startForegroundService"), host.calls);
     }
 
@@ -170,6 +193,7 @@ public final class VoiceCallServiceStateTest {
         // promoted yet, so stopSelf() waits for onStartCommand's verdict.
         state.stop();
         assertTrue(host.calls.equals(list("startForegroundService")));
-        assertTrue(state.promoted(true));
+        assertTrue(state.promoted(true, 1));
+        assertEquals(list("startForegroundService"), host.calls);
     }
 }

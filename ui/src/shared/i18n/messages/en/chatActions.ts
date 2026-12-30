@@ -90,6 +90,7 @@ const chatActions = {
   "chatActions.voiceDock.openTitle": "Start a voice conversation. Speech sends automatically.",
   "chatActions.voiceDock.close": "Close voice conversation",
   "chatActions.voiceDock.hangup": "Hang up",
+  "chatActions.voiceDock.stop": "Stop",
   "chatActions.voiceDock.mute": "Mute microphone",
   "chatActions.voiceDock.unmute": "Unmute microphone",
   "chatActions.voiceDock.microphone": "Choose microphone",

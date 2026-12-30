@@ -154,6 +154,7 @@ export function createUtteranceGate(deps: UtteranceGateDeps): UtteranceGate {
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
+    if (deps.nativeEngine()) return;
     if (hadSpeech) {
       deps.sendFrame({ type: "stop" });
       deps.armAwaitingFinal();
@@ -168,8 +169,17 @@ export function createUtteranceGate(deps: UtteranceGateDeps): UtteranceGate {
   function beginUtterance(source: VoiceSessionMode, flushPrebuffer: boolean): void {
     if (deps.closed() || utteranceActive || deps.awaitingFinal()) return;
     // Native talks continuously under the provider's VAD; it has no client
-    // start/stop utterance frames.
-    if (deps.nativeEngine()) return;
+    // start/stop utterance frames. Push-to-talk still gates the microphone
+    // locally: holding the control opens the gate, and releasing it closes it.
+    if (deps.nativeEngine()) {
+      if (deps.mode() !== "push_to_talk" || source !== "push_to_talk") return;
+      utteranceActive = true;
+      utteranceHadSpeech = false;
+      speechFrames = 0;
+      silenceFrames = 0;
+      prebuffer = [];
+      return;
+    }
     if (!deps.wsOpen() || deps.ready() === null || !deps.transportOpen()) return;
     const interrupted =
       deps.serverState() === "speaking" ||
@@ -199,7 +209,7 @@ export function createUtteranceGate(deps: UtteranceGateDeps): UtteranceGate {
 
   function handleCapturePcm(buffer: ArrayBuffer, rms: number): void {
     if (deps.closed() || deps.muted() || !deps.captureReady()) return;
-    if (deps.nativeEngine()) {
+    if (deps.nativeEngine() && deps.mode() === "hands_free") {
       // Stream the microphone continuously after native Ready, including
       // quiet frames, so the provider's semantic VAD can detect turn end and
       // barge-in. No client utterance gate or noise gate sits here.

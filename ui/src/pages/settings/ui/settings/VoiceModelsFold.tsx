@@ -18,6 +18,7 @@ import {
 } from "@/shared/dictation";
 import { t } from "@/shared/i18n";
 import { modelEnabled, providerEnabled, safeProviderName } from "@/shared/lib/models";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -133,6 +134,7 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
 
   const dictationModels = () => config()?.models ?? [];
   const speechModels = () => config()?.tts?.models ?? [];
+  const realtimeAuto = () => config()?.realtime?.auto ?? null;
 
   const chosenDictation = createMemo(() => {
     const saved = choice();
@@ -235,11 +237,12 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
   }
 
   function optionLabel(model: VoiceModelOption): string {
-    return t("settings.voice.option", {
+    const base = t("settings.voice.option", {
       provider: displayProvider(model.provider_name),
       model: model.display_name,
       scope: scopeLabel(model.provider_scope),
     });
+    return model.streaming_only === true ? `${base} · ${t("settings.voice.streamingOnly")}` : base;
   }
 
   // A Provider label never repeats a stored address, query, or identifier.
@@ -352,9 +355,11 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
         ? t("settings.voice.auto")
         : t("settings.voice.selected");
     }
-    const actual = [chosenDictation() ?? result.auto, chosenSpeech() ?? result.tts?.auto].filter(
-      (model): model is VoiceModelOption => model !== null && model !== undefined,
-    );
+    const actual = [
+      chosenDictation() ?? result.auto,
+      chosenSpeech() ?? result.tts?.auto,
+      result.realtime?.auto ?? null,
+    ].filter((model): model is NonNullable<typeof model> => model !== null && model !== undefined);
     if (actual.length === 0) return t("settings.voice.unavailable");
     const providers = [...new Set(actual.map((model) => displayProvider(model.provider_name)))];
     return t("settings.voice.rowAuto", { provider: providers.join(", ") });
@@ -416,7 +421,11 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
   }
 
   const noSources = () =>
-    !dictationModels().length && !speechModels().length && !speechRoles().length;
+    !dictationModels().length &&
+    !speechModels().length &&
+    !speechRoles().length &&
+    !config()?.realtime?.models?.length &&
+    realtimeAuto() === null;
 
   function roleBlock(role: Role) {
     const label = t(
@@ -440,6 +449,11 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
                   <span>
                     <strong>{model().display_name}</strong>
                     {displayProvider(model().provider_name)}
+                    <Show when={model().streaming_only === true}>
+                      <Badge tone="subtle" class="voice-models__tag">
+                        {t("settings.voice.streamingOnly")}
+                      </Badge>
+                    </Show>
                   </span>
                   <Show when={automatic()}>{t("settings.voice.auto")}</Show>
                   <Icon name="chevron-down" size="sm" />
@@ -557,6 +571,24 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
                 <div class="voice-models__fields">
                   {roleBlock("transcribe")}
                   {roleBlock("synthesize")}
+                  <Show when={realtimeAuto()}>
+                    {(model) => (
+                      <div class="voice-models__field" data-voice-role="realtime">
+                        <p class="voice-models__role">
+                          <Icon name="voice" size="sm" />
+                          {t("settings.voice.realtime")}
+                        </p>
+                        <div class="voice-models__realtime">
+                          <span>
+                            <strong>{model().display_name}</strong>
+                            {displayProvider(model().provider_name)}
+                          </span>
+                          <span class="voice-models__tag">{t("settings.voice.realtimeTag")}</span>
+                        </div>
+                        <p class="field__hint">{t("settings.voice.realtimeHint")}</p>
+                      </div>
+                    )}
+                  </Show>
                 </div>
               </Show>
             </Show>
