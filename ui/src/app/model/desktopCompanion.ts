@@ -30,7 +30,12 @@ import { ApiError, api } from "@/shared/http";
 import { locale } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { actionLabel } from "@/shared/lib/tools";
-import { currentVoiceSession, stopVoiceSession, voiceCallSummary } from "@/shared/voice";
+import {
+  clearVoiceCallFailure,
+  currentVoiceSession,
+  stopVoiceSession,
+  voiceCallSummary,
+} from "@/shared/voice";
 import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
@@ -730,6 +735,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     }
     if (command.type === "clearHistory") {
       setHistory([]);
+      clearVoiceCallFailure();
       const current = reply();
       if (!current || current.status === "done" || current.status === "error") {
         lastPromptSummary = "";
@@ -792,6 +798,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       pendingRunEvents = [];
       lastPromptSummary = "";
       abortActiveDictation();
+      clearVoiceCallFailure();
       setReply(null);
       setHistory([]);
     },

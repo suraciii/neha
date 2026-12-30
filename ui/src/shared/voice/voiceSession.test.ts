@@ -2,6 +2,7 @@ import { flush as flushSolid } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimAudioChannel } from "./coordinator";
 import {
+  clearVoiceCallFailure,
   createVoiceSession,
   currentVoiceSession,
   openVoiceSession,
@@ -716,6 +717,45 @@ describe("reactive voice call summary", () => {
       muted: false,
       chatId: null,
     });
+
+    // Clearing the failure directly or stopping with no active session resets
+    // the summary to idle so it never sticks in the Companion Bar.
+    clearVoiceCallFailure();
+    flushSolid();
+    expect(voiceCallSummary()).toEqual({
+      active: false,
+      phase: "idle",
+      muted: false,
+      chatId: null,
+    });
+
+    const second = setup({ useSingleton: true });
+    await open(second);
+    second.transport.serverClose();
+    await flush();
+    expect(voiceCallSummary().phase).toBe("failed");
+
+    stopVoiceSession();
+    flushSolid();
+    expect(voiceCallSummary()).toEqual({
+      active: false,
+      phase: "idle",
+      muted: false,
+      chatId: null,
+    });
+
+    // An active call is untouched by clearVoiceCallFailure.
+    const live = setup({ useSingleton: true });
+    await open(live);
+    clearVoiceCallFailure();
+    flushSolid();
+    expect(voiceCallSummary()).toEqual({
+      active: true,
+      phase: "listening",
+      muted: false,
+      chatId: "chat 1",
+    });
+    live.session.hangUp();
   });
 
   it("tracks phase, mute, and replacement sessions until the current call closes", async () => {

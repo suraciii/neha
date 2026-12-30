@@ -44,6 +44,7 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
+  clearVoiceCallFailure,
   createDictation,
   currentTtsApi,
   type DictationFailure,
@@ -396,6 +397,7 @@ export default function Composer(props: ComposerProps) {
     setVoiceOpen(false);
     setVoiceSession(null);
     resetVoiceView();
+    clearVoiceCallFailure();
   }
 
   // The Android shell keeps the app alive for a live conversation once it is

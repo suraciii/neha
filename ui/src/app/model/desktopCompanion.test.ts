@@ -1,4 +1,4 @@
-import { createEffect, createRoot, createSignal, createStore, flush } from "solid-js";
+import { createEffect, createRoot, createSignal, createStore, flush, untrack } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ChatState, emptyChatState } from "@/pages/chat";
@@ -28,10 +28,12 @@ const voiceTest = vi.hoisted(
   (): {
     read: () => { active: boolean; phase: string; muted: boolean; chatId: string | null };
     stopVoice: () => void;
+    clearVoiceFailure: () => void;
     current: { setMuted: (muted: boolean) => void } | null;
   } => ({
     read: () => ({ active: false, phase: "idle", muted: false, chatId: null }),
     stopVoice: () => {},
+    clearVoiceFailure: () => {},
     current: null,
   }),
 );
@@ -43,6 +45,7 @@ vi.mock("@/shared/voice", async (importOriginal) => {
     voiceCallSummary: () => voiceTest.read(),
     currentVoiceSession: () => voiceTest.current,
     stopVoiceSession: () => voiceTest.stopVoice(),
+    clearVoiceCallFailure: () => voiceTest.clearVoiceFailure(),
   };
 });
 
@@ -50,6 +53,7 @@ afterEach(() => {
   Reflect.deleteProperty(window, "nehaDesktop");
   voiceTest.read = () => ({ active: false, phase: "idle", muted: false, chatId: null });
   voiceTest.stopVoice = () => {};
+  voiceTest.clearVoiceFailure = () => {};
   voiceTest.current = null;
 });
 
@@ -1806,6 +1810,103 @@ describe("desktop companion voice state and stopVoice", () => {
       expect(setMuted).toHaveBeenCalledTimes(2);
       expect(received.at(-1)?.voice?.active).toBe(false);
       expect(received.at(-1)?.voice?.muted).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("clears a sticky failed voice call summary on clearHistory and sign-out", () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const [call, setCall] = createSignal<TestVoiceCall>({
+      active: false,
+      phase: "failed",
+      muted: false,
+      chatId: null,
+    });
+    voiceTest.read = call;
+    let clears = 0;
+    voiceTest.clearVoiceFailure = () => {
+      clears += 1;
+      const current = untrack(call);
+      if (!current.active && current.phase === "failed") {
+        setCall({ active: false, phase: "idle", muted: false, chatId: null });
+      }
+    };
+    const commands = {
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+      connectionRevision: () => 0,
+      command: vi.fn(async () => ({})),
+    } as unknown as Commands;
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState, setShellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      featureFlags: { voice_realtime: true },
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      expect(received.at(-1)?.voice?.phase).toBe("failed");
+
+      relay.send?.({ type: "clearHistory" });
+      flush();
+      expect(clears).toBe(1);
+      expect(received.at(-1)?.voice?.phase).toBe("idle");
+
+      // A later failure is also cleared immediately upon sign-out.
+      setCall({ active: false, phase: "failed", muted: false, chatId: null });
+      flush();
+      expect(received.at(-1)?.voice?.phase).toBe("failed");
+
+      setShellState((draft) => {
+        draft.account = null;
+      });
+      flush();
+      expect(clears).toBe(2);
+      expect(call().phase).toBe("idle");
+      expect(received.at(-1)?.signedIn).toBe(false);
     } finally {
       dispose();
     }
