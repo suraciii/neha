@@ -60,6 +60,11 @@ const MAX_BUFFERED_VIEWER_BYTES: usize = 256 * 1024;
 /// limit before teardown.
 const FLOW_RECONNECT_WRITE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long a viewer waits after the Computer's picture socket closes for a
+/// control-channel `ScreenFailed` or `ScreenStopped` frame before treating the
+/// close as an unexpected disconnect.
+const PICTURE_CLOSED_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// How long a viewer's wait has run, in milliseconds, for its lifecycle log.
 fn elapsed_ms(started: std::time::Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -865,6 +870,9 @@ async fn serve_viewer(
     let mut attaching = true;
     let deadline = tokio::time::sleep(SCREEN_ATTACH_LIMIT);
     tokio::pin!(deadline);
+    let mut picture_closed_pending = false;
+    let picture_closed_deadline = tokio::time::sleep(PICTURE_CLOSED_GRACE);
+    tokio::pin!(picture_closed_deadline);
     // The picture's bytes are opaque RFB, so the Space cannot drop stale
     // frames or read frame boundaries. Its lag signal is how long each chunk
     // takes to write to the viewer; the policy turns that into a quality ask
@@ -926,26 +934,18 @@ async fn serve_viewer(
                     end_reason = "moved";
                     break;
                 }
-                Some(crate::screens::ScreenEvent::Stopped) | None => {
-                    let refused_no_screen = is_local && !link.supports_local_control();
-                    if refused_no_screen {
-                        log_viewer_refused(bot, computer, is_local, "no_screen", wait_started);
-                        watch
-                            .refuse("the Local screen is unavailable", Some("no_screen"))
-                            .await;
-                        end_reason = "no_screen";
-                    } else {
-                        end_reason = "computer_stopped";
-                        if should_send_screen_disconnected(
-                            server.is_closed(),
-                            attaching,
-                            bytes_to_viewer,
-                        ) {
-                            let _ = watch
-                                .write_bounded(Message::Text(screen_disconnected_frame().into()))
-                                .await;
-                        }
+                Some(crate::screens::ScreenEvent::PictureClosed) => {
+                    if !picture_closed_pending {
+                        picture_closed_pending = true;
+                        picture_closed_deadline
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + PICTURE_CLOSED_GRACE);
                     }
+                }
+                Some(crate::screens::ScreenEvent::Stopped) | None => {
+                    end_reason =
+                        finish_computer_stopped(&mut watch, &server, attaching, bytes_to_viewer)
+                            .await;
                     break;
                 }
                 Some(crate::screens::ScreenEvent::ControlReleased) => {
@@ -983,6 +983,13 @@ async fn serve_viewer(
             }
             message = next_viewer_message(&mut stream, &mut buffered) => match message {
                 Some(Ok(Message::Binary(bytes))) => {
+                    // Once the picture socket has closed, `from_viewer` is
+                    // dropped: ignore trailing RFB frames during the grace
+                    // window so `to_computer.send` does not turn an incoming
+                    // `ScreenFailed` into a `write_timeout`.
+                    if picture_closed_pending {
+                        continue;
+                    }
                     // A Computer that stopped reading must not stall the loop:
                     // the session ends instead, which is also what releases
                     // its worker.
@@ -996,13 +1003,29 @@ async fn serve_viewer(
                             bytes_to_computer =
                                 bytes_to_computer.saturating_add(bytes.len() as u64);
                         }
-                        _ => {
+                        Ok(Err(_)) => {
+                            // `serve_screen_line` dropped `from_viewer` concurrently
+                            // on picture EOF before `PictureClosed` was polled: arm
+                            // the grace window instead of turning an incoming
+                            // `ScreenFailed` into a `write_timeout`.
+                            if !picture_closed_pending {
+                                picture_closed_pending = true;
+                                picture_closed_deadline
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + PICTURE_CLOSED_GRACE);
+                            }
+                            continue;
+                        }
+                        Err(_) => {
                             end_reason = "write_timeout";
                             break;
                         }
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
+                    if picture_closed_pending {
+                        continue;
+                    }
                     let Ok(frame) =
                         serde_json::from_str::<crate::screens::ViewerFrame>(text.as_str())
                     else {
@@ -1058,7 +1081,7 @@ async fn serve_viewer(
                     }
                 }
             }
-            () = &mut deadline, if attaching => {
+            () = &mut deadline, if attaching && !picture_closed_pending => {
                 log_viewer_not_started(bot, computer, is_local, wait_started);
                 let text = serde_json::json!({
                     "error": "the screen did not start",
@@ -1067,6 +1090,11 @@ async fn serve_viewer(
                 .to_string();
                 let _ = watch.write_bounded(Message::Text(text.into())).await;
                 end_reason = "not_started";
+                break;
+            }
+            () = &mut picture_closed_deadline, if picture_closed_pending => {
+                end_reason =
+                    finish_computer_stopped(&mut watch, &server, attaching, bytes_to_viewer).await;
                 break;
             }
             _ = link_closed.changed() => {
@@ -1220,6 +1248,36 @@ async fn serve_viewer(
     link.notify(HostFrame::ScreenClose {
         session: session.clone(),
     });
+}
+
+/// Sends the terminal notice when the Computer stopped the screen (or its
+/// picture socket closed without a follow-up `ScreenFailed` frame).
+async fn finish_computer_stopped(
+    watch: &mut ViewerSession,
+    server: &SpaceServer,
+    attaching: bool,
+    bytes_to_viewer: u64,
+) -> &'static str {
+    if watch.is_local && !watch.link.supports_local_control() {
+        log_viewer_refused(
+            watch.bot,
+            watch.computer,
+            watch.is_local,
+            "no_screen",
+            watch.wait_started,
+        );
+        watch
+            .refuse("the Local screen is unavailable", Some("no_screen"))
+            .await;
+        "no_screen"
+    } else {
+        if should_send_screen_disconnected(server.is_closed(), attaching, bytes_to_viewer) {
+            let _ = watch
+                .write_bounded(Message::Text(screen_disconnected_frame().into()))
+                .await;
+        }
+        "computer_stopped"
+    }
 }
 
 /// Forwards one viewer input event to a Computer.

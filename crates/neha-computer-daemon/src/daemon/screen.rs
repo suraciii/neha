@@ -161,6 +161,21 @@ fn admission(
 }
 
 impl DesktopCapacity<'_> {
+    /// Makes room under the desktop limit for `bot`, unless its desktop already
+    /// runs. The caller must hold `self.starts`.
+    async fn make_room(&self, bot: &str) -> Result<(), String> {
+        if self.desktops.address(bot).is_some() {
+            return Ok(());
+        }
+        let running = self.desktops.running_bots();
+        let candidates = self.candidates(&running, bot);
+        match admission(running.len(), max_desktops(), bot, &candidates) {
+            Admission::Start => Ok(()),
+            Admission::Evict(victim) => self.evict(&victim).await,
+            Admission::Refuse => Err(MAX_DESKTOPS_REACHED.to_owned()),
+        }
+    }
+
     /// Starts `bot`'s desktop, first making room under the desktop limit.
     ///
     /// The channel-wide lock covers the check and the start, so two viewers or
@@ -168,21 +183,27 @@ impl DesktopCapacity<'_> {
     /// A Bot whose desktop already runs keeps it.
     async fn admit(&self, bot: &str) -> Result<(), String> {
         let _one_start = self.starts.lock().await;
-        if self.desktops.address(bot).is_some() {
-            return Ok(());
-        }
-        let running = self.desktops.running_bots();
-        let candidates = self.candidates(&running, bot);
-        match admission(running.len(), max_desktops(), bot, &candidates) {
-            Admission::Start => {}
-            Admission::Evict(victim) => self.evict(&victim).await?,
-            Admission::Refuse => return Err(MAX_DESKTOPS_REACHED.to_owned()),
-        }
+        self.make_room(bot).await?;
         self.desktops
             .display(bot)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
+    }
+
+    /// Makes room under the desktop limit and opens `bot`'s desktop picture
+    /// stream while holding the channel-wide start lock.
+    ///
+    /// Holding `self.starts` through `watch` serializes an attach preflight
+    /// rebuild (`stop` + `ensure_locked`) with concurrent admissions, so a
+    /// viewer arriving during the brief gap cannot exceed `max_desktops()`.
+    async fn admit_and_watch(
+        &self,
+        bot: &str,
+    ) -> Result<<Desktops as ScreenBackend>::Stream, String> {
+        let _one_start = self.starts.lock().await;
+        self.make_room(bot).await?;
+        self.desktops.watch(bot).await
     }
 
     /// Reads the state eviction needs for every other running desktop.
@@ -1215,7 +1236,7 @@ pub(super) fn open_screen(
                 controls: &controls,
                 starts: &starts,
             };
-            let outcome = serve_screen(
+            let (outcome, _picture_socket) = serve_screen(
                 &config,
                 (!worker).then_some(&controls),
                 &capacity,
@@ -1269,6 +1290,10 @@ pub(super) fn open_screen(
                     release_bytes(&outbound_bytes, size);
                 }
             }
+            // Keep the picture socket alive until `ScreenFailed` /
+            // `ScreenStopped` is queued on the control channel so its EOF does
+            // not race ahead of the control-channel diagnosis.
+            drop(_picture_socket);
         }
     };
     // Register the viewer before its task runs: the capacity policy protects a
@@ -1992,7 +2017,15 @@ pub(super) async fn shutdown_screens(desktops: &Desktops, screens: &Screens, dra
     desktops.shutdown().await;
 }
 
+type PictureSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type PictureBridge = (PictureSocket, Box<dyn ScreenStream + Send>);
+
 /// Serves one Bot's screen until the viewer leaves or the channel ends.
+///
+/// Returns the reunited picture socket alongside the outcome so the caller can
+/// keep the socket alive until its control-channel `ScreenFailed` or
+/// `ScreenStopped` frame is queued.
 async fn serve_screen(
     config: &Config,
     local: Option<&Controls>,
@@ -2001,67 +2034,78 @@ async fn serve_screen(
     bot: &str,
     mut cancelled: watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
-) -> Result<(), String> {
-    let worker = local.is_none();
-    let desktop: Box<dyn ScreenStream + Send> = if worker {
-        // The lookup and start stay under the channel's capacity lock, so two
-        // viewers arriving together cannot both start a desktop.
-        capacity.admit(bot).await?;
-        Box::new(capacity.desktops.watch(bot).await?)
-    } else {
-        Box::new(
-            crate::screen_backend::LocalScreen::from_environment()
-                .watch(bot)
-                .await?,
-        )
-    };
-    // A viewer that left while the desktop was starting needs no connection.
-    if *cancelled.borrow() {
-        return Ok(());
-    }
-    let mut request = screen_url(&config.space_url, session, worker)
-        .map_err(|error| format!("{error}"))?
-        .into_client_request()
-        .map_err(|error| format!("the Space URL is not usable: {error}"))?;
-    if worker
-        && let Ok(host) = std::env::var("NEHA_WORKER_HOST")
-        && !host.trim().is_empty()
-    {
-        let value = host
-            .trim()
-            .parse()
-            .map_err(|_| "NEHA_WORKER_HOST is not a valid Host header".to_owned())?;
-        request
-            .headers_mut()
-            .insert(tokio_tungstenite::tungstenite::http::header::HOST, value);
-    }
-    request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {}", config.token)
-            .parse()
-            .map_err(|_| "the saved token is not usable".to_owned())?,
-    );
-    // The bridge gate is a capability for the local bridge origin only; a
-    // request to any other origin never carries it.
-    if let Some(cookie) = config.bridge_cookie_for_url(&request.uri().to_string()) {
-        request.headers_mut().insert(
-            tokio_tungstenite::tungstenite::http::header::COOKIE,
-            cookie
+) -> (Result<(), String>, Option<PictureSocket>) {
+    let setup: Result<Option<PictureBridge>, String> = async {
+        let worker = local.is_none();
+        let desktop: Box<dyn ScreenStream + Send> = if worker {
+            // The lookup, admission, and attach preflight stay under the
+            // channel's capacity lock, so a concurrent viewer cannot exceed
+            // the desktop limit while a preflight rebuild runs.
+            Box::new(capacity.admit_and_watch(bot).await?)
+        } else {
+            Box::new(
+                crate::screen_backend::LocalScreen::from_environment()
+                    .watch(bot)
+                    .await?,
+            )
+        };
+        // A viewer that left while the desktop was starting needs no connection.
+        if *cancelled.borrow() {
+            return Ok(None);
+        }
+        let mut request = screen_url(&config.space_url, session, worker)
+            .map_err(|error| format!("{error}"))?
+            .into_client_request()
+            .map_err(|error| format!("the Space URL is not usable: {error}"))?;
+        if worker
+            && let Ok(host) = std::env::var("NEHA_WORKER_HOST")
+            && !host.trim().is_empty()
+        {
+            let value = host
+                .trim()
                 .parse()
-                .map_err(|_| "the saved bridge cookie is not usable".to_owned())?,
+                .map_err(|_| "NEHA_WORKER_HOST is not a valid Host header".to_owned())?;
+            request
+                .headers_mut()
+                .insert(tokio_tungstenite::tungstenite::http::header::HOST, value);
+        }
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", config.token)
+                .parse()
+                .map_err(|_| "the saved token is not usable".to_owned())?,
         );
+        // The bridge gate is a capability for the local bridge origin only; a
+        // request to any other origin never carries it.
+        if let Some(cookie) = config.bridge_cookie_for_url(&request.uri().to_string()) {
+            request.headers_mut().insert(
+                tokio_tungstenite::tungstenite::http::header::COOKIE,
+                cookie
+                    .parse()
+                    .map_err(|_| "the saved bridge cookie is not usable".to_owned())?,
+            );
+        }
+        let config_socket = WebSocketConfig::default()
+            .max_message_size(Some(MAX_SCREEN_FRAME_BYTES))
+            .max_frame_size(Some(MAX_SCREEN_FRAME_BYTES));
+        let connecting = super::channel::connect_websocket(request, Some(config_socket), true);
+        let (socket, _) = tokio::select! {
+            result = connecting => result.map_err(|error| format!("the Space refused the screen connection: {error}"))?,
+            _ = cancelled.changed() => return Ok(None),
+            _ = channel_stop.changed() => return Ok(None),
+        };
+        Ok(Some((socket, desktop)))
     }
-    let config_socket = WebSocketConfig::default()
-        .max_message_size(Some(MAX_SCREEN_FRAME_BYTES))
-        .max_frame_size(Some(MAX_SCREEN_FRAME_BYTES));
-    let connecting = super::channel::connect_websocket(request, Some(config_socket), true);
-    let (socket, _) = tokio::select! {
-        result = connecting => result.map_err(|error| format!("the Space refused the screen connection: {error}"))?,
-        _ = cancelled.changed() => return Ok(()),
-        _ = channel_stop.changed() => return Ok(()),
+    .await;
+    let (socket, desktop) = match setup {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return (Ok(()), None),
+        Err(reason) => return (Err(reason), None),
     };
     let _viewer = local.map(LocalViewer::opened);
-    bridge_screen(session, socket, desktop, &mut cancelled, channel_stop).await
+    let (outcome, socket) =
+        bridge_screen(session, socket, desktop, &mut cancelled, channel_stop).await;
+    (outcome, Some(socket))
 }
 
 trait ScreenStream: AsyncRead + AsyncWrite + Unpin {}
@@ -2078,13 +2122,15 @@ fn screen_finished(session: String, outcome: Result<(), String>) -> DeviceFrame 
 ///
 /// The Space relays these bytes untouched; the desktop's VNC server is
 /// view-only, so what comes back from a viewer can only ask for more picture.
-async fn bridge_screen(
+/// Returns the reunited picture socket so the caller decides when EOF is
+/// observed by the Space.
+async fn bridge_screen<S: AsyncRead + AsyncWrite + Unpin>(
     session: &str,
-    socket: tokio_tungstenite::WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
+    socket: tokio_tungstenite::WebSocketStream<S>,
     desktop: impl ScreenStream,
     cancelled: &mut watch::Receiver<bool>,
     channel_stop: &mut watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> (Result<(), String>, tokio_tungstenite::WebSocketStream<S>) {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
     let bytes_from_desktop = AtomicU64::new(0);
@@ -2147,7 +2193,10 @@ async fn bridge_screen(
             "the desktop screen connection failed"
         );
     }
-    outcome
+    let socket = ws_sink
+        .reunite(ws_stream)
+        .expect("split halves came from one socket");
+    (outcome, socket)
 }
 
 /// Returns the WebSocket address one screen session reaches its Space through.
@@ -2291,7 +2340,7 @@ mod tests {
         let (close, mut cancelled) = tokio::sync::watch::channel(false);
         let (stream, _viewer) = tokio::io::duplex(128);
         let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
-        let failure = super::bridge_screen(
+        let (failure, _socket) = super::bridge_screen(
             "session",
             socket,
             tokio::io::join(Locked, tokio::io::sink()),
@@ -2307,7 +2356,7 @@ mod tests {
         let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
         let (desktop, _capture) = tokio::io::duplex(128);
         close.send(true).unwrap();
-        let stopped = super::bridge_screen(
+        let (stopped, _socket) = super::bridge_screen(
             "session",
             socket,
             desktop,
@@ -2344,7 +2393,7 @@ mod tests {
         drop(writer);
         let (stream, _viewer) = tokio::io::duplex(256);
         let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
-        let failure = super::bridge_screen(
+        let (failure, _socket) = super::bridge_screen(
             "session-1",
             socket,
             desktop,
@@ -3595,5 +3644,212 @@ mod tests {
         // The refused action never held the lock; the external owner is free
         // to release it afterwards.
         external.unlock().unwrap();
+    }
+
+    #[tokio::test]
+    async fn bridge_screen_keeps_picture_socket_alive_until_dropped() {
+        use futures_util::StreamExt as _;
+        use tokio::io::AsyncWriteExt as _;
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+        let (_stop, mut channel_stop) = tokio::sync::watch::channel(false);
+        let (_close, mut cancelled) = tokio::sync::watch::channel(false);
+        let (client_io, server_io) = tokio::io::duplex(256);
+        let client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        let mut server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        let (desktop, mut writer) = tokio::io::duplex(256);
+        writer.write_all(b"RFB 003.008\n").await.unwrap();
+        drop(writer);
+
+        let (outcome, picture_socket) = super::bridge_screen(
+            "session-keep-alive",
+            client_ws,
+            desktop,
+            &mut cancelled,
+            &mut channel_stop,
+        )
+        .await;
+        assert!(outcome.is_err(), "unexpected desktop EOF reports failure");
+
+        let first = tokio::time::timeout(Duration::from_secs(2), server_ws.next())
+            .await
+            .expect("initial bytes arrive")
+            .expect("stream stays open")
+            .expect("valid binary frame");
+        assert_eq!(
+            first,
+            tokio_tungstenite::tungstenite::Message::Binary(b"RFB 003.008\n".to_vec().into())
+        );
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), server_ws.next())
+                .await
+                .is_err(),
+            "the peer must not observe EOF while the caller still holds the picture socket"
+        );
+
+        drop(picture_socket);
+        let eof = tokio::time::timeout(Duration::from_secs(2), server_ws.next())
+            .await
+            .expect("dropping the picture socket delivers EOF");
+        assert!(
+            matches!(
+                eof,
+                None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
+            ),
+            "expected EOF after drop, got {eof:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_admit_cannot_exceed_max_desktops_during_attach_preflight_rebuild() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("a temporary root");
+        let limit = max_desktops();
+        let reserved = crate::screen::tests::TestDisplays::new((limit + 2) as u16);
+        let script_path = root.path().join("idle-desktop.sh");
+        std::fs::write(&script_path, "#!/bin/sh\nsleep 60\n").expect("write script");
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+        let program = script_path.to_string_lossy().into_owned();
+
+        let rebuild_gate = Arc::new(AtomicBool::new(false));
+        let release_rebuild = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+        let ready_probe = {
+            let rebuild_gate = Arc::clone(&rebuild_gate);
+            let release_rebuild = Arc::clone(&release_rebuild);
+            let entered_tx = Arc::clone(&entered_tx);
+            Arc::new(move |_pid: u32, _address: &crate::ScreenAddress| {
+                if !rebuild_gate.load(Ordering::SeqCst) {
+                    return true;
+                }
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                release_rebuild.load(Ordering::SeqCst)
+            })
+        };
+        let settings = DesktopSettings {
+            server: program.clone(),
+            window_manager: program.clone(),
+            browser: program,
+            ibus: None,
+            geometry: "640x480".to_owned(),
+            frame_rate: 5,
+            displays: reserved.range(),
+            ready_limit: Duration::from_secs(5),
+            banner_limit: Duration::from_millis(200),
+        };
+        let desktops = Arc::new(Desktops::new_with_ready(root.path(), settings, ready_probe));
+        let activities: super::Activities = Default::default();
+        let screens: super::Screens = Default::default();
+        let controls: super::Controls = Default::default();
+        let starts = Arc::new(tokio::sync::Mutex::new(()));
+        let capacity = super::DesktopCapacity {
+            desktops: &desktops,
+            activities: &activities,
+            screens: &screens,
+            controls: &controls,
+            starts: &starts,
+        };
+
+        // Fill the computer up to `max_desktops()` and mark every desktop
+        // watched so none can be evicted.
+        let mut _watchers = Vec::new();
+        for index in 0..limit {
+            let bot = format!("bot-{index}");
+            capacity.admit(&bot).await.expect("initial desktop fits");
+            let (cancel, cancelled) = tokio::sync::watch::channel(false);
+            _watchers.push(cancelled);
+            screens
+                .lock()
+                .unwrap()
+                .insert(format!("session-{index}"), ScreenSession { bot, cancel });
+        }
+        assert_eq!(desktops.running_bots().len(), limit);
+
+        // Arm the rebuild gate: `admit_and_watch("bot-0")` fails RFB preflight
+        // (no socket bound), stops `bot-0` (dropping the table count below the
+        // limit), and pauses inside `ensure_locked`'s `wait_ready`.
+        rebuild_gate.store(true, Ordering::SeqCst);
+        let watching = tokio::spawn({
+            let desktops = Arc::clone(&desktops);
+            let activities = Arc::clone(&activities);
+            let screens = Arc::clone(&screens);
+            let controls = Arc::clone(&controls);
+            let starts = Arc::clone(&starts);
+            async move {
+                let capacity = super::DesktopCapacity {
+                    desktops: &desktops,
+                    activities: &activities,
+                    screens: &screens,
+                    controls: &controls,
+                    starts: &starts,
+                };
+                capacity.admit_and_watch("bot-0").await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .expect("attach reached the preflight rebuild")
+            .expect("rebuild signal delivered");
+        assert_eq!(
+            desktops.running_bots().len(),
+            limit - 1,
+            "bot-0 is temporarily absent from the table during its preflight rebuild"
+        );
+
+        // A concurrent admission for a new bot must serialize behind
+        // `admit_and_watch`'s `starts` lock rather than slipping into the gap.
+        let mut admitting_extra = tokio::spawn({
+            let desktops = Arc::clone(&desktops);
+            let activities = Arc::clone(&activities);
+            let screens = Arc::clone(&screens);
+            let controls = Arc::clone(&controls);
+            let starts = Arc::clone(&starts);
+            async move {
+                let capacity = super::DesktopCapacity {
+                    desktops: &desktops,
+                    activities: &activities,
+                    screens: &screens,
+                    controls: &controls,
+                    starts: &starts,
+                };
+                capacity.admit("bot-extra").await
+            }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut admitting_extra)
+                .await
+                .is_err(),
+            "concurrent admit must wait while admit_and_watch holds starts across preflight rebuild"
+        );
+
+        release_rebuild.store(true, Ordering::SeqCst);
+        let _ = tokio::time::timeout(Duration::from_secs(5), watching)
+            .await
+            .expect("admit_and_watch finishes")
+            .expect("watch task joined");
+        let extra_result = tokio::time::timeout(Duration::from_secs(5), admitting_extra)
+            .await
+            .expect("admit finishes")
+            .expect("admit task joined");
+        assert_eq!(
+            extra_result,
+            Err(MAX_DESKTOPS_REACHED.to_owned()),
+            "the concurrent admission must be refused once bot-0 is rebuilt"
+        );
+        assert_eq!(
+            desktops.running_bots().len(),
+            limit,
+            "running desktops never exceed max_desktops()"
+        );
+        assert!(desktops.address("bot-extra").is_none());
+
+        desktops.shutdown().await;
     }
 }

@@ -2448,3 +2448,105 @@ async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
     viewer.close(None).await.ok();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
+
+// When the Computer's picture socket closes before `DeviceFrame::ScreenFailed`
+// arrives on the control channel—even if the viewer sends a trailing binary RFB
+// frame in between—the viewer still receives the real `desktop_failed` reason
+// instead of `screen_disconnected` or a silent `write_timeout`.
+#[tokio::test(flavor = "multi_thread")]
+async fn picture_eof_before_screen_failed_still_reports_desktop_failed() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let (session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
+
+    let rejection = vec![b'R'; 46];
+    picture
+        .send(Message::Binary(rejection.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_viewer_binary(&mut viewer).await, rejection);
+
+    // Close the picture socket first, simulating EOF winning the race ahead of
+    // the control-channel `ScreenFailed` frame.
+    picture.close(None).await.unwrap();
+    drop(picture);
+
+    // Send a trailing RFB frame from the viewer during the grace window: once
+    // `serve_screen_line` exits, `from_viewer` is dropped, and the viewer loop
+    // must ignore trailing frames rather than treating `SendError` as a
+    // `write_timeout` that swallows `ScreenFailed`.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    viewer
+        .send(Message::Binary(vec![1, 2, 3, 4].into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    send_device(
+        &mut device,
+        DeviceFrame::ScreenFailed {
+            session,
+            reason: "the desktop closed the screen connection unexpectedly".to_owned(),
+        },
+    )
+    .await;
+
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer receives the control-channel failure");
+    assert_eq!(
+        told,
+        json!({
+            "error": "the desktop closed the screen connection unexpectedly",
+            "code": "desktop_failed",
+        })
+    );
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// When the Computer's picture socket closes and no control-channel
+// `ScreenFailed` or `ScreenStopped` frame arrives within the grace window, the
+// viewer falls back to `screen_disconnected`.
+#[tokio::test(flavor = "multi_thread")]
+async fn picture_eof_without_control_frame_falls_back_to_screen_disconnected() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let (_session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
+
+    let rejection = vec![b'R'; 46];
+    picture
+        .send(Message::Binary(rejection.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_viewer_binary(&mut viewer).await, rejection);
+
+    // Drop the picture socket without sending any control-channel frame.
+    picture.close(None).await.unwrap();
+    drop(picture);
+
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the viewer falls back to screen_disconnected after the grace window");
+    assert_eq!(
+        told,
+        json!({
+            "error": "the screen connection closed unexpectedly",
+            "code": "screen_disconnected",
+        })
+    );
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
