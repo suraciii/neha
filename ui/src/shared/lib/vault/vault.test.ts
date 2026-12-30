@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import type { VaultEntry, VaultFieldSpec, VaultRequest, VaultSchema } from "@/shared/api";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  VaultEntry,
+  VaultFieldSpec,
+  VaultRequest,
+  VaultSchema,
+  VaultTemplate,
+} from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import {
   cardSummary,
   detectCardBrand,
@@ -13,11 +21,16 @@ import {
   vaultEntryPreview,
   vaultFillEntries,
   vaultFillFields,
+  vaultRequestSchema,
   vaultRequestTarget,
   vaultReuseCandidates,
   vaultTemplateSchema,
   vaultValidationErrors,
 } from "./vault";
+
+afterEach(() => {
+  flush(() => setLocale("en-US"));
+});
 
 function entry(overrides: Partial<VaultEntry> = {}): VaultEntry {
   return {
@@ -286,6 +299,46 @@ describe("vault UI helpers", () => {
       url: "https://cloud.example.com/login",
       declaredHost: "not a host",
     });
+  });
+
+  it("resolves built-in, custom, and legacy request schemas and reads built-in targets without an inline schema", () => {
+    const builtIns: VaultTemplate[] = ["secret", "ssh", "login", "database", "contact", "card"];
+    for (const template of builtIns) {
+      expect(vaultRequestSchema({ template, schema: null })).toEqual(vaultTemplateSchema(template));
+    }
+
+    flush(() => setLocale("zh-CN"));
+    const zhSsh = vaultRequestSchema({ template: "ssh", schema: null });
+    expect(zhSsh?.fields.find((field) => field.key === "host")?.title).toBe("主机");
+    expect(zhSsh?.fields.find((field) => field.key === "private_key")?.title).toBe("私钥");
+    flush(() => setLocale("en-US"));
+
+    const customSchema: VaultSchema = {
+      type: "object",
+      fields: [{ key: "token", title: "Token", type: "string", format: null, "x-secret": true }],
+      required: ["token"],
+    };
+    expect(vaultRequestSchema({ template: "custom", schema: customSchema })).toBe(customSchema);
+    expect(vaultRequestSchema({ template: "custom", schema: null })).toBeNull();
+    expect(vaultRequestSchema({ template: null, schema: null })).toBeNull();
+    expect(vaultRequestSchema({ template: undefined, schema: undefined })).toBeNull();
+
+    // Built-in templates carry no inline schema on the wire, yet still name
+    // their readable target host/url.
+    expect(
+      vaultRequestTarget({
+        template: "login",
+        schema: null,
+        defaults: { url: "https://cloud.example.com/login" },
+      }),
+    ).toEqual({ host: "cloud.example.com", url: "https://cloud.example.com/login" });
+    expect(
+      vaultRequestTarget({
+        template: "ssh",
+        schema: null,
+        defaults: { host: "10.0.1.5:2222" },
+      }),
+    ).toEqual({ host: "10.0.1.5:2222", url: null });
   });
 });
 

@@ -600,11 +600,11 @@ export interface VaultRequestTarget {
 }
 
 export function vaultRequestTarget(
-  request: Pick<VaultRequest, "schema" | "defaults">,
+  request: Pick<VaultRequest, "schema" | "template" | "defaults">,
 ): VaultRequestTarget | null {
   // Only a field the schema declares readable can name the site: a value the
   // request wrote under `url` or `host` as a secret never reaches the page.
-  const values = vaultDefaults(request.schema, request.defaults);
+  const values = vaultDefaults(vaultRequestSchema(request), request.defaults);
   const bare = typeof values.host === "string" ? values.host.trim() : "";
   // A host field stays as the request gave it, unless it carries a scheme or
   // user information: then only its hostname is shown, like an address.
@@ -800,16 +800,22 @@ export function vaultTemplateSchema(
   }
 }
 
-// The schema the page shows for one entry. A built-in template's shape is the
-// template's own, read in the reader's language; a custom entry carries the
-// schema the User declared; a record written before schemas holds neither and
-// shows its legacy single value instead.
-export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
-  if (entry.template !== null && entry.template !== "custom") {
-    const builtIn = vaultTemplateSchema(entry.template);
+// The schema the page shows for one request or entry. A built-in template's
+// shape is the template's own, read in the reader's language; a custom record
+// carries the schema declared on it; a record written before schemas holds
+// neither and shows its legacy single value instead.
+export function vaultRequestSchema(
+  request: Pick<VaultRequest, "schema" | "template">,
+): VaultSchema | null {
+  if (request.template != null && request.template !== "custom") {
+    const builtIn = vaultTemplateSchema(request.template);
     if (builtIn) return builtIn;
   }
-  return entry.schema ?? null;
+  return request.schema ?? null;
+}
+
+export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
+  return vaultRequestSchema(entry);
 }
 
 // One saved field a controlled screen can blind fill: the Space injects only

@@ -2,6 +2,7 @@
 // and the event that asks.
 
 import type { RecordEvent, VaultRequest } from "@/shared/api";
+import { vaultRequestSchema } from "@/shared/lib/vault";
 
 // Whether the User answered this credential request, by filling it or by
 // granting a saved entry.
@@ -40,13 +41,15 @@ export function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]):
       request.thread == null && current.thread != null
         ? { ...request, thread: current.thread }
         : request;
-    // The Card answers the same way: keep the object the element is keyed by.
+    // The Card answers the same way: keep the object the element is keyed by,
+    // unless the read now supplies a schema the shown Card lacked.
     if (
       current.saved === next.saved &&
       current.declined === next.declined &&
       (current.expired === true) === (next.expired === true) &&
       (current.granted_entry ?? null) === (next.granted_entry ?? null) &&
-      (current.thread ?? null) === (next.thread ?? null)
+      (current.thread ?? null) === (next.thread ?? null) &&
+      (current.schema != null || next.schema == null)
     )
       continue;
     merged.set(request.request, next);
@@ -79,7 +82,8 @@ export function vaultRequested(event: RecordEvent): VaultRequest | null {
   if ("expires_at" in data) card.expires_at = data.expires_at;
   // The structured model a newer Space writes beside the legacy fields.
   if (data.template != null) card.template = data.template;
-  if (data.schema != null) card.schema = data.schema;
+  const schema = vaultRequestSchema({ template: data.template, schema: data.schema });
+  if (schema != null) card.schema = schema;
   if (data.defaults != null) card.defaults = data.defaults;
   if (data.ephemeral_only === true) card.ephemeral_only = true;
   return card;
