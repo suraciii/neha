@@ -1,9 +1,9 @@
 import { render } from "@solidjs/web";
 import ActivityCard, { WindowPreviewLightbox } from "@/pages/chat/ui/ActivityCard";
-import ControlRequestCard from "@/widgets/answer-cards/ui/ControlRequestCard";
-import { loadAllCatalogs, setLocale, type Locale } from "@/shared/i18n";
-import { closeShortcutLayer, setTheme } from "@/shared/lib/interaction";
 import type { RunActivity, ToolAction, WindowPreviewView } from "@/shared/api";
+import { type Locale, loadAllCatalogs, setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, setTheme } from "@/shared/lib/interaction";
+import ControlRequestCard from "@/widgets/answer-cards/ui/ControlRequestCard";
 import "@/shared/styles/base.css";
 import "@/app/styles.css";
 import "./computer-use.css";
