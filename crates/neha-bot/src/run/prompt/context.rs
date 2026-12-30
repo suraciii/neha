@@ -1,0 +1,898 @@
+use std::collections::HashMap;
+
+use neha::id::Id;
+use neha::record::{ActionStatus, PlanState, RunOrigin, RunStatus, TaskState};
+use neha::seq::Seq;
+use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
+
+use neha_record::store::read::{ConversationUserRunsQuery, HistorySnapshot};
+
+use super::*;
+
+/// Prefix marking the deterministic handoff note from a failed prior Run.
+///
+/// Framed explicitly as an automated, conditional data note so the Model uses
+/// it only when the User's latest Message asks to continue or retry the failed
+/// task, and ignores it completely when the User has moved to a new request.
+pub const INTERRUPTED_HANDOFF_PREFIX: &str = "[Automated note (not from the User) — context from the previous interrupted run that failed; reference ONLY if the User's latest message asks to continue or retry that task, otherwise ignore it completely and answer only the User's latest message:";
+
+/// Inline factual closing marker annotated onto historical User Messages whose
+/// Run was manually stopped (`Cancelled`) by the User before finishing.
+pub const STOPPED_RUN_MESSAGE_NOTE: &str =
+    "[Automated note: the User stopped the run for this message before it finished.]";
+
+/// Maximum characters emitted for one failed-Run handoff note.
+pub(super) const MAX_INTERRUPTED_HANDOFF_CHARS: usize = 1_800;
+
+/// The character ceiling of the compact handoff for a zero-action
+/// `truncated` or `empty_reply` failed Run.
+pub(super) const MAX_COMPACT_HANDOFF_CHARS: usize = 400;
+
+/// Maximum recorded tool actions listed in one failed-Run handoff note.
+pub(super) const MAX_INTERRUPTED_HANDOFF_ACTIONS: usize = 12;
+
+/// Deterministic annotations derived from prior terminal User Runs in the same
+/// Conversation/Thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterruptedRunContext {
+    /// Sequence numbers of earlier User Messages whose latest terminal Run was
+    /// manually stopped (`Cancelled`) by the User before finishing.
+    pub stopped_message_seqs: Vec<Seq>,
+    /// Optional conditional handoff note from an immediately preceding `Failed`
+    /// Run, paired with that Run's sequence number so post-compaction runs drop
+    /// it once absorbed by a compaction summary. Never emitted for `Cancelled`
+    /// Runs.
+    pub failed_handoff: Option<(Seq, String)>,
+}
+
+/// Loads deterministic context from prior terminal User Runs in the same
+/// Conversation/Thread:
+/// - Earlier User Messages (and any steered or Question-answer follow-ups)
+///   whose Run was manually stopped (`Cancelled`) are recorded in
+///   `stopped_message_seqs` so those old Messages carry a factual closing note
+///   in place instead of injecting stale work onto the new turn.
+/// - Only when the current Run is a `User` Run and the immediately preceding
+///   terminal User Run in the Conversation/Thread belongs to the same acting
+///   User and ended as `Failed` does `failed_handoff` carry a bounded,
+///   conditional recovery note for follow-up retries (such as "continue").
+pub async fn load_interrupted_context(
+    store: &dyn neha_record::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+    ignore_run: Option<Id>,
+) -> InterruptedRunContext {
+    let Some(current_run) = snapshot.run(snapshot.run) else {
+        return InterruptedRunContext::default();
+    };
+    if current_run.subagent.is_some() {
+        return InterruptedRunContext::default();
+    }
+    let thread = current_run.thread_id.or_else(|| {
+        snapshot
+            .message(current_run.message)
+            .and_then(|message| message.thread_id)
+    });
+    // In a Group or Board, every Run belongs to one Thread; fail closed
+    // rather than scanning across sibling Threads if the Thread id is missing
+    // from both the Run and its anchor Message.
+    if snapshot.group && thread.is_none() {
+        return InterruptedRunContext::default();
+    }
+    let compaction_cutoff = snapshot
+        .compactions
+        .iter()
+        .find(|view| {
+            view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
+        })
+        .map_or(Seq::ZERO, |view| view.up_to_seq);
+    let acting = (!snapshot.group).then_some(current_run.acting);
+    let Ok(batch) = store
+        .reader()
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: snapshot.chat,
+            bot: snapshot.bot,
+            thread,
+            acting,
+            before_seq: snapshot.cutoff,
+            limit: 64,
+        })
+        .await
+    else {
+        return InterruptedRunContext::default();
+    };
+    let terminal_runs: Vec<neha_record::store::read::RunSnapshot> = batch
+        .runs
+        .into_iter()
+        .filter(|item| {
+            item.run.subagent.is_none()
+                && item.run.id != current_run.id
+                && (snapshot.group || item.run.acting == current_run.acting)
+                && item.run.origin == RunOrigin::User
+                && item.run.thread_id == thread
+                && item.run.status.is_terminal()
+                && item.run.usage_seq.max(item.run.seq) > compaction_cutoff
+        })
+        .collect();
+
+    // Unattended wake Runs (ProcessEvent / Automation / SubagentDelivery) reuse
+    // an earlier User Message as their Thread anchor; they must NOT exclude
+    // that anchor from stopped-message annotation.
+    let exclude_message = (current_run.origin == RunOrigin::User).then_some(current_run.message);
+    let selected = select_interrupted_runs(
+        terminal_runs,
+        current_run.origin,
+        current_run.acting,
+        exclude_message,
+        ignore_run,
+        compaction_cutoff,
+    );
+    let mut stopped_message_ids = selected.stopped_message_ids;
+    if !selected.stopped_runs.is_empty() {
+        let stopped_run_ids: Vec<Id> = selected
+            .stopped_runs
+            .iter()
+            .map(|&(run_id, _, _)| run_id)
+            .collect();
+        let min_seq = selected
+            .stopped_runs
+            .iter()
+            .map(|&(_, run_seq, _)| run_seq)
+            .min()
+            .unwrap_or(Seq::ZERO);
+        if let Ok(input_messages) = store
+            .reader()
+            .run_input_messages(stopped_run_ids, min_seq, snapshot.cutoff)
+            .await
+        {
+            for &(run_id, _, stopped_order) in &selected.stopped_runs {
+                if let Some(messages) = input_messages.get(&run_id) {
+                    for &msg_id in messages {
+                        if exclude_message == Some(msg_id) {
+                            continue;
+                        }
+                        let superseded = selected.latest_by_message.get(&msg_id).is_some_and(
+                            |&(order, _, status)| {
+                                status != RunStatus::Cancelled && order >= stopped_order
+                            },
+                        );
+                        if !superseded {
+                            stopped_message_ids.push(msg_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut stopped_message_seqs: Vec<Seq> = stopped_message_ids
+        .into_iter()
+        .filter_map(|msg_id| {
+            snapshot
+                .message(msg_id)
+                .filter(|message| message.seq > compaction_cutoff)
+                .map(|message| message.seq)
+        })
+        .collect();
+    stopped_message_seqs.sort();
+    stopped_message_seqs.dedup();
+
+    // Only an immediately preceding Failed Run produces a conditional recovery
+    // handoff; a User-stopped (Cancelled) Run never injects stale plan/actions
+    // onto the next Message.
+    let mut failed_handoff = None;
+    if let Some(mut previous) = selected.previous_failed {
+        // `conversation_user_runs` loads `action_tools` for a leading Failed
+        // Run but omits `plan`, while `run_snapshot` loads `plan` and full
+        // `actions` without `action_tools`. Merge `plan` onto the list snapshot
+        // so the handoff keeps both.
+        if let Ok(Some(detail)) = store.reader().run_snapshot(previous.run.id).await {
+            previous.run.plan = detail.run.plan;
+        }
+        let delivered = delivered_by_run(snapshot, previous.run.id);
+        if let Some(handoff) = failed_run_handoff(&previous, &delivered) {
+            failed_handoff = Some((previous.run.seq, handoff));
+        }
+    }
+
+    InterruptedRunContext {
+        stopped_message_seqs,
+        failed_handoff,
+    }
+}
+
+pub(super) struct SelectedInterruptedRuns {
+    pub(super) stopped_message_ids: Vec<Id>,
+    /// `(run_id, run.seq, order_seq)` for each terminal `Cancelled` User Run
+    /// (excluding `ignore_run`) whose follow-up steers/answers should also be
+    /// annotated.
+    pub(super) stopped_runs: Vec<(Id, Seq, Seq)>,
+    /// Latest terminal User Run `(order_seq, run_id, status)` per anchor
+    /// Message ID.
+    pub(super) latest_by_message: HashMap<Id, (Seq, Id, RunStatus)>,
+    pub(super) previous_failed: Option<neha_record::store::read::RunSnapshot>,
+}
+
+/// Selects earlier User Messages whose latest terminal Run was manually stopped
+/// (`Cancelled`), the cancelled Runs whose steer/answer Messages should also be
+/// annotated, and the immediately preceding `Failed` Run (if any).
+///
+/// Keeps `ignore_run` and sibling participants' Runs in contention during
+/// recency comparison so a newer Run prevents an older `Failed` Run from
+/// resurfacing past it, then enforces the per-User security boundary and
+/// excludes `ignore_run` from all outputs.
+pub(super) fn select_interrupted_runs(
+    terminal_runs: Vec<neha_record::store::read::RunSnapshot>,
+    current_origin: RunOrigin,
+    current_acting: Id,
+    exclude_message: Option<Id>,
+    ignore_run: Option<Id>,
+    compaction_cutoff: Seq,
+) -> SelectedInterruptedRuns {
+    // Track the latest terminal Run per User Message so a manually stopped
+    // Message gets a factual closing marker in place (never if a later Run for
+    // that same Message succeeded or if it is the current User trigger).
+    let mut latest_by_message: HashMap<Id, (Seq, Id, RunStatus)> = HashMap::new();
+    let mut stopped_runs: Vec<(Id, Seq, Seq)> = Vec::new();
+    for item in &terminal_runs {
+        let order = item.run.started.unwrap_or(item.run.seq);
+        latest_by_message
+            .entry(item.run.message)
+            .and_modify(|entry| {
+                if (order, item.run.id) >= (entry.0, entry.1) {
+                    *entry = (order, item.run.id, item.run.status);
+                }
+            })
+            .or_insert((order, item.run.id, item.run.status));
+        if item.run.status == RunStatus::Cancelled && ignore_run != Some(item.run.id) {
+            stopped_runs.push((item.run.id, item.run.seq, order));
+        }
+    }
+    let stopped_message_ids: Vec<Id> = latest_by_message
+        .iter()
+        .filter(|&(msg_id, &(_, run_id, status))| {
+            exclude_message != Some(*msg_id)
+                && status == RunStatus::Cancelled
+                && ignore_run != Some(run_id)
+        })
+        .map(|(&msg_id, _)| msg_id)
+        .collect();
+
+    let previous_failed = terminal_runs
+        .into_iter()
+        .max_by_key(|item| (item.run.started.unwrap_or(item.run.seq), item.run.id))
+        .filter(|previous| {
+            current_origin == RunOrigin::User
+                && previous.run.acting == current_acting
+                && ignore_run != Some(previous.run.id)
+                && previous.run.status == RunStatus::Failed
+                && previous.run.seq > compaction_cutoff
+        });
+
+    SelectedInterruptedRuns {
+        stopped_message_ids,
+        stopped_runs,
+        latest_by_message,
+        previous_failed,
+    }
+}
+
+/// Annotates historical User Messages whose Run was manually stopped by the
+/// User in place, preserving `history.len()` and `history_cursors` alignment.
+pub(in crate::run) fn annotate_stopped_messages(
+    history: &mut [LoopMessage],
+    history_cursors: &[HistoryCursor],
+    has_summary: bool,
+    stopped_seqs: &[Seq],
+) {
+    if stopped_seqs.is_empty() {
+        return;
+    }
+    let summary_offset = usize::from(has_summary);
+    for (cursor_idx, cursor) in history_cursors.iter().enumerate() {
+        if !stopped_seqs.contains(&cursor.seq) {
+            continue;
+        }
+        let Some(message) = history.get_mut(summary_offset + cursor_idx) else {
+            continue;
+        };
+        if message.role != LoopRole::User {
+            continue;
+        }
+        if message
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains(STOPPED_RUN_MESSAGE_NOTE))
+        {
+            continue;
+        }
+        let content = message.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(STOPPED_RUN_MESSAGE_NOTE);
+    }
+}
+
+/// Applies stopped-message closing markers (in place on old User Messages) and
+/// any conditional failed-Run handoff note onto `history`, keeping
+/// `history.len()` and `history_cursors` aligned.
+pub fn apply_interrupted_context(
+    history: &mut [LoopMessage],
+    history_cursors: &[HistoryCursor],
+    memory_window: Option<HistoryMemoryWindow>,
+    context: &InterruptedRunContext,
+) {
+    let has_summary = memory_window.is_some_and(|window| window.has_summary);
+    annotate_stopped_messages(
+        history,
+        history_cursors,
+        has_summary,
+        &context.stopped_message_seqs,
+    );
+    if let Some((failed_seq, handoff)) = &context.failed_handoff {
+        let absorbed = memory_window.is_some_and(|window| {
+            window
+                .summary_up_to_seq
+                .is_some_and(|up_to| *failed_seq <= up_to)
+        });
+        if !absorbed {
+            append_interrupted_handoff(history, Some(handoff.as_str()));
+        }
+    }
+}
+
+/// Appends a failed-Run handoff note onto the current User turn in `history`,
+/// keeping `history.len()` and `history_cursors` aligned.
+pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&str>) {
+    let Some(handoff) = handoff else {
+        return;
+    };
+    if history.iter().any(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(INTERRUPTED_HANDOFF_PREFIX))
+    }) {
+        return;
+    }
+    let Some(last_user) = history
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.role == LoopRole::User)
+    else {
+        return;
+    };
+    let content = last_user.content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(handoff);
+}
+
+pub(super) const TASK_CONTEXT_PREFIX: &str = "[Task context]";
+
+/// Formats the authoritative Task posture anchor for a Run inside a `draft` or
+/// `claimed` Task Thread.
+///
+/// Returns `None` for other Task states (such as `ready`, `waiting`,
+/// `completed`, `canceled`, or `failed`), where no posture anchor applies.
+#[must_use]
+pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String> {
+    let title_part = task
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("\"{}\" ", prompt_line(title)))
+        .unwrap_or_default();
+    match task.state {
+        TaskState::Draft => Some(format!(
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in `draft` (alignment & shaping). \
+             Reply directly to refine the plan and deliverables; keep it in `draft` until the \
+             User confirms alignment and delegates delivery, then call \
+             `task_set_state(task=\"{id}\", state=\"ready\")`.",
+            id = task.task
+        )),
+        TaskState::Claimed | TaskState::Blocked
+            if task.state == TaskState::Claimed
+                || task.active_run.is_some()
+                || task.claimed_by.is_some() =>
+        {
+            Some(format!(
+                "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `claimed` (delegated delivery). \
+                 Protect the User's attention: execute autonomously, surface only genuine blockers, \
+                 approvals, or questions, and deliver the verified outcome concisely. If major \
+                 re-alignment is needed, call `task_set_state(task=\"{id}\", state=\"draft\")`.",
+                id = task.task
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Loads the authoritative `[Task context]` anchor for one main Run in a
+/// threaded container (Group or Board), returning `None` for 1:1 Chats,
+/// Subagents, untracked Threads, and Tasks outside `draft` / `claimed`.
+pub async fn load_task_context(
+    store: &dyn neha_record::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+) -> Option<String> {
+    if !snapshot.group {
+        return None;
+    }
+    let run = snapshot.run(snapshot.run)?;
+    if run.subagent.is_some() {
+        return None;
+    }
+    let reader = store.reader();
+    let task = match reader.task_for_active_run(snapshot.run).await {
+        Ok(Some(task)) => Some(task),
+        Ok(None) => {
+            let thread = run.thread_id.or_else(|| {
+                snapshot
+                    .message(run.message)
+                    .and_then(|message| message.thread_id)
+            })?;
+            reader.task_for_thread(snapshot.chat, thread).await.ok()?
+        }
+        Err(_) => None,
+    }?;
+    format_task_context(&task)
+}
+
+/// Attaches the `[Task context]` anchor onto the trailing User turn when one
+/// ends `history`, or pushes a trailing User turn so the system prompt prefix
+/// and earlier history stay byte-identical for KV prefix caching.
+pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+    let Some(note) = note else {
+        return;
+    };
+    if history.last().is_some_and(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(note))
+    }) {
+        return;
+    }
+    if let Some(last) = history
+        .last_mut()
+        .filter(|entry| entry.role == LoopRole::User)
+    {
+        let content = last.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(note);
+    } else {
+        history.push(LoopMessage::user(note.to_owned()));
+    }
+}
+
+pub(super) const BACKGROUND_PROCESSES_PREFIX: &str =
+    "[Background processes & coding sessions in this conversation]";
+pub(super) const MAX_BACKGROUND_PROCESSES_EXITED: usize = 4;
+pub(super) const MAX_BACKGROUND_PROCESSES_CHARS: usize = 1_500;
+
+/// Returns whether `messages` already carry the authoritative background-processes
+/// note, so mid-run compaction only re-attaches it when the compaction cut
+/// stripped the prior turn that held it.
+pub fn history_has_background_processes(messages: &[LoopMessage]) -> bool {
+    messages.iter().any(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(BACKGROUND_PROCESSES_PREFIX))
+    })
+}
+
+/// Loads the authoritative conversation-scoped pointer note of running and
+/// recent exited background processes (including coding-agent session anchors
+/// and working directories).
+///
+/// Shared by Run start (`load_background_processes`) and mid-run compaction
+/// (`recorder.rs::compact`) so there is one representation across the whole Run.
+pub async fn load_background_processes_for_conversation(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    bot: Id,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+    group: bool,
+) -> Option<String> {
+    // Fail closed in threaded containers so sibling Threads never share rows.
+    if group && thread.is_none() {
+        return None;
+    }
+    let owner = crate::process_events::owner_key(chat, thread, acting);
+    let mut rows = store
+        .background_processes_for_owner(bot, owner)
+        .await
+        .ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    // SQL returns rows in ascending `created_at` order; sort newest-first so
+    // the exited cap keeps the most recent sessions.
+    rows.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| right.session_id.cmp(&left.session_id))
+    });
+    let (home_computer, computer_names) = state
+        .read()
+        .ok()
+        .map(|guard| {
+            let home = guard.bots.get(&bot).map(|bot| bot.computer);
+            let names: HashMap<Id, String> = guard
+                .computers
+                .iter()
+                .map(|(id, computer)| (*id, computer.name.clone()))
+                .collect();
+            (home, names)
+        })
+        .unwrap_or_default();
+    format_background_processes(&rows, home_computer, &computer_names)
+}
+
+/// Builds a bounded, conversation-scoped pointer note of running and recent
+/// exited background processes (including coding-agent session anchors and
+/// working directories) so Runs stay oriented across turns and compactions.
+pub async fn load_background_processes(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    snapshot: &HistorySnapshot,
+) -> Option<String> {
+    let run = snapshot.run(snapshot.run)?;
+    if run.subagent.is_some() {
+        return None;
+    }
+    // Match `derived_owner_key()` verbatim: read `run.thread_id` from the
+    // snapshot's Run row rather than the anchor Message (which may have been
+    // removed after a ProcessEvent was queued).
+    let thread = run.thread_id.or_else(|| {
+        snapshot
+            .message(run.message)
+            .and_then(|message| message.thread_id)
+    });
+    load_background_processes_for_conversation(
+        store,
+        state,
+        snapshot.bot,
+        snapshot.chat,
+        thread,
+        snapshot.acting,
+        snapshot.group,
+    )
+    .await
+}
+
+/// Appends the authoritative background-sessions note onto a single User
+/// message when that message does not already carry one.
+pub fn append_background_processes_to_message(message: &mut LoopMessage, note: &str) {
+    debug_assert_eq!(message.role, LoopRole::User);
+    if message
+        .content
+        .as_deref()
+        .is_some_and(|content| content.contains(BACKGROUND_PROCESSES_PREFIX))
+    {
+        return;
+    }
+    let content = message.content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(note);
+}
+
+/// Attaches the background-sessions note onto the trailing User turn when one
+/// already ends `history`, or pushes a new trailing User turn so an older
+/// mid-prefix User message is never mutated (preserving KV prefix caching).
+pub fn append_background_processes(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+    let Some(note) = note else {
+        return;
+    };
+    if let Some(last) = history
+        .last_mut()
+        .filter(|entry| entry.role == LoopRole::User)
+    {
+        append_background_processes_to_message(last, note);
+    } else {
+        history.push(LoopMessage::user(note.to_owned()));
+    }
+}
+
+/// Attaches the compacted-history recall hints to the last User turn in
+/// `history`, keeping the System Prompt and every earlier turn byte-identical.
+///
+/// The hint block is Space-produced data, never a new User turn: a history
+/// that ends in Tool or Assistant Messages still annotates the User Message
+/// that started the Run, and a history without a User turn is left untouched.
+pub fn attach_recalled_history_hints(history: &mut [LoopMessage], block: &str) {
+    if block.is_empty() {
+        return;
+    }
+    let Some(last_user) = history
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.role == LoopRole::User)
+    else {
+        return;
+    };
+    if last_user
+        .content
+        .as_deref()
+        .is_some_and(|content| content.contains(block))
+    {
+        return;
+    }
+    let content = last_user.content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(block);
+}
+
+pub(super) fn format_background_processes(
+    rows: &[neha_record::store::background::BackgroundProcessRow],
+    home_computer: Option<Id>,
+    computer_names: &HashMap<Id, String>,
+) -> Option<String> {
+    use std::collections::HashSet;
+
+    use neha_record::store::background::BackgroundProcessStatus;
+
+    let mut selected = Vec::new();
+    let mut seen_agents: HashSet<(&str, &str)> = HashSet::new();
+    let mut exited_count = 0usize;
+
+    for row in rows {
+        if row.status == BackgroundProcessStatus::Running {
+            if let (Some(tool), Some(agent_session)) = (
+                row.agent_tool.as_deref().filter(|s| !s.is_empty()),
+                row.agent_session_id.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                seen_agents.insert((tool, agent_session));
+            }
+            selected.push(row);
+        }
+    }
+    for row in rows {
+        if row.status != BackgroundProcessStatus::Exited {
+            continue;
+        }
+        if exited_count >= MAX_BACKGROUND_PROCESSES_EXITED {
+            break;
+        }
+        if let (Some(tool), Some(agent_session)) = (
+            row.agent_tool.as_deref().filter(|s| !s.is_empty()),
+            row.agent_session_id.as_deref().filter(|s| !s.is_empty()),
+        ) && !seen_agents.insert((tool, agent_session))
+        {
+            continue;
+        }
+        selected.push(row);
+        exited_count += 1;
+    }
+    if selected.is_empty() {
+        return None;
+    }
+
+    let mut out = String::from(BACKGROUND_PROCESSES_PREFIX);
+    for row in selected {
+        let mut line = String::from("\n- ");
+        match row.status {
+            BackgroundProcessStatus::Running => line.push_str("running"),
+            BackgroundProcessStatus::Exited => match row.exit_code {
+                Some(code) => line.push_str(&format!("exited({code})")),
+                None => line.push_str("exited"),
+            },
+        }
+        line.push_str(" | session: ");
+        line.push_str(&trim_inline(&row.session_id, 64));
+        if home_computer != Some(row.computer_id) {
+            let name = computer_names
+                .get(&row.computer_id)
+                .map_or_else(|| row.computer_id.to_string(), |n| trim_inline(n, 48));
+            line.push_str(" | computer: ");
+            line.push_str(&name);
+        }
+        if !row.label.trim().is_empty() {
+            line.push_str(" | label: ");
+            line.push_str(&trim_inline(&row.label, 64));
+        }
+        if let Some(tool) = row.agent_tool.as_deref().filter(|s| !s.trim().is_empty()) {
+            line.push_str(" | agent: ");
+            line.push_str(&trim_inline(tool, 32));
+        }
+        if let Some(agent_session) = row
+            .agent_session_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            line.push_str(" | agent_session: ");
+            line.push_str(&trim_inline(agent_session, 80));
+        }
+        if !row.cwd.trim().is_empty() {
+            line.push_str(" | cwd: ");
+            line.push_str(&trim_inline(&row.cwd, 120));
+        }
+        if out.len() + line.len() > MAX_BACKGROUND_PROCESSES_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+    (out.len() > BACKGROUND_PROCESSES_PREFIX.len()).then_some(out)
+}
+
+pub(super) fn delivered_by_run(snapshot: &HistorySnapshot, run_id: Id) -> Vec<String> {
+    let mut delivered = Vec::new();
+    for message in &snapshot.messages {
+        if message.run != Some(run_id) {
+            continue;
+        }
+        for file in snapshot.file_views(message) {
+            delivered.push(format!("File \"{}\"", trim_inline(&file.name, 80)));
+        }
+        if let Some(page) = crate::run::action::page_reference(message) {
+            delivered.push(format!("Page {} (v{})", page.page, page.version));
+        }
+    }
+    delivered
+}
+
+pub(super) fn format_interrupted_handoff(
+    previous: &neha_record::store::read::RunSnapshot,
+    delivered: &[String],
+) -> String {
+    let mut out = String::from(INTERRUPTED_HANDOFF_PREFIX);
+    let status = match previous.run.status {
+        RunStatus::Failed => match previous.run.error_code.as_deref() {
+            Some(code) => format!("failed ({code})"),
+            None => "failed".to_owned(),
+        },
+        _ => "ended".to_owned(),
+    };
+    out.push_str("\n- Status: ");
+    out.push_str(&status);
+    if let Some(error) = previous
+        .run
+        .error
+        .as_deref()
+        .filter(|error| !error.trim().is_empty())
+    {
+        out.push_str(" — ");
+        out.push_str(&trim_inline(error, 160));
+    }
+    if !delivered.is_empty() {
+        out.push_str("\n- Already delivered to the User: ");
+        out.push_str(&delivered.join(", "));
+    }
+    if !previous.run.plan.is_empty() {
+        out.push_str("\n- Last plan:");
+        for entry in &previous.run.plan {
+            let state = match entry.state {
+                PlanState::Done => "done",
+                PlanState::Doing => "doing",
+                PlanState::Pending => "pending",
+            };
+            out.push_str("\n  - [");
+            out.push_str(state);
+            out.push_str("] ");
+            out.push_str(&trim_inline(&entry.title, 100));
+        }
+    }
+    if !previous.action_tools.is_empty() {
+        let total = previous.action_tools.len();
+        let start = total.saturating_sub(MAX_INTERRUPTED_HANDOFF_ACTIONS);
+        out.push_str(&format!("\n- Recorded actions ({total} total"));
+        if start > 0 {
+            out.push_str(&format!(", showing last {}", total - start));
+        }
+        out.push_str("):");
+        for action in &previous.action_tools[start..] {
+            out.push_str("\n  - ");
+            out.push_str(&action.tool);
+            if let Some(path) = action.path.as_deref() {
+                out.push_str(" path=\"");
+                out.push_str(&trim_inline(path, 80));
+                out.push('"');
+            } else if let Some(intent) = action.intent.as_deref() {
+                out.push_str(" \"");
+                out.push_str(&trim_inline(intent, 80));
+                out.push('"');
+            } else if let Some(skill) = action.skill_arg.as_deref() {
+                out.push_str(" skill=\"");
+                out.push_str(&trim_inline(skill, 60));
+                out.push('"');
+            }
+            out.push_str(" (");
+            out.push_str(match action.status {
+                ActionStatus::Succeeded => "succeeded",
+                ActionStatus::Failed => "failed",
+                ActionStatus::TimedOut => "timed_out",
+                ActionStatus::Unknown => "unknown",
+            });
+            out.push(')');
+        }
+    }
+    out.push(']');
+    if out.chars().count() > MAX_INTERRUPTED_HANDOFF_CHARS {
+        let mut clipped: String = out
+            .chars()
+            .take(MAX_INTERRUPTED_HANDOFF_CHARS - 4)
+            .collect();
+        clipped.push_str("...]");
+        clipped
+    } else {
+        out
+    }
+}
+
+/// Builds the conditional recovery handoff for an immediately preceding
+/// failed Run, or `None` when there is nothing worth carrying across.
+///
+/// A Run with recorded actions, a plan, or delivered artifacts keeps the full
+/// handoff. A zero-action Run whose failure was `truncated` or `empty_reply`
+/// still gets a compact note so a follow-up "continue" does not fail the same
+/// way; every other zero-action failure stays unwrapped.
+pub(super) fn failed_run_handoff(
+    previous: &neha_record::store::read::RunSnapshot,
+    delivered: &[String],
+) -> Option<String> {
+    let has_progress =
+        !previous.action_tools.is_empty() || !previous.run.plan.is_empty() || !delivered.is_empty();
+    if has_progress {
+        return Some(format_interrupted_handoff(previous, delivered));
+    }
+    matches!(
+        previous.run.error_code.as_deref(),
+        Some("truncated" | "empty_reply")
+    )
+    .then(|| format_compact_failure_handoff(previous))
+}
+
+/// Builds the compact handoff for a zero-action failed Run whose reply was
+/// truncated or empty, so a follow-up retry asks for a smaller answer instead
+/// of repeating the same failure.
+pub(super) fn format_compact_failure_handoff(
+    previous: &neha_record::store::read::RunSnapshot,
+) -> String {
+    let code = previous.run.error_code.as_deref().unwrap_or("empty_reply");
+    let mut out = match code {
+        "truncated" => format!(
+            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (truncated).\n- Continue/retry: \
+             answer the previous request directly, smaller or step-by-step; no oversized \
+             output, never NO_REPLY.]"
+        ),
+        _ => format!(
+            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (empty_reply).\n- Previous reply \
+             was empty. Answer the previous request directly, smaller or step-by-step; \
+             never NO_REPLY.]"
+        ),
+    };
+    if out.chars().count() > MAX_COMPACT_HANDOFF_CHARS {
+        let mut clipped: String = out.chars().take(MAX_COMPACT_HANDOFF_CHARS - 4).collect();
+        clipped.push_str("...]");
+        out = clipped;
+    }
+    out
+}
+
+pub(super) fn trim_inline(text: &str, max_chars: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let mut head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        head.push('…');
+        head
+    }
+}
