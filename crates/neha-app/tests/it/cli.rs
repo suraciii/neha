@@ -29,6 +29,7 @@ mod local_computers;
 mod local_stop;
 
 mod automation;
+mod chats;
 mod processes;
 mod questions;
 mod space_export;

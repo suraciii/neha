@@ -1889,6 +1889,8 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                     fingerprint: None,
                     can_manage: None,
                     workday_calendar_known: None,
+                    webhook_secret_configured: false,
+                    webhook_queued_count: 0,
                 },
             );
         }
@@ -2690,6 +2692,8 @@ async fn unattended_process_event_chained_process_start_stays_unattended() {
                 fingerprint: None,
                 can_manage: None,
                 workday_calendar_known: None,
+                webhook_secret_configured: false,
+                webhook_queued_count: 0,
             },
         );
     }
@@ -3375,6 +3379,8 @@ async fn member_bot_on_shared_hosted_home_keeps_watched_and_schedule_tiers_in_ap
                 fingerprint: None,
                 can_manage: None,
                 workday_calendar_known: None,
+                webhook_secret_configured: false,
+                webhook_queued_count: 0,
             },
         );
     }

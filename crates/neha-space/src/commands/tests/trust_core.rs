@@ -119,6 +119,8 @@ async fn panel(kind: &str, policy: Option<LocalExecutionPolicy>) -> Panel {
                 fingerprint: None,
                 can_manage: None,
                 workday_calendar_known: None,
+                webhook_secret_configured: false,
+                webhook_queued_count: 0,
             },
         );
     }

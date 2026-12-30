@@ -4167,3 +4167,49 @@ fn app_tools_accept_and_strip_optional_computer_parameter() {
             if batch.app.as_deref() == Some("WeChat") && batch.steps.len() == 1
     ));
 }
+
+#[test]
+fn the_webhook_trigger_branch_appears_only_when_the_webhook_flag_is_on() {
+    let off = automation_specs();
+    let on = super::automation_specs_with(true);
+    let schema = |specs: &[super::ToolSpec]| {
+        let create = specs
+            .iter()
+            .find(|spec| spec.name == AUTOMATION_CREATE)
+            .expect("the Automation create schema");
+        let update = specs
+            .iter()
+            .find(|spec| spec.name == AUTOMATION_UPDATE)
+            .expect("the Automation update schema");
+        (
+            create.parameters.to_string(),
+            create.description.clone(),
+            update.parameters.to_string(),
+        )
+    };
+    let (create_off, description_off, update_off) = schema(&off);
+    let (create_on, description_on, update_on) = schema(&on);
+    assert!(!create_off.contains("\"webhook\""), "{create_off}");
+    assert!(!update_off.contains("\"webhook\""), "{update_off}");
+    assert!(create_on.contains("\"webhook\""), "{create_on}");
+    assert!(update_on.contains("\"webhook\""), "{update_on}");
+    assert!(create_on.contains("\"standard_webhooks\""), "{create_on}");
+    assert!(!description_off.contains("Webhook"), "{description_off}");
+    assert!(description_on.contains("ask for, accept, or return a secret"));
+    assert!(description_on.contains("Workspace → Automations"));
+
+    let Call::Space(SpaceCall::Automation(AutomationCall::Create { when, .. })) = parse(
+        AUTOMATION_CREATE,
+        r#"{"name":"external event","prompt":"Summarize it.","when":{"kind":"webhook","auth_mode":"standard_webhooks"}}"#,
+    )
+    .expect("the webhook trigger parses")
+    else {
+        panic!("expected an Automation create call");
+    };
+    assert!(matches!(
+        when,
+        neha::record::AutomationTrigger::Webhook(neha::record::AutomationWebhook {
+            auth_mode: neha::record::WebhookAuthMode::StandardWebhooks
+        })
+    ));
+}

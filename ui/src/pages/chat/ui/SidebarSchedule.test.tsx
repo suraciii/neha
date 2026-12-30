@@ -20,6 +20,8 @@ function work(overrides: Partial<AutomationView> = {}): AutomationView {
     done: false,
     next_due: "2026-12-18T17:00:00.000Z",
     failures: 0,
+    webhook_secret_configured: false,
+    webhook_queued_count: 0,
     seq: "1",
     can_manage: true,
     ...overrides,

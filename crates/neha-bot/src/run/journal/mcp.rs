@@ -659,11 +659,17 @@ impl McpCatalog {
     ///
     /// Every non-Subagent main Run may load this group; a Subagent removes it
     /// in `offer_subagent_tools`, even when its parent Run may load it.
-    pub fn with_automation_group(mut self) -> Self {
+    pub fn with_automation_group(self) -> Self {
+        self.with_automation_group_webhooks(false)
+    }
+
+    /// Adds the built-in `automation` group for a Run whose Space has the
+    /// `webhook_triggers` flag on, so the Webhook trigger branch is visible.
+    pub fn with_automation_group_webhooks(mut self, webhook_triggers: bool) -> Self {
         self.set_group(BuiltinGroup {
             name: AUTOMATION_GROUP,
             summary: AUTOMATION_GROUP_SUMMARY,
-            specs: neha_loop::tools::automation_specs(),
+            specs: neha_loop::tools::automation_specs_with(webhook_triggers),
         });
         self
     }

@@ -893,6 +893,10 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
                 "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
             },
             "root_origin": fixture.local_origin,
+            // The Webhook capability describes the Space, not the request's
+            // origin: the loopback page still learns the external ingress.
+            "webhook_reachability": "relay",
+            "webhook_base_origin": EXTERNAL,
         })
     );
 
@@ -929,6 +933,8 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
                 "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
             },
             "root_origin": EXTERNAL,
+            "webhook_reachability": "relay",
+            "webhook_base_origin": EXTERNAL,
         })
     );
     assert!(

@@ -172,6 +172,47 @@ pub(super) fn rate_limited() -> Response {
         .into_response()
 }
 
+/// The uniform 404 for a `/hooks/v1/` path the Gateway refuses before any
+/// Space lookup, in the Space handler's own JSON error shape.
+pub(super) fn webhook_not_found() -> Response {
+    webhook_json_response(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#)
+}
+
+/// The 429 for a well-formed Webhook delivery that exceeded the per-address
+/// budget. The window is stated both as `Retry-After` and in the body, so a
+/// client that waits it out never retries into the same window.
+pub(super) fn webhook_rate_limited(retry_after_secs: u64) -> Response {
+    let mut response = webhook_json_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        format!(r#"{{"error":"rate_limited","retry_after_seconds":{retry_after_secs}}}"#),
+    );
+    if let Ok(value) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
+/// Builds one Gateway-owned Webhook ingress answer in the Space handler's
+/// JSON error shape. It is never cached and never sets a cookie.
+fn webhook_json_response(status: StatusCode, body: impl Into<String>) -> Response {
+    (
+        status,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (
+                HeaderName::from_static("x-content-type-options"),
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        body.into(),
+    )
+        .into_response()
+}
+
 pub(super) fn state_host(request: &Request<Body>) -> String {
     single_host(request.headers())
         .ok()

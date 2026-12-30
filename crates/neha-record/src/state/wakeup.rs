@@ -954,6 +954,7 @@ pub(crate) fn effective_next_due(work: &AutomationView) -> Option<Timestamp> {
     work.next_due.or(match &work.trigger {
         AutomationTrigger::Schedule(schedule) => schedule.at,
         AutomationTrigger::Watch(_) => None,
+        AutomationTrigger::Webhook(_) => None,
     })
 }
 

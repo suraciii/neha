@@ -492,6 +492,9 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
                 "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
             },
             "root_origin": fixture.origin,
+            // No external origin is configured, so only a local
+            // `neha automation fire` can reach a Webhook Automation.
+            "webhook_reachability": "local_only",
         })
     );
     let space_id: Id =
@@ -1794,6 +1797,8 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
                 "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
             },
             "root_origin": fixture.origin,
+            "webhook_reachability": "public",
+            "webhook_base_origin": fixture.origin,
         })
     );
     let me = fixture.get("/api/me", Some(&cookie)).await;

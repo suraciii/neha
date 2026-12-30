@@ -43,6 +43,7 @@ macro_rules! with_space_endpoints {
             DIAGNOSTICS => "/api/diagnostics";
             FILES_BY_ID, files_by_id(id) => "/api/files/{id}";
             FILES_BY_ID_PREVIEW, files_by_id_preview(id) => "/api/files/{id}/preview";
+            HOOKS_BY_AUTOMATION_ID, hooks_by_automation_id(automation_id) => "/hooks/v1/{automation_id}";
             LOGOUT => "/api/logout";
             LOGOUT_SPACE => "/api/logout/space";
             MCP_CARD_SANDBOX => "/api/mcp/card/sandbox";

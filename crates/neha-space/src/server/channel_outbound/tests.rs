@@ -811,6 +811,8 @@ fn keepalive_has_work_includes_active_watchers() {
         fingerprint: None,
         can_manage: None,
         workday_calendar_known: None,
+        webhook_secret_configured: false,
+        webhook_queued_count: 0,
     };
     state.automation.insert(work_id, watch);
     assert!(keepalive::keepalive_has_work(&state, user, 1_000_000));

@@ -596,6 +596,7 @@ impl<'a> CommandContext<'a> {
         self.bot_host
     }
 
+    /// The command plane behind this context.
     /// The WebSocket connection this command arrived on.
     pub fn connection(&self) -> Id {
         self.connection

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, AutomationView, Bot, Commands } from "@/shared/api";
@@ -33,6 +33,8 @@ function work(overrides: Partial<AutomationView> = {}): AutomationView {
     done: false,
     next_due: "2026-01-01T00:05:00Z",
     failures: 0,
+    webhook_secret_configured: false,
+    webhook_queued_count: 0,
     seq: "1",
     can_manage: true,
     ...overrides,
@@ -550,6 +552,320 @@ describe("AutomationsPage management", () => {
     expect(onCompose).toHaveBeenCalledWith(
       bot,
       t("automations.draft.edit", { name: "every morning" }),
+    );
+  });
+});
+
+describe("AutomationsPage webhook setup", () => {
+  const webhookRow = (overrides: Partial<AutomationView> = {}) =>
+    work({
+      name: "Deploy hook",
+      trigger: { kind: "webhook", auth_mode: "bearer" },
+      next_due: null,
+      ...overrides,
+    });
+
+  function menuItem(label: string): HTMLButtonElement {
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    if (!item) throw new Error(`no menu item ${label}`);
+    return item;
+  }
+
+  function renderWebhookPage(
+    rows: AutomationView[] | (() => AutomationView[]),
+    options: {
+      webhookEnabled?: boolean;
+      webhookReachability?: "public" | "relay" | "local_only";
+      webhookBaseOrigin?: string | null;
+      onOpenRemoteAccess?: () => void;
+      onOpenBot?: (bot: Bot) => void;
+      answer?: (name: string, args?: object) => unknown;
+    } = {},
+  ) {
+    const readRows = typeof rows === "function" ? rows : () => rows;
+    const { commands: transport, calls } = commands((name, args) => {
+      if (name === "automation_list") return readRows();
+      if (name === "space_settings") return { automations_paused: false };
+      return options.answer?.(name, args) ?? {};
+    });
+    const onOpenBot = options.onOpenBot ?? vi.fn();
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        webhookEnabled={options.webhookEnabled ?? true}
+        webhookReachability={options.webhookReachability ?? "local_only"}
+        webhookBaseOrigin={options.webhookBaseOrigin ?? null}
+        onOpenRemoteAccess={options.onOpenRemoteAccess}
+        onOpenBot={onOpenBot}
+        onCompose={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    return { view, calls, onOpenBot };
+  }
+
+  it("keeps a Webhook row readable while the flag off hides setup", async () => {
+    const { view } = renderWebhookPage(
+      [webhookRow({ webhook_secret_configured: true, webhook_queued_count: 2 })],
+      {
+        webhookEnabled: false,
+        webhookReachability: "public",
+        webhookBaseOrigin: "https://space.example.com",
+        answer: (name) => (name === "automation_history" ? [] : {}),
+      },
+    );
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    expect(view.container.textContent).toContain("When an authenticated external request arrives");
+    expect(view.container.textContent).toContain("Secret ready · 2 queued");
+    expect(view.queryByRole("button", { name: "Webhook setup" })).toBeNull();
+
+    // The row's menu and firing history stay readable.
+    fireEvent.click(
+      view.getByRole("button", { name: t("notify.rowMenu", { name: "Deploy hook" }) }),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
+    flush(() => fireEvent.click(menuItem(t("bot.automation.action.history"))));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(t("bot.automation.history.empty")),
+    );
+  });
+
+  it("shows a public endpoint and issues a one-time secret for a manager", async () => {
+    const { view, calls } = renderWebhookPage([webhookRow()], {
+      webhookReachability: "public",
+      webhookBaseOrigin: "https://space.example.com/",
+      answer: (name) =>
+        name === "automation_webhook_secret_generate"
+          ? { secret: "nht_once", auth_mode: "bearer" }
+          : {},
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    expect(view.container.textContent).toContain("Secret needed");
+    fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("https://space.example.com/hooks/v1/w1"),
+    );
+    expect(view.container.textContent).not.toContain("nht_once");
+
+    fireEvent.click(view.getByRole("button", { name: "Generate secret" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "automation_webhook_secret_generate",
+        args: { work: "w1", rotate: false },
+      }),
+    );
+    await waitFor(() => expect(view.container.textContent).toContain("nht_once"));
+    expect(view.container.textContent).toContain("Copy this secret now.");
+    expect(view.container.textContent).toContain("Secret ready");
+    expect(view.getByRole("button", { name: "Rotate secret" })).toBeTruthy();
+
+    fireEvent.click(view.getByRole("button", { name: "Close webhook setup" }));
+    await waitFor(() => expect(view.container.textContent).not.toContain("nht_once"));
+    expect(view.container.textContent).toContain("Secret ready");
+  });
+
+  it("rotates an existing secret only after confirmation", async () => {
+    const { view, calls } = renderWebhookPage([webhookRow({ webhook_secret_configured: true })], {
+      webhookReachability: "public",
+      webhookBaseOrigin: "https://space.example.com",
+      answer: (name) =>
+        name === "automation_webhook_secret_generate"
+          ? { secret: "nht_rotated", auth_mode: "bearer" }
+          : {},
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
+    await waitFor(() => expect(view.getByRole("button", { name: "Rotate secret" })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Rotate secret" }));
+    await waitFor(() => expect(view.container.textContent).toContain("Rotate this secret?"));
+    expect(calls.some((call) => call.name === "automation_webhook_secret_generate")).toBe(false);
+
+    fireEvent.click(view.getByRole("button", { name: "Replace secret" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "automation_webhook_secret_generate",
+        args: { work: "w1", rotate: true },
+      }),
+    );
+    await waitFor(() => expect(view.container.textContent).toContain("nht_rotated"));
+  });
+
+  it("shows the local fire command instead of a URL on a local-only Space", async () => {
+    const openRemoteAccess = vi.fn();
+    const { view } = renderWebhookPage([webhookRow()], {
+      onOpenRemoteAccess: openRemoteAccess,
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain('neha automation fire w1 --text "..."'),
+    );
+    expect(view.container.textContent).not.toContain("/hooks/v1/w1");
+    expect(view.container.textContent).not.toContain("curl -X POST");
+    expect(view.container.textContent).toContain("This computer has no address");
+
+    fireEvent.click(view.getByRole("button", { name: "Open Remote Access" }));
+    expect(openRemoteAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a relay URL with the computer-sleep notice", async () => {
+    const { view } = renderWebhookPage([webhookRow()], {
+      webhookReachability: "relay",
+      webhookBaseOrigin: "https://relay.example.com",
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("https://relay.example.com/hooks/v1/w1"),
+    );
+    expect(view.container.textContent).toContain("While your computer sleeps or Neha is closed");
+    expect(view.container.textContent).not.toContain("neha automation fire w1");
+  });
+
+  it("shows a non-manager the read-only summary without setup operations", async () => {
+    const { view } = renderWebhookPage(
+      [
+        webhookRow({
+          can_manage: undefined,
+          webhook_secret_configured: true,
+          webhook_queued_count: 1,
+        }),
+      ],
+      {
+        webhookReachability: "public",
+        webhookBaseOrigin: "https://space.example.com",
+      },
+    );
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    expect(view.container.textContent).toContain("Secret ready · 1 queued");
+    expect(view.queryByRole("button", { name: "Webhook setup" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Generate secret" })).toBeNull();
+    expect(view.container.textContent).not.toContain("https://space.example.com/hooks/v1/w1");
+  });
+
+  it("sends a test payload and reports each firing result", async () => {
+    let result: unknown = { user: "u1", work: "w1", outcome: { kind: "started", run: "r1" } };
+    const onOpenBot = vi.fn();
+    const { view, calls } = renderWebhookPage([webhookRow()], {
+      onOpenBot,
+      answer: (name) => (name === "automation_webhook_test" ? result : {}),
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
+    await waitFor(() => expect(view.container.textContent).toContain("Send a test request"));
+    const payload = view.getByLabelText("Test payload") as HTMLTextAreaElement;
+    const send = () =>
+      view.getByRole("button", { name: /Send test|Sending test/ }) as HTMLButtonElement;
+    expect(send().disabled).toBe(true);
+
+    flush(() => fireEvent.input(payload, { target: { value: "Deploy finished" } }));
+    await waitFor(() => expect(send().disabled).toBe(false));
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "automation_webhook_test",
+        args: { work: "w1", payload: "Deploy finished" },
+      }),
+    );
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Test request started a Run."),
+    );
+    const resultText = view.getByText(/Test request started a Run\./);
+    const resultContainer = resultText.parentElement;
+    if (!resultContainer) throw new Error("missing test result");
+    const openBot = within(resultContainer).getByRole("button", { name: "Open Bot" });
+    fireEvent.click(openBot);
+    expect(onOpenBot).toHaveBeenCalledWith(bot);
+
+    result = { user: "u1", work: "w1", firing_id: "f2", status: "queued" };
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Test request is queued behind the active Run."),
+    );
+
+    result = { user: "u1", work: "w1", firing_id: "f3", status: "deduplicated" };
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Test request repeated an earlier request and did not run again.",
+      ),
+    );
+  });
+
+  it("switches the auth mode only after confirmation and clears the secret", async () => {
+    let currentRows = [webhookRow({ webhook_secret_configured: true })];
+    const { view, calls } = renderWebhookPage(() => currentRows, {
+      webhookReachability: "public",
+      webhookBaseOrigin: "https://space.example.com",
+      answer: (name, args) => {
+        if (name === "automation_webhook_secret_generate") {
+          return { secret: "nht_first", auth_mode: "bearer" };
+        }
+        if (name === "automation_update") {
+          const update = args as {
+            work: string;
+            trigger: { kind: "webhook"; auth_mode: "bearer" | "standard_webhooks" };
+          };
+          currentRows = currentRows.map((row) =>
+            row.work === update.work
+              ? {
+                  ...row,
+                  trigger: update.trigger,
+                  webhook_secret_configured: false,
+                  webhook_queued_count: 0,
+                }
+              : row,
+          );
+          return { user: "u1", work: currentRows.find((row) => row.work === update.work) };
+        }
+        return {};
+      },
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Deploy hook"));
+    fireEvent.click(view.getByRole("button", { name: "Webhook setup" }));
+    await waitFor(() => expect(view.getByRole("button", { name: "Rotate secret" })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Rotate secret" }));
+    await waitFor(() => expect(view.getByRole("button", { name: "Replace secret" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Replace secret" })));
+    await waitFor(() => expect(view.container.textContent).toContain("nht_first"));
+
+    flush(() => fireEvent.click(view.getByText("Authentication options")));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Current mode: Bearer token (default)"),
+    );
+    fireEvent.click(
+      view.getByRole("button", { name: "Switch to Standard Webhooks (HMAC-SHA256)" }),
+    );
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Switching replaces the authentication mode"),
+    );
+    expect(calls.some((call) => call.name === "automation_update")).toBe(false);
+
+    fireEvent.click(view.getByRole("button", { name: "Switch and reset secret" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "automation_update",
+        args: { work: "w1", trigger: { kind: "webhook", auth_mode: "standard_webhooks" } },
+      }),
+    );
+    await waitFor(() => expect(view.container.textContent).not.toContain("nht_first"));
+    await waitFor(() => expect(view.container.textContent).toContain("Secret needed"));
+
+    flush(() => fireEvent.click(view.getByText("Authentication options")));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Current mode: Standard Webhooks (HMAC-SHA256)"),
     );
   });
 });

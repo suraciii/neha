@@ -77,6 +77,67 @@ prompt: string,
 time_zone?: string, };
 
 /**
+ * The parameters of `automation_fire`.
+ *
+ * It starts a Webhook Automation from an authenticated local Session, so a
+ * pure Local Space has a first-class trigger without an external URL.
+ */
+export type AutomationFire = {
+/**
+ * The Webhook Automation to fire.
+ */
+work: string,
+/**
+ * The payload text, at most 64 KiB; absent sends a pure signal.
+ */
+payload?: string,
+/**
+ * `application/json` or `text/plain`; absent means `text/plain`.
+ */
+content_type?: string,
+/**
+ * A caller-chosen deduplication key of at most 128 printable ASCII
+ * characters; a repeat within 24 hours returns the first firing.
+ */
+idempotency_key?: string, };
+
+/**
+ * The parameters of `automation_webhook_secret_generate`.
+ *
+ * The response carries the plaintext secret exactly once; no Record event,
+ * command result snapshot, or Bot context ever stores it.
+ */
+export type AutomationWebhookSecretGenerate = {
+/**
+ * The Webhook Automation whose access secret to issue.
+ */
+work: string,
+/**
+ * Whether to replace an existing secret. An initial issue omits this.
+ */
+rotate: boolean, };
+
+/**
+ * The parameters of `automation_webhook_test`.
+ *
+ * The caller supplies the external payload to replay through the same
+ * admission, untrusted-source, and rate-limit path as a real delivery.
+ */
+export type AutomationWebhookTest = {
+/**
+ * The Webhook Automation to test.
+ */
+work: string,
+/**
+ * The sample payload text, at most 64 KiB.
+ */
+payload: string,
+/**
+ * `application/json` or `text/plain`; absent means `text/plain`.
+ */
+content_type?: string, };
+
+/**
  * One coding conversation, stitched across the turns that share a business
  * session id.
  */
@@ -1020,7 +1081,7 @@ work: string,
 /**
  * The maximum number of firings; absent means 20 and the cap is 20.
  */
-limit?: number | null, } } | { "name": "provider_add", "args": ProviderAdd } | { "name": "provider_connect", "args": ProviderConnect } | { "name": "provider_refresh", "args": {
+limit?: number | null, } } | { "name": "automation_webhook_secret_generate", "args": AutomationWebhookSecretGenerate } | { "name": "automation_webhook_test", "args": AutomationWebhookTest } | { "name": "automation_fire", "args": AutomationFire } | { "name": "provider_add", "args": ProviderAdd } | { "name": "provider_connect", "args": ProviderConnect } | { "name": "provider_refresh", "args": {
 /**
  * The Provider to refresh.
  */

@@ -901,7 +901,11 @@ pub(crate) async fn finish_run(
         .plane
         .flags
         .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, pending.acting);
-    let mut offered = offered_tools(
+    let webhook_triggers = deps
+        .plane
+        .flags
+        .is_enabled(neha::flags::FeatureFlag::WebhookTriggers, pending.acting);
+    let mut offered = offered_tools_with(
         state,
         store.backend(),
         plane.config.policy.security.clone(),
@@ -920,6 +924,7 @@ pub(crate) async fn finish_run(
         None,
         pending.model.context_limit,
         interactive_widgets,
+        webhook_triggers,
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
@@ -1547,6 +1552,52 @@ pub(crate) async fn offered_tools(
     context_window: u32,
     interactive_widgets: bool,
 ) -> OfferedTools {
+    offered_tools_with(
+        state,
+        store,
+        security,
+        oauth,
+        deployment,
+        mcp_tools,
+        secrets,
+        bot,
+        acting,
+        instructions_only,
+        solo_local,
+        screens,
+        chat,
+        run,
+        links,
+        run_token,
+        context_window,
+        interactive_widgets,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn offered_tools_with(
+    state: neha_record::state::StateRef<'_>,
+    store: &dyn neha_record_sql::store::RecordBackend,
+    security: crate::config::SecurityPolicy,
+    oauth: &crate::oauth::OAuthClient,
+    deployment: &[crate::config::OAuthClientConfig],
+    mcp_tools: Option<&crate::commands::mcp_discovery::McpToolsCache>,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    instructions_only: bool,
+    solo_local: bool,
+    screens: neha_bot::run::ScreenOffer,
+    chat: Option<Id>,
+    run: Option<Id>,
+    links: Option<&dyn neha_bot::ports::BotLinksPort>,
+    run_token: Option<&str>,
+    context_window: u32,
+    interactive_widgets: bool,
+    webhook_triggers: bool,
+) -> OfferedTools {
     let mut offered = discover_tools(
         state,
         store,
@@ -1568,6 +1619,7 @@ pub(crate) async fn offered_tools(
         },
         context_window,
         interactive_widgets,
+        webhook_triggers,
     )
     .await;
     // Thread history, Tasks and handoffs are available on Boards too.

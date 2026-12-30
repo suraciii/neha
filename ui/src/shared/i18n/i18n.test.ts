@@ -306,6 +306,8 @@ describe("i18n", () => {
       "Token",
       "Tokens",
       "UI",
+      "Bearer",
+      "Webhook",
       "neha-bot",
       "URL",
       "URLs",

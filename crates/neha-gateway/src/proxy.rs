@@ -28,7 +28,10 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use neha::cluster::GatewaySignature;
 use neha::id::Id;
-use neha::routing::{RequestTarget, RoutingTopology, classify_request, normalize_domain};
+use neha::routing::{
+    RequestTarget, RoutingTopology, classify_request, is_space_webhook_namespace,
+    is_space_webhook_path, normalize_domain,
+};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
@@ -44,7 +47,10 @@ use cache::{
 
 use forward::{RouteKind, SpaceSelector};
 
-use http::{authority_host, is_websocket_upgrade, single_host};
+use http::{
+    authority_host, forwarded, is_websocket_upgrade, single_host, state_host, webhook_not_found,
+    webhook_rate_limited,
+};
 
 use resolution::{MISDIRECTED_REFRESH_COOLDOWN, OWNER_REFRESH_COOLDOWN};
 
@@ -59,6 +65,15 @@ const REFRESH_EXIT_REASON: &str = "the Gateway refresh task exited unexpectedly"
 
 /// How long shutdown waits for short in-flight HTTP before closing tunnels.
 const SHUTDOWN_HTTP_GRACE: Duration = Duration::from_secs(5);
+
+/// How many Webhook deliveries one client address may send one Space host
+/// per [`WEBHOOK_RATE_WINDOW`] before the Gateway answers `429` without
+/// routing them. A well-formed delivery may wake a cold Space, so this
+/// budget sits ahead of the routing directory, not behind it.
+const WEBHOOK_RATE_LIMIT: u32 = 60;
+
+/// The window the Webhook delivery budget resets over.
+const WEBHOOK_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Starting or running the Gateway failed.
 #[derive(Debug, Error)]
@@ -454,6 +469,9 @@ struct State {
     root_retry_delay_ms: AtomicU64,
     pool_forward_counters: Mutex<HashMap<String, usize>>,
     unknown: Mutex<UnknownLimiter>,
+    /// The Webhook delivery budget, kept apart from `unknown` so a flood of
+    /// hook probes cannot spend the budget unknown-Space routing shares.
+    hooks: Mutex<UnknownLimiter>,
     negative: Mutex<NegativeCache>,
     tunnels: Mutex<Option<JoinSet<()>>>,
     tunnel_shutdown: tokio::sync::watch::Sender<bool>,
@@ -521,6 +539,7 @@ impl State {
             root_retry_delay_ms: AtomicU64::new(0),
             pool_forward_counters: Mutex::new(HashMap::new()),
             unknown: Mutex::new(UnknownLimiter::default()),
+            hooks: Mutex::new(UnknownLimiter::default()),
             negative: Mutex::new(NegativeCache::default()),
             tunnels: Mutex::new(Some(JoinSet::new())),
             tunnel_shutdown: tokio::sync::watch::channel(false).0,
@@ -568,6 +587,29 @@ impl State {
         }
         tunnels.spawn(tunnel);
     }
+
+    /// Applies the Webhook ingress gate that runs before request
+    /// classification, returning the response the Gateway answers itself.
+    ///
+    /// A `/hooks/v1/` path naming no canonical Automation is the uniform
+    /// JSON 404 without a routing-directory read, so a probe never wakes a
+    /// cold Space. A well-formed path counts against the per-address budget
+    /// first; only a delivery inside the budget continues to normal Space
+    /// routing.
+    fn webhook_gate(&self, request: &Request<Body>, peer: SocketAddr) -> Option<Response> {
+        let path = request.uri().path();
+        if !is_space_webhook_path(path) {
+            return is_space_webhook_namespace(path).then(webhook_not_found);
+        }
+        let client_ip = forwarded(&self.config, peer, request.headers()).0;
+        let allowed = self.hooks.lock().expect("Gateway webhook limiter").allow(
+            &state_host(request),
+            client_ip,
+            WEBHOOK_RATE_LIMIT,
+            WEBHOOK_RATE_WINDOW,
+        );
+        (!allowed).then(|| webhook_rate_limited(WEBHOOK_RATE_WINDOW.as_secs()))
+    }
 }
 
 fn duration_millis(duration: Duration) -> u64 {
@@ -596,6 +638,9 @@ async fn handle(
         };
     }
     let topology = state.topology();
+    if let Some(response) = state.webhook_gate(&request, peer) {
+        return response;
+    }
     match classify_request(
         topology,
         hostname.as_deref().unwrap_or(""),

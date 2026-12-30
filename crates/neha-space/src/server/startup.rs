@@ -2035,6 +2035,14 @@ impl SpaceServer {
             .route(ep::WIDGETS_ASSETS_BY_NAME, get(widget_asset))
             .route(ep::WIDGETS_BY_FILE_ID_CONTENT, get(widget_content))
             .route(ep::WIDGETS_BY_MESSAGE_ID_PROMOTE, post(widget_promote))
+            // The external Webhook ingress sits outside `/api` on purpose:
+            // its caller is another server authenticating with its own
+            // credential, so the guard skips the browser Origin rule for it.
+            .route(
+                ep::HOOKS_BY_AUTOMATION_ID,
+                post(crate::server::webhook::trigger),
+            )
+            .route("/hooks/v1", any(crate::server::webhook::missing))
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));
@@ -2825,6 +2833,35 @@ async fn space_bootstrap(
         .await
         .ok()
         .flatten();
+    // The Webhook ingress is reachable wherever this Space's own origin is.
+    // A Local Space may additionally serve one external origin through a
+    // trusted proxy; without one only the local `neha automation fire`
+    // command can trigger an Automation, so no looping-back URL is offered.
+    let (webhook_reachability, webhook_base_origin) = match deployment_mode {
+        neha::deployment::DeploymentMode::Local => match server
+            .external_origin
+            .as_deref()
+            .map(|origin| origin.trim_end_matches('/'))
+            .filter(|origin| !origin.is_empty())
+        {
+            Some(origin) => (
+                neha_space_api::bootstrap::WebhookReachability::Relay,
+                Some(origin.to_owned()),
+            ),
+            None => (
+                neha_space_api::bootstrap::WebhookReachability::LocalOnly,
+                None,
+            ),
+        },
+        _ => {
+            let origin = server.browser_origin();
+            let origin = origin.trim_end_matches('/');
+            (
+                neha_space_api::bootstrap::WebhookReachability::Public,
+                (!origin.is_empty()).then(|| origin.to_owned()),
+            )
+        }
+    };
     Ok(Json(neha_space_api::SpaceBootstrap {
         ux_mode,
         address_mode,
@@ -2851,6 +2888,8 @@ async fn space_bootstrap(
         document_preview: Some(neha_computer::document_preview_available()),
         client_downloads,
         client_downloads_disabled,
+        webhook_reachability: Some(webhook_reachability),
+        webhook_base_origin,
     }))
 }
 

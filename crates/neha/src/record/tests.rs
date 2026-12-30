@@ -309,8 +309,8 @@ fn a_configured_run_context_requires_event_version_two() {
 
 #[test]
 fn an_automation_workdays_trigger_requires_event_version_two() {
-    assert_eq!(EventKind::AutomationAdded.supported_version(), 2);
-    assert_eq!(EventKind::AutomationUpdated.supported_version(), 2);
+    assert_eq!(EventKind::AutomationAdded.supported_version(), 3);
+    assert_eq!(EventKind::AutomationUpdated.supported_version(), 3);
     assert_eq!(EventKind::AutomationRemoved.supported_version(), 1);
 
     let author = Author::Bot(Id::new());
@@ -360,6 +360,44 @@ fn an_automation_workdays_trigger_requires_event_version_two() {
         .acting(acting)
         .validate()
         .is_ok()
+    );
+}
+
+#[test]
+fn an_automation_webhook_trigger_requires_event_version_three() {
+    let author = Author::Bot(Id::new());
+    let acting = Id::new();
+    let webhook = serde_json::json!({"kind": "webhook", "auth_mode": "standard_webhooks"});
+    let added = serde_json::json!({
+        "work": Id::new(),
+        "bot": Id::new(),
+        "conversation": Id::new(),
+        "creator": Id::new(),
+        "name": "External event",
+        "trigger": webhook.clone(),
+        "prompt": "Summarize the event.",
+        "time_zone": "UTC",
+    });
+    assert!(matches!(
+        EventKind::AutomationAdded.check_version(2, &added),
+        Err(EventDataError::Data(_))
+    ));
+    EventKind::AutomationAdded
+        .check_version(3, &added)
+        .expect("a webhook AutomationAdded is valid at version 3");
+    let updated = serde_json::json!({"work": Id::new(), "trigger": webhook});
+    assert!(
+        EventDraft::new(EventKind::AutomationUpdated, author, updated.clone())
+            .acting(acting)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        EventDraft::new(EventKind::AutomationUpdated, author, updated)
+            .acting(acting)
+            .at_version(3)
+            .validate()
+            .is_ok()
     );
 }
 

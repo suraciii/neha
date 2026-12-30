@@ -836,6 +836,7 @@ pub(crate) async fn discover_tools(
     mcp: &dyn RunMcpCapabilities,
     context_window: u32,
     interactive_widgets: bool,
+    webhook_triggers: bool,
 ) -> OfferedTools {
     let (mut tools, skills) = run_tools_and_skills_with_budget(
         state,
@@ -936,7 +937,7 @@ pub(crate) async fn discover_tools(
     // Subagent never reaches them, even under a parent Run that may.
     let may_use_automation = run_may_use_automation(state, run);
     if may_use_automation {
-        catalog = catalog.with_automation_group();
+        catalog = catalog.with_automation_group_webhooks(webhook_triggers);
     }
     // The document tools serve the `office` Skill, so only a Bot that sees
     // that Skill gets the group; every other Bot's catalog stays free of it,

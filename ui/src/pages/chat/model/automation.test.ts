@@ -24,6 +24,8 @@ function work(overrides: Partial<AutomationView> = {}): AutomationView {
     done: false,
     next_due: null,
     failures: 0,
+    webhook_secret_configured: false,
+    webhook_queued_count: 0,
     seq: "1",
     ...overrides,
   };
@@ -82,6 +84,12 @@ describe("Automation formatting", () => {
         "en-US",
       ),
     ).toBe("Every 15 minutes, watching git status --short");
+    expect(automationWhen({ kind: "webhook", auth_mode: "bearer" }, "UTC", "en-US")).toBe(
+      "When an authenticated external request arrives",
+    );
+    expect(
+      automationWhen({ kind: "webhook", auth_mode: "standard_webhooks" }, "UTC", "zh-CN"),
+    ).toBe("收到经过身份验证的外部请求时");
     expect(automationWhen({ kind: "schedule" }, "UTC", "en-US")).toBe("");
   });
 
@@ -120,6 +128,14 @@ describe("Automation formatting", () => {
       ),
     ).toBeNull();
     expect(automationWorkdayHint(workdays, null, "Asia/Shanghai", "zh-CN")).toBeNull();
+    expect(
+      automationWorkdayHint(
+        { kind: "webhook", auth_mode: "bearer" },
+        "2028-01-03T07:30:00.000Z",
+        "Asia/Shanghai",
+        "zh-CN",
+      ),
+    ).toBeNull();
   });
 
   it("trusts the server's workday_calendar_known before the builtin year range", () => {
@@ -227,5 +243,51 @@ describe("Automation events", () => {
       }),
     );
     expect(next[0]).toMatchObject({ done: true, next_due: null });
+  });
+
+  it("keeps a Webhook trigger through its add event and drops stale secret state on a mode change", () => {
+    const added = applyAutomationEvent(
+      [],
+      event("neha.automation.added", {
+        work: "sw1",
+        bot: "b1",
+        conversation: "h1",
+        creator: "u1",
+        name: "Deploy hook",
+        trigger: { kind: "webhook", auth_mode: "bearer" },
+        prompt: "Write the release notes.",
+        time_zone: "UTC",
+      }),
+    );
+    expect(added[0]?.trigger).toEqual({ kind: "webhook", auth_mode: "bearer" });
+    expect(added[0]).toMatchObject({
+      webhook_secret_configured: false,
+      webhook_queued_count: 0,
+    });
+    const addedRow = added[0];
+    if (!addedRow) throw new Error("missing added row");
+    expect(automationWhen(addedRow.trigger, "UTC", "en-US")).toBe(
+      "When an authenticated external request arrives",
+    );
+
+    const configured = [
+      work({
+        trigger: { kind: "webhook", auth_mode: "bearer" },
+        webhook_secret_configured: true,
+        webhook_queued_count: 2,
+      }),
+    ];
+    const switched = applyAutomationEvent(
+      configured,
+      event("neha.automation.updated", {
+        work: "sw1",
+        trigger: { kind: "webhook", auth_mode: "standard_webhooks" },
+      }),
+    );
+    expect(switched[0]?.trigger).toEqual({ kind: "webhook", auth_mode: "standard_webhooks" });
+    expect(switched[0]).toMatchObject({
+      webhook_secret_configured: false,
+      webhook_queued_count: 0,
+    });
   });
 });

@@ -78,8 +78,9 @@ pub(super) fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
                 work.next_due.map(Timestamp::as_microseconds),
                 now,
             ),
-            // An active Watch can fire proactively at any time in the next 24h.
-            AutomationTrigger::Watch(_) => true,
+            // An active Watch or Webhook can fire proactively at any time in
+            // the next 24h.
+            AutomationTrigger::Watch(_) | AutomationTrigger::Webhook(_) => true,
         }
     })
 }

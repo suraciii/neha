@@ -1387,6 +1387,8 @@ fn hydrate_hot_projections(
             fingerprint: row.fingerprint.clone(),
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         };
         if state.automation.insert(work, view).is_some() {
             return Err(invalid(

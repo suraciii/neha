@@ -1,8 +1,11 @@
 //! Automation command and Bot-tool entry points.
 
+use neha::flags::FeatureFlag;
 use neha::id::Id;
-use neha::record::{AutomationUpdate, GroupRole};
-use neha::surface::AutomationCreate;
+use neha::record::{AutomationTrigger, AutomationUpdate, GroupRole};
+use neha::surface::{
+    AutomationCreate, AutomationFire, AutomationWebhookSecretGenerate, AutomationWebhookTest,
+};
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
@@ -10,8 +13,10 @@ use crate::identity::Account;
 use neha_bot::automation::{AutomationOps, next_due_text};
 use neha_record::state::State;
 
-use neha_space_api::responses::AutomationRemoveResult;
+use neha_space_api::responses::{AutomationRemoveResult, AutomationWebhookSecretResult};
 
+use crate::commands::authority::require_flag;
+use crate::commands::webhook::{self, DeliveryStatus, Owner, Refusal};
 use crate::commands::{AutomationEnv, Outcome, json_error, read, replay_owned, store_error};
 use neha_bot::run::RunLog;
 
@@ -34,12 +39,17 @@ fn ops<'a>(context: &'a AutomationEnv<'a>) -> AutomationOps<'a> {
 
 /// Lists the caller's manageable Automation for one Bot, or for every Bot
 /// the caller may use.
-pub(crate) fn list(
+pub(crate) async fn list(
     context: &AutomationEnv<'_>,
     account: Id,
     bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    read(context.core.state, |state| {
+    let mut work: Vec<neha_record::state::AutomationView> = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(bot) = bot
             && state.can_use_bot(bot, account).is_none()
         {
@@ -74,8 +84,86 @@ pub(crate) fn list(
             })
             .collect();
         work.sort_by_key(|work| work.seq);
-        serde_json::to_value(work).map_err(json_error)
-    })
+        work
+    };
+    fill_webhook_state(context.secrets.provider_keys, &mut work).await?;
+    Outcome::read(work)
+}
+
+/// Fills the read-only Webhook fields for the Webhook runs in one list.
+async fn fill_webhook_state(
+    secrets: &crate::secrets::Secrets,
+    work: &mut [neha_record::state::AutomationView],
+) -> Result<(), ApiError> {
+    for item in work {
+        if !matches!(item.trigger, AutomationTrigger::Webhook(_)) {
+            continue;
+        }
+        item.webhook_secret_configured =
+            crate::webhook::has_credential(secrets, item.work)
+                .await
+                .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?;
+        let state = crate::webhook::load_state(secrets, item.work)
+            .await
+            .map_err(|_| ApiError::internal("the Webhook queue state is unavailable"))?;
+        item.webhook_queued_count = state.queued_count();
+    }
+    Ok(())
+}
+
+/// Fills the read-only Webhook fields for one Bot tool list, through the Bot
+/// secrets port so the Bot domain never reaches the Space's secret store.
+async fn fill_webhook_state_bot(
+    secrets: &dyn neha_bot::ports::BotSecrets,
+    work: &mut [neha_record::state::AutomationView],
+) -> Result<(), ApiError> {
+    for item in work {
+        if !matches!(item.trigger, AutomationTrigger::Webhook(_)) {
+            continue;
+        }
+        item.webhook_secret_configured = secrets
+            .get_named_secret(&crate::webhook::credential_name(item.work))
+            .await
+            .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?
+            .is_some();
+        let state = secrets
+            .get_named_secret(&crate::webhook::state_name(item.work))
+            .await
+            .map_err(|_| ApiError::internal("the Webhook queue state is unavailable"))?
+            .map(|text| {
+                serde_json::from_str::<crate::webhook::WebhookState>(&text)
+                    .map_err(|_| ApiError::internal("the Webhook queue state is unavailable"))
+            })
+            .transpose()?;
+        item.webhook_queued_count = state.map_or(0, |state| state.queued_count());
+    }
+    Ok(())
+}
+
+/// Enforces the Webhook Labs flag for one Bot tool call.
+fn require_webhook_flag_log(log: &RunLog<'_>) -> Result<(), ApiError> {
+    if log
+        .plane
+        .flags
+        .is_enabled(FeatureFlag::WebhookTriggers, log.acting)
+    {
+        Ok(())
+    } else {
+        Err(
+            ApiError::forbidden("this experimental feature is not enabled")
+                .with_wire_code("feature_disabled"),
+        )
+    }
+}
+
+/// Enforces the Webhook Labs flag for one command call.
+fn require_webhook_flag(context: &AutomationEnv<'_>, account: &Account) -> Result<(), ApiError> {
+    require_flag(
+        context.core.state,
+        &context.plugins.ruleset(context.core.config),
+        FeatureFlag::WebhookTriggers,
+        account,
+    )
 }
 
 /// Creates Automation for a Bot the caller may use.
@@ -160,6 +248,9 @@ pub(crate) async fn create(
     };
 
     let time_zone = arguments.time_zone.unwrap_or_else(|| "UTC".to_owned());
+    if matches!(arguments.trigger, AutomationTrigger::Webhook(_)) {
+        require_webhook_flag(context, account)?;
+    }
     ops(context)
         .create(
             command,
@@ -199,6 +290,13 @@ pub(crate) async fn update(
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
+    }
+    if arguments
+        .trigger
+        .as_ref()
+        .is_some_and(|trigger| matches!(trigger, AutomationTrigger::Webhook(_)))
+    {
+        require_webhook_flag(context, account)?;
     }
     ops(context)
         .update(account.id, command, fingerprint, arguments)
@@ -293,6 +391,177 @@ pub(crate) async fn run_now(
         committed: None,
         result,
         queued: vec![bot],
+        events: Vec::new(),
+    })
+}
+
+/// Issues or rotates one Webhook Automation's access secret.
+///
+/// The plaintext secret is returned only in this response and is never
+/// recorded in the Record or in a command result snapshot.
+pub(crate) async fn webhook_secret_generate(
+    context: &AutomationEnv<'_>,
+    account: &Account,
+    arguments: AutomationWebhookSecretGenerate,
+) -> Result<Outcome, ApiError> {
+    require_webhook_flag(context, account)?;
+    let work = ops(context).manageable(account.id, arguments.work)?;
+    let AutomationTrigger::Webhook(webhook_trigger) = &work.trigger else {
+        return Err(ApiError::invalid_argument(
+            "the Automation has no Webhook trigger",
+        ));
+    };
+    let auth_mode = webhook_trigger.auth_mode;
+    let _decision = context.core.automation.lock.lock().await;
+    let existing = crate::webhook::has_credential(context.secrets.provider_keys, work.work)
+        .await
+        .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?;
+    if existing && !arguments.rotate {
+        return Err(ApiError::conflict(
+            "the Webhook secret already exists; rotate it instead",
+        ));
+    }
+    let now = context.core.expiry.clock().now();
+    let (credential, secret) = crate::webhook::issue_credential(auth_mode, now);
+    crate::webhook::save_credential(context.secrets.provider_keys, work.work, &credential)
+        .await
+        .map_err(|_| ApiError::internal("the Webhook credential could not be stored"))?;
+    let endpoint_url = webhook::endpoint_url(
+        context.core.deployment,
+        context.browser_origin,
+        context.external_origin,
+        work.work,
+    );
+    Outcome::read(AutomationWebhookSecretResult {
+        secret,
+        auth_mode,
+        endpoint_url,
+    })
+}
+
+/// Replays a sample payload through the real Webhook admission path.
+pub(crate) async fn webhook_test(
+    context: &AutomationEnv<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    arguments: AutomationWebhookTest,
+) -> Result<Outcome, ApiError> {
+    require_webhook_flag(context, account)?;
+    if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let payload = Some(arguments.payload.as_str());
+    let content_type = webhook::local_content_type(payload, arguments.content_type.as_deref());
+    let key = format!("__test:{command}");
+    deliver_locally(
+        context,
+        account,
+        command,
+        fingerprint,
+        arguments.work,
+        payload,
+        content_type.as_deref(),
+        &key,
+    )
+    .await
+}
+
+/// Fires a Webhook Automation from the authenticated local Session.
+pub(crate) async fn fire(
+    context: &AutomationEnv<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    arguments: AutomationFire,
+) -> Result<Outcome, ApiError> {
+    require_webhook_flag(context, account)?;
+    if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let payload = arguments.payload.as_deref();
+    let content_type = webhook::local_content_type(payload, arguments.content_type.as_deref());
+    let key = arguments
+        .idempotency_key
+        .unwrap_or_else(|| format!("__fire:{command}"));
+    deliver_locally(
+        context,
+        account,
+        command,
+        fingerprint,
+        arguments.work,
+        payload,
+        content_type.as_deref(),
+        &key,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deliver_locally(
+    context: &AutomationEnv<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    work: Id,
+    payload: Option<&str>,
+    content_type: Option<&str>,
+    idempotency_key: &str,
+) -> Result<Outcome, ApiError> {
+    let view = ops(context).manageable(account.id, work)?;
+    if !matches!(view.trigger, AutomationTrigger::Webhook(_)) {
+        return Err(ApiError::invalid_argument(
+            "the Automation has no Webhook trigger",
+        ));
+    }
+    let webhook_env = webhook::WebhookEnv::from_automation(context);
+    let automation_ops = ops(context);
+    let admission = webhook::admit(
+        &webhook_env,
+        &automation_ops,
+        work,
+        payload,
+        content_type,
+        Some(idempotency_key),
+        Owner::Local {
+            command,
+            fingerprint: &fingerprint,
+            user: account.id,
+        },
+    )
+    .await
+    .map_err(Refusal::into_api_error)?;
+    let result = webhook::command_result(account.id, work, &admission);
+    if admission.status == DeliveryStatus::Accepted {
+        // The firing append recorded the same result under this command; a
+        // retry reads it back through `replay_owned`.
+        let recorded = context
+            .core
+            .store
+            .command(command)
+            .await
+            .map_err(store_error)?
+            .and_then(|record| record.result)
+            .unwrap_or(result);
+        return Ok(Outcome {
+            committed: None,
+            result: recorded,
+            queued: vec![view.bot],
+            events: Vec::new(),
+        });
+    }
+    webhook::record_result(
+        context.core.store,
+        command,
+        &fingerprint,
+        account.id,
+        &result,
+    )
+    .await?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
         events: Vec::new(),
     })
 }
@@ -429,6 +698,9 @@ pub(crate) async fn tool(
     };
     match call {
         neha_loop::tools::AutomationCall::Create { name, when, prompt } => {
+            if matches!(when, AutomationTrigger::Webhook(_)) {
+                require_webhook_flag_log(log)?;
+            }
             operations
                 .create(
                     command,
@@ -471,6 +743,7 @@ pub(crate) async fn tool(
                 (work, state.automations_paused)
             };
             work.sort_by_key(|work| work.seq);
+            fill_webhook_state_bot(log.plane.secrets.as_ref(), &mut work).await?;
             let mut values = Vec::with_capacity(work.len());
             for work in work {
                 let next_text = if space_paused {
@@ -491,6 +764,13 @@ pub(crate) async fn tool(
             return Ok(result);
         }
         neha_loop::tools::AutomationCall::Update(arguments) => {
+            if arguments
+                .trigger
+                .as_ref()
+                .is_some_and(|trigger| matches!(trigger, AutomationTrigger::Webhook(_)))
+            {
+                require_webhook_flag_log(log)?;
+            }
             operations
                 .update(log.acting, command, fingerprint, arguments)
                 .await?;

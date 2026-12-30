@@ -1,0 +1,134 @@
+@layer pages {
+  .automations-page__webhook {
+    display: flex;
+    flex-basis: 100%;
+    flex-direction: column;
+    gap: var(--sp-3);
+    min-width: 0;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .automations-page__webhook-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .automations-page__webhook-head h3 {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .automations-page__webhook-section {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .automations-page__webhook-section h4 {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .automations-page__webhook-label,
+  .automations-page__webhook-state {
+    align-self: stretch;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-snug);
+  }
+
+  .automations-page__webhook-hint,
+  .automations-page__webhook-note {
+    align-self: stretch;
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .automations-page__webhook-secret-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .automations-page__webhook-secret-row .automations-page__webhook-state {
+    flex: 1 1 auto;
+    align-self: auto;
+    min-width: 0;
+  }
+
+  .automations-page__webhook-onetime {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .automations-page__webhook-auth {
+    min-width: 0;
+  }
+
+  .automations-page__webhook-auth-body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .automations-page__webhook-auth-body > .inline-confirm {
+    align-self: stretch;
+  }
+
+  .automations-page__webhook-test-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .automations-page__webhook-test-result {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    align-self: stretch;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .automations-page__webhook-test-result p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .automations-page__webhook-example {
+    min-width: 0;
+  }
+
+  .automations-page__webhook-section > .copyable-value,
+  .automations-page__webhook-section > .command-snippet,
+  .automations-page__webhook-section > .field,
+  .automations-page__webhook-section > .disclosure,
+  .automations-page__webhook-section > .automations-page__webhook-secret-row,
+  .automations-page__webhook-section > .automations-page__webhook-onetime,
+  .automations-page__webhook-section > .automations-page__webhook-test-row {
+    align-self: stretch;
+    min-width: 0;
+  }
+}

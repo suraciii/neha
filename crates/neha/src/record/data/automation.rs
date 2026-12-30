@@ -195,6 +195,39 @@ const fn default_watch_interval() -> u64 {
     900
 }
 
+/// Inbound authentication protocol for a Webhook Automation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookAuthMode {
+    /// Default zero-friction mode: `Authorization: Bearer nht_<token>`.
+    #[default]
+    Bearer,
+    /// Open standard HMAC-SHA256 verification (`webhook-id`, `webhook-timestamp`,
+    /// `webhook-signature: v1,<base64>` with `whsec_` signing secret).
+    StandardWebhooks,
+}
+
+/// The Webhook trigger configuration stored in the Record.
+///
+/// It NEVER stores a plaintext secret or a secret hash; the sealed credential
+/// lives beside the record in the Space's secret store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AutomationWebhook {
+    /// How incoming HTTP requests authenticate.
+    #[serde(default)]
+    pub auth_mode: WebhookAuthMode,
+}
+
+impl AutomationWebhook {
+    /// Checks the trigger's bounds.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        Ok(())
+    }
+}
+
 /// What makes an Automation due.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -204,6 +237,9 @@ pub enum AutomationTrigger {
     Schedule(AutomationSchedule),
     /// A shell command whose output is checked on an interval.
     Watch(AutomationWatch),
+    /// An authenticated external HTTP request, or the local CLI standing in
+    /// for one, starts the Automation.
+    Webhook(AutomationWebhook),
 }
 
 impl<'de> Deserialize<'de> for AutomationTrigger {
@@ -235,8 +271,17 @@ impl<'de> Deserialize<'de> for AutomationTrigger {
                 watch.validate().map_err(D::Error::custom)?;
                 Ok(Self::Watch(watch))
             }
+            Some("webhook") => {
+                let mut fields = object.clone();
+                fields.remove("kind");
+                let webhook =
+                    serde_json::from_value::<AutomationWebhook>(serde_json::Value::Object(fields))
+                        .map_err(D::Error::custom)?;
+                webhook.validate().map_err(D::Error::custom)?;
+                Ok(Self::Webhook(webhook))
+            }
             _ => Err(D::Error::custom(
-                "an Automation trigger kind is schedule or watch",
+                "an Automation trigger kind is schedule, watch, or webhook",
             )),
         }
     }
@@ -248,6 +293,7 @@ impl AutomationTrigger {
         match self {
             Self::Schedule(schedule) => schedule.validate(),
             Self::Watch(watch) => watch.validate(),
+            Self::Webhook(webhook) => webhook.validate(),
         }
     }
 }
@@ -644,6 +690,44 @@ mod tests {
             serde_json::json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30", "extra": true}}),
             serde_json::json!({"kind": "schedule", "daily": {"time": "09:00"}, "workdays": {"calendar": "CN", "time": "07:30"}}),
             serde_json::json!({"kind": "schedule", "monthly": {"day": 1, "time": "09:00"}, "workdays": {"calendar": "CN", "time": "07:30"}}),
+        ] {
+            assert!(
+                serde_json::from_value::<AutomationTrigger>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_webhook_trigger_round_trips_and_defaults_to_bearer() {
+        let defaulted: AutomationTrigger = serde_json::from_value(serde_json::json!({
+            "kind": "webhook"
+        }))
+        .unwrap();
+        assert!(defaulted.validate().is_ok());
+        assert_eq!(
+            serde_json::to_value(&defaulted).unwrap(),
+            serde_json::json!({"kind": "webhook", "auth_mode": "bearer"})
+        );
+        let signed: AutomationTrigger = serde_json::from_value(serde_json::json!({
+            "kind": "webhook",
+            "auth_mode": "standard_webhooks"
+        }))
+        .unwrap();
+        assert!(matches!(
+            signed,
+            AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::StandardWebhooks
+            })
+        ));
+        assert_eq!(
+            serde_json::to_value(&signed).unwrap(),
+            serde_json::json!({"kind": "webhook", "auth_mode": "standard_webhooks"})
+        );
+        for value in [
+            serde_json::json!({"kind": "webhook", "auth_mode": "hmac"}),
+            serde_json::json!({"kind": "webhook", "secret": "nht_example"}),
+            serde_json::json!({"kind": "webhook", "auth_mode": "bearer", "extra": true}),
         ] {
             assert!(
                 serde_json::from_value::<AutomationTrigger>(value.clone()).is_err(),

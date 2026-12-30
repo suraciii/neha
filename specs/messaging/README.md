@@ -25,7 +25,7 @@ Messaging is the floor of Neha: one calm place where a User talks with a teammat
 ## Non-goals
 
 - Nested multi-level Threads or external channel silos with separate conversation state.
-- Inbound webhook gateways or arbitrary third-party bot bridges.
+- Generic multi-tenant webhook gateways or arbitrary third-party bot bridges.
 
 ## Gaps
 

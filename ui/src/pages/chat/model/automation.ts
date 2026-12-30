@@ -51,6 +51,13 @@ export function isAutomationEvent(kind: string): kind is AutomationEventKind {
 }
 
 function updatedRow(row: AutomationView, update: AutomationUpdate, seq: string): AutomationView {
+  const triggerChanged =
+    update.trigger !== undefined &&
+    update.trigger !== null &&
+    (update.trigger.kind !== row.trigger.kind ||
+      (update.trigger.kind === "webhook" &&
+        row.trigger.kind === "webhook" &&
+        update.trigger.auth_mode !== row.trigger.auth_mode));
   return {
     ...row,
     ...(update.name !== undefined && update.name !== null ? { name: update.name } : {}),
@@ -59,6 +66,8 @@ function updatedRow(row: AutomationView, update: AutomationUpdate, seq: string):
     ...(update.paused !== undefined && update.paused !== null
       ? { paused: update.paused, next_due: update.paused ? null : row.next_due }
       : {}),
+    // A changed trigger drops the sealed Webhook credential and its queue.
+    ...(triggerChanged ? { webhook_secret_configured: false, webhook_queued_count: 0 } : {}),
     seq,
   };
 }
@@ -98,6 +107,8 @@ export function applyAutomationEvent(rows: AutomationView[], event: RecordEvent)
         done: false,
         next_due: null,
         failures: 0,
+        webhook_secret_configured: false,
+        webhook_queued_count: 0,
         seq: event.seq,
       },
     ];
@@ -238,6 +249,9 @@ export function automationWhen(
       interval: everyInterval(trigger.every_seconds),
       command: trigger.command,
     });
+  }
+  if (trigger.kind === "webhook") {
+    return t("bot.automation.trigger.webhook", undefined, locale);
   }
   if (trigger.at !== undefined && trigger.at !== null) {
     const at = zoned(trigger.at, timeZone, locale, {

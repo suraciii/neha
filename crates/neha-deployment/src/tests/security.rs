@@ -446,6 +446,8 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
                 "source": "official",
                 "releases_url": neha::client_downloads::RELEASES_PAGE_URL,
             },
+            "webhook_reachability": "public",
+            "webhook_base_origin": format!("https://{space_host}"),
         })
     );
     let login = fixture

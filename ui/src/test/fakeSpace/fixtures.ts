@@ -866,6 +866,8 @@ export function automationsOf(overrides: Partial<AutomationView> = {}): Automati
     done: false,
     next_due: "2026-01-09T09:00:00.000Z",
     failures: 0,
+    webhook_secret_configured: false,
+    webhook_queued_count: 0,
     seq: "1",
     can_manage: true,
     ...overrides,

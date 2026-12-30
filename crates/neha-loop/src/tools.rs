@@ -94,7 +94,7 @@ pub use neha::tool::{
 
 pub use automation::{
     AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_NAMES, AUTOMATION_PAUSE,
-    AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall, automation_specs,
+    AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall, automation_specs, automation_specs_with,
 };
 pub use browser::{BrowserBatch, BrowserStep};
 pub use memory::{

@@ -39,9 +39,9 @@ mod data {
         AutomationAdded, AutomationAutoPaused, AutomationDaily, AutomationFingerprint,
         AutomationFired, AutomationMonthly, AutomationOutcome, AutomationRemoved,
         AutomationSchedule, AutomationSkipReason, AutomationStopped, AutomationTrigger,
-        AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly, AutomationWorkdays,
-        MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MIN_AUTOMATION_INTERVAL_SECONDS,
-        parse_automation_time,
+        AutomationUpdate, AutomationWatch, AutomationWebhook, AutomationWeekday, AutomationWeekly,
+        AutomationWorkdays, MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES,
+        MIN_AUTOMATION_INTERVAL_SECONDS, WebhookAuthMode, parse_automation_time,
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
@@ -78,26 +78,27 @@ pub use data::{
     ApprovalRequested, ApprovalScope, AutomationAdded, AutomationAutoPaused, AutomationDaily,
     AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
     AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationStopped,
-    AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWeekday, AutomationWeekly,
-    AutomationWorkdays, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted,
-    BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, ControlAnswer, CredentialExpired,
-    GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
-    GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
-    GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged, GroupUpdated,
-    MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MAX_BOARD_CANVAS_BYTES,
-    MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES,
-    MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES,
-    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_TITLE_CHARS,
-    MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
-    OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
-    PinnedMcpUrlApproval, PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision,
-    QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput,
-    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
-    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
-    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
-    ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed, apply_outgoing_draft_override, parse_automation_time,
+    AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWebhook, AutomationWeekday,
+    AutomationWeekly, AutomationWorkdays, BoardArchived, BoardCanvasSaved, BoardCreated,
+    BoardDeleted, BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, ControlAnswer,
+    CredentialExpired, GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
+    GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet,
+    GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
+    GroupStateChanged, GroupUpdated, MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES,
+    MAX_BOARD_CANVAS_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES,
+    MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES,
+    MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+    MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS,
+    OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
+    OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
+    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
+    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
+    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
+    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
+    SubagentAnswered, TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered,
+    VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated,
+    VaultUsed, WebhookAuthMode, apply_outgoing_draft_override, parse_automation_time,
     validate_task_title,
 };
 
@@ -517,10 +518,10 @@ impl EventKind {
             // predates either refuses the event instead of hydrating the
             // standard tier or asking over the setting the Space holds.
             Self::ComputerUpdated => 3,
-            // Version 2 adds a `workdays` trigger to an Automation schedule.
-            // A reader that predates it refuses the event instead of failing
-            // to decode its payload.
-            Self::AutomationAdded | Self::AutomationUpdated => 2,
+            // Version 2 adds a `workdays` trigger to an Automation schedule and
+            // version 3 a `webhook` trigger. A reader that predates either
+            // refuses the event instead of failing to decode its payload.
+            Self::AutomationAdded | Self::AutomationUpdated => 3,
             // Version 2 adds `TaskState::Draft` and readable Task `title` /
             // `clear_title`. Writers stay on version 1 until
             // `UNIFIED_GROUP_TASK_SCHEMA_VERSION` contracts.
@@ -654,6 +655,20 @@ impl EventKind {
         {
             return Err(EventDataError::Data(
                 "an Automation with workdays requires version 2".to_owned(),
+            ));
+        }
+        if matches!(self, Self::AutomationAdded | Self::AutomationUpdated)
+            && version < 3
+            && data
+                .as_object()
+                .and_then(|event| event.get("trigger"))
+                .and_then(serde_json::Value::as_object)
+                .and_then(|trigger| trigger.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                == Some("webhook")
+        {
+            return Err(EventDataError::Data(
+                "an Automation with a webhook trigger requires version 3".to_owned(),
             ));
         }
         if self == Self::TaskCreated

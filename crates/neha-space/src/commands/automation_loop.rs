@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neha::id::Id;
-use neha::record::{Author, Event, EventKind, RunFinished, RunOrigin, RunQueued};
+use neha::record::{
+    Author, AutomationRemoved, AutomationStopped, AutomationTrigger, AutomationUpdate, Event,
+    EventKind, RunFinished, RunOrigin, RunQueued,
+};
 use neha::time::Timestamp;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -228,6 +231,7 @@ fn event_requests_tick(kind: EventKind) -> bool {
             | EventKind::BotDeleted
             | EventKind::UserRemoved
             | EventKind::ComputerDeleted
+            | EventKind::LabsFlagSet
     )
 }
 
@@ -379,6 +383,7 @@ pub(crate) async fn spawn_with_halt(
                 &deps,
                 &ops,
                 true,
+                true,
                 halt.as_ref(),
                 &mut automation_runs,
             )
@@ -449,6 +454,7 @@ pub(crate) async fn spawn_with_halt(
                                 &deps,
                                 &plane.automation_ops(),
                                 true,
+                                true,
                                 halt.as_ref(),
                                 &mut automation_runs,
                             )
@@ -492,6 +498,7 @@ pub(crate) async fn spawn_with_halt(
                             &plane,
                             &deps,
                             &plane.automation_ops(),
+                            true,
                             true,
                             halt.as_ref(),
                             &mut automation_runs,
@@ -590,9 +597,20 @@ async fn on_event(
         return Ok(EventAction::Ignored);
     }
 
+    // A removal or trigger update still has sealed Webhook state to clean up
+    // even when the record now holds no Automation (for example, deleting the
+    // last one), so those events bypass the idle shortcut.
+    let webhook_cleanup = matches!(
+        event.kind,
+        EventKind::AutomationRemoved | EventKind::AutomationStopped | EventKind::AutomationUpdated
+    );
     // An idle watcher pays one read lock and no SQL: with no Automation and
     // no Automation Run there is nothing to scan, pause, or wake.
-    if !recover_checks && !automation_runs.needs_resync && !automation_present(plane)? {
+    if !recover_checks
+        && !automation_runs.needs_resync
+        && !webhook_cleanup
+        && !automation_present(plane)?
+    {
         return Ok(EventAction::Ignored);
     }
 
@@ -600,15 +618,26 @@ async fn on_event(
     if startup_stopped(plane, halt) {
         return Ok(EventAction::Ignored);
     }
+    cleanup_removed_webhooks(plane, event).await;
     let ops = plane.automation_ops();
     if handle_finished && let Some(finished) = finished.as_ref() {
         handle_run_finished(plane, &ops, finished).await?;
     }
+    let drain_webhooks = recover_checks
+        || matches!(
+            event.kind,
+            EventKind::AutomationUpdated
+                | EventKind::SpaceUpdated
+                | EventKind::AutomationRemoved
+                | EventKind::AutomationStopped
+                | EventKind::LabsFlagSet
+        );
     tick_with_halt(
         plane,
         deps,
         &ops,
         recover_checks || automation_runs.needs_resync,
+        drain_webhooks,
         halt,
         automation_runs,
     )
@@ -650,8 +679,62 @@ async fn handle_run_finished(
                 .await
                 .map_err(|error| error.to_string())?;
         }
+        let is_webhook = plane.state.read().is_ok_and(|state| {
+            state
+                .automation
+                .get(&work)
+                .is_some_and(|view| matches!(view.trigger, AutomationTrigger::Webhook(_)))
+        });
+        if is_webhook {
+            let env = crate::commands::webhook::WebhookEnv::from_plane(plane);
+            crate::commands::webhook::drain(&env, ops, Some(work))
+                .await
+                .map_err(|_| "cannot drain Webhook deliveries".to_owned())?;
+        }
     }
     Ok(())
+}
+
+/// Drops sealed Webhook state after its Automation is removed or its trigger
+/// no longer matches the issued credential.
+async fn cleanup_removed_webhooks(plane: &Arc<CommandPlane>, event: &Event) {
+    let env = crate::commands::webhook::WebhookEnv::from_plane(plane);
+    match event.kind {
+        EventKind::AutomationRemoved => {
+            if let Ok(removed) = serde_json::from_value::<AutomationRemoved>(event.data.clone()) {
+                crate::commands::webhook::discard(&env, removed.work).await;
+            }
+        }
+        EventKind::AutomationStopped => {
+            if let Ok(stopped) = serde_json::from_value::<AutomationStopped>(event.data.clone()) {
+                crate::commands::webhook::discard(&env, stopped.work).await;
+            }
+        }
+        EventKind::AutomationUpdated => {
+            let Ok(update) = serde_json::from_value::<AutomationUpdate>(event.data.clone()) else {
+                return;
+            };
+            let Some(trigger) = update.trigger.as_ref() else {
+                return;
+            };
+            match trigger {
+                AutomationTrigger::Webhook(webhook) => {
+                    let credential = crate::webhook::load_credential(env.secrets, update.work)
+                        .await
+                        .ok()
+                        .flatten();
+                    let matches = credential.as_ref().is_some_and(|credential| {
+                        credential.credential_auth_mode() == webhook.auth_mode
+                    });
+                    if !matches {
+                        crate::commands::webhook::discard(&env, update.work).await;
+                    }
+                }
+                _ => crate::commands::webhook::discard(&env, update.work).await,
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn tick_with_halt(
@@ -659,6 +742,7 @@ async fn tick_with_halt(
     deps: &RunDeps,
     ops: &AutomationOps<'_>,
     recover_checks: bool,
+    drain_webhooks: bool,
     halt: Option<&StartupHalt>,
     automation_runs: &mut AutomationRunTracker,
 ) -> Result<(), String> {
@@ -754,6 +838,12 @@ async fn tick_with_halt(
                 .await
                 .map_err(|error| error.to_string())?;
         }
+    }
+    if drain_webhooks {
+        let env = crate::commands::webhook::WebhookEnv::from_plane(plane);
+        crate::commands::webhook::drain(&env, ops, None)
+            .await
+            .map_err(|_| "cannot drain Webhook deliveries".to_owned())?;
     }
     wake_automation_bots(plane, deps, halt).await?;
     // The tick is complete: a later successful settle may mark the tracker

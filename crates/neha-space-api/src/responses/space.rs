@@ -2,7 +2,7 @@ use crate::state::{ApprovalExceptionView, AutomationView, UserView};
 use neha::deployment::DeploymentMode;
 use neha::flags::{FlagReason, FlagStage, LabsScope};
 use neha::id::Id;
-use neha::record::{Author, AutomationOutcome, InFlightMode, NotificationScope};
+use neha::record::{Author, AutomationOutcome, InFlightMode, NotificationScope, WebhookAuthMode};
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha::time::Timestamp;
@@ -294,6 +294,22 @@ pub struct AutomationCreateResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notice: Option<String>,
+    /// The created Webhook Automation's display name. Absent for every other
+    /// trigger so an existing result keeps its exact wire shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// The created Webhook Automation's authentication mode. Absent for every
+    /// other trigger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_mode: Option<WebhookAuthMode>,
+    /// Whether a Webhook access secret is configured. A creation never issues
+    /// one, so a Webhook creation answers `false`; the secret itself never
+    /// enters a result or the Record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret_configured: Option<bool>,
 }
 
 /// The Automation an update changed.
@@ -341,6 +357,60 @@ pub enum AutomationRunResult {
         /// The quiet check Run.
         run: Id,
         /// Always `checking`.
+        status: String,
+    },
+}
+
+/// The one-time answer of issuing or rotating a Webhook access secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct AutomationWebhookSecretResult {
+    /// The plaintext secret, shown once and never stored in the Record.
+    pub secret: String,
+    /// The authentication mode the secret was issued for.
+    pub auth_mode: WebhookAuthMode,
+    /// The Space's external webhook origin plus the Automation path, when the
+    /// Space is reachable from outside; absent for a pure Local Space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub endpoint_url: Option<String>,
+}
+
+/// What a local `automation_fire` or `automation_webhook_test` did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(untagged)]
+pub enum AutomationFireResult {
+    /// The occurrence fired or was skipped.
+    Fired {
+        /// The User who asked.
+        user: Id,
+        /// The Automation that was triggered.
+        work: Id,
+        /// What the occurrence did.
+        outcome: AutomationOutcome,
+    },
+    /// The delivery waits in the Automation's bounded queue behind its active
+    /// Run.
+    Queued {
+        /// The User who asked.
+        user: Id,
+        /// The Automation that accepted the delivery.
+        work: Id,
+        /// The Run that the queued delivery will become.
+        firing_id: Id,
+        /// Always `queued`.
+        status: String,
+    },
+    /// The same idempotency key already named a firing within 24 hours.
+    Deduplicated {
+        /// The User who asked.
+        user: Id,
+        /// The Automation that accepted the delivery.
+        work: Id,
+        /// The Run of the first delivery.
+        firing_id: Id,
+        /// Always `deduplicated`.
         status: String,
     },
 }

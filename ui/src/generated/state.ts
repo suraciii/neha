@@ -313,7 +313,19 @@ can_manage?: boolean,
  * It is filled per read, so the stored entity never carries it. Absent
  * when the work is not on a workday calendar or has no next due instant.
  */
-workday_calendar_known?: boolean, };
+workday_calendar_known?: boolean,
+/**
+ * Whether this Webhook Automation has a sealed access secret configured.
+ *
+ * Filled per read for a Webhook Automation; an absent field and any other
+ * trigger read as false. The secret itself never enters the record.
+ */
+webhook_secret_configured: boolean,
+/**
+ * How many admitted external deliveries wait for this Webhook Automation
+ * to finish its active Run. Filled per read; zero for other triggers.
+ */
+webhook_queued_count: number, };
 
 /**
  * One Board's projected state.

@@ -178,11 +178,54 @@ pub fn is_space_well_known_path(path: &str) -> bool {
     path.starts_with("/.well-known/neha-oauth-client/")
 }
 
+/// Returns the Automation a Webhook ingress path names, or `None` for every
+/// other path shape.
+///
+/// A Webhook path is exactly `/hooks/v1/<automation_id>`: one non-empty
+/// segment that parses as a canonical [`Id`]. A trailing slash, a second
+/// segment, or a non-canonical id names no hook. The Gateway and the Space's
+/// request guard share this one rule, so a malformed path is refused before
+/// it can wake a cold Space or reach a credential check.
+#[must_use]
+pub fn space_webhook_automation_id(path: &str) -> Option<Id> {
+    let segment = path.strip_prefix("/hooks/v1/")?;
+    if segment.is_empty() || segment.contains('/') {
+        return None;
+    }
+    segment.parse().ok()
+}
+
+/// Returns whether `path` is exactly one Webhook ingress route
+/// (`/hooks/v1/<automation_id>` naming a canonical Automation id).
+#[must_use]
+pub fn is_space_webhook_path(path: &str) -> bool {
+    space_webhook_automation_id(path).is_some()
+}
+
+/// Returns whether `path` sits in the Webhook ingress namespace (`/hooks/v1`
+/// or `/hooks/v1/*`), whether or not it names a canonical Automation.
+///
+/// The Gateway answers every such path that [`is_space_webhook_path`]
+/// refuses with the uniform JSON 404 before it consults the routing
+/// directory, so a probe can never wake a cold Space.
+#[must_use]
+pub fn is_space_webhook_namespace(path: &str) -> bool {
+    path == "/hooks/v1" || path.starts_with("/hooks/v1/")
+}
+
 /// Returns whether `path` targets a Space API or protocol endpoint: `/api`,
-/// `/api/*`, or the Space's OAuth client metadata document.
+/// `/api/*`, the Space's OAuth client metadata document, or a Webhook ingress
+/// route.
+///
+/// Every one of these is served by the Space that owns the origin, so a
+/// SingleOrigin deployment routes them to the default Space rather than the
+/// Host plane or the browser shell.
 #[must_use]
 pub fn is_space_api_path(path: &str) -> bool {
-    path == "/api" || path.starts_with("/api/") || is_space_well_known_path(path)
+    path == "/api"
+        || path.starts_with("/api/")
+        || is_space_well_known_path(path)
+        || is_space_webhook_path(path)
 }
 
 /// Which family of public origin route a path names.
@@ -593,8 +636,9 @@ mod tests {
         classify_public_snapshot_path, classify_request, classify_single_origin_path,
         is_client_downloads_path, is_console_path, is_host_api_path, is_internal_path,
         is_ip_authority, is_probe_path, is_push_relay_channel_id, is_push_relay_path,
-        is_space_api_path, is_space_well_known_path, normalize_custom_relay_url, normalize_domain,
-        valid_subdomain_label,
+        is_space_api_path, is_space_webhook_namespace, is_space_webhook_path,
+        is_space_well_known_path, normalize_custom_relay_url, normalize_domain,
+        space_webhook_automation_id, valid_subdomain_label,
     };
     use crate::id::Id;
 
@@ -683,6 +727,62 @@ mod tests {
         assert!(!is_console_path("/settings"));
         assert!(!is_console_path("/settings/general"));
         assert!(!is_console_path(""));
+    }
+
+    #[test]
+    fn webhook_paths_name_exactly_one_canonical_automation() {
+        let automation_id = Id::new();
+        let path = format!("/hooks/v1/{automation_id}");
+        assert!(is_space_webhook_path(&path));
+        assert!(is_space_webhook_namespace(&path));
+        assert_eq!(space_webhook_automation_id(&path), Some(automation_id));
+        assert!(
+            is_space_api_path(&path),
+            "a Webhook route belongs to the Space that owns the origin"
+        );
+
+        for other in [
+            "/api",
+            "/api/hooks/v1/x",
+            "/hooks",
+            "/hooks/v1/01890a5d-ac96-474b-bcce-b302099a8057/token",
+        ] {
+            assert!(!is_space_webhook_path(other), "{other:?}");
+        }
+        // The namespace is wider than the route: its malformed members get
+        // the Gateway's uniform 404, never a Space lookup.
+        for (path, in_namespace) in [
+            ("/hooks", false),
+            ("/hooks/v1", true),
+            ("/hooks/v1/", true),
+            ("/hooks/v1/01890a5d-ac96-474b-bcce-b302099a8057/token", true),
+            ("/hooks/v10/x", false),
+            ("/hooks/v1x", false),
+        ] {
+            assert_eq!(is_space_webhook_namespace(path), in_namespace, "{path:?}");
+            assert!(!is_space_api_path(path), "{path:?}");
+        }
+
+        // The segment must be one canonical identifier: no trailing slash,
+        // no second segment, and no non-canonical or non-v7 UUID spelling.
+        for malformed in [
+            format!("/hooks/v1/{automation_id}/"),
+            format!("/hooks/v1/{automation_id}/extra"),
+            format!("/hooks/v1//{automation_id}"),
+            "/hooks/v1/not-an-id".to_owned(),
+            "/hooks/v1/01890a5d-ac96-474b-bcce-b302099a8057".to_owned(),
+            format!("/hooks/v1/{}", automation_id.to_string().to_uppercase()),
+            format!("/hooks/v1/{}", automation_id.to_string().replace('-', "")),
+            "/hooks/v1/%2F".to_owned(),
+        ] {
+            assert_eq!(
+                space_webhook_automation_id(&malformed),
+                None,
+                "{malformed:?}"
+            );
+            assert!(!is_space_webhook_path(&malformed), "{malformed:?}");
+            assert!(is_space_webhook_namespace(&malformed), "{malformed:?}");
+        }
     }
 
     #[test]
@@ -822,6 +922,26 @@ mod tests {
                 is_api: false,
             }
         );
+        // A Webhook delivery reaches (and may wake) the default Space as an
+        // API request, never the Host plane or the browser shell.
+        let path = format!("/hooks/v1/{}", Id::new());
+        assert_eq!(
+            classify_single_origin_path("default", &path),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
+        for shell in ["/hooks", "/hooks/v1", "/hooks/v1/not-an-id"] {
+            assert_eq!(
+                classify_single_origin_path("default", shell),
+                RequestTarget::SingleOriginSpace {
+                    address: "default",
+                    is_api: false,
+                },
+                "{shell}"
+            );
+        }
         assert_eq!(
             classify_single_origin_path("default", "/assets/app.js"),
             RequestTarget::SingleOriginSpace {

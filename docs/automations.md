@@ -8,6 +8,7 @@ An Automation is work you give a Bot once, to run later or repeat. Create one by
 | --- | --- | --- |
 | Schedule | One time or a repeating time | "Generate the report every Friday at 15:00." |
 | Watcher | A command whose output or exit code matters | "Watch `git status --porcelain` every 15 minutes and tell me when it changes." |
+| Webhook | An authenticated request from an external app or script | "When my deploy webhook fires, write the release notes." |
 
 A Schedule can run once, daily, weekly, monthly, or at a custom interval. It keeps the time zone from when you created it, so a repeating local time stays local. Every repeating interval, including a Schedule's custom interval, is at least 5 minutes; a shorter interval is refused and tells you the minimum.
 
@@ -27,15 +28,41 @@ The command runs on the Bot's Computer, so it can reach what that Computer can r
 
 The default Watcher interval is 15 minutes.
 
+### Trigger with a Webhook
+
+Webhook triggers are a Space experimental feature (`webhook_triggers`, off by default): a Space Owner or Admin enables it in **Settings → Preferences → Experimental features** or with `neha feature enable webhook_triggers --space`. While the feature is off, Webhook setup stays hidden, the endpoint answers `404`, and existing rows and Firing history stay readable.
+
+A Webhook trigger starts the Automation when an external app or script sends an authenticated `POST` to `/hooks/v1/<automation-id>`, or when you fire it with `neha automation fire <automation-id>`. Only a caller that holds that Automation's own secret can trigger the endpoint: send it as `Authorization: Bearer <secret>` or use Standard Webhooks (HMAC-SHA256) with the `webhook-id`, `webhook-timestamp`, and `webhook-signature` headers; credentials in the URL query string are ignored. The secret belongs to one Automation, is generated in the client on demand, and never enters the Bot's context or the Space's Record.
+
+A request body may be `application/json`, `text/plain`, or empty, up to 64 KiB. The Bot runs the saved prompt and receives the body as a separate block of untrusted external data, never as an instruction; under Auto review, the reviewer reads only the saved prompt. A request answers `202` with `status` `accepted` or `queued` when a Run starts or waits, or `200` with `status` `deduplicated` when the same idempotency key repeats within 24 hours. An idempotency key comes from the `Idempotency-Key` header, falling back to the `webhook-id` header.
+
+A Webhook request that arrives while a Run is active or another request waits joins the queue, which holds up to 5 requests in order; a waiting request expires after 24 hours. Requests are limited per Automation to 5 per minute and 30 per hour, and per Space to 60 per minute. The response says what happened:
+
+| Response | Meaning |
+| --- | --- |
+| `202` | The request started a Run (`status` `accepted`) or joined the queue (`status` `queued`). |
+| `200` | The idempotency key matches a request from the last 24 hours (`status` `deduplicated`); no new Run starts. |
+| `400` | The body is not valid UTF-8, is not valid JSON when declared as JSON, or has an invalid idempotency key. |
+| `401` | The credential is missing or wrong, the signature or timestamp is not accepted, or the Automation has no secret yet. |
+| `404` | Webhook triggers are off, the Space or Automation does not exist, or the Automation has no Webhook trigger. |
+| `409` | The Automation or every Automation in the Space is paused, or the Bot or its creator cannot run it now. |
+| `413` | The body is larger than 64 KiB. |
+| `415` | The request has a body but its content type is not `application/json` or `text/plain`. |
+| `429` | A rate limit, the Space's concurrency or hourly Firing limit, a usage quota, or the 5-request queue limit is reached; `Retry-After` says when to try again. |
+
+A Local Space with no public address cannot receive an external request. Fire its Webhook Automations with `neha automation fire <automation-id>` on the computer running the Space, or turn on [Remote Access](remote-access.md) so the Space has an HTTPS address that external services can reach. While that computer sleeps or Neha is closed, the endpoint is unreachable.
+
 ## Manage Automations
 
 Choose **Workspace → Automations** beside your name in the roster: it is the one management center for every Automation you can read, grouped by Bot. **Filter by Bot** narrows the list to one Bot and **All Bots** clears the filter. The top of the page states whether Automations are running, and an Admin or the Owner gets **Pause all Automations** there; while the Space is paused the page says so and offers **Resume all Automations** instead. A row names the Automation, when it runs, its next run, and its state. **Open Bot** is on every row and opens that Bot's settings on its Automations preview. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
 The creator and the Bot's owner manage a row; anyone else reads it. Its switch pauses or resumes it, **Run now** performs one Firing immediately (off while the Automation or the whole Space is paused), and the row's menu holds **History**, **Ask Bot to change**, and **Delete**. **History** expands the recent Firings under the row with the outcomes below, **Ask Bot to change** opens the Bot's Chat with "Change the automation “{name}”: " already in the message box, and **Delete** asks for confirmation and cannot be undone.
 
+A Webhook Automation's row offers a **Webhook setup** panel for its creator and the Bot's owner. They generate the secret there; it is shown once, so copy it then, and rotating it later or switching between **Bearer** and **Standard Webhooks** (HMAC-SHA256) replaces it. The panel also sends a test request from text you paste, through the same review and limit rules as an external request. Other Members see the summary read-only. On a Local Space with no public address, the panel shows the `neha automation fire <automation-id>` command and points to Remote Access settings instead of an endpoint address. External requests follow the same security review boundary as other outside sources and consume Model usage, plus Hosted Compute while the Bot's Hosted Computer runs.
+
 **New Automation** at the top of the page picks a Bot and opens its Chat with "Set up a schedule to " in the message box; text already there stays above it. The page has no create or edit form, and Neha sends nothing for you: creating or changing an Automation stays a conversation with the Bot, and you finish and send the request.
 
-Elsewhere, Automations only preview. The Chat sidebar's **Automations** card shows a count by state ("{count} active", "paused", "failing", "completed") with **Manage in Automations**; its **New automation** action writes the same opening into the message box, and with no Automations the card reads **Suggestions** and offers that shortcut. The Bot settings page's **Automations** row opens a preview with the same count and each Automation's name and state, plus **Manage in Automations**. Both show the Space-paused note while Automations are paused. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes. The Firing uses the request time and follows the same limits.
+Elsewhere, Automations only preview. The Chat sidebar's **Automations** card shows a count by state ("{count} active", "paused", "failing", "completed") with **Manage in Automations**; its **New automation** action writes the same opening into the message box, and with no Automations the card reads **Suggestions** and offers that shortcut. The Bot settings page's **Automations** row opens a preview with the same count and each Automation's name and state, plus **Manage in Automations**. Both show the Space-paused note while Automations are paused. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes; a Webhook trigger starts work for an authenticated request. The Firing uses the request time and follows the same limits.
 
 A Firing is one due occurrence. Its history shows what happened:
 
@@ -45,7 +72,7 @@ A Firing is one due occurrence. Its history shows what happened:
 | `skipped` | No Run started; the row gives the reason |
 | `checked` | A Watcher saved its baseline or found no change; no Bot work, Message, Working or unread state, Notification, Model use, or failure followed |
 
-A Firing is `skipped` when an earlier Run is still active, the Automation is paused, all Automations are paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached.
+A Firing is `skipped` when an earlier Run is still active, the Automation is paused, all Automations are paused, the miss is older than 24 hours, or the Space's concurrency or hourly Firing limit is reached. A Webhook request that arrives while a Run is active waits in the queue instead, and one that finds the queue full is `skipped` and answers `429`.
 
 ## Where results go
 
@@ -89,7 +116,7 @@ An Admin can pause all Automations from the Automations page, with **Pause all A
 
 ## Use the CLI
 
-List Automations, optionally narrowed to one Bot. `neha automation` manages Automations. Add `--json` on `list`, `show`, `create`, or `update` for machine-readable output:
+List Automations, optionally narrowed to one Bot. `neha automation` manages Automations. Add `--json` on `list`, `show`, `create`, `update`, `webhook secret`, or `fire` for machine-readable output:
 
 ```bash
 neha automation list
@@ -114,6 +141,17 @@ neha automation create \
   --prompt "Report changed files."
 ```
 
+Create a Webhook Automation with `--webhook`; `--auth` takes `bearer` (the default) or `standard-webhooks`:
+
+```bash
+neha automation create \
+  --bot "$BOT_ID" \
+  --name "Deploy hook" \
+  --webhook \
+  --auth standard-webhooks \
+  --prompt "Write the release notes from the request body."
+```
+
 Show one Automation and its recent Firings, then update or manage it by id:
 
 ```bash
@@ -127,9 +165,32 @@ neha automation run "$AUTOMATION_ID"
 neha automation delete "$AUTOMATION_ID"
 ```
 
+Generate or rotate the secret of a Webhook Automation, or fire it from the signed-in CLI:
+
+```bash
+neha automation webhook secret "$AUTOMATION_ID"
+neha automation webhook secret "$AUTOMATION_ID" --rotate
+neha automation fire "$AUTOMATION_ID" --text "Deploy finished"
+neha automation fire "$AUTOMATION_ID" --payload-file payload.json
+cat payload.json | neha automation fire "$AUTOMATION_ID" --stdin
+neha automation fire "$AUTOMATION_ID" --text "Deploy finished" --idempotency-key release-42 --wait --json
+```
+
+`neha automation webhook secret` prints the endpoint address, auth mode, and one-time secret; `--rotate` replaces an existing secret and invalidates the old one. `neha automation fire` sends one request without the secret, using your signed-in CLI and the same queue, deduplication, limits, and external-source rules: use `--text`, `--payload-file`, or `--stdin` for the body, `--idempotency-key` to suppress duplicates, `--wait` to wait for an immediately started Run and print its reply (a queued or deduplicated request reports its firing id instead), and `--json` for machine-readable output. It is the way to trigger a Webhook Automation on a Local Space with no public address.
+
+To call a Bot once from a script without an Automation, send a Chat Message with structured output:
+
+```bash
+neha chat send --bot "$BOT_ID" "Summarize today's commits" --json
+```
+
+`neha chat send ... --json` prints the Message and Run identifiers, the Run status, the reply text, and whether the Run is waiting for an answer.
+
 ## Not included
 
 - Cron and RRULE expressions.
-- Event triggers from webhooks, email, or Slack.
+- Inbound email gateways and vendor-specific webhook adapters.
+- File uploads in Webhook requests, payload filters, and payload mappings.
+- Saved Webhook request bodies for replay, or outbound callbacks when a Run finishes.
 - A Watcher that asks the Model to judge command output.
 - A visual workflow editor.

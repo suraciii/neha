@@ -104,6 +104,9 @@ pub enum FeatureFlag {
     /// Enables 24-hour unauthenticated temporary chat links (`/c/`) for shared
     /// Bots on Hosted deployments.
     BotTempChatLink,
+    /// Enables Webhook triggers for Automations: per-Automation access secrets
+    /// and the `/hooks/v1/{automation_id}` inbound endpoint.
+    WebhookTriggers,
     /// Test-only unfinished WIP flag used to prove hiding and activation behavior.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -128,6 +131,7 @@ impl FeatureFlag {
         Self::LocalAppControl,
         Self::InteractiveWidgets,
         Self::BotTempChatLink,
+        Self::WebhookTriggers,
         #[cfg(any(test, feature = "test-support"))]
         Self::TestWip,
         #[cfg(any(test, feature = "test-support"))]
@@ -203,6 +207,16 @@ impl FeatureFlag {
                 },
                 default: false,
                 owner: "bots",
+                introduced_in: "2026.12",
+                review_by: Some("2027.03"),
+            },
+            Self::WebhookTriggers => FlagMeta {
+                key: "webhook_triggers",
+                stage: FlagStage::Labs {
+                    scope: LabsScope::Space,
+                },
+                default: false,
+                owner: "automations",
                 introduced_in: "2026.12",
                 review_by: Some("2027.03"),
             },

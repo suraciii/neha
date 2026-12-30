@@ -24,11 +24,12 @@ mod runs;
 mod usage;
 
 pub use bots::{
-    AutomationCreate, BotComputer, BotCreate, BotPicture, BotPictureColour, BotResponseMode,
-    BotSharing, BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus, BotTemplateExport,
-    BotTemplateImport, BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke,
-    BotTemplateStatus, BotUpdate, CatCoatsId, CatEarsId, GrokbotGaze, GrokbotShape, GummyMaterial,
-    PixelGuildCompanion, PixelGuildVariant,
+    AutomationCreate, AutomationFire, AutomationWebhookSecretGenerate, AutomationWebhookTest,
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotResponseMode, BotSharing,
+    BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus, BotTemplateExport, BotTemplateImport,
+    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
+    CatCoatsId, CatEarsId, GrokbotGaze, GrokbotShape, GummyMaterial, PixelGuildCompanion,
+    PixelGuildVariant,
 };
 pub use commands::{CommandCall, QuestionAnswer, SpaceLimitPatch, SpaceLimitsUpdate};
 pub use computers::{

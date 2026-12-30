@@ -71,6 +71,7 @@ pub mod remote;
 pub mod screens;
 mod vision;
 pub use neha_mcp::skills;
+pub(crate) mod webhook;
 pub mod workers;
 
 // Tier 3 (app): cross-context coordination, command handlers, HTTP/WebSocket delivery, and isolated leaves.
