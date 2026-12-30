@@ -3683,7 +3683,7 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "neha"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -3708,7 +3708,7 @@ dependencies = [
 
 [[package]]
 name = "neha-app"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -3763,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "neha-blob"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "bytes",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "neha-bot"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -3806,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "neha-channel"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "aes",
  "axum",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "neha-computer"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3875,7 +3875,7 @@ dependencies = [
 
 [[package]]
 name = "neha-crypto"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -3891,7 +3891,7 @@ dependencies = [
 
 [[package]]
 name = "neha-deployment"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3934,7 +3934,7 @@ dependencies = [
 
 [[package]]
 name = "neha-gateway"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "bytes",
@@ -3962,7 +3962,7 @@ dependencies = [
 
 [[package]]
 name = "neha-host"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "argon2",
  "axum",
@@ -4008,7 +4008,7 @@ dependencies = [
 
 [[package]]
 name = "neha-host-api"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "neha",
  "serde",
@@ -4017,7 +4017,7 @@ dependencies = [
 
 [[package]]
 name = "neha-loop"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "neha",
  "serde",
@@ -4028,7 +4028,7 @@ dependencies = [
 
 [[package]]
 name = "neha-mcp"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "neha-model-client"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4078,7 +4078,7 @@ dependencies = [
 
 [[package]]
 name = "neha-net"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "http",
  "neha",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "neha-p2p"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "neha-p2p-ffi"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4144,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "neha-push-relay"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "neha-record"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "futures-util",
  "jiff 1.1.1",
@@ -4180,7 +4180,7 @@ dependencies = [
 
 [[package]]
 name = "neha-record-sql"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "futures-util",
  "neha",
@@ -4201,7 +4201,7 @@ dependencies = [
 
 [[package]]
 name = "neha-relay"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4235,7 +4235,7 @@ dependencies = [
 
 [[package]]
 name = "neha-sandbox"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "libc",
  "tempfile",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "neha-space"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "neha-space-api"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "neha",
  "neha-record",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "neha-sql"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "futures-util",
  "neha",
@@ -4329,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "neha-ssh"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "base64 0.23.1",
  "neha",
@@ -4349,7 +4349,7 @@ dependencies = [
 
 [[package]]
 name = "neha-supervisor-client"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "neha",
@@ -4363,7 +4363,7 @@ dependencies = [
 
 [[package]]
 name = "neha-supervisor-docker"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "neha-supervisor-k8s"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "axum",
  "futures-util",
@@ -4416,7 +4416,7 @@ dependencies = [
 
 [[package]]
 name = "neha-telemetry"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "http",
  "neha",
@@ -4432,7 +4432,7 @@ dependencies = [
 
 [[package]]
 name = "neha-vault"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "futures-util",
  "neha",
@@ -4446,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "neha-wire"
-version = "2026.12.3"
+version = "2026.12.4"
 dependencies = [
  "neha",
  "neha-host-api",

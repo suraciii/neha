@@ -16,9 +16,21 @@ const REASON = "previous projection rebuild did not finish";
 const BACKUP_TIME = "2026-12-01T10:30:00.000Z";
 const BACKUP_VERSION = "2026.11.1";
 
+function canonicalPath(target) {
+  const tail = [];
+  let cursor = path.resolve(target);
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return path.resolve(target);
+    tail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  return path.join(fs.realpathSync(cursor), ...tail);
+}
+
 function pathsOf(main) {
-  const userData = main.ctx.userDataDir();
-  const spaceHome = main.ctx.spaceHome();
+  const userData = canonicalPath(main.ctx.userDataDir());
+  const spaceHome = canonicalPath(main.ctx.spaceHome());
   return {
     userData,
     spaceHome,

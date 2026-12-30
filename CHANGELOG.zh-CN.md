@@ -6,10 +6,28 @@ Neha 采用日历版本号（正式版 `YYYY.M.N`，预览版 `YYYY.M.N-beta.K`�
 
 ## Unreleased
 
-### 变更
+## 2026.12.4 - 2026-12-30
 
-- Docker 和 Kubernetes 上的托管电脑可使用运维方提供的工具镜像，Worker 程序独立挂载为只读。若 Space 会请求 `NEHA_WORKER_IMAGE` 之外的镜像，请在升级前为 Supervisor 设置 `NEHA_WORKER_IMAGE_ALLOWLIST`，否则默认拒绝这些请求。
-- Kubernetes 和 Docker 上的托管电脑可通过 S3 分片上传归档更大的工作目录。升级前请为 Space 授予 `s3:ListMultipartUploadParts` 和 `s3:AbortMultipartUpload` 权限。若对象存储支持按字节范围下载，恢复时可在连接中断后续传。
+这次更新全面升级了实时语音体验（支持伴侣条直接通话、多语音引擎接入与语音控屏），新增本地应用控制、精简群组视图、对话内实体引用，以及桌面端本地 Space 异常备份恢复。
+
+### 升级注意
+
+- **数据一致性保护**：Space 启动时现在会校验状态与历史记录一致性，若检测到损坏将拒绝启动而非清空重放。桌面端更新前会自动备份本地 Space；服务端或命令行自托管升级前，请先执行 `neha deployment backup` 或做好 PostgreSQL 备份。
+- **托管电脑运维配置（仅 Docker / Kubernetes 自托管）**：若 Space 会请求 `NEHA_WORKER_IMAGE` 之外的工具镜像，请在升级前为 Supervisor 设置 `NEHA_WORKER_IMAGE_ALLOWLIST`（其余镜像覆盖现默认拒绝）；若启用 S3 归档，请先为 Space 授予 `s3:ListMultipartUploadParts` 和 `s3:AbortMultipartUpload` 权限。
+
+### 重点更新
+
+- **实时语音全面升级**：桌面端伴侣条可直接发起实时语音对话，新增 OpenAI Realtime、Qwen-Omni、Deepgram Nova、Cartesia 与 CosyVoice 接入；支持随时打断引导、按住说话、选择麦克风、后台通话保活与托盘/通知栏挂断，以及语音控屏与接管操作。
+- **本地应用控制与 Wayland 录屏**：在已授权的本地电脑上可直接查看和控制原生桌面应用；Linux Wayland 支持流式截屏与门户回退。
+- **群组页精简与实体引用**：群组页面精简为「对话 / 话题 / 看板」三个清晰视图，支持在对话中直接引用内部实体，并升级了交互式视图卡片排版。
+- **本地 Space 故障恢复与推送引导**：桌面端本地 Space 启动失败时可直接从自动备份恢复；Web 端新增 PWA 与网页推送双重开启引导。
+- **更快的长对话与云端工作区**：后台提前进行上下文预压缩并优化历史召回；托管工作区支持自定义工具镜像、分片流式归档、断点恢复与跳过可重建缓存，唤醒更快。
+
+### 主要优化与修复
+
+- **客户端与语音稳定性**：修复 Windows 悬浮球点击与点选框选、听写麦克风拔插与伴侣条语音状态残留、桌面托盘与 Android 后台通话异常。
+- **性能与存储**：移除运行时重放直接读写主表，减少实时运行与会话查询开销。
+- **安全边界与依赖更新**：加固 ControlPlane 隔离、本地应用控制权限与后台唤醒信任链，并更新依赖修复 `zbus` 安全漏洞（`RUSTSEC-2026-0740`）。
 
 ## 2026.12.3 - 2026-12-29
 
