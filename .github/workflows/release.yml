@@ -175,33 +175,8 @@ jobs:
             --cargo Cargo.toml \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Create annotated release tag when missing
-        if: steps.tag.outputs.create_tag == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.tag.outputs.tag }}
-          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
-        run: |
-          set -euo pipefail
-          # Created via GITHUB_TOKEN so GitHub Actions does not fire a second
-          # `on: push: tags` release run when staging a draft with keep_draft=true.
-          tag_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          tag_obj_sha="$(gh api -X POST "repos/$GH_REPO/git/tags" \
-            -f "tag=$TAG" \
-            -f "message=Release $TAG" \
-            -f "object=$COMMIT_SHA" \
-            -f "type=commit" \
-            -f "tagger[name]=github-actions[bot]" \
-            -f "tagger[email]=41898282+github-actions[bot]@users.noreply.github.com" \
-            -f "tagger[date]=$tag_date" \
-            --jq '.sha')"
-          gh api -X POST "repos/$GH_REPO/git/refs" \
-            -f "ref=refs/tags/$TAG" \
-            -f "sha=$tag_obj_sha" > /dev/null
-          echo "created annotated tag $TAG at $COMMIT_SHA"
-
-      - name: Create or update the draft release
+      - name: Render release notes and validate release state
+        id: release_state
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -240,16 +215,59 @@ jobs:
                   f"but the tag says {expected}; rebuild the matching tag"
               )
           PY
-            gh release edit "$TAG" \
-              --repo "$GH_REPO" \
-              --title "Neha $VERSION" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             cat "$RUNNER_TEMP/neha-release.err" >&2
             if ! grep -q "release not found" "$RUNNER_TEMP/neha-release.err"; then
               echo "::error::could not inspect release $TAG; retry instead of creating a duplicate draft"
               exit 1
             fi
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create annotated release tag when missing
+        if: steps.tag.outputs.create_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          # Created via GITHUB_TOKEN only after provenance, CI, Cargo.toml,
+          # changelog rendering, and existing-release checks all succeed so a
+          # validation error never leaves an orphaned remote tag behind.
+          tag_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          tag_obj_sha="$(gh api -X POST "repos/$GH_REPO/git/tags" \
+            -f "tag=$TAG" \
+            -f "message=Release $TAG" \
+            -f "object=$COMMIT_SHA" \
+            -f "type=commit" \
+            -f "tagger[name]=github-actions[bot]" \
+            -f "tagger[email]=41898282+github-actions[bot]@users.noreply.github.com" \
+            -f "tagger[date]=$tag_date" \
+            --jq '.sha')"
+          gh api -X POST "repos/$GH_REPO/git/refs" \
+            -f "ref=refs/tags/$TAG" \
+            -f "sha=$tag_obj_sha" > /dev/null
+          echo "created annotated tag $TAG at $COMMIT_SHA"
+
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          RELEASE_EXISTS: ${{ steps.release_state.outputs.exists }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            gh release edit "$TAG" \
+              --repo "$GH_REPO" \
+              --title "Neha $VERSION" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
             gh release create "$TAG" \
               --repo "$GH_REPO" \
               --verify-tag \
