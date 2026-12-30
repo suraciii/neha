@@ -14,12 +14,12 @@ use serde_json::{Value, json};
 use crate::commands::fixtures::TestSpace;
 use crate::home::Home;
 use neha_bot::process_events::owner_key;
-use neha_bot::run::process_wake::{WakeKind, WakeOutcome, enqueue};
+use neha_bot::run::process_wake::{ENDED_WAKE_TAG, WakeKind, WakeOutcome, enqueue, wake_command};
 use neha_bot::run::{
     HistoryScope, McpCatalog, THREAD_PREVIEW_BYTES_FOR_TEST, answer, chat_closed_refusal_for_test,
     chat_group_refusal_for_test, group_refusal_for_test,
 };
-use neha_record::state::{SharedState, State};
+use neha_record::state::{LocalTrustTier, SharedState, State};
 use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 fn history_scope() -> HistoryScope {
@@ -3481,4 +3481,1782 @@ async fn member_bot_on_shared_hosted_home_keeps_watched_and_schedule_tiers_in_ap
         }
         _ => panic!("tainted schedule wake must ask Review"),
     }
+}
+
+fn ended_wake() -> WakeKind<'static> {
+    WakeKind::Ended {
+        exit_code: Some(0),
+        signal: None,
+        stop_reason: None,
+        snapshot: Some("ok\n"),
+        stage: neha_bot::run::process_wake::EndStage::Confirmed,
+    }
+}
+
+fn clean_user_run_events(run: Id, message: Id, bot: Id, chat: Id, owner: Id) -> Vec<EventDraft> {
+    vec![
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": message,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": message,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "status": "succeeded",
+                "tainted": false,
+                "external_taint": false,
+                "subagents_pending": false,
+            }),
+        )
+        .acting(owner),
+    ]
+}
+
+struct LegacyWakeSpec<'a> {
+    run: Id,
+    command: Id,
+    session: &'a str,
+    message: Id,
+    bot: Id,
+    chat: Id,
+    owner: Id,
+    external_taint: Option<bool>,
+    finish: bool,
+}
+
+fn legacy_wake_events(spec: LegacyWakeSpec<'_>) -> Vec<EventDraft> {
+    let LegacyWakeSpec {
+        run,
+        command,
+        session,
+        message,
+        bot,
+        chat,
+        owner,
+        external_taint,
+        finish,
+    } = spec;
+    let mut queued = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": message,
+        "origin": RunOrigin::ProcessEvent,
+        "input": format!(
+            "[background process {session}]\nA background process you started has ended.\n"
+        ),
+    });
+    let mut finished = json!({
+        "run": run,
+        "status": "succeeded",
+        "tainted": true,
+        "subagents_pending": false,
+    });
+    if let Some(taint) = external_taint {
+        queued["external_taint"] = json!(taint);
+        finished["external_taint"] = json!(taint);
+    }
+    let mut drafts = vec![
+        EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued).acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": message,
+            }),
+        )
+        .acting(owner),
+    ];
+    if finish {
+        drafts.push(
+            EventDraft::new(EventKind::RunFinished, Author::Bot(bot), finished).acting(owner),
+        );
+    }
+    drafts
+}
+
+struct ProcessSeed<'a> {
+    computer: Id,
+    session: &'a str,
+    bot: Id,
+    chat: Id,
+    owner: Id,
+    origin_message: Id,
+    origin_run: Option<Id>,
+    externally_tainted: bool,
+}
+
+async fn insert_process(space: &TestSpace, seed: ProcessSeed<'_>) {
+    let mut row = background_row();
+    row.computer_id = seed.computer;
+    row.session_id = seed.session.to_owned();
+    row.bot_id = seed.bot;
+    row.chat_id = seed.chat;
+    row.acting_user_id = seed.owner;
+    row.owner_key = owner_key(seed.chat, None, seed.owner);
+    row.origin_message_id = seed.origin_message;
+    row.origin_run_id = seed.origin_run;
+    row.externally_tainted = seed.externally_tainted;
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(row)
+        .await
+        .unwrap();
+}
+
+fn process_wake_for_session<'a>(
+    state: &'a State,
+    session: &str,
+) -> &'a neha_record::state::RunView {
+    state
+        .runs
+        .values()
+        .find(|run| {
+            run.origin == RunOrigin::ProcessEvent
+                && run
+                    .input
+                    .as_deref()
+                    .is_some_and(|input| input.contains(&format!("[background process {session}]")))
+        })
+        .unwrap_or_else(|| panic!("missing wake for {session}"))
+}
+
+fn assert_watched_wake(
+    state: &State,
+    wake: &neha_record::state::RunView,
+    external_taint: bool,
+    label: &str,
+) {
+    assert_eq!(
+        wake.external_taint,
+        Some(external_taint),
+        "{label}: external taint"
+    );
+    assert!(
+        wake.origin_attended,
+        "{label}: watched wake must be attended"
+    );
+    assert!(
+        neha_record::state::parse_process_wake_attended(wake.origin, wake.input.as_deref()),
+        "{label}: watched wake must record [neha-wake] trust=watched"
+    );
+    assert_eq!(
+        state.local_trust_tier(wake),
+        LocalTrustTier::OwnerWatched,
+        "{label}: local trust tier"
+    );
+}
+
+fn assert_unattended_wake(state: &State, wake: &neha_record::state::RunView, label: &str) {
+    assert_eq!(
+        wake.external_taint,
+        Some(true),
+        "{label}: unattended wake stays externally tainted"
+    );
+    assert!(!wake.origin_attended, "{label}: unattended wake");
+    assert_eq!(
+        state.local_trust_tier(wake),
+        LocalTrustTier::UnattendedExternal,
+        "{label}: local trust tier"
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_self_heals_the_incident_chain_for_unknown_and_tainted_legacy_runs() {
+    use neha::record::{ApprovalMode, ApprovalReason, LocalExecutionPolicy};
+    use neha_bot::run::journal::{ApprovalPlan, plan_approval_async};
+    use neha_record::state::StateCollections as _;
+
+    for legacy_taint in [None, Some(true)] {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let hosted = Id::new();
+        let local = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let clean_msg = Id::new();
+        let origin_run = Id::new();
+        let legacy_wake = Id::new();
+        let upgraded_wake = Id::new();
+
+        let mut base = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": hosted,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/hosted",
+                    "sharing": "shared",
+                    "space": true,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": local,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/tmp/local",
+                    "name": "laptop",
+                    "sharing": "shared",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Dev",
+                    "computer": hosted,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerGrantAdded,
+                Author::User(owner),
+                json!({"computer": local, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": clean_msg, "chat": chat, "text": "build the app"}),
+            ),
+        ];
+        base.extend(clean_user_run_events(
+            origin_run, clean_msg, bot, chat, owner,
+        ));
+        space
+            .record(Id::new(), "legacy-incident-setup", base, json!({}))
+            .await;
+
+        let legacy_cmd = wake_command(hosted, "180", ENDED_WAKE_TAG).0;
+        let (_, legacy_fp) = wake_command(hosted, "180", ENDED_WAKE_TAG);
+        space
+            .record(
+                legacy_cmd,
+                &legacy_fp,
+                legacy_wake_events(LegacyWakeSpec {
+                    run: legacy_wake,
+                    command: legacy_cmd,
+                    session: "180",
+                    message: clean_msg,
+                    bot,
+                    chat,
+                    owner,
+                    external_taint: legacy_taint,
+                    finish: true,
+                }),
+                json!({}),
+            )
+            .await;
+
+        let upgraded_cmd = wake_command(hosted, "181", ENDED_WAKE_TAG).0;
+        let (_, upgraded_fp) = wake_command(hosted, "181", ENDED_WAKE_TAG);
+        space
+            .record(
+                upgraded_cmd,
+                &upgraded_fp,
+                legacy_wake_events(LegacyWakeSpec {
+                    run: upgraded_wake,
+                    command: upgraded_cmd,
+                    session: "181",
+                    message: clean_msg,
+                    bot,
+                    chat,
+                    owner,
+                    external_taint: Some(true),
+                    finish: true,
+                }),
+                json!({}),
+            )
+            .await;
+
+        for (session, origin, tainted) in [
+            ("180", origin_run, false),
+            ("181", legacy_wake, true),
+            ("184", upgraded_wake, false),
+        ] {
+            insert_process(
+                &space,
+                ProcessSeed {
+                    computer: hosted,
+                    session,
+                    bot,
+                    chat,
+                    owner,
+                    origin_message: clean_msg,
+                    origin_run: Some(origin),
+                    externally_tainted: tainted,
+                },
+            )
+            .await;
+        }
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), hosted, "184", ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot)
+        );
+        let wake_id = {
+            let state = space.state.read().unwrap();
+            let wake = process_wake_for_session(&state, "184");
+            assert_watched_wake(
+                &state,
+                wake,
+                true,
+                &format!("legacy external_taint {legacy_taint:?}"),
+            );
+            wake.id
+        };
+        assert!(
+            neha_record::state::taint::run_external_tainted(
+                &space.plane.store,
+                &space.state,
+                wake_id,
+            )
+            .await,
+            "self-healed wake must keep external taint for Auto review and automation_create"
+        );
+
+        let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+        space.plane.links.connect(
+            local,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        );
+        {
+            let mut state = space.state.write().unwrap();
+            state.insert_first_use_allowed((bot, owner, local));
+            state
+                .computers
+                .get_mut(&local)
+                .expect("local")
+                .execution_policy = Some(LocalExecutionPolicy::AskFirst);
+        }
+        let log = run_log_for(&space, chat, bot, owner, wake_id);
+        let shell_call = crate::commands::fixtures::call(
+            "shell",
+            json!({"command": "cargo test", "computer": local}),
+        );
+        for mode in [ApprovalMode::Standard, ApprovalMode::NeverAsk] {
+            space
+                .state
+                .write()
+                .unwrap()
+                .approval_modes
+                .insert(owner, mode);
+            assert!(
+                matches!(
+                    plan_approval_async(&log, &shell_call).await.unwrap(),
+                    ApprovalPlan::Allow(_)
+                ),
+                "{mode:?}: self-healed legacy wake must not raise a hard Local card"
+            );
+        }
+        space
+            .state
+            .write()
+            .unwrap()
+            .approval_modes
+            .insert(owner, ApprovalMode::Auto);
+        match plan_approval_async(&log, &shell_call).await.unwrap() {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert!(card.auto_review);
+                assert!(card.review_only);
+            }
+            _ => panic!("expected Auto review-only card for self-healed legacy wake"),
+        }
+
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session: "187",
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: Some(wake_id),
+                externally_tainted: false,
+            },
+        )
+        .await;
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), hosted, "187", ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot)
+        );
+        let state = space.state.read().unwrap();
+        let next = process_wake_for_session(&state, "187");
+        assert_watched_wake(&state, next, true, "next hop after self-heal");
+    }
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_crosses_hosted_and_granted_local_without_session_collision() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let local = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+
+    let mut base = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+                "name": "laptop",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerGrantAdded,
+            Author::User(owner),
+            json!({"computer": local, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "build the app"}),
+        ),
+    ];
+    base.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+    space
+        .record(Id::new(), "cross-machine-setup", base, json!({}))
+        .await;
+
+    // The exact host command fingerprint wins over a colliding Local "181"
+    // row; the legacy wake stays hot with external_taint=None.
+    let hosted_wake = Id::new();
+    let hosted_cmd = wake_command(hosted, "181", ENDED_WAKE_TAG).0;
+    let (_, hosted_fp) = wake_command(hosted, "181", ENDED_WAKE_TAG);
+    space
+        .record(
+            hosted_cmd,
+            &hosted_fp,
+            legacy_wake_events(LegacyWakeSpec {
+                run: hosted_wake,
+                command: hosted_cmd,
+                session: "181",
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: false,
+            }),
+            json!({}),
+        )
+        .await;
+
+    // An unrelated fingerprint at the wake command falls back to owner rows,
+    // where two "181" sessions collide and must fail closed.
+    let collision_wake = Id::new();
+    let collision_cmd = wake_command(local, "181", ENDED_WAKE_TAG).0;
+    space
+        .record(
+            collision_cmd,
+            "unrelated-command",
+            legacy_wake_events(LegacyWakeSpec {
+                run: collision_wake,
+                command: collision_cmd,
+                session: "181",
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: true,
+            }),
+            json!({}),
+        )
+        .await;
+
+    // A trimmed command with one unique session match falls back safely.
+    let unique_wake = Id::new();
+    let unique_cmd = wake_command(hosted, "182", ENDED_WAKE_TAG).0;
+    space
+        .record(
+            Id::new(),
+            "legacy-trimmed-setup",
+            legacy_wake_events(LegacyWakeSpec {
+                run: unique_wake,
+                command: unique_cmd,
+                session: "182",
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: true,
+            }),
+            json!({}),
+        )
+        .await;
+
+    for (computer, session, origin_run_id) in [
+        (hosted, "181", Some(origin_run)),
+        (local, "181", None),
+        (local, "current-point", Some(hosted_wake)),
+        (local, "current-collision", Some(collision_wake)),
+        (hosted, "182", Some(origin_run)),
+        (local, "current-fallback", Some(unique_wake)),
+    ] {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer,
+                session,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: origin_run_id,
+                externally_tainted: false,
+            },
+        )
+        .await;
+    }
+
+    for session in ["current-point", "current-collision", "current-fallback"] {
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), local, session, ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{session}: wake admits"
+        );
+    }
+
+    let state = space.state.read().unwrap();
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "current-point"),
+        true,
+        "hosted fingerprint with Local session collision",
+    );
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "current-fallback"),
+        true,
+        "trimmed command with unique session fallback",
+    );
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "current-collision"),
+        "trimmed command with cross-computer session collision",
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_refuses_watcher_and_schedule_ancestors() {
+    use neha::record::{AutomationSchedule, AutomationTrigger, AutomationWatch};
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+    let watcher_work = Id::new();
+    let schedule_work = Id::new();
+    let at = neha::time::Timestamp::UNIX_EPOCH;
+
+    let mut base = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "check status"}),
+        ),
+    ];
+    base.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+    space
+        .record(Id::new(), "automation-boundary-setup", base, json!({}))
+        .await;
+
+    let configs = [
+        (
+            "watcher",
+            watcher_work,
+            AutomationTrigger::Watch(AutomationWatch {
+                command: "cat status".to_owned(),
+                every_seconds: 900,
+            }),
+        ),
+        (
+            "schedule",
+            schedule_work,
+            AutomationTrigger::Schedule(AutomationSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            }),
+        ),
+    ];
+    for (name, work, trigger) in configs {
+        let ancestor_run = Id::new();
+        let legacy_wake = Id::new();
+        let p1 = format!("{name}-p1");
+        let p2 = format!("{name}-p2");
+        let ancestor_command = if name == "watcher" {
+            neha_record::state::taint::watcher_trigger_command(work, at)
+        } else {
+            Id::new()
+        };
+        let mut queued = json!({
+            "run": ancestor_run,
+            "chat": chat,
+            "bot": bot,
+            "command": ancestor_command,
+            "message": clean_msg,
+            "origin": RunOrigin::Automation,
+            "automation": work,
+            "quiet": false,
+            "external_taint": true,
+            "automation_scheduled_at": at,
+        });
+        let mut drafts = vec![
+            EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued).acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": ancestor_run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": clean_msg,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": ancestor_run,
+                    "status": "succeeded",
+                    "tainted": true,
+                    "external_taint": true,
+                    "subagents_pending": false,
+                }),
+            )
+            .acting(owner),
+        ];
+        drafts.extend(legacy_wake_events(LegacyWakeSpec {
+            run: legacy_wake,
+            command: Id::new(),
+            session: &p1,
+            message: clean_msg,
+            bot,
+            chat,
+            owner,
+            external_taint: None,
+            finish: true,
+        }));
+        space
+            .record(
+                Id::new(),
+                &format!("automation-boundary-{name}"),
+                drafts,
+                json!({}),
+            )
+            .await;
+        {
+            let mut state = space.state.write().unwrap();
+            state.automation.insert(
+                work,
+                neha_record::state::AutomationView {
+                    work,
+                    bot,
+                    conversation: chat,
+                    creator: owner,
+                    name: name.to_owned(),
+                    trigger,
+                    prompt: "check".to_owned(),
+                    prompt_author: Some(owner),
+                    time_zone: "UTC".to_owned(),
+                    paused: false,
+                    done: false,
+                    next_due: None,
+                    failures: 0,
+                    seq: Seq::from_i64(1).unwrap(),
+                    trigger_generation: 0,
+                    last_failed_run: None,
+                    fingerprint: None,
+                    can_manage: None,
+                    workday_calendar_known: None,
+                },
+            );
+        }
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session: &p1,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: Some(ancestor_run),
+                externally_tainted: false,
+            },
+        )
+        .await;
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session: &p2,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: Some(legacy_wake),
+                externally_tainted: false,
+            },
+        )
+        .await;
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), hosted, &p2, ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{name}: wake admits"
+        );
+        let state = space.state.read().unwrap();
+        assert_unattended_wake(
+            &state,
+            process_wake_for_session(&state, &p2),
+            &format!("{name} ancestor"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_refuses_bot_handoff_ancestor() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let bot_a = Id::new();
+    let bot_b = Id::new();
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let source_run = Id::new();
+    let handoff_msg = Id::new();
+    let handoff_run = Id::new();
+    let handoff_cmd = Id::new();
+
+    let base = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot_a,
+                "owner": owner,
+                "name": "Alpha",
+                "computer": hosted,
+                "chat": chat_a,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat_a, "owner": owner, "bot": bot_a}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot_b,
+                "owner": owner,
+                "name": "Beta",
+                "computer": hosted,
+                "chat": chat_b,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat_b, "owner": owner, "bot": bot_b}),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": group, "owner": owner, "name": "Solo Ops"}),
+        ),
+        EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot_a},
+                "added_by": owner,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot_b},
+                "added_by": owner,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": root_msg,
+                "chat": group,
+                "text": "coordinate this task",
+                "mentions": [bot_a],
+                "runs": [source_run],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot_a),
+            json!({
+                "run": source_run,
+                "chat": group,
+                "bot": bot_a,
+                "command": Id::new(),
+                "message": root_msg,
+                "settles_command": false,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot_a),
+            json!({
+                "message": handoff_msg,
+                "chat": group,
+                "reply_to": root_msg,
+                "text": "handing off to Beta",
+                "mentions": [bot_b],
+                "run": source_run,
+                "runs": [handoff_run],
+                "handoff": {
+                    "root": root_msg,
+                    "hop": 1,
+                    "path": [bot_a, bot_b],
+                    "command": handoff_cmd,
+                },
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot_b),
+            json!({
+                "run": handoff_run,
+                "chat": group,
+                "bot": bot_b,
+                "command": handoff_cmd,
+                "message": handoff_msg,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot_b),
+            json!({
+                "run": handoff_run,
+                "chat": group,
+                "bot": bot_b,
+                "command": handoff_cmd,
+                "message": handoff_msg,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot_b),
+            json!({
+                "run": handoff_run,
+                "status": "succeeded",
+                "tainted": false,
+                "external_taint": false,
+                "subagents_pending": false,
+            }),
+        )
+        .acting(owner),
+    ];
+    space
+        .record(Id::new(), "legacy-handoff-setup", base, json!({}))
+        .await;
+
+    let legacy_wake = Id::new();
+    space
+        .record(
+            Id::new(),
+            "legacy-handoff-wake",
+            legacy_wake_events(LegacyWakeSpec {
+                run: legacy_wake,
+                command: Id::new(),
+                session: "handoff-p1",
+                message: handoff_msg,
+                bot: bot_b,
+                chat: group,
+                owner,
+                external_taint: None,
+                finish: true,
+            }),
+            json!({}),
+        )
+        .await;
+    for (session, origin_run_id) in [
+        ("handoff-p1", Some(handoff_run)),
+        ("handoff-p2", Some(legacy_wake)),
+    ] {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session,
+                bot: bot_b,
+                chat: group,
+                owner,
+                origin_message: handoff_msg,
+                origin_run: origin_run_id,
+                externally_tainted: false,
+            },
+        )
+        .await;
+    }
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            hosted,
+            "handoff-p2",
+            ended_wake()
+        )
+        .await
+        .queued_bot(),
+        Some(bot_b)
+    );
+    let state = space.state.read().unwrap();
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "handoff-p2"),
+        "bot handoff ancestor",
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_refuses_ssh_and_foreign_local_ancestors() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let other = Id::new();
+    let hosted = Id::new();
+    let local = Id::new();
+    let ssh = Id::new();
+    let foreign_local = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+
+    let mut base = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(other),
+            json!({"display_name": "Bob", "is_admin": false}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+                "name": "laptop",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv",
+                "sharing": "shared",
+                "ssh": {
+                    "host": "build.example.com",
+                    "port": 22,
+                    "username": "ada",
+                    "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "auth_kind": "private_key",
+                    "read_only": false,
+                },
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(other),
+            json!({
+                "computer": foreign_local,
+                "owner": other,
+                "kind": "local",
+                "workspace": "/tmp/foreign",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerGrantAdded,
+            Author::User(owner),
+            json!({"computer": local, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "check this"}),
+        ),
+    ];
+    base.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+    space
+        .record(Id::new(), "legacy-cross-computer-setup", base, json!({}))
+        .await;
+
+    let ssh_wake = Id::new();
+    let foreign_wake = Id::new();
+    let mut wake_drafts = legacy_wake_events(LegacyWakeSpec {
+        run: ssh_wake,
+        command: Id::new(),
+        session: "ssh-p1",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    });
+    wake_drafts.extend(legacy_wake_events(LegacyWakeSpec {
+        run: foreign_wake,
+        command: Id::new(),
+        session: "foreign-p1",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    }));
+    space
+        .record(
+            Id::new(),
+            "legacy-cross-computer-wakes",
+            wake_drafts,
+            json!({}),
+        )
+        .await;
+    for (computer, session, origin_run_id) in [
+        (ssh, "ssh-p1", Some(origin_run)),
+        (foreign_local, "foreign-p1", Some(origin_run)),
+        (local, "current-ssh", Some(ssh_wake)),
+        (local, "current-foreign", Some(foreign_wake)),
+    ] {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer,
+                session,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: origin_run_id,
+                externally_tainted: false,
+            },
+        )
+        .await;
+    }
+    for session in ["current-ssh", "current-foreign"] {
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), local, session, ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{session}: wake admits"
+        );
+    }
+    let state = space.state.read().unwrap();
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "current-ssh"),
+        "SSH ancestor across a Local wake",
+    );
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "current-foreign"),
+        "foreign Local ancestor across an owner Local wake",
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_fails_closed_for_missing_and_old_rows() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+
+    let mut base = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "build the app"}),
+        ),
+    ];
+    base.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+    space
+        .record(Id::new(), "legacy-missing-setup", base, json!({}))
+        .await;
+
+    let missing_wake = Id::new();
+    let old_wake = Id::new();
+    let pointed_wake = Id::new();
+    let mut wake_drafts = legacy_wake_events(LegacyWakeSpec {
+        run: missing_wake,
+        command: Id::new(),
+        session: "missing-p1",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    });
+    wake_drafts.extend(legacy_wake_events(LegacyWakeSpec {
+        run: old_wake,
+        command: Id::new(),
+        session: "old-p1",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    }));
+    space
+        .record(Id::new(), "legacy-missing-wakes", wake_drafts, json!({}))
+        .await;
+    let pointed_cmd = wake_command(hosted, "missing-pointed", ENDED_WAKE_TAG).0;
+    let (_, pointed_fp) = wake_command(hosted, "missing-pointed", ENDED_WAKE_TAG);
+    space
+        .record(
+            pointed_cmd,
+            &pointed_fp,
+            legacy_wake_events(LegacyWakeSpec {
+                run: pointed_wake,
+                command: pointed_cmd,
+                session: "missing-pointed",
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: true,
+            }),
+            json!({}),
+        )
+        .await;
+
+    for (session, origin_run_id) in [
+        ("old-p1", None),
+        ("current-missing", Some(missing_wake)),
+        ("current-old", Some(old_wake)),
+        ("current-pointed", Some(pointed_wake)),
+    ] {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: origin_run_id,
+                externally_tainted: false,
+            },
+        )
+        .await;
+    }
+    for session in ["current-missing", "current-old", "current-pointed"] {
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), hosted, session, ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{session}: wake admits"
+        );
+    }
+    let state = space.state.read().unwrap();
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "current-missing"),
+        "missing predecessor process row",
+    );
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "current-old"),
+        "predecessor row without origin_run_id",
+    );
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "current-pointed"),
+        "pointed predecessor row missing from the process table",
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_rejects_cycles_and_walks_at_most_32_hops() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "walk the chain"}),
+        ),
+    ];
+    drafts.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+
+    let cycle_a = Id::new();
+    let cycle_b = Id::new();
+    drafts.extend(legacy_wake_events(LegacyWakeSpec {
+        run: cycle_a,
+        command: Id::new(),
+        session: "cycle-a",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    }));
+    drafts.extend(legacy_wake_events(LegacyWakeSpec {
+        run: cycle_b,
+        command: Id::new(),
+        session: "cycle-b",
+        message: clean_msg,
+        bot,
+        chat,
+        owner,
+        external_taint: None,
+        finish: true,
+    }));
+    let mut rows: Vec<(String, Option<Id>)> = vec![
+        ("cycle-a".to_owned(), Some(cycle_b)),
+        ("cycle-b".to_owned(), Some(cycle_a)),
+        ("cycle-current".to_owned(), Some(cycle_a)),
+    ];
+    for (prefix, hops) in [
+        ("depth-31", 31usize),
+        ("depth-32", 32usize),
+        ("depth-33", 33usize),
+    ] {
+        let mut chain = Vec::new();
+        for index in 0..hops {
+            let wake_run = Id::new();
+            let session = format!("{prefix}-{index}");
+            drafts.extend(legacy_wake_events(LegacyWakeSpec {
+                run: wake_run,
+                command: Id::new(),
+                session: &session,
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: true,
+            }));
+            let origin = if index == 0 {
+                origin_run
+            } else {
+                chain[index - 1]
+            };
+            rows.push((session, Some(origin)));
+            chain.push(wake_run);
+        }
+        rows.push((
+            format!("{prefix}-current"),
+            Some(*chain.last().expect("non-empty chain")),
+        ));
+    }
+    space
+        .record(Id::new(), "legacy-depth-setup", drafts, json!({}))
+        .await;
+    for (session, origin_run_id) in &rows {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: *origin_run_id,
+                externally_tainted: false,
+            },
+        )
+        .await;
+    }
+    for session in [
+        "cycle-current",
+        "depth-31-current",
+        "depth-32-current",
+        "depth-33-current",
+    ] {
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), hosted, session, ended_wake())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{session}: wake admits"
+        );
+    }
+    let state = space.state.read().unwrap();
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "cycle-current"),
+        "cyclic lineage",
+    );
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "depth-31-current"),
+        true,
+        "31-hop lineage",
+    );
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "depth-32-current"),
+        true,
+        "32-hop lineage",
+    );
+    assert_unattended_wake(
+        &state,
+        process_wake_for_session(&state, "depth-33-current"),
+        "33-hop lineage beyond the 32-hop bound",
+    );
+}
+
+#[tokio::test]
+async fn legacy_process_wake_lineage_traverses_subagent_ancestors() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let origin_run = Id::new();
+    let subagent_run = Id::new();
+    let subagent = Id::new();
+
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/hosted",
+                "sharing": "shared",
+                "space": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Dev",
+                "computer": hosted,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": clean_msg, "chat": chat, "text": "delegate and build"}),
+        ),
+    ];
+    drafts.extend(clean_user_run_events(
+        origin_run, clean_msg, bot, chat, owner,
+    ));
+    drafts.extend([
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": subagent_run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": clean_msg,
+                "origin": RunOrigin::Subagent,
+                "subagent": subagent,
+                "subagent_parent": origin_run,
+                "input": "delegate the work",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": subagent_run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": clean_msg,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({
+                "run": subagent_run,
+                "status": "succeeded",
+                "tainted": false,
+                "external_taint": false,
+                "subagents_pending": false,
+            }),
+        )
+        .acting(owner),
+    ]);
+    space
+        .record(Id::new(), "legacy-subagent-setup", drafts, json!({}))
+        .await;
+
+    let legacy_wake = Id::new();
+    let legacy_cmd = wake_command(hosted, "sub-p0", ENDED_WAKE_TAG).0;
+    let (_, legacy_fp) = wake_command(hosted, "sub-p0", ENDED_WAKE_TAG);
+    space
+        .record(
+            legacy_cmd,
+            &legacy_fp,
+            legacy_wake_events(LegacyWakeSpec {
+                run: legacy_wake,
+                command: legacy_cmd,
+                session: "sub-p0",
+                message: clean_msg,
+                bot,
+                chat,
+                owner,
+                external_taint: None,
+                finish: true,
+            }),
+            json!({}),
+        )
+        .await;
+    for (session, origin_run_id, tainted) in [
+        ("sub-p0", Some(subagent_run), true),
+        ("sub-p1", Some(legacy_wake), false),
+    ] {
+        insert_process(
+            &space,
+            ProcessSeed {
+                computer: hosted,
+                session,
+                bot,
+                chat,
+                owner,
+                origin_message: clean_msg,
+                origin_run: origin_run_id,
+                externally_tainted: tainted,
+            },
+        )
+        .await;
+    }
+    assert_eq!(
+        enqueue(space.deps().plane.as_ref(), hosted, "sub-p1", ended_wake())
+            .await
+            .queued_bot(),
+        Some(bot)
+    );
+    let state = space.state.read().unwrap();
+    assert_watched_wake(
+        &state,
+        process_wake_for_session(&state, "sub-p1"),
+        true,
+        "legacy lineage through a cold Subagent",
+    );
 }
