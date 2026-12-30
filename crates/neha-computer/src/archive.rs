@@ -2150,7 +2150,7 @@ fn apply_directory_modes(root: &Path, directories: &BTreeMap<PathBuf, u32>) -> R
 /// Only the named directory is removed; symlinks are unlinked rather than
 /// followed, and directory modes are relaxed first so a failed restore with
 /// restrictive archived modes can still be cleaned up.
-fn clear_directory(root: &Path) -> io::Result<()> {
+pub fn clear_directory(root: &Path) -> io::Result<()> {
     let entries = std::fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?;
     for entry in entries {
         let path = entry.path();

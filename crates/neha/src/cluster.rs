@@ -449,16 +449,36 @@ impl WorkerImageAllowlist {
 
 /// A bare string prefix can never extend across an image reference boundary.
 fn prefix_matches_image(prefix: &str, image: &str) -> bool {
-    if prefix.ends_with(['/', ':', '@']) {
-        return image.len() > prefix.len() && image.starts_with(prefix);
-    }
     let Some(suffix) = image.strip_prefix(prefix) else {
         return false;
     };
-    suffix.is_empty()
-        || suffix.starts_with(':')
-        || suffix.starts_with('@')
-        || (prefix.contains('/') && suffix.starts_with('/'))
+    if prefix.ends_with('/') {
+        return !suffix.is_empty();
+    }
+    if prefix.ends_with(':') {
+        return !suffix.is_empty() && !suffix.contains(['/', ':', '@']);
+    }
+    if prefix.ends_with('@') {
+        return !suffix.is_empty() && !suffix.contains(['/', '@']);
+    }
+    if suffix.is_empty() {
+        return true;
+    }
+    let name = prefix.split_once('@').map_or(prefix, |(name, _)| name);
+    let prefix_pinned = prefix.contains('@')
+        || name
+            .rsplit_once(':')
+            .is_some_and(|(_, tail)| !tail.contains('/'));
+    if prefix_pinned {
+        return false;
+    }
+    if let Some(tag) = suffix.strip_prefix(':') {
+        !tag.is_empty() && !tag.contains('/')
+    } else if let Some(digest) = suffix.strip_prefix('@') {
+        !digest.is_empty() && !digest.contains(['/', '@'])
+    } else {
+        prefix.contains('/') && suffix.starts_with('/')
+    }
 }
 
 /// Validates the optional Worker image override both Supervisors accept.
@@ -941,6 +961,49 @@ mod tests {
             repository.check(default, Some("ghcr.io/team/python-evil:latest")),
             Err(WorkerImageError::NotAllowed)
         );
+        // A bare name or trailing-colon prefix must not cross a registry port into another host.
+        for allow in ["worker", "worker:"] {
+            let allowlist: WorkerImageAllowlist = allow.parse().unwrap();
+            allowlist.check(default, Some("worker:v1")).unwrap();
+            assert_eq!(
+                allowlist.check(default, Some("worker:5000/evil:latest")),
+                Err(WorkerImageError::NotAllowed),
+                "{allow}"
+            );
+        }
+        // Tag-pinned and digest-pinned allowlist entries match only the pinned reference.
+        let tagged: WorkerImageAllowlist = "ghcr.io/foo:v1".parse().unwrap();
+        tagged.check(default, Some("ghcr.io/foo:v1")).unwrap();
+        for image in [
+            format!("ghcr.io/foo:v1@{digest}"),
+            "ghcr.io/foo:v1/evil".to_owned(),
+            "ghcr.io/foo:v1:extra".to_owned(),
+        ] {
+            assert_eq!(
+                tagged.check(default, Some(&image)),
+                Err(WorkerImageError::NotAllowed),
+                "{image}"
+            );
+        }
+        let pinned_ref = format!("ghcr.io/foo@{digest}");
+        let digested: WorkerImageAllowlist = pinned_ref.parse().unwrap();
+        digested.check(default, Some(&pinned_ref)).unwrap();
+        for image in [
+            format!("{pinned_ref}/evil"),
+            format!("{pinned_ref}:tag"),
+            format!("ghcr.io/foo@sha256:{}", "f".repeat(64)),
+        ] {
+            assert_eq!(
+                digested.check(default, Some(&image)),
+                Err(WorkerImageError::NotAllowed),
+                "{image}"
+            );
+        }
+        // A registry host with an explicit port still allows nested repositories under the prefix.
+        let registry_port: WorkerImageAllowlist = "localhost:5000/team".parse().unwrap();
+        registry_port
+            .check(default, Some("localhost:5000/team/py:1"))
+            .unwrap();
     }
 
     #[test]
