@@ -2447,6 +2447,12 @@ export default function ChatView(props: ChatViewProps) {
     if (!target) return;
     const id = attentionId(target);
     if (!props.group) {
+      if (target.kind === "approval") {
+        const index = status
+          .waiting()
+          .findIndex((card) => card.approval === target.approval.approval);
+        if (index !== -1) timeline.show(index);
+      }
       focusWaitCardWhenMounted(id);
       return;
     }
@@ -2454,14 +2460,12 @@ export default function ChatView(props: ChatViewProps) {
     if (groupView() !== "stream") chooseGroupView("stream");
     if (thread !== null) {
       if (threadId() !== thread) openThread(thread);
-      if (target.kind === "approval") {
-        setThreadWaitFocus({
-          thread,
-          id,
-          kind: target.kind,
-          seq: ++threadWaitFocusSerial,
-        });
-      }
+      setThreadWaitFocus({
+        thread,
+        id,
+        kind: target.kind,
+        seq: ++threadWaitFocusSerial,
+      });
     } else if (threadId() !== null && compactThread()) {
       closeThread();
     }

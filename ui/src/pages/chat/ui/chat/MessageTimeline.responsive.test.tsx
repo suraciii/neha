@@ -108,7 +108,6 @@ function renderTimeline(options: TimelineOptions) {
       queue: null,
       waiting: null,
       waitingRun: null,
-      groupWaitingOn: null,
     };
     const identity = createChatIdentity({
       account,

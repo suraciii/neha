@@ -2389,7 +2389,10 @@ fn a_group_management_card_is_answerable_only_by_its_actor_or_the_bot_owner() {
         can_answer(fixture.member).is_null(),
         "the actor reads the complete card without the can_answer hint"
     );
-    assert_eq!(can_answer(fixture.owner), json!(true));
+    assert!(
+        can_answer(fixture.owner).is_null(),
+        "the Bot owner reads the complete card as a direct responder"
+    );
 }
 
 #[test]
@@ -2504,9 +2507,9 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     let hidden_summary = "write_file: notes.txt";
     let stored_summary = "write_file: /home/ada/private/notes.txt (in /home/ada/private)";
 
-    // The Acting User reads the complete card, but the machine's directory is
-    // not part of what another User receives, in the directory or in the
-    // summary derived from it.
+    // The Acting User is not the machine's owner, so they read the bounded
+    // audience card without the directory, in the directory or in the summary
+    // derived from it, and cannot answer.
     let actor = full_projection(&fixture.state, fixture.member, requested.clone())
         .expect("the Acting User reads the card");
     assert_eq!(actor.data["cwd"], Value::Null);
@@ -2516,10 +2519,11 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     assert_eq!(actor.data["grant_folder"], Value::Null);
     assert_eq!(actor.data["read_grant_folder"], Value::Null);
     assert!(!actor.data.to_string().contains("/home/ada/private"));
-    assert!(
-        actor.data.get("can_answer").is_none(),
-        "the actor reads the complete card without the hint"
-    );
+    assert_eq!(actor.data["conversation"], json!(fixture.group));
+    assert_eq!(actor.data["waiting_on"], json!(fixture.owner));
+    assert_eq!(actor.data["can_answer"], json!(false));
+    assert_eq!(actor.data["owner_only"], json!(true));
+    assert!(actor.data.get("direct").is_none());
 
     // A Group reader who is not the machine owner cannot answer it.
     let other = full_projection(&fixture.state, fixture.admin, requested.clone())
@@ -2530,10 +2534,12 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     assert_eq!(other.data["lasting_scope"], Value::Null);
     assert!(!other.data.to_string().contains("/home/ada/private"));
 
-    // The Local Computer's owner may answer and sees the directory.
+    // The Local Computer's owner is the direct responder: they read the
+    // complete answerable card and see the directory.
     let owner = full_projection(&fixture.state, fixture.owner, requested.clone())
         .expect("the machine owner reads the card");
-    assert_eq!(owner.data["can_answer"], json!(true));
+    assert!(owner.data.get("can_answer").is_none());
+    assert!(owner.data.get("conversation").is_none());
     assert_eq!(owner.data["cwd"], json!("/home/ada/private"));
     assert_eq!(owner.data["summary"], json!(stored_summary));
     assert_eq!(
@@ -2620,6 +2626,169 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
         .expect("the Acting User reads the Hosted card");
     assert_eq!(shown.data["cwd"], json!("/home/ada/private"));
     assert_eq!(shown.data["summary"], json!(stored_summary));
+}
+
+#[test]
+fn a_local_approval_projects_its_acting_user_as_read_only_audience() {
+    let mut fixture = fixture();
+    let local = Id::new();
+    fixture.state.computers.insert(
+        local,
+        crate::entities::recorded_computer(
+            local,
+            fixture.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+        )
+        .expect("a Local Computer view"),
+    );
+    for member in &mut fixture
+        .state
+        .hot_mut()
+        .groups
+        .get_mut(&fixture.group)
+        .expect("the Group")
+        .members
+    {
+        if matches!(
+            member.member,
+            neha::record::GroupMemberRef::User { id } if id == fixture.owner
+        ) {
+            member.role = neha::record::GroupRole::Post;
+        }
+    }
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": local,
+            "chat": fixture.group,
+            "acting": fixture.member,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "write_file",
+            "arguments": {"path": "notes.txt", "content": "x"},
+            "summary": "write_file: notes.txt",
+            "reason": "rule",
+            "cautions": [],
+        }),
+    );
+    requested.acting = Some(fixture.member);
+
+    let member_view = Visibility::for_events(
+        &AudienceContext::FullState(&fixture.state),
+        fixture.member,
+        std::slice::from_ref(&requested),
+    );
+    let Some(ProjectedEvent::Custom(projected)) =
+        project_for_viewer(fixture.member, &requested, &member_view)
+    else {
+        panic!("the acting User who is not the machine owner reads the bounded audience");
+    };
+    assert_eq!(projected.data["conversation"], json!(fixture.group));
+    assert_eq!(projected.data["waiting_on"], json!(fixture.owner));
+    assert_eq!(projected.data["can_answer"], json!(false));
+    assert_eq!(projected.data["owner_only"], json!(true));
+    assert!(projected.data.get("direct").is_none());
+    assert!(projected.data.get("run").is_none());
+
+    // The machine owner is the direct responder, so the full event reaches
+    // them exactly as `approval_list` returns the full card.
+    let owner_view = Visibility::for_events(
+        &AudienceContext::FullState(&fixture.state),
+        fixture.owner,
+        std::slice::from_ref(&requested),
+    );
+    assert!(matches!(
+        project_for_viewer(fixture.owner, &requested, &owner_view),
+        Some(ProjectedEvent::Unmodified)
+    ));
+
+    // The same bounded projection covers terminal events: an expiry raised by
+    // the acting User's Run is not the acting User's answerable card.
+    let mut expired = event(
+        EventKind::ApprovalExpired,
+        Author::Bot(fixture.bot),
+        json!({"approval": fixture.approval, "run": fixture.group_run}),
+    );
+    expired.acting = Some(fixture.member);
+    let expired_view = Visibility::for_events(
+        &AudienceContext::FullState(&fixture.state),
+        fixture.member,
+        std::slice::from_ref(&expired),
+    );
+    let Some(ProjectedEvent::Custom(projected)) =
+        project_for_viewer(fixture.member, &expired, &expired_view)
+    else {
+        panic!("the acting User reads the bounded terminal projection");
+    };
+    assert_eq!(projected.data["conversation"], json!(fixture.group));
+    assert_eq!(projected.data["expired"], json!(true));
+    assert_eq!(projected.data["can_answer"], json!(false));
+    assert!(projected.data.get("run").is_none());
+}
+
+#[test]
+fn a_threaded_approval_projects_its_acting_user_when_management_authority_is_lost() {
+    let fixture = fixture();
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": Id::new(),
+            "chat": fixture.group,
+            "acting": fixture.member,
+            "action": Id::new(),
+            "tool": "space_create_bot",
+            "arguments": {"name": "Shared"},
+            "summary": "space_create_bot: Shared",
+            "reason": "space_management",
+            "cautions": [],
+        }),
+    );
+    requested.acting = Some(fixture.member);
+    let mut state = fixture.state.clone();
+    state.hot_mut().users.remove(&fixture.member);
+
+    let member_view = Visibility::for_events(
+        &AudienceContext::FullState(&state),
+        fixture.member,
+        std::slice::from_ref(&requested),
+    );
+    let Some(ProjectedEvent::Custom(projected)) =
+        project_for_viewer(fixture.member, &requested, &member_view)
+    else {
+        panic!("a former member reads the bounded management audience");
+    };
+    assert_eq!(projected.data["conversation"], json!(fixture.group));
+    assert_eq!(projected.data["waiting_on"], json!(fixture.owner));
+    assert_eq!(projected.data["can_answer"], json!(true));
+    assert!(projected.data.get("direct").is_none());
+
+    // The Bot's owner is the direct responder while the actor lost authority.
+    let owner_view = Visibility::for_events(
+        &AudienceContext::FullState(&state),
+        fixture.owner,
+        std::slice::from_ref(&requested),
+    );
+    assert!(matches!(
+        project_for_viewer(fixture.owner, &requested, &owner_view),
+        Some(ProjectedEvent::Unmodified)
+    ));
 }
 
 #[test]

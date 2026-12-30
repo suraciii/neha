@@ -2235,12 +2235,27 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
     let board_deleted = event.kind == EventKind::BoardDeleted;
     let bot_deleted = event.kind == EventKind::BotDeleted
         && event.data.get("groups").is_some_and(Value::is_array);
-    let group_approval = matches!(
+    let threaded_approval = matches!(
         event.kind,
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
-    ) && event.acting != Some(account)
-        && conversation_of_event(event, view)
-            .is_some_and(|conversation| view.knows_threaded(conversation));
+    )
+    .then(|| conversation_of_event(event, view))
+    .flatten()
+    .filter(|conversation| view.knows_threaded(*conversation));
+    let approval_projection = threaded_approval
+        .map(|conversation| approval_projection(event, view, account, conversation));
+    // A threaded Approval reaches every reader as the bounded audience shape,
+    // except the direct responder whose full card is the one they answer. The
+    // acting User is not always that responder (another User's Local Computer
+    // or a lost Group role), and terminal events carry no answerable card.
+    let group_approval = approval_projection
+        .as_ref()
+        .is_some_and(|projection| match event.kind {
+            EventKind::ApprovalRequested => !(projection.direct && projection.can_answer),
+            EventKind::ApprovalDecided => event.acting != Some(account),
+            EventKind::ApprovalExpired => true,
+            _ => false,
+        });
     let question_projection = event.kind == EventKind::QuestionRequested;
     let vault_projection = event.kind == EventKind::VaultRequested;
     let message_thread = if event.kind == EventKind::MessageAdded
@@ -2384,117 +2399,20 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         }
         modified = true;
     }
-    if group_approval && let Some(conversation) = conversation_of_event(&projected, view) {
-        let management =
-            projected.data.get("reason").and_then(Value::as_str) == Some("space_management");
-        let id = |field: &str| {
-            projected
-                .data
-                .get(field)
-                .and_then(Value::as_str)
-                .and_then(|id| id.parse::<Id>().ok())
-        };
-        let tool = projected
-            .data
-            .get("tool")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let local_owners: Vec<Id> = ["computer"]
-            .into_iter()
-            .chain((tool == "transfer_file").then_some("transfer_from"))
-            .filter_map(id)
-            .filter_map(|computer| {
-                view.local_computer_owners
-                    .get(&computer)
-                    .and_then(|owner| owner)
-            })
-            .collect();
-        let bot_owner = id("bot").and_then(|bot| view.bot_owners.get(&bot).copied());
-        let acting = id("acting");
-        let local_owner_matches = local_owners.iter().all(|owner| *owner == account);
-        let hide_path = hides_approval_event(&projected, view, account);
-        // The Group's own rule, built from the projection's snapshot exactly as
-        // `State::approval_refusal` builds it from Hot state. A Bot removed from
-        // the Group closes the answer here too.
-        let can_answer = match (id("acting"), id("bot")) {
-            (Some(acting), Some(bot)) => {
-                local_owner_matches
-                    && crate::state::GroupApprovalFacts {
-                        management,
-                        acting,
-                        bot,
-                        member_post: view.posting_groups.contains(&conversation)
-                            || view.posting_boards.contains(&conversation),
-                        bot_in_group: view.group_bots.contains(&(conversation, bot))
-                            || view.board_bots.contains(&(conversation, bot)),
-                        owns_bot: view.owned_bots.contains(&bot),
-                        local_computer_owner: local_owners.first().copied(),
-                    }
-                    .refusal(account)
-                    .is_none()
-            }
-            _ => false,
-        };
-        let acting_authorized = management
-            && acting.is_some_and(|acting| {
-                view.known_users.contains(&acting)
-                    && (view.container_read_users.contains(&(conversation, acting))
-                        || view.public_read_containers.contains(&conversation))
-            });
-        let waiting_on = if let Some(owner) = local_owners.first() {
-            *owner
-        } else if management {
-            if acting_authorized {
-                acting.unwrap_or(account)
-            } else {
-                bot_owner.or(acting).unwrap_or(account)
-            }
-        } else {
-            acting.unwrap_or(account)
-        };
-        let direct = if can_answer {
-            if !local_owners.is_empty() {
-                local_owners.iter().all(|owner| *owner == account)
-            } else if management {
-                (account == acting.unwrap_or(account) && acting_authorized)
-                    || bot_owner == Some(account)
-            } else {
-                let acting_can = acting.is_some_and(|acting| {
-                    let can_post = view.container_post_users.contains(&(conversation, acting))
-                        || view.public_post_containers.contains(&conversation);
-                    let bot_granted = id("bot").is_some_and(|bot| {
-                        view.group_bots.contains(&(conversation, bot))
-                            || view.board_bots.contains(&(conversation, bot))
-                    });
-                    can_post && bot_granted
-                });
-                account == acting.unwrap_or(account) || !acting_can
-            }
-        } else {
-            false
-        };
-        let approval = event_id(&projected, "approval");
-        let run = event_id(&projected, "run")
-            .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
-        let title = run.and_then(|run| view.run_subagent_titles.get(&run));
-        let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
-        let review_context = (projected.kind == EventKind::ApprovalRequested
-            && projected.data.get("reason").and_then(Value::as_str) == Some("review"))
-        .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
-        .flatten();
+    if group_approval && let Some(projection) = approval_projection.as_ref() {
         let data = approval_audience_data(
             projected.kind,
             &projected.data,
             ApprovalAudienceMeta {
-                conversation,
-                can_answer,
-                waiting_on,
-                direct,
-                owner_only: !local_owners.is_empty(),
-                subagent_title: title.map(String::as_str),
-                thread,
-                review_context,
-                hide_path,
+                conversation: projection.conversation,
+                can_answer: projection.can_answer,
+                waiting_on: projection.waiting_on,
+                direct: projection.direct,
+                owner_only: projection.owner_only,
+                subagent_title: projection.subagent_title.as_deref(),
+                thread: projection.thread,
+                review_context: projection.review_context,
+                hide_path: projection.hide_path,
             },
         );
         projected.data = data;
@@ -2504,6 +2422,136 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         return Some(ProjectedEvent::Unmodified);
     }
     Some(ProjectedEvent::Custom(projected))
+}
+
+struct ApprovalProjection {
+    conversation: Id,
+    can_answer: bool,
+    waiting_on: Id,
+    direct: bool,
+    owner_only: bool,
+    subagent_title: Option<String>,
+    thread: Option<Id>,
+    review_context: Option<crate::state::ApprovalReviewContext>,
+    hide_path: bool,
+}
+
+/// Computes the bounded audience of one threaded Approval event from the
+/// projection snapshot. `State::approval_audience` reads the same facts from
+/// Hot state, so live, catch-up, and list projections agree.
+fn approval_projection(
+    event: &Event,
+    view: &Visibility,
+    account: Id,
+    conversation: Id,
+) -> ApprovalProjection {
+    let management = event.data.get("reason").and_then(Value::as_str) == Some("space_management");
+    let id = |field: &str| {
+        event
+            .data
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<Id>().ok())
+    };
+    let tool = event
+        .data
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let local_owners: Vec<Id> = ["computer"]
+        .into_iter()
+        .chain((tool == "transfer_file").then_some("transfer_from"))
+        .filter_map(id)
+        .filter_map(|computer| {
+            view.local_computer_owners
+                .get(&computer)
+                .and_then(|owner| owner)
+        })
+        .collect();
+    let bot_owner = id("bot").and_then(|bot| view.bot_owners.get(&bot).copied());
+    let acting = id("acting");
+    let local_owner_matches = local_owners.iter().all(|owner| *owner == account);
+    let hide_path = hides_approval_event(event, view, account);
+    // The Group's own rule, built from the projection's snapshot exactly as
+    // `State::approval_refusal` builds it from Hot state. A Bot removed from
+    // the Group closes the answer here too.
+    let can_answer = match (id("acting"), id("bot")) {
+        (Some(acting), Some(bot)) => {
+            local_owner_matches
+                && crate::state::GroupApprovalFacts {
+                    management,
+                    acting,
+                    bot,
+                    member_post: view.posting_groups.contains(&conversation)
+                        || view.posting_boards.contains(&conversation),
+                    bot_in_group: view.group_bots.contains(&(conversation, bot))
+                        || view.board_bots.contains(&(conversation, bot)),
+                    owns_bot: view.owned_bots.contains(&bot),
+                    local_computer_owner: local_owners.first().copied(),
+                }
+                .refusal(account)
+                .is_none()
+        }
+        _ => false,
+    };
+    let acting_authorized = management
+        && acting.is_some_and(|acting| {
+            view.known_users.contains(&acting)
+                && (view.container_read_users.contains(&(conversation, acting))
+                    || view.public_read_containers.contains(&conversation))
+        });
+    let waiting_on = if let Some(owner) = local_owners.first() {
+        *owner
+    } else if management {
+        if acting_authorized {
+            acting.unwrap_or(account)
+        } else {
+            bot_owner.or(acting).unwrap_or(account)
+        }
+    } else {
+        acting.unwrap_or(account)
+    };
+    let direct = if can_answer {
+        if !local_owners.is_empty() {
+            local_owners.iter().all(|owner| *owner == account)
+        } else if management {
+            (account == acting.unwrap_or(account) && acting_authorized)
+                || bot_owner == Some(account)
+        } else {
+            let acting_can = acting.is_some_and(|acting| {
+                let can_post = view.container_post_users.contains(&(conversation, acting))
+                    || view.public_post_containers.contains(&conversation);
+                let bot_granted = id("bot").is_some_and(|bot| {
+                    view.group_bots.contains(&(conversation, bot))
+                        || view.board_bots.contains(&(conversation, bot))
+                });
+                can_post && bot_granted
+            });
+            account == acting.unwrap_or(account) || !acting_can
+        }
+    } else {
+        false
+    };
+    let approval = event_id(event, "approval");
+    let run = event_id(event, "run")
+        .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
+    let subagent_title = run.and_then(|run| view.run_subagent_titles.get(&run).cloned());
+    let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
+    let review_context = (event.kind == EventKind::ApprovalRequested
+        && event.data.get("reason").and_then(Value::as_str) == Some("review"))
+    .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
+    .flatten();
+    ApprovalProjection {
+        conversation,
+        can_answer,
+        waiting_on,
+        direct,
+        owner_only: !local_owners.is_empty(),
+        subagent_title,
+        thread,
+        review_context,
+        hide_path,
+    }
 }
 
 struct ApprovalAudienceMeta<'a> {

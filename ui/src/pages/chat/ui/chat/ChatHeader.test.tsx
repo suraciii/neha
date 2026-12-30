@@ -232,7 +232,6 @@ function header(
     queue: null,
     waiting: null,
     waitingRun: null,
-    groupWaitingOn: null,
     approvals: options.approvals ?? [],
     credentials: [],
     questions: {},

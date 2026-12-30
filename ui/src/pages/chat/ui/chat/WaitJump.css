@@ -101,8 +101,11 @@
 
   @media (forced-colors: active) {
     .wait-jump,
+    .chat__offscreen-threads.wait-slot .wait-jump,
     .wait-jump:hover,
-    .wait-jump:active {
+    .chat__offscreen-threads.wait-slot .wait-jump:hover,
+    .wait-jump:active,
+    .chat__offscreen-threads.wait-slot .wait-jump:active {
       border: 1px solid ButtonText;
       color: ButtonText;
       background: ButtonFace;

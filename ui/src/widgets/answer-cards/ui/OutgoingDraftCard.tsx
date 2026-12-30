@@ -82,11 +82,13 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const canAnswerNow = () => props.canAnswer !== false && !props.unavailable;
   const editableNow = () => waiting() && canAnswerNow() && props.editable !== false;
   const shownNotice = (): ApprovalNoticeKind | null => {
-    if (!waiting() || canAnswerNow() || props.waitingName === undefined || props.unavailable) {
-      return null;
+    if (!waiting() || props.waitingName === undefined || props.unavailable) return null;
+    if (props.noticeKind !== undefined) {
+      if (props.noticeKind === null) return null;
+      if (props.noticeKind === "cover") return canAnswerNow() ? "cover" : null;
+      return !canAnswerNow() ? props.noticeKind : null;
     }
-    if (props.noticeKind === null) return null;
-    return props.noticeKind ?? "waiting";
+    return canAnswerNow() ? null : "waiting";
   };
   const noticeText = (kind: ApprovalNoticeKind, name: string) => {
     if (kind === "cover") return t("group.approval.canCover", { name });

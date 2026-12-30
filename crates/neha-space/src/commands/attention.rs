@@ -1118,7 +1118,7 @@ fn approvals(
             continue;
         }
         let waiting_on = audience.waiting_on;
-        let card = if !group || (waiting_on == account && audience.can_answer) {
+        let card = if !group || (audience.direct && audience.can_answer) {
             let mut view = state.approval_for_viewer(view, account);
             view.thread = audience.thread;
             ApprovalCard::Full(full_card(&view))

@@ -1666,6 +1666,7 @@ export default function ThreadView(props: ThreadViewProps) {
         {(question) => (
           <QuestionDock
             question={question}
+            viewer={props.account.id}
             heading={
               messages().find((message) => message.id === question.message)?.text ||
               question.input.text

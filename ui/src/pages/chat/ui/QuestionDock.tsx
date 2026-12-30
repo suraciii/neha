@@ -10,6 +10,9 @@ import "./QuestionDock.css";
 
 interface QuestionDockProps {
   question: QuestionView;
+  // The signed-in reader, so a Question without `direct` still recognizes
+  // the acting User as the direct responder.
+  viewer: string;
   heading: string;
   authorName: string;
   actingName: string;
@@ -77,9 +80,9 @@ export default function QuestionDock(props: QuestionDockProps) {
         <QuestionCard
           question={props.question}
           text={props.heading}
-          viewer=""
+          viewer={props.viewer}
           canAnswer
-          waitDirect={props.question.direct ?? true}
+          waitDirect={props.question.direct}
           actingName={props.actingName}
           pending={props.pending || confirmSkip()}
           embedded

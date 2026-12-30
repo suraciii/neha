@@ -8719,6 +8719,35 @@ describe("ChatView waiting jump capsule", () => {
     }
   });
 
+  it("jumps back to the first of stacked private-Chat approvals", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const screen = view({
+        status: "waiting",
+        approvals: [firstUse, secondUse],
+        attentionEntries: [
+          approvalEntry(firstUse, { id: "h1" } as Chat),
+          approvalEntry(secondUse, { id: "h1" } as Chat),
+        ],
+      });
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-wait-card="a1"]')).toBeTruthy(),
+      );
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Next approval" })));
+      await waitFor(() =>
+        expect(screen.container.querySelector('[data-wait-card="a2"]')).toBeTruthy(),
+      );
+      const jump = await waitFor(() => screen.getByRole("button", { name: "2 waiting for you" }));
+      flush(() => fireEvent.click(jump));
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a1"),
+      );
+      expect(screen.container.querySelector('[data-wait-card="a1"]')).toBeTruthy();
+    } finally {
+      restoreScroll();
+    }
+  });
+
   it("shares one phone slot between off-screen L1 and unread Threads", async () => {
     TestIntersectionObserver.all = [];
     vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
