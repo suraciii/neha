@@ -16,7 +16,7 @@ pub struct BotListEntry {
     #[serde(flatten)]
     pub bot: BotView,
     /// The caller's Chat with the Bot, or null when they have not opened one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub viewer_chat: Option<Id>,
     /// Whether the Bot is the caller's Primary Bot.

@@ -2029,6 +2029,82 @@ async fn a_deleted_bots_folder_stays_taken_for_a_new_bot() {
 }
 
 #[tokio::test]
+async fn a_bot_list_keeps_the_null_viewer_chat_and_empty_granted_computers() {
+    let (space, account, computer, _, _) = primary_space(true).await;
+    let computer = computer.expect("the existing Space Computer");
+    let context = space.context();
+    ensure_primary_bot(&context.workspace_env(), &account)
+        .await
+        .unwrap()
+        .expect("the primary Bot");
+    let created = create_named_bot(&space, &account, computer, "Scout", "null-viewer-chat").await;
+    let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+    let member = Id::new();
+    space
+        .record(
+            Id::new(),
+            "add-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member),
+                json!({"display_name": "Bo", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    bot_sharing(
+        &space.context().bots_env(),
+        &account,
+        Id::new(),
+        "share-null-viewer-chat".to_owned(),
+        BotSharing {
+            bot,
+            access: BotAccess::Everyone,
+        },
+    )
+    .await
+    .unwrap();
+    let member_account = Account {
+        id: member,
+        display_name: "Bo".to_owned(),
+        is_admin: false,
+        role: neha::role::Role::Member,
+    };
+    let listed = bot_list(&space.context().bots_env(), &member_account)
+        .await
+        .unwrap();
+    let entry = listed
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(bot))
+        .expect("the member lists the shared Bot");
+    assert!(
+        entry.get("viewer_chat").is_some(),
+        "a list keeps the null viewer_chat: {entry}"
+    );
+    assert!(entry["viewer_chat"].is_null(), "{entry}");
+    assert_eq!(entry["granted_computers"], json!([]), "{entry}");
+
+    let owned = bot_list(&space.context().bots_env(), &account)
+        .await
+        .unwrap();
+    let owned_entry = owned
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(bot))
+        .expect("the owner lists the Bot");
+    assert_eq!(
+        owned_entry["granted_computers"],
+        json!([]),
+        "an owner with no Computer grants still reads an empty array: {owned_entry}"
+    );
+}
+
+#[tokio::test]
 async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
     let (space, account, computer, _, _) = primary_space(true).await;
     let computer = computer.expect("the existing Space Computer");
