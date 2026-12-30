@@ -11564,7 +11564,7 @@ async fn standard_and_never_ask_send_no_review_request() {
 
 #[tokio::test]
 async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let account = space.plane.acting_account(owner).unwrap();
@@ -11588,7 +11588,7 @@ async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop
 
 #[tokio::test]
 async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
@@ -11617,7 +11617,7 @@ async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() 
 
 #[tokio::test]
 async fn conversation_mcp_url_refuses_a_member_install_before_probe() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (member, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Eve", false, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
@@ -12719,7 +12719,7 @@ async fn present_action_add_url_refuses_private_and_localhost_when_private_endpo
 
 #[tokio::test]
 async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_name() {
-    use crate::commands::plugins::conversation;
+    use crate::commands::mcp_url_plugin as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     // Inject BiDi override characters into the Bot's name in state.

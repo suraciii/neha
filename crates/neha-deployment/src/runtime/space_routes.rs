@@ -563,11 +563,7 @@ async fn delete_space(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn static_file(
-    LiveHosting(hosting): LiveHosting,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Response {
+async fn static_file(LiveHosting(hosting): LiveHosting, headers: HeaderMap, uri: Uri) -> Response {
     let Some(configured) = hosting.cp.ui() else {
         return HostApiError::not_found("no browser client is configured").into_response();
     };

@@ -34,6 +34,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::SPACE_UNREACHABLE;
+use super::endpoints;
 
 use super::config::{normalized_any_space_url, normalized_worker_url};
 use super::desktop_events::{ActionPhase, DesktopControlEvent, emit as emit_desktop_event};
@@ -4408,7 +4409,7 @@ pub(super) fn socket_url(space_url: &str) -> Result<String> {
         bail!("the Space URL must start with http:// or https://");
     };
 
-    Ok(format!("{socket}/api/computer/socket"))
+    Ok(format!("{socket}{}", endpoints::COMPUTER_SOCKET))
 }
 
 /// Returns the WebSocket address a worker reaches its public Space through.
@@ -4422,7 +4423,7 @@ pub(super) fn socket_url_worker(space_url: &str) -> Result<String> {
         bail!("the Space URL must start with http:// or https://");
     };
 
-    Ok(format!("{socket}/api/computer/socket"))
+    Ok(format!("{socket}{}", endpoints::COMPUTER_SOCKET))
 }
 
 /// Clears plaintext a secret-bearing screen command held after it ran.

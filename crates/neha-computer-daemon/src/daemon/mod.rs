@@ -32,6 +32,7 @@ mod config;
 mod desktop_events;
 pub mod diag;
 pub mod egress;
+mod endpoints;
 mod lock;
 mod process;
 pub mod screen;

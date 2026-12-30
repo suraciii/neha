@@ -2,6 +2,7 @@
 //! rules a change must pass, and the plan the update records.
 
 use super::*;
+use neha_space_api::responses::BotSharingResult;
 
 /// Changes who else may use a Bot.
 ///
@@ -58,7 +59,7 @@ pub(crate) async fn bot_sharing(
             ));
         }
         let changed = bot.access != access;
-        let mut result = viewed_bot(
+        let mut entry = viewed_bot(
             &state,
             &bot,
             account.id,
@@ -66,8 +67,12 @@ pub(crate) async fn bot_sharing(
             usage,
             &owner_memory_counts,
         )?;
-        result["access"] = serde_json::to_value(&access).map_err(json_error)?;
-        result["user"] = json!(account.id);
+        entry.bot.access = access.clone();
+        let result = BotSharingResult {
+            bot: entry,
+            user: account.id,
+        };
+        let result = serde_json::to_value(result).map_err(json_error)?;
         (result, access, changed)
     };
     if !changed {

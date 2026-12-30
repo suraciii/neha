@@ -30,7 +30,7 @@ use super::bot_template::{
     TemplateSource, read_template_file, read_template_link, refuse_hard_blocks, template_source,
 };
 use super::bots::{BotCreatePlan, BotCreatePlanInput, check_bot_create_fields, plan_bot_create};
-use super::plugins::{OfficialInstall, install_official, read_official_install};
+use super::official_install::{OfficialInstall, install_official, read_official_install};
 use super::{BotsEnv, Outcome, append_with_secrets, json_error, replay_owned};
 
 /// One requested recommended plugin and the official package prepared for it.

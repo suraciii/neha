@@ -107,11 +107,13 @@ mod mcp;
 mod mcp_app;
 mod mcp_discovery;
 mod mcp_tools;
+mod mcp_url_plugin;
 pub(crate) mod member_leave;
 pub(crate) mod memory;
 mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
+mod official_install;
 pub mod plane;
 mod remote_mcp_url;
 pub use context::CommandContext;
@@ -130,7 +132,7 @@ use neha_space_api::responses;
 pub(crate) mod retention_loop;
 pub(crate) mod runs;
 #[cfg(test)]
-use crate::commands::runs::offered_tools;
+use crate::commands::mcp_discovery::offered_tools;
 pub(crate) use admission::admit_write_gate;
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
@@ -196,6 +198,7 @@ pub(crate) use crate::commands::bots::ensure_primary_bot;
 use crate::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
 };
+pub(crate) use crate::commands::cleanup::stop_end_events;
 #[cfg(test)]
 use crate::commands::memory::memory_list_with;
 use crate::commands::memory::{memory_list_command, memory_remove, memory_save};
@@ -222,7 +225,6 @@ use crate::commands::runs::prepare_resume_replay;
 pub(crate) use crate::commands::runs::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::commands::runs::resume_run;
-pub(crate) use crate::commands::runs::stop_end_events;
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::runs::verify_recovered_action;
 #[cfg(test)]

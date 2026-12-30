@@ -25,6 +25,7 @@ use serde_json::Value;
 
 use super::SPACE_UNREACHABLE;
 use super::config::BotBridge;
+use super::endpoints;
 
 /// One command family allowed inside a Bot's Run-scoped shell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,7 +234,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/library", self.url),
+                format!("{}{}", self.url, endpoints::BOT_LIBRARY),
             )
             .bearer_auth(&self.token)
             .send()
@@ -260,11 +261,14 @@ impl BotSession {
     /// writing to `out`.
     pub async fn chat_export(&self, out: Option<&Path>) -> Result<()> {
         let response = accepted(
-            self.request(reqwest::Method::GET, format!("{}/api/bot/export", self.url))
-                .bearer_auth(&self.token)
-                .send()
-                .await
-                .context(SPACE_UNREACHABLE)?,
+            self.request(
+                reqwest::Method::GET,
+                format!("{}{}", self.url, endpoints::BOT_EXPORT),
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
         )
         .await?;
         let bytes = response
@@ -303,7 +307,7 @@ impl BotSession {
     pub async fn board_read(&self, include_canvas: bool, json_output: bool) -> Result<()> {
         let value = self
             .get_json(
-                "/api/bot/board",
+                endpoints::BOT_BOARD,
                 &[("include_canvas", include_canvas.to_string())],
             )
             .await?;
@@ -312,7 +316,7 @@ impl BotSession {
 
     /// Lists the Tasks in the Container this Bot's shell is bound to.
     pub async fn task_list(&self, json_output: bool) -> Result<()> {
-        let value = self.get_json("/api/bot/tasks", &[]).await?;
+        let value = self.get_json(endpoints::BOT_TASKS, &[]).await?;
         print_answer(&value, json_output, format_task_list_lines)
     }
 
@@ -320,7 +324,7 @@ impl BotSession {
     pub async fn task_get(&self, task: Id, tail: usize, json_output: bool) -> Result<()> {
         let value = self
             .get_json(
-                &format!("/api/bot/tasks/{task}"),
+                &endpoints::bot_tasks_by_task(task),
                 &[("tail", tail.to_string())],
             )
             .await?;
@@ -340,7 +344,7 @@ impl BotSession {
             query.push(("before_seq", seq.to_string()));
         }
         let value = self
-            .get_json(&format!("/api/bot/threads/{thread}"), &query)
+            .get_json(&endpoints::bot_threads_by_thread(thread), &query)
             .await?;
         print_answer(&value, json_output, |value| {
             format_thread_lines(value, tail)
@@ -369,7 +373,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/pages/{page}", self.url),
+                format!("{}{}", self.url, endpoints::bot_pages_by_page(page)),
             )
             .bearer_auth(&self.token)
             .send()
@@ -396,7 +400,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
-                format!("{}/api/bot/files/{file}", self.url),
+                format!("{}{}", self.url, endpoints::bot_files_by_id(file)),
             )
             .bearer_auth(&self.token)
             .send()
@@ -430,7 +434,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::POST,
-                format!("{}/api/bot/messages", self.url),
+                format!("{}{}", self.url, endpoints::BOT_MESSAGES),
             )
             .bearer_auth(&self.token)
             .json(&body)
@@ -507,7 +511,7 @@ impl BotSession {
         let response = accepted(
             self.request(
                 reqwest::Method::POST,
-                format!("{}/api/bot/audio/transcribe", self.url),
+                format!("{}{}", self.url, endpoints::BOT_AUDIO_TRANSCRIBE),
             )
             .query(&query)
             .header(reqwest::header::CONTENT_TYPE, media_type)
@@ -566,8 +570,8 @@ impl BotSession {
         let bytes = read_page_for_upload(path)?;
         let command = Id::new();
         let url = page.map_or_else(
-            || format!("{}/api/bot/pages", self.url),
-            |page| format!("{}/api/bot/pages/{page}", self.url),
+            || format!("{}{}", self.url, endpoints::BOT_PAGES),
+            |page| format!("{}{}", self.url, endpoints::bot_pages_by_page(page)),
         );
         let mut request = self
             .request(reqwest::Method::POST, url)
@@ -611,21 +615,24 @@ impl BotSession {
             .and_then(std::ffi::OsStr::to_str)
             .with_context(|| format!("{} has no usable file name", path.display()))?;
         let response = accepted(
-            self.request(reqwest::Method::POST, format!("{}/api/bot/files", self.url))
-                .query(&[
-                    ("name", name),
-                    (
-                        "media_type",
-                        neha::file::media_type_for(&path.to_string_lossy()),
-                    ),
-                ])
-                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                .header(reqwest::header::CONTENT_LENGTH, len)
-                .bearer_auth(&self.token)
-                .body(body)
-                .send()
-                .await
-                .context(SPACE_UNREACHABLE)?,
+            self.request(
+                reqwest::Method::POST,
+                format!("{}{}", self.url, endpoints::BOT_FILES),
+            )
+            .query(&[
+                ("name", name),
+                (
+                    "media_type",
+                    neha::file::media_type_for(&path.to_string_lossy()),
+                ),
+            ])
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, len)
+            .bearer_auth(&self.token)
+            .body(body)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
         )
         .await?;
         response

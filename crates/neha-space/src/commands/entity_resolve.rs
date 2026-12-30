@@ -18,7 +18,7 @@ use neha_record::state::{ContainerKind, State, StateAccess as _, StateRef, TaskV
 use neha_record::store::StoreReader;
 use neha_record::store::read::ThreadSnapshot;
 
-use crate::commands::board::group_read;
+use crate::commands::authority::group_read;
 use crate::error::ApiError;
 use crate::identity::Account;
 

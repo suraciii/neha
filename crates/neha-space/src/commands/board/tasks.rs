@@ -657,10 +657,7 @@ async fn create_task(
         && let Some(source_chat) = source_chat
     {
         let card_message = Id::new();
-        let card_title = crate::commands::runs::self_containers::fallback_task_card_title(
-            title.as_deref(),
-            &text,
-        );
+        let card_title = neha::record::fallback_task_card_title(title.as_deref(), &text);
         let card_input = serde_json::to_value(neha::record::TaskCardReference {
             task,
             group,
@@ -1614,7 +1611,7 @@ pub(in crate::commands) async fn task_cancel(
         })
         .map_err(json_error)?;
         let mut drafts = if let Some(run) = &active {
-            crate::commands::runs::stop_end_events(context.core, run).await?
+            crate::commands::cleanup::stop_end_events(context.core, run).await?
         } else {
             Vec::new()
         };
@@ -1980,7 +1977,7 @@ pub(in crate::commands) async fn task_set_state(
         })
         .map_err(json_error)?;
         let mut drafts = if let Some(run) = &active {
-            crate::commands::runs::stop_end_events(context.core, run).await?
+            crate::commands::cleanup::stop_end_events(context.core, run).await?
         } else {
             Vec::new()
         };

@@ -2045,7 +2045,7 @@ async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
         &HashMap::new(),
     )
     .unwrap();
-    assert_eq!(owner_view["working_dir"], json!("Scout"));
+    assert_eq!(owner_view.bot.working_dir.as_deref(), Some("Scout"));
     let other = Id::new();
     let shared_view = viewed_bot(
         &state,
@@ -2057,13 +2057,13 @@ async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
     )
     .unwrap();
     assert!(
-        shared_view.get("working_dir").is_none(),
-        "another reader never sees the folder: {shared_view}"
+        shared_view.bot.working_dir.is_none(),
+        "another reader never sees the folder: {shared_view:?}"
     );
-    assert_eq!(owner_view["owner_memory_count"], json!(0));
-    assert_eq!(owner_view["uses_personal_model"], json!(false));
-    assert!(shared_view.get("owner_memory_count").is_none());
-    assert!(shared_view.get("uses_personal_model").is_none());
+    assert_eq!(owner_view.bot.owner_memory_count, Some(0));
+    assert_eq!(owner_view.bot.uses_personal_model, Some(false));
+    assert!(shared_view.bot.owner_memory_count.is_none());
+    assert!(shared_view.bot.uses_personal_model.is_none());
 }
 #[tokio::test]
 async fn an_ssh_computer_never_shows_a_local_locked_folder() {
@@ -2699,8 +2699,8 @@ async fn owner_bot_view_counts_owner_memories_and_reports_personal_model() {
             &counts,
         )
         .unwrap();
-        assert!(other_view.get("owner_memory_count").is_none());
-        assert!(other_view.get("uses_personal_model").is_none());
+        assert!(other_view.bot.owner_memory_count.is_none());
+        assert!(other_view.bot.uses_personal_model.is_none());
     }
 }
 

@@ -1,16 +1,26 @@
 //! A Chat can propose exactly one HTTP endpoint. Only preflight contacts it;
 //! the Bot update rebuilds the approved bytes and owns the only append.
 
-use neha::record::{McpServerAdded, PinnedMcpUrlApproval};
+use std::collections::BTreeMap;
+
+use neha::id::Id;
+use neha::plugin::{UrlPluginInput, UrlPreviewRequest};
+use neha::record::{Author, EventDraft, EventKind, McpScope, McpServerAdded, PinnedMcpUrlApproval};
 use neha_loop::tools::InstallMcpUrlArgs;
 use neha_record::state::McpServerView;
+use serde_json::{Value, json};
 
-use super::*;
-use crate::commands::PluginsEnv;
-use crate::commands::bot_capabilities::{AppliedCapabilities, mcp_connected};
-use crate::commands::remote_mcp_url::{
+use super::PluginsEnv;
+use super::mcp_discovery::{AppliedCapabilities, mcp_connected};
+use super::plugins::{
+    PreparedInstall, plan_package_install, prepare_install, read_url_plugin, resolve_url_plugin,
+};
+use super::remote_mcp_url::{
     check_mcp_allowed_domain, check_url_policy, clean_preview_text, discovery_error,
 };
+use crate::error::ApiError;
+use crate::identity::Account;
+use crate::plugins::{normalize_plugin_name, url_source_identity};
 use crate::seam::DeploymentPluginSnapshot;
 
 fn is_local_name(host: &str) -> bool {
@@ -18,7 +28,7 @@ fn is_local_name(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost")
 }
 
-pub(in crate::commands) async fn policy(
+pub(super) async fn policy(
     context: &PluginsEnv<'_>,
     url: &str,
 ) -> Result<DeploymentPluginSnapshot, ApiError> {
@@ -147,7 +157,7 @@ fn lookup(
 }
 
 /// No approval is necessary only for a completely read-only repeat.
-pub(in crate::commands) async fn preflight(
+pub(super) async fn preflight(
     context: &PluginsEnv<'_>,
     acting: Id,
     bot: Id,
@@ -270,7 +280,7 @@ impl Existing {
 }
 
 /// Runs under the same roles, management, and library locks as a Bot update.
-pub(in crate::commands) async fn already_bound(
+pub(super) async fn already_bound(
     context: &PluginsEnv<'_>,
     account: &Account,
     bot: Id,
@@ -285,18 +295,18 @@ pub(in crate::commands) async fn already_bound(
         .await
 }
 
-pub(in crate::commands) struct PreparedUrlPlugin {
+pub(super) struct PreparedUrlPlugin {
     pin: PinnedMcpUrlApproval,
     install: Option<PreparedInstall>,
 }
 
 impl PreparedUrlPlugin {
-    pub(in crate::commands) fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         &self.pin.name
     }
 
     /// Reconstruct the exact package without probing again or accepting headers.
-    pub(in crate::commands) fn new(
+    pub(super) fn new(
         pin: PinnedMcpUrlApproval,
         args: &InstallMcpUrlArgs,
         primary: Id,
@@ -331,7 +341,7 @@ impl PreparedUrlPlugin {
 
     /// The caller holds the Bot and library locks. Never replace a package or
     /// enable another component whose name happened to match the approved one.
-    pub(in crate::commands) async fn apply(
+    pub(super) async fn apply(
         &self,
         context: &PluginsEnv<'_>,
         account: &Account,

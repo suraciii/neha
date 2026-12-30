@@ -12,14 +12,16 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpScope, SkillLibrary};
 use neha_loop::tools::normalize_capability_names;
 use neha_record::state::{McpServerView, PluginView, SkillView};
-use neha_record_sql::store::SecretWrite;
 use serde_json::{Value, json};
 
 use crate::config::OAuthClientConfig;
 use crate::error::ApiError;
 use crate::identity::Account;
 
-use super::plugins::{InstalledOfficial, OfficialInstall, install_official, read_official_install};
+use super::mcp_discovery::AppliedCapabilities;
+use super::official_install::{
+    InstalledOfficial, OfficialInstall, install_official, read_official_install,
+};
 use super::{BotsEnv, replay_owned};
 
 /// The Plugins and Skills one Bot creation or update asks to change.
@@ -56,7 +58,7 @@ enum PreparedPlugin {
 /// The read-only work a capability call does before it takes any global lock.
 pub(super) struct PreparedCapabilities {
     /// A single URL-only installation, never resolved through the official catalog.
-    pub(super) mcp_url: Option<Box<super::plugins::conversation::PreparedUrlPlugin>>,
+    pub(super) mcp_url: Option<Box<super::mcp_url_plugin::PreparedUrlPlugin>>,
     /// The official packages that may need installing, by requested name.
     official: HashMap<String, PreparedPlugin>,
     /// The Deployment OAuth clients used to judge whether a server needs sign-in.
@@ -107,24 +109,6 @@ pub(super) async fn prepare_capabilities(
         official,
         oauth_clients,
     })
-}
-
-/// What applying one capability request contributes to its caller's append.
-pub(super) struct AppliedCapabilities {
-    /// Official package install events, before the Bot's own events.
-    pub(super) install_drafts: Vec<EventDraft>,
-    /// The Bot's component enablement and disablement events.
-    pub(super) component_drafts: Vec<EventDraft>,
-    /// Credentials that leave atomically with replaced servers.
-    pub(super) secret_writes: Vec<SecretWrite>,
-    /// The capability fields the command's answer carries.
-    pub(super) result: Value,
-    /// Whether the call installed an official package.
-    pub(super) installed_any: bool,
-    /// The Bot's enabled Skills after this call.
-    pub(super) skills: Vec<Id>,
-    /// The Bot's enabled MCP servers after this call.
-    pub(super) mcps: Vec<Id>,
 }
 
 /// One installed package's Skill and MCP component identifiers.
@@ -826,35 +810,6 @@ fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
     if !items.contains(&item) {
         items.push(item);
     }
-}
-
-/// Returns whether one MCP server already has what it needs to be reached.
-///
-/// A server that needs no sign-in is connected; one that declares a sign-in or
-/// has a configured OAuth client is connected once the Space or the acting
-/// User holds a credential for it. When the Deployment snapshot could not be
-/// read, an unproven server is reported unconnected unless a credential is
-/// stored, so a failed read never claims a sign-in server is ready.
-pub(super) async fn mcp_connected(
-    secrets: &crate::secrets::Secrets,
-    server: &McpServerView,
-    acting: Id,
-    oauth_clients: Option<&[OAuthClientConfig]>,
-) -> Result<bool, ApiError> {
-    if let Some(oauth_clients) = oauth_clients
-        && !crate::mcp::anonymous_requires_sign_in(server, oauth_clients)
-    {
-        return Ok(true);
-    }
-    let personal = secrets
-        .has_mcp_credential(server.server, Some(acting))
-        .await
-        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let space = secrets
-        .has_mcp_credential(server.server, None)
-        .await
-        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    Ok(personal || space)
 }
 
 /// Returns the outcome a capability-bearing management call replays, when one

@@ -396,7 +396,7 @@ impl BotHost for CommandPlane {
         name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<(neha::record::PinnedMcpUrlApproval, String)>, BotError>> {
         Box::pin(async move {
-            super::plugins::conversation::preflight(
+            super::mcp_url_plugin::preflight(
                 &self.dispatch_context(Id::new()).plugins_env(),
                 acting,
                 bot,

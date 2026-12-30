@@ -454,7 +454,7 @@ pub struct InstalledPlugin {
     /// The source its installation record names.
     pub source: String,
     /// The exact index, repository, or directory identity its record names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub source_identity: Option<String>,
     /// Whether the Space offers it.
@@ -465,7 +465,7 @@ pub struct InstalledPlugin {
     pub skills: Vec<InstalledPluginSkill>,
     /// The package's icon as a data URL, when its stored archive declares a
     /// readable one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub icon: Option<String>,
 }

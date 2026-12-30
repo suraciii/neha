@@ -12,7 +12,7 @@ use neha::id::Id;
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_record::state::{State, StateRef, UserView};
+use neha_record::state::{State, StateAccess as _, StateRef, UserView};
 
 /// Returns the Space's Users in the order they joined.
 pub(super) fn members(state: &State) -> impl Iterator<Item = &UserView> {
@@ -115,6 +115,15 @@ pub(crate) fn require_flag(
         FlagStage::Ops => {
             Err(ApiError::forbidden("this feature is disabled").with_wire_code("feature_disabled"))
         }
+    }
+}
+
+/// Checks that `account` may read `group` (a Group or a Board).
+pub(crate) fn group_read(state: &State, group: Id, account: Id) -> Result<(), ApiError> {
+    if state.is_threaded_container(group) && state.reads_container(group, account) {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such Group or Board"))
     }
 }
 
