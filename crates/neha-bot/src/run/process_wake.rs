@@ -405,9 +405,8 @@ pub async fn enqueue(
             let matching: Vec<_> = tasks
                 .into_iter()
                 .filter(|task| {
-                    neha_record::state::task_chain::is_bound(task.state)
+                    neha_record::state::task_chain::is_bound_task(task)
                         && task.claimed_by == Some(row.bot_id)
-                        && task.active_run.is_some()
                 })
                 .collect();
             if matching.len() == 1

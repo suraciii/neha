@@ -1994,6 +1994,16 @@ mod tests {
                 .await
                 .unwrap();
         }
+        if version < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE tasks DROP COLUMN state_reason")
+                .execute(&mut *source)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE tasks DROP COLUMN state_history_json")
+                .execute(&mut *source)
+                .await
+                .unwrap();
+        }
         if version < neha::schema::WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id")
                 .execute(&mut *source)
@@ -2406,6 +2416,7 @@ mod tests {
             "missing-v68",
             "missing-v79",
             "missing-v80",
+            "missing-v81",
             "missing-starter-prompts-column",
             "missing-finished-at",
             "token-nonunique",
@@ -2673,6 +2684,21 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                "missing-v81" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE tasks DROP COLUMN state_reason")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE tasks DROP COLUMN state_history_json")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
                 "missing-starter-prompts-column" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
@@ -2775,12 +2801,13 @@ mod tests {
                     | "missing-v68"
                     | "missing-v79"
                     | "missing-v80"
+                    | "missing-v81"
                     | "missing-starter-prompts-column"
             ) {
                 assert!(
                     message.contains("migrate-schema --expand")
                         && message.contains(
-                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80 objects"
+                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81 objects"
                         ),
                     "{case}: {error}"
                 );

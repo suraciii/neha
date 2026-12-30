@@ -1067,6 +1067,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             task: parked_view.task,
             state: neha::record::TaskState::Ready,
             title: Some("Implement unified Group/Board".to_owned()),
+            reason: None,
         })
         .await
         .unwrap();
@@ -1081,6 +1082,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             task: parked_view.task,
             state: neha::record::TaskState::Draft,
             title: None,
+            reason: None,
         })
         .await
         .unwrap();
@@ -1169,6 +1171,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         attached_view.task,
         neha::record::TaskState::Ready,
         Some("Caching rollout".to_owned()),
+        None,
         None,
     )
     .await
@@ -1269,6 +1272,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         neha::record::TaskState::Ready,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1337,6 +1341,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             neha::record::TaskState::Draft,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1403,6 +1408,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
                 task: parked_view.task,
                 state: neha::record::TaskState::Ready,
                 title: None,
+                reason: None,
             })
             .await
             .is_err(),
@@ -1930,6 +1936,7 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         neha::record::TaskState::Draft,
         None,
         None,
+        None,
     )
     .await
     .expect_err("revoked Bot must not change Task state");
@@ -2008,6 +2015,7 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         neha::record::TaskState::Ready,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2045,6 +2053,7 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         neha::record::TaskState::Ready,
         Some("Docs pass".to_owned()),
         Some(scope.helper),
+        None,
     )
     .await
     .unwrap();
@@ -2222,4 +2231,272 @@ async fn vault_listing_and_attention_include_thread_for_board_and_omit_for_chat(
 
 fn done_id_string(id: Id) -> String {
     id.to_string()
+}
+
+/// T5/T6/T7/T8: explicit completion, the Bot gate, unbound blocked reply, and
+/// task_list vs task_show history payloads.
+mod honest_lifecycle {
+    use super::*;
+    use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    async fn create_ready(scope: &TaskSpace, needs: Vec<Id>) -> (Id, Id) {
+        let created = scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: None,
+                text: "Ship the release".to_owned(),
+                state: None,
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs,
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+        let root: Id = serde_json::from_value(created["message"].clone()).unwrap();
+        (task, root)
+    }
+
+    async fn task_view(scope: &TaskSpace, task: Id) -> TaskView {
+        scope
+            .space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task exists")
+    }
+
+    #[tokio::test]
+    async fn bot_task_complete_refuses_while_background_process_runs_and_completes_after() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        let run = scope.run_in(scope.group).await;
+        let computer = {
+            let state = scope.space.plane.state.read().unwrap();
+            state.bots[&scope.scout].computer
+        };
+        let owner_key =
+            neha_bot::process_events::owner_key(scope.group, Some(root), scope.owner.id);
+        let row = |notify_on_exit: bool, status: BackgroundProcessStatus| BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-complete".to_owned(),
+            bot_id: scope.scout,
+            chat_id: scope.group,
+            thread_id: Some(root),
+            origin_message_id: root,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: scope.owner.id,
+            owner_key: owner_key.clone(),
+            label: "codex · release".to_owned(),
+            command_summary: "codex exec 'release'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        };
+        scope
+            .space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(row(true, BackgroundProcessStatus::Running))
+            .await
+            .unwrap();
+        let before = task_view(&scope, task).await;
+        let refused = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            task,
+            Some("done".to_owned()),
+        )
+        .await
+        .expect_err("a running notify_on_exit process must refuse task_complete");
+        assert!(
+            refused.test_message().contains("cannot complete Task")
+                && refused.test_message().contains("background process"),
+            "{}",
+            refused.test_message()
+        );
+        assert_eq!(task_view(&scope, task).await.state, before.state);
+
+        scope
+            .space
+            .plane
+            .store
+            .processes()
+            .mark_background_process_exited(computer, "bg-complete".to_owned(), Some(0), 2_000)
+            .await
+            .unwrap();
+        let (result, _queued) = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            task,
+            Some("delivered".to_owned()),
+        )
+        .await
+        .expect("completion succeeds once no child work remains");
+        assert_eq!(result["state"], json!("completed"));
+        let done = task_view(&scope, task).await;
+        assert_eq!(done.state, neha::record::TaskState::Completed);
+        assert_eq!(done.state_reason.as_deref(), Some("delivered"));
+        let last = done.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::Bot);
+        assert_eq!(last.reason.as_deref(), Some("delivered"));
+    }
+
+    #[tokio::test]
+    async fn explicit_completion_unlocks_dependents_and_human_complete_records_user_source() {
+        let scope = TaskSpace::open().await;
+        let (upstream, _) = create_ready(&scope, Vec::new()).await;
+        let (downstream, _) = create_ready(&scope, vec![upstream]).await;
+        assert_eq!(
+            task_view(&scope, downstream).await.state,
+            neha::record::TaskState::Waiting
+        );
+        let run = scope.run_in(scope.group).await;
+        crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            upstream,
+            Some("upstream delivered".to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            task_view(&scope, upstream).await.state,
+            neha::record::TaskState::Completed
+        );
+        let unlocked = task_view(&scope, downstream).await;
+        assert!(
+            matches!(
+                unlocked.state,
+                neha::record::TaskState::Ready | neha::record::TaskState::Claimed
+            ),
+            "completing upstream unlocks its dependent: {:?}",
+            unlocked.state
+        );
+
+        let (manual, _) = create_ready(&scope, Vec::new()).await;
+        let result = scope
+            .user(CommandCall::TaskComplete {
+                task: manual,
+                summary: Some("checked by owner".to_owned()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result["state"], json!("completed"));
+        let done = task_view(&scope, manual).await;
+        assert_eq!(done.state, neha::record::TaskState::Completed);
+        let last = done.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::User);
+        assert_eq!(last.reason.as_deref(), Some("checked by owner"));
+    }
+
+    #[tokio::test]
+    async fn unbound_blocked_survives_unrelated_settle_and_user_reply_auto_unblocks() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        let blocked = scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("待拍板 D1–D2".to_owned()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(blocked["state"], json!("blocked"));
+        let view = task_view(&scope, task).await;
+        assert_eq!(view.state, neha::record::TaskState::Blocked);
+        assert_eq!(view.active_run, None);
+        assert_eq!(view.state_reason.as_deref(), Some("待拍板 D1–D2"));
+        // A restart/background settle pass must leave an unbound blocked Task
+        // untouched (is_bound_task checks active_run).
+        assert!(
+            !crate::board::settle_thread_tasks(&scope.space.plane.store, scope.group, root)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Blocked
+        );
+        // A User reply in the Task's Thread atomically lifts it to in_progress.
+        scope
+            .user(CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: scope.group,
+                text: "D1–D2 已拍板，继续".to_owned(),
+                file: None,
+                files: Vec::new(),
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: Some(root),
+                in_flight_mode: None,
+                app_context: Vec::new(),
+                locale: None,
+            }))
+            .await
+            .unwrap();
+        let resumed = task_view(&scope, task).await;
+        assert_eq!(resumed.state, neha::record::TaskState::InProgress);
+        let last = resumed.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::User);
+        assert_eq!(last.from, Some(neha::record::TaskState::Blocked));
+        assert_eq!(last.to, neha::record::TaskState::InProgress);
+    }
+
+    #[tokio::test]
+    async fn task_list_omits_history_while_task_show_returns_it() {
+        let scope = TaskSpace::open().await;
+        let (task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let listed = scope
+            .user(CommandCall::TaskList {
+                group: Some(scope.group),
+                board: None,
+                after_task: None,
+                limit: None,
+            })
+            .await
+            .unwrap();
+        let rows = listed.as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["task"] == json!(task))
+            .expect("the listed Task");
+        assert!(row.get("state_history").is_none(), "task_list stays flat");
+        assert_eq!(row["state_reason"], json!("done"));
+        let shown = scope.user(CommandCall::TaskShow { task }).await.unwrap();
+        let history = shown["state_history"].as_array().unwrap();
+        assert!(!history.is_empty());
+        assert_eq!(history.last().unwrap()["source"], json!("user"));
+        assert_eq!(history.last().unwrap()["to"], json!("completed"));
+    }
 }

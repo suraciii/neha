@@ -832,6 +832,17 @@ pub(crate) const V79_SCHEMA: &[&str] =
 pub(crate) const V80_SCHEMA: &[&str] =
     &["ALTER TABLE space_settings ADD COLUMN IF NOT EXISTS limits_json TEXT"];
 
+/// The additive schema 81 `tasks.state_reason` and `tasks.state_history_json`
+/// columns, also used by `--expand` and convergence.
+///
+/// Both columns are nullable: a schema 80 writer keeps its explicit column
+/// lists, and a schema-81 writer fills them only once `min_reader_version`
+/// reaches 81.
+pub(crate) const V81_SCHEMA: &[&str] = &[
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS state_reason TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS state_history_json TEXT",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1051,6 +1062,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V80_SCHEMA {
+        push(statement);
+    }
+    for statement in V81_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

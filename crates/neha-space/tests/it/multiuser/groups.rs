@@ -1964,7 +1964,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         .iter()
         .find(|task| task["task"] == json!(second_task))
         .unwrap();
-    assert_eq!(second["state"], "completed");
+    assert_eq!(second["state"], "in_progress");
     let third = command(
         &mut fixture.owner,
         CommandCall::TaskCreate {

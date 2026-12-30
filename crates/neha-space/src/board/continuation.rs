@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use neha::id::Id;
 use neha::record::{
     Author, ControlAnswer, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TaskState,
-    TaskStateChanged,
+    TaskStateChanged, TaskTransitionSource,
 };
 
 use neha_record::state::task_chain::{self, Relation, TaskChain};
@@ -71,6 +71,12 @@ pub(crate) struct Snapshot {
     pub(crate) budget_exhausted: Option<u32>,
     /// Whether the claim walk read every Run it needed.
     pub(crate) resolved: bool,
+    /// Whether the binding Run (or a participant of the claim) hit an expired
+    /// confirmation or prompt.
+    pub(crate) expired_wait: bool,
+    /// Whether schema 81 writes (`InProgress`, unbound `Blocked`, `source`)
+    /// are allowed right now. False during a PostgreSQL rolling upgrade.
+    pub(crate) honest_writable: bool,
 }
 
 impl Snapshot {
@@ -223,16 +229,31 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
         claim(&mut steps);
         return steps;
     }
-    // A completion is the one settlement a `blocked` Task cannot reach
-    // directly: the migration table takes it through `claimed`.
+    // A binding Run that succeeded without explicit completion settles into
+    // the silent between-Runs state; only an expired confirmation turns it
+    // into an unbound `blocked` Task that asks the person to reply.
+    let settle_state = if snapshot.expired_wait {
+        TaskState::Blocked
+    } else {
+        TaskState::InProgress
+    };
+    if !snapshot.honest_writable {
+        return Vec::new();
+    }
     let mut steps = Vec::new();
     claim(&mut steps);
     steps.push(Step::Settle {
-        state: TaskState::Completed,
-        reason: None,
+        state: settle_state,
+        reason: snapshot
+            .expired_wait
+            .then(|| EXPIRED_WAIT_REASON.to_owned()),
     });
     steps
 }
+
+/// The reason an expired confirmation leaves on a Task that falls back to an
+/// unbound `blocked` state.
+pub(crate) const EXPIRED_WAIT_REASON: &str = "confirmation expired; reply to resume";
 
 /// Steps that settle a Task, passing through `claimed` when the Task is
 /// `blocked` and only a completion needs the intermediate claim.
@@ -258,14 +279,25 @@ pub(crate) fn stays_blocked(snapshot: &Snapshot) -> bool {
 ///
 /// The state repeats what the Task already holds, which is what makes the
 /// record readable as a hold rather than a transition.
-pub(crate) fn hold_draft(task: &TaskView, chain: &TaskChain) -> Result<EventDraft, StoreError> {
+pub(crate) fn hold_draft(
+    task: &TaskView,
+    chain: &TaskChain,
+    writable: bool,
+) -> Result<EventDraft, StoreError> {
     let bot = task
         .claimed_by
         .ok_or_else(|| StoreError::Corrupt("a bound Task names its Bot".to_owned()))?;
     let binding = chain
         .bound()
         .ok_or_else(|| StoreError::Corrupt("a bound Task names its binding".to_owned()))?;
-    bound_change(task, bot, TaskState::Blocked, Some(binding), None)
+    bound_change(
+        task,
+        bot,
+        TaskState::Blocked,
+        Some(binding),
+        None,
+        writable.then_some(TaskTransitionSource::Runtime),
+    )
 }
 
 /// Reads one Task's continuation snapshot.
@@ -347,6 +379,8 @@ pub(crate) async fn snapshot(
     let delivery = delivery_candidate(task, &chain, batch);
     let undelivered = undelivered_results(store, state, &chain, batch).await?;
     let active_background = active_background_processes(store, task, &chain).await?;
+    let expired_wait = claim_expired_waits(store, state, &chain).await?;
+    let honest_writable = store.task_status_honesty_writable().await?;
     let process_wake = {
         let state = state.read().map_err(|_| {
             neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
@@ -363,7 +397,62 @@ pub(crate) async fn snapshot(
         delivery,
         process_wake,
         budget_exhausted: None,
+        expired_wait,
+        honest_writable,
     })
+}
+
+/// Whether any participant of the claim hit an expired Approval, Question, or
+/// Credential request.
+async fn claim_expired_waits(
+    store: &dyn neha_record_sql::store::RecordBackend,
+    state: &SharedState,
+    chain: &TaskChain,
+) -> Result<bool, neha_record_sql::store::StoreError> {
+    let run_ids: Vec<Id> = {
+        let state = state.read().map_err(|_| {
+            neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
+        })?;
+        chain
+            .claim
+            .iter()
+            .chain(chain.children.iter())
+            .copied()
+            .chain(
+                state
+                    .runs
+                    .values()
+                    .filter(|run| chain.continues_claim(run))
+                    .map(|run| run.id),
+            )
+            .collect()
+    };
+    if run_ids.is_empty() {
+        return Ok(false);
+    }
+    {
+        let state = state.read().map_err(|_| {
+            neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
+        })?;
+        if state
+            .questions
+            .values()
+            .any(|question| run_ids.contains(&question.run) && question.expired)
+        {
+            return Ok(true);
+        }
+    }
+    let reader = store.reader();
+    let questions = reader.questions_for_runs(&run_ids).await?;
+    if questions.iter().any(|question| question.expired) {
+        return Ok(true);
+    }
+    let approvals = reader.latest_approvals_for_runs(&run_ids).await?;
+    if approvals.values().any(|approval| approval.expired) {
+        return Ok(true);
+    }
+    let vault_requests = reader.vault_requests_for_runs(&run_ids).await?;
+    Ok(vault_requests.iter().any(|request| request.expired))
 }
 
 /// `W`: whether a participant still waits for a person the batch has not
@@ -668,18 +757,26 @@ pub(crate) fn is_bound(state: TaskState) -> bool {
 pub(crate) fn drafts(
     task: &TaskView,
     steps: &[Step],
+    writable: bool,
 ) -> Result<Vec<EventDraft>, neha_record_sql::store::StoreError> {
     let Some(bot) = task.claimed_by else {
         return Ok(Vec::new());
     };
+    let source = writable.then_some(TaskTransitionSource::Runtime);
     let mut drafts = Vec::new();
     for step in steps {
         let draft = match step {
-            Step::Block => bound_change(task, bot, TaskState::Blocked, task.active_run, None)?,
-            Step::Claim => bound_change(task, bot, TaskState::Claimed, task.active_run, None)?,
-            Step::Bind(run) => bound_change(task, bot, TaskState::Claimed, Some(*run), None)?,
+            Step::Block => {
+                bound_change(task, bot, TaskState::Blocked, task.active_run, None, source)?
+            }
+            Step::Claim => {
+                bound_change(task, bot, TaskState::Claimed, task.active_run, None, source)?
+            }
+            Step::Bind(run) => {
+                bound_change(task, bot, TaskState::Claimed, Some(*run), None, source)?
+            }
             Step::Settle { state, reason } => {
-                bound_change(task, bot, *state, None, reason.clone())?
+                bound_change(task, bot, *state, None, reason.clone(), source)?
             }
         };
         drafts.push(draft);
@@ -694,6 +791,7 @@ fn bound_change(
     state: TaskState,
     run: Option<Id>,
     reason: Option<String>,
+    source: Option<TaskTransitionSource>,
 ) -> Result<EventDraft, neha_record_sql::store::StoreError> {
     let bound = is_bound(state);
     let data = serde_json::to_value(TaskStateChanged {
@@ -703,6 +801,7 @@ fn bound_change(
         bot: bound.then_some(bot),
         by: task.owner,
         reason,
+        source,
     })
     .map_err(|error| neha_record_sql::store::StoreError::Corrupt(error.to_string()))?;
     Ok(EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(task.owner))
@@ -759,6 +858,8 @@ mod tests {
             claimed_by: Some(binding.bot),
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         }
     }
 
@@ -780,6 +881,8 @@ mod tests {
             process_wake: None,
             budget_exhausted: None,
             resolved: true,
+            expired_wait: false,
+            honest_writable: true,
         }
     }
 
@@ -857,6 +960,95 @@ mod tests {
     }
 
     #[test]
+    fn a_succeeded_claim_settles_in_progress_and_never_completes() {
+        let mut state = State::default();
+        let binding = run(1, RunOrigin::BoardTask, None, false);
+        let task = task(&binding, TaskState::Claimed);
+        state.runs.insert(binding.id, binding);
+        let snapshot = Snapshot {
+            chain: state.task_chain(&task),
+            bound: Some(RunStatus::Succeeded),
+            waiting: false,
+            active_children: 0,
+            undelivered: 0,
+            delivery: None,
+            process_wake: None,
+            budget_exhausted: None,
+            resolved: true,
+            expired_wait: false,
+            honest_writable: true,
+        };
+        assert_eq!(
+            steps(&snapshot),
+            vec![Step::Settle {
+                state: TaskState::InProgress,
+                reason: None,
+            }]
+        );
+        // A bound Blocked Task passes through Claim first.
+        let blocked = TaskView {
+            state: TaskState::Blocked,
+            ..task.clone()
+        };
+        let blocked_snapshot = Snapshot {
+            chain: state.task_chain(&blocked),
+            ..snapshot.clone()
+        };
+        assert_eq!(
+            steps(&blocked_snapshot),
+            vec![
+                Step::Claim,
+                Step::Settle {
+                    state: TaskState::InProgress,
+                    reason: None,
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn an_expired_confirmation_settles_blocked_and_never_completes() {
+        let mut state = State::default();
+        let binding = run(1, RunOrigin::BoardTask, None, false);
+        let task = task(&binding, TaskState::Claimed);
+        state.runs.insert(binding.id, binding);
+        let snapshot = Snapshot {
+            chain: state.task_chain(&task),
+            bound: Some(RunStatus::Succeeded),
+            waiting: false,
+            active_children: 0,
+            undelivered: 0,
+            delivery: None,
+            process_wake: None,
+            budget_exhausted: None,
+            resolved: true,
+            expired_wait: true,
+            honest_writable: true,
+        };
+        assert_eq!(
+            steps(&snapshot),
+            vec![Step::Settle {
+                state: TaskState::Blocked,
+                reason: Some(EXPIRED_WAIT_REASON.to_owned()),
+            }]
+        );
+        // Drafts carry the runtime source and no binding for an unbound Blocked.
+        let drafts = drafts(&task, &steps(&snapshot), true).unwrap();
+        let value = &drafts[0].data;
+        assert_eq!(value["state"], "blocked");
+        assert_eq!(value["source"], "runtime");
+        assert!(value.get("run").is_none());
+        // During a rolling upgrade (schema 80 readers) the continuation waits.
+        assert!(
+            steps(&Snapshot {
+                honest_writable: false,
+                ..snapshot
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn an_unreadable_claim_settles_nothing() {
         let (state, task) = blocked_on_a_child();
         let mut snapshot = snapshot_with(&state, &task, Some(RunStatus::Failed), true);
@@ -884,6 +1076,8 @@ mod tests {
             process_wake: Some(wake),
             budget_exhausted: None,
             resolved: true,
+            expired_wait: false,
+            honest_writable: true,
         };
         assert_eq!(steps(&snapshot), vec![Step::Bind(wake)]);
 
@@ -974,6 +1168,8 @@ mod proptests {
                 active_run: Some(active_run),
                 created: neha::time::Timestamp::UNIX_EPOCH,
                 changed_seq: neha::seq::Seq::ZERO,
+                state_reason: None,
+                state_history: None,
             };
             let delivery = has_delivery.then(Id::new);
             let process_wake = has_process_wake.then(Id::new);
@@ -987,6 +1183,8 @@ mod proptests {
                 process_wake,
                 budget_exhausted,
                 resolved,
+                expired_wait: false,
+                honest_writable: true,
             };
             let result = steps(&snapshot);
 
@@ -1036,11 +1234,18 @@ mod proptests {
                 return Ok(());
             }
 
-            // Law 5: a succeeded binding NEVER settles Completed while active children,
-            // queued process wakes, or undelivered results remain, binds a verified delivery
-            // ahead of budget exhaustion when `undelivered > 0`, fails with a reason when
-            // delivery budget is exhausted, and binds a queued process wake otherwise.
+            // Law 5: a succeeded binding NEVER settles Completed; it settles
+            // InProgress (or an unbound Blocked on an expired wait), binds a
+            // verified delivery ahead of budget exhaustion when `undelivered > 0`,
+            // fails with a reason when delivery budget is exhausted, and binds a
+            // queued process wake otherwise.
             let settles_completed = result.iter().any(|s| matches!(s, Step::Settle { state: TaskState::Completed, .. }));
+            prop_assert!(!settles_completed, "continuation must never settle Completed");
+            let settles_honest = result.iter().any(|s| matches!(
+                s,
+                Step::Settle { state: TaskState::InProgress, .. }
+                    | Step::Settle { state: TaskState::Blocked, .. }
+            ));
             let binds_delivery = result.iter().any(|s| matches!(s, Step::Bind(_)));
             if let Some(d) = delivery
                 && undelivered > 0
@@ -1049,7 +1254,7 @@ mod proptests {
                     result.contains(&Step::Bind(d)),
                     "verified delivery must bind ahead of budget exhaustion"
                 );
-                prop_assert!(!settles_completed);
+                prop_assert!(!settles_honest);
                 if state_kind == TaskState::Blocked {
                     prop_assert_eq!(result.first(), Some(&Step::Claim));
                 }
@@ -1066,25 +1271,28 @@ mod proptests {
                 );
             } else if let Some(wake) = process_wake {
                 prop_assert!(result.contains(&Step::Bind(wake)));
-                prop_assert!(!settles_completed);
+                prop_assert!(!settles_honest);
                 if state_kind == TaskState::Blocked {
                     prop_assert_eq!(result.first(), Some(&Step::Claim));
                 }
             } else if undelivered > 0 {
-                prop_assert!(!settles_completed);
+                prop_assert!(!settles_honest);
                 prop_assert!(!binds_delivery);
             } else if active_children > 0 {
                 prop_assert!(
-                    !settles_completed,
-                    "premature Completed with active_children={}, undelivered={}",
+                    !settles_honest,
+                    "premature settle with active_children={}, undelivered={}",
                     active_children,
                     undelivered
                 );
                 prop_assert!(!binds_delivery);
             } else {
-                prop_assert!(settles_completed, "idle succeeded claim must settle Completed");
+                prop_assert!(
+                    result.iter().any(|s| matches!(s, Step::Settle { state: TaskState::InProgress, .. })),
+                    "idle succeeded claim must settle InProgress"
+                );
                 prop_assert!(!binds_delivery);
-                // A Blocked Task must pass through Claim before Completed.
+                // A Blocked Task must pass through Claim before settling.
                 if state_kind == TaskState::Blocked {
                     prop_assert_eq!(result.first(), Some(&Step::Claim));
                 }

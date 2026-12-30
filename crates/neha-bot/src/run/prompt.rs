@@ -12211,6 +12211,8 @@ mod tests {
             external_taint: None,
             created: Timestamp::now(),
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         };
 
         let draft = format_task_context(&make_task(TaskState::Draft, Some("Mobile\ndetails")))

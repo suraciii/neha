@@ -541,6 +541,7 @@ pub(super) fn build_bot_delete_drafts(
                 bot: None,
                 by: owner,
                 reason: Some("the Bot that claimed the Task was deleted".to_owned()),
+                source: Some(neha::record::TaskTransitionSource::User),
             })
             .map_err(crate::commands::json_error)?,
         ));

@@ -1421,6 +1421,7 @@ fn bot_task_view(task: neha_record::state::TaskView) -> neha_space_api::response
         tags: task.tags,
         needs: task.needs,
         created: task.created,
+        state_reason: task.state_reason,
     }
 }
 

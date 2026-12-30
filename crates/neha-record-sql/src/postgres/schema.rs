@@ -88,7 +88,7 @@ pub use upgrades::{
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
     v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
     v74_schema_present, v75_schema_present, v76_schema_present, v77_schema_present,
-    v78_schema_present, v79_schema_present, v80_schema_present,
+    v78_schema_present, v79_schema_present, v80_schema_present, v81_schema_present,
     verify_existing_space_objects_in_tx, verify_space_baseline_objects_in_tx,
 };
 
@@ -104,7 +104,8 @@ pub(super) use upgrades::{
     ensure_v62_schema, ensure_v63_schema, ensure_v64_schema, ensure_v65_schema, ensure_v66_schema,
     ensure_v68_schema, ensure_v69_schema, ensure_v70_schema, ensure_v71_schema, ensure_v72_schema,
     ensure_v73_schema, ensure_v74_schema, ensure_v75_schema, ensure_v76_schema, ensure_v77_schema,
-    ensure_v78_schema, ensure_v79_schema, ensure_v80_schema, initialize_convergence,
+    ensure_v78_schema, ensure_v79_schema, ensure_v80_schema, ensure_v81_schema,
+    initialize_convergence,
 };
 
 // The schema tests build `SchemaError::Database` through `super::SchemaError`.

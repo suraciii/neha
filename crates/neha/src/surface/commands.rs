@@ -613,12 +613,16 @@ pub enum CommandCall {
     TaskSetState {
         /// The Task.
         task: Id,
-        /// Target state (`draft` or `ready`).
+        /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
         state: TaskState,
         /// Optional updated title applied alongside the transition.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         title: Option<String>,
+        /// Why the Task enters `blocked` (1 to 160 characters, no control characters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reason: Option<String>,
     },
     /// Lists Tasks in a Group or Board.
     TaskList {
@@ -651,6 +655,15 @@ pub enum CommandCall {
     TaskReopen {
         /// The Task.
         task: Id,
+    },
+    /// Explicitly marks one Task completed.
+    TaskComplete {
+        /// The Task.
+        task: Id,
+        /// An optional short completion summary (1 to 160 characters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<String>,
     },
     /// Creates a Board.
     BoardCreate {

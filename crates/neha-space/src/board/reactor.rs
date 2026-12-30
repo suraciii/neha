@@ -25,11 +25,12 @@ use std::collections::{HashMap, HashSet};
 use neha::id::Id;
 use neha::record::{
     Author, ControlAnswer, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TaskState,
-    TaskStateChanged,
+    TaskStateChanged, TaskTransitionSource,
 };
 use serde_json::Value;
 
 use super::continuation::{self, Batch, QueuedRun, Step};
+use neha_record::state::task_chain;
 use neha_record::state::{SharedState, State, StateAccess, TaskChain, TaskView};
 use neha_record_sql::store::{CommitReactor, StoreError};
 
@@ -67,13 +68,12 @@ pub(crate) async fn derive_task_transitions(
         .filter(|draft| draft.kind == EventKind::TaskStateChanged)
         .filter_map(|draft| parse_id(&draft.data, "task"))
         .collect();
-    let mut completed: HashSet<Id> = HashSet::new();
 
     // What every Task this batch leaves without a working bound Run does next.
     let mut leading = Vec::new();
     let mut trailing = Vec::new();
     for task in affected_tasks(store, state, &batch).await? {
-        if transitioned.contains(&task.task) || !continuation::is_bound(task.state) {
+        if transitioned.contains(&task.task) || !task_chain::is_bound_task(&task) {
             continue;
         }
         let snapshot = continuation::snapshot(store, state, &task, &batch, &HashMap::new()).await?;
@@ -85,22 +85,15 @@ pub(crate) async fn derive_task_transitions(
                     .bound()
                     .is_some_and(|binding| batch.answered.contains(&binding))
             {
-                trailing.push(continuation::hold_draft(&task, &snapshot.chain)?);
+                trailing.push(continuation::hold_draft(
+                    &task,
+                    &snapshot.chain,
+                    snapshot.honest_writable,
+                )?);
             }
             continue;
         }
         transitioned.insert(task.task);
-        if steps.iter().any(|step| {
-            matches!(
-                step,
-                Step::Settle {
-                    state: TaskState::Completed,
-                    ..
-                }
-            )
-        }) {
-            completed.insert(task.task);
-        }
         leading.extend(
             step_drafts(
                 store,
@@ -109,8 +102,7 @@ pub(crate) async fn derive_task_transitions(
                 &snapshot.chain,
                 &batch,
                 &steps,
-                &mut transitioned,
-                &completed,
+                snapshot.honest_writable,
             )
             .await?,
         );
@@ -417,22 +409,9 @@ async fn step_drafts(
     chain: &TaskChain,
     batch: &Batch,
     steps: &[Step],
-    transitioned: &mut HashSet<Id>,
-    completed: &HashSet<Id>,
+    writable: bool,
 ) -> Result<Vec<EventDraft>, StoreError> {
-    let mut drafts = continuation::drafts(task, steps)?;
-    if steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::Settle {
-                state: TaskState::Completed,
-                ..
-            }
-        )
-    }) && let Some(bot) = task.claimed_by
-    {
-        drafts.extend(ready_dependents(store, task, bot, transitioned, completed).await?);
-    }
+    let mut drafts = continuation::drafts(task, steps, writable)?;
     let settling = steps.iter().any(|step| matches!(step, Step::Settle { .. }));
     if settling {
         // A settled claim leaves no participant working: the binding, every
@@ -525,12 +504,13 @@ fn cascade_except(
 }
 
 /// Builds the `ready` transitions a completed Task unlocks.
-pub(super) async fn ready_dependents(
+pub(crate) async fn ready_dependents(
     store: &dyn neha_record_sql::store::RecordBackend,
     task: &TaskView,
     bot: Id,
     transitioned: &mut HashSet<Id>,
     completed: &HashSet<Id>,
+    source: Option<TaskTransitionSource>,
 ) -> Result<Vec<EventDraft>, StoreError> {
     let reader = store.reader();
     let candidates = reader.waiting_dependents(task.group, task.task).await?;
@@ -573,6 +553,7 @@ pub(super) async fn ready_dependents(
             bot: None,
             by: owner,
             reason: None,
+            source,
         })
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         drafts.push(

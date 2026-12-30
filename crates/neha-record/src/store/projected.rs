@@ -947,6 +947,10 @@ impl ProjectedStore {
     pub async fn space_limits_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.space_limits_writable().await
     }
+
+    pub async fn task_status_honesty_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.task_status_honesty_writable().await
+    }
 }
 
 impl ProjectedStoreInner {

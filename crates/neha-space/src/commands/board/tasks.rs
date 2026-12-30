@@ -291,6 +291,36 @@ pub(crate) async fn require_unified_group_task_writable(
     Ok(())
 }
 
+/// Refuses schema-81 writes (`TaskState::InProgress`, an unbound `Blocked`, and
+/// `TaskStateChanged.source`) while a PostgreSQL rolling upgrade still has N-1
+/// Pods (`min_reader_version < 81`).
+pub(crate) async fn require_task_status_honesty_writable(
+    store: &neha_record_sql::store::ProjectedStore,
+) -> Result<(), ApiError> {
+    if !store
+        .task_status_honesty_writable()
+        .await
+        .map_err(store_error)?
+    {
+        return Err(ApiError::unavailable(
+            "this Space is mid-upgrade; finish migrate-schema --contract before using in-progress or blocked Task states",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn normalize_optional_reason(
+    reason: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let Some(raw) = reason else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim().to_owned();
+    neha::record::validate_task_reason(Some(&trimmed))
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    Ok(Some(trimmed))
+}
+
 pub(super) fn normalize_optional_title(title: Option<String>) -> Result<Option<String>, ApiError> {
     let Some(raw) = title else {
         return Ok(None);
@@ -1309,6 +1339,7 @@ pub(in crate::commands) async fn task_update(
                 bot: None,
                 by: owner,
                 reason: None,
+                source: Some(TaskTransitionSource::User),
             })
             .map_err(json_error)?,
         ));
@@ -1531,6 +1562,7 @@ async fn task_state(
                 bot: None,
                 by: account.id,
                 reason: None,
+                source: Some(TaskTransitionSource::User),
             })
             .map_err(json_error)?,
         )],
@@ -1699,6 +1731,7 @@ pub(in crate::commands) async fn task_cancel(
                     bot: None,
                     by: owner,
                     reason: None,
+                    source: Some(TaskTransitionSource::User),
                 })
                 .map_err(json_error)?,
             ),
@@ -1768,6 +1801,201 @@ pub(in crate::commands) async fn task_reopen(
     Ok(outcome)
 }
 
+/// Explicitly completes a Task on a User's behalf.
+///
+/// A bound Run and its claim participants stop cleanly in the same
+/// transaction, and downstream `needs` Tasks are unlocked and scheduled.
+pub(in crate::commands) async fn task_complete(
+    context: &BoardEnv<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    task_id: Id,
+    summary: Option<String>,
+) -> Result<Outcome, ApiError> {
+    let summary = normalize_optional_reason(summary)?;
+    require_task_status_honesty_writable(context.core.store).await?;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let group = load_managed_task(context.core.store, context.core.state, task_id, account)
+        .await?
+        .group;
+    let _group_lock = context.core.locks.groups().lock_many(&[group]).await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        drop(_group_lock);
+        return Ok(outcome);
+    }
+    loop {
+        let view =
+            load_managed_task(context.core.store, context.core.state, task_id, account).await?;
+        if view.state == TaskState::Canceled {
+            return Err(ApiError::invalid_argument(
+                "a canceled Task cannot be completed",
+            ));
+        }
+        if view.state == TaskState::Completed {
+            drop(_group_lock);
+            let result = serde_json::to_value(TaskStateResult {
+                task: task_id,
+                state: TaskState::Completed,
+            })
+            .map_err(json_error)?;
+            return Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        let result = serde_json::to_value(TaskStateResult {
+            task: task_id,
+            state: TaskState::Completed,
+        })
+        .map_err(json_error)?;
+        let mut transitioned = HashSet::new();
+        transitioned.insert(task_id);
+        let completed = HashSet::from([task_id]);
+        let mut drafts = Vec::new();
+        if let (Some(run_id), Some(bot)) = (
+            view.active_run,
+            view.claimed_by.or_else(|| {
+                view.active_run.and_then(|run| {
+                    context
+                        .core
+                        .state
+                        .read()
+                        .ok()
+                        .and_then(|state| state.runs.get(&run).map(|run| run.bot))
+                })
+            }),
+        ) {
+            let _gate = context.core.runs.gate(bot).await;
+            let binding_task =
+                load_managed_task(context.core.store, context.core.state, task_id, account).await?;
+            let (still_bound, active) = {
+                let state = context
+                    .core
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let active = state
+                    .runs
+                    .get(&run_id)
+                    .filter(|run| run.status.is_active())
+                    .cloned();
+                (binding_task.active_run == Some(run_id), active)
+            };
+            if !still_bound {
+                continue;
+            }
+            let chain =
+                resolve_claim(context.core.store, context.core.state, &binding_task).await?;
+            if let Some(run) = &active {
+                drafts.extend(crate::commands::runs::stop_end_events(context.core, run).await?);
+            }
+            let ended = active
+                .iter()
+                .map(|run| run.id)
+                .collect::<std::collections::HashSet<_>>();
+            let cascade_ids: Vec<Id> = {
+                let state = context
+                    .core
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                chain
+                    .ending_runs(&state)
+                    .into_iter()
+                    .filter(|id| !ended.contains(id))
+                    .collect()
+            };
+            let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+                &context.core.store.reader(),
+                context.core.state,
+                &cascade_ids,
+            )
+            .await
+            .map_err(store_error)?;
+            {
+                let state = context
+                    .core
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                drafts.extend(claim_cascade_drafts_except(
+                    &state,
+                    &chain,
+                    &ended,
+                    &pending_approvals,
+                ));
+            }
+        }
+        drafts.insert(
+            0,
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(account.id),
+                serde_json::to_value(TaskStateChanged {
+                    task: task_id,
+                    state: TaskState::Completed,
+                    run: None,
+                    bot: None,
+                    by: account.id,
+                    reason: summary.clone(),
+                    source: Some(TaskTransitionSource::User),
+                })
+                .map_err(json_error)?,
+            ),
+        );
+        drafts.extend(
+            crate::board::ready_dependents(
+                context.core.store.backend(),
+                &view,
+                account.id,
+                &mut transitioned,
+                &completed,
+                Some(TaskTransitionSource::User),
+            )
+            .await
+            .map_err(store_error)?,
+        );
+        let appended = append(
+            context.core.store,
+            account.id,
+            command_id,
+            fingerprint.clone(),
+            drafts,
+            Some(result.clone()),
+            None,
+        )
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.core.store, command_id).await;
+        }
+        crate::commands::cleanup::release_ended_executions(
+            context.core.runs,
+            context.computers.screens,
+            &appended.events,
+        );
+        if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
+            worker.clear_deferred_wakes_for_thread(view.group, view.thread);
+        }
+        drop(_group_lock);
+        let queued = schedule_ready(context, group).await?;
+        return Ok(Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued,
+            events: appended.events,
+        });
+    }
+}
+
 /// Moves a Task between `draft` (Backlog shaping/alignment) and `ready`
 /// (released for autonomous execution), optionally updating its readable title.
 pub(in crate::commands) async fn task_set_state(
@@ -1775,6 +2003,7 @@ pub(in crate::commands) async fn task_set_state(
     task_id: Id,
     target: TaskState,
     title: Option<String>,
+    reason: Option<String>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
         context,
@@ -1782,10 +2011,29 @@ pub(in crate::commands) async fn task_set_state(
         command_id,
         fingerprint,
     } = command;
-    check_backlog_state(Some(target))?;
+    if !matches!(
+        target,
+        TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked
+    ) {
+        return Err(ApiError::invalid_argument(
+            "Task state must be one of \"draft\", \"ready\", \"in_progress\", or \"blocked\"",
+        ));
+    }
     let title = normalize_optional_title(title)?;
+    let reason = normalize_optional_reason(reason)?;
+    if target == TaskState::Blocked && reason.is_none() {
+        return Err(ApiError::invalid_argument("a blocked Task needs a reason"));
+    }
+    if reason.is_some() && target != TaskState::Blocked {
+        return Err(ApiError::invalid_argument(
+            "a reason is only valid with state=\"blocked\"",
+        ));
+    }
     if target == TaskState::Draft || title.is_some() {
         require_unified_group_task_writable(context.core.store).await?;
+    }
+    if matches!(target, TaskState::InProgress | TaskState::Blocked) {
+        require_task_status_honesty_writable(context.core.store).await?;
     }
     if let Some(mut outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
@@ -1819,7 +2067,7 @@ pub(in crate::commands) async fn task_set_state(
                 TaskState::Claimed | TaskState::Blocked | TaskState::Canceled
             ) {
                 return Err(ApiError::invalid_argument(
-                    "only a draft, waiting, ready, completed, or failed Task can be set to ready",
+                    "only a draft, waiting, ready, in-progress, completed, or failed Task can be set to ready",
                 ));
             }
             {
@@ -1884,6 +2132,7 @@ pub(in crate::commands) async fn task_set_state(
                     bot: None,
                     by: account.id,
                     reason: None,
+                    source: Some(TaskTransitionSource::User),
                 },
             )?);
             let appended = append(
@@ -1908,6 +2157,87 @@ pub(in crate::commands) async fn task_set_state(
                 committed: appended.events.last().map(|event| event.seq),
                 result,
                 queued,
+                events: appended.events,
+            });
+        }
+
+        if matches!(target, TaskState::InProgress | TaskState::Blocked) {
+            if matches!(view.state, TaskState::Canceled) {
+                return Err(ApiError::invalid_argument(
+                    "a canceled Task cannot move to another state",
+                ));
+            }
+            if target == TaskState::Blocked && matches!(view.state, TaskState::Completed) {
+                return Err(ApiError::invalid_argument(
+                    "a completed Task cannot move directly to blocked",
+                ));
+            }
+            let result = serde_json::to_value(TaskStateResult {
+                task: task_id,
+                state: target,
+            })
+            .map_err(json_error)?;
+            let mut drafts = Vec::new();
+            if let Some(title) = title.clone() {
+                drafts.push(task_updated_event_draft(
+                    Author::User(account.id),
+                    None,
+                    TaskUpdated {
+                        task: task_id,
+                        title: Some(title),
+                        clear_title: None,
+                        clear_assignee: None,
+                        assignee: None,
+                        tags: None,
+                        needs: None,
+                    },
+                )?);
+            }
+            drafts.push(task_state_changed_event_draft(
+                Author::User(account.id),
+                None,
+                TaskStateChanged {
+                    task: task_id,
+                    state: target,
+                    run: None,
+                    bot: None,
+                    by: account.id,
+                    reason: if target == TaskState::Blocked {
+                        reason.clone()
+                    } else {
+                        None
+                    },
+                    source: Some(TaskTransitionSource::User),
+                },
+            )?);
+            let _ = &mut drafts;
+            let appended = append(
+                context.core.store,
+                account.id,
+                command_id,
+                fingerprint,
+                drafts,
+                Some(result.clone()),
+                None,
+            )
+            .await?;
+            if appended.existing {
+                drop(_group_lock);
+                return recorded_outcome(context.core.store, command_id).await;
+            }
+            drop(_group_lock);
+            if target == TaskState::InProgress {
+                return Ok(Outcome {
+                    committed: appended.events.last().map(|event| event.seq),
+                    result,
+                    queued: Vec::new(),
+                    events: appended.events,
+                });
+            }
+            return Ok(Outcome {
+                committed: appended.events.last().map(|event| event.seq),
+                result,
+                queued: Vec::new(),
                 events: appended.events,
             });
         }
@@ -1962,6 +2292,7 @@ pub(in crate::commands) async fn task_set_state(
                     bot: None,
                     by: account.id,
                     reason: None,
+                    source: Some(TaskTransitionSource::User),
                 },
             )?);
             let appended = append(
@@ -2077,6 +2408,7 @@ pub(in crate::commands) async fn task_set_state(
                 bot: None,
                 by: account.id,
                 reason: None,
+                source: Some(TaskTransitionSource::User),
             },
         )?);
         prefix.extend(drafts);

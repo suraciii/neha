@@ -4074,6 +4074,8 @@ fn task_row(id: Id, group: Id) -> TaskRow {
         title: None,
         external_taint: None,
         origin_message_id: None,
+        state_reason: None,
+        state_history_json: None,
     }
 }
 

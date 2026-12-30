@@ -608,6 +608,8 @@ pub struct TaskRow {
     pub title: Option<String>,
     pub external_taint: Option<i64>,
     pub origin_message_id: Option<String>,
+    pub state_reason: Option<String>,
+    pub state_history_json: Option<String>,
 }
 projection_row!(
     TaskRow,
@@ -629,7 +631,9 @@ projection_row!(
         needs_json,
         title,
         external_taint,
-        origin_message_id
+        origin_message_id,
+        state_reason,
+        state_history_json
     ]
 );
 

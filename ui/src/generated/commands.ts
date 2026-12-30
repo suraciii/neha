@@ -5697,6 +5697,7 @@ export type CommandResultMap = {
   task_show: TaskView;
   task_cancel: TaskStateResult;
   task_reopen: TaskStateResult;
+  task_complete: TaskStateResult;
   board_create: BoardResult;
   board_grant_set: BoardResult;
   board_grant_revoke: BoardResult;

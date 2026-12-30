@@ -509,6 +509,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("task_reopen").expect("the map answers task_reopen");
                 "task_reopen"
             }
+            CommandCall::TaskComplete { .. } => {
+                result_type("task_complete").expect("the map answers task_complete");
+                "task_complete"
+            }
             CommandCall::BoardCreate { .. } => {
                 result_type("board_create").expect("the map answers board_create");
                 "board_create"

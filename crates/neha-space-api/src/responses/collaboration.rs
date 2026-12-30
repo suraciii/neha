@@ -280,6 +280,10 @@ pub struct BotTaskView {
     pub needs: Vec<Id>,
     /// When it was created.
     pub created: Timestamp,
+    /// Why the Task is in its current state, when the transition gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state_reason: Option<String>,
 }
 
 /// The Tasks one Container holds, as a Bot's `neha task list` reads them.

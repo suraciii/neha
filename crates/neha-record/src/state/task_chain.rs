@@ -407,6 +407,15 @@ pub fn is_bound(state: TaskState) -> bool {
     matches!(state, TaskState::Claimed | TaskState::Blocked)
 }
 
+/// Whether a Task currently holds a bound claim with a live binding Run.
+///
+/// An unbound `Blocked` Task (`active_run == None`) has no claim to continue:
+/// treating it as bound would settle a Task waiting for a person.
+#[must_use]
+pub fn is_bound_task(task: &TaskView) -> bool {
+    task.active_run.is_some() && is_bound(task.state)
+}
+
 /// Whether one Run is part of a Board Task's claim by its own record: the Run
 /// that opened a claim, or a delivery Run that continued one.
 ///
@@ -439,7 +448,7 @@ pub fn may_touch_lane(
     let Some(task) = task else {
         return true;
     };
-    if is_bound(task.state) {
+    if is_bound_task(task) {
         let Some(chain) = chain else {
             return false;
         };
@@ -463,7 +472,7 @@ pub fn may_derive(run: &RunView, task: Option<&TaskView>, chain: Option<&TaskCha
     let Some(task) = task else {
         return true;
     };
-    if is_bound(task.state) {
+    if is_bound_task(task) {
         let Some(chain) = chain else {
             return false;
         };
@@ -517,6 +526,8 @@ mod tests {
             claimed_by: Some(ids.bot),
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         }
     }
 

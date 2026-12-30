@@ -45,8 +45,9 @@ mod data {
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
-        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_TASK_TITLE_CHARS, TaskCreated,
-        TaskState, TaskStateChanged, TaskUpdated, validate_task_title,
+        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_TASK_REASON_CHARS,
+        MAX_TASK_TITLE_CHARS, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource,
+        TaskUpdated, validate_task_reason, validate_task_title,
     };
     pub use group::{
         GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
@@ -88,17 +89,18 @@ pub use data::{
     MAX_BOARD_CANVAS_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES,
     MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES,
     MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS,
-    OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
-    OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
-    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
-    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
-    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    SubagentAnswered, TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered,
-    VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed, WebhookAuthMode, apply_outgoing_draft_override, parse_automation_time,
+    MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS,
+    MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
+    OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
+    PinnedMcpUrlApproval, PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision,
+    QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
+    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
+    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+    ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
+    TaskTransitionSource, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
+    apply_outgoing_draft_override, parse_automation_time, validate_task_reason,
     validate_task_title,
 };
 
@@ -861,7 +863,11 @@ impl EventKind {
                 data.validate()?;
                 EventData::TaskUpdated(data)
             }
-            Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
+            Self::TaskStateChanged => {
+                let data: TaskStateChanged = decode(data)?;
+                data.validate()?;
+                EventData::TaskStateChanged(data)
+            }
             Self::BoardCreated => {
                 let data: BoardCreated = decode(data)?;
                 data.validate()?;

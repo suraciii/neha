@@ -1292,6 +1292,11 @@ fn task_row(task: &TaskView) -> Result<TaskRow, ProjectionMaterializeError> {
         title: task.title.clone(),
         external_taint: task.external_taint.map(i64::from),
         origin_message_id: id(task.origin_message),
+        state_reason: task.state_reason.clone(),
+        state_history_json: match &task.state_history {
+            Some(history) => Some(text(history)?),
+            None => None,
+        },
     })
 }
 

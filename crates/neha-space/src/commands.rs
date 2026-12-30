@@ -67,8 +67,9 @@ pub(crate) use crate::commit::{
 pub(crate) use board::{
     BoardCreateInput, BoardRun, BoardWrite, TaskCreateOptions, attach_from_bot, board_archive,
     board_canvas_save, board_create, board_delete, board_grant, board_grant_landing, board_update,
-    create_from_bot, list_from_bot, plan_from_bot, schedule_container, schedule_for_bot,
-    schedule_ready_containers, set_state_from_bot, settle_from_bot, task_create_from_bot,
+    complete_from_bot, create_from_bot, list_from_bot, plan_from_bot, schedule_container,
+    schedule_for_bot, schedule_ready_containers, set_state_from_bot, settle_from_bot,
+    task_create_from_bot,
 };
 pub(crate) use page::read_library_pages;
 
@@ -669,6 +670,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::TaskSetState { .. }
         | CommandCall::TaskCancel { .. }
         | CommandCall::TaskReopen { .. }
+        | CommandCall::TaskComplete { .. }
         | CommandCall::BoardCreate { .. }
         | CommandCall::BoardGrantSet { .. }
         | CommandCall::BoardGrantRevoke { .. }

@@ -103,7 +103,12 @@ pub(super) async fn dispatch(
             )
             .await
         }
-        CommandCall::TaskSetState { task, state, title } => {
+        CommandCall::TaskSetState {
+            task,
+            state,
+            title,
+            reason,
+        } => {
             board::task_set_state(
                 CommandEnvelope {
                     context,
@@ -114,6 +119,7 @@ pub(super) async fn dispatch(
                 task,
                 state,
                 title,
+                reason,
             )
             .await
         }
@@ -129,6 +135,9 @@ pub(super) async fn dispatch(
         }
         CommandCall::TaskReopen { task } => {
             board::task_reopen(context, account, command_id, fingerprint, task).await
+        }
+        CommandCall::TaskComplete { task, summary } => {
+            board::task_complete(context, account, command_id, fingerprint, task, summary).await
         }
         CommandCall::BoardCreate {
             name,

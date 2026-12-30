@@ -4698,7 +4698,7 @@ external_taint?: boolean, };
 /**
  * One Task's lifecycle state.
  */
-export type TaskState = "draft" | "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+export type TaskState = "draft" | "waiting" | "ready" | "claimed" | "in_progress" | "blocked" | "completed" | "failed" | "canceled";
 
 /**
  * The data of `neha.task.state_changed`.
@@ -4727,7 +4727,17 @@ by: string,
 /**
  * Why it changed.
  */
-reason?: string, };
+reason?: string,
+/**
+ * Who initiated this transition (`runtime`, `bot`, or `user`).
+ * Omitted before Schema 81 contract so N-1 readers never reject unknown fields.
+ */
+source?: TaskTransitionSource, };
+
+/**
+ * Who initiated a Task state transition.
+ */
+export type TaskTransitionSource = "runtime" | "bot" | "user";
 
 /**
  * The data of `neha.task.updated`.

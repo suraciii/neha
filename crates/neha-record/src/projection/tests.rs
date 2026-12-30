@@ -583,6 +583,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             needs_json: "needs_json-467".to_owned(),
             external_taint: None,
             origin_message_id: None,
+            state_reason: None,
+            state_history_json: None,
         }),
         sample(AutomationFiringRow {
             work_id: "work_id-468".to_owned(),

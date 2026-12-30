@@ -213,6 +213,7 @@ macro_rules! with_command_results {
             "task_show" => $crate::state::TaskView,
             "task_cancel" => $crate::responses::TaskStateResult,
             "task_reopen" => $crate::responses::TaskStateResult,
+            "task_complete" => $crate::responses::TaskStateResult,
             "board_create" => $crate::responses::BoardResult,
             "board_grant_set" => $crate::responses::BoardResult,
             "board_grant_revoke" => $crate::responses::BoardResult,

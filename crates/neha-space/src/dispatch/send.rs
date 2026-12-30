@@ -436,6 +436,44 @@ async fn message_send_inner(
         question_candidates,
     )
     .await?;
+    // A User's reply in an unbound `blocked` Task Thread atomically lifts the
+    // Task back to `in_progress`: the person answered, so the Task continues.
+    if is_group
+        && let Some(thread) = intended_thread
+        && let Some(task) = context
+            .core
+            .store
+            .reader()
+            .task_for_thread(arguments.chat, thread)
+            .await
+            .map_err(store_error)?
+        && task.state == neha::record::TaskState::Blocked
+        && task.active_run.is_none()
+        && context
+            .core
+            .store
+            .task_status_honesty_writable()
+            .await
+            .map_err(store_error)?
+    {
+        recorded.drafts.push(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(account.id),
+                serde_json::to_value(neha::record::TaskStateChanged {
+                    task: task.task,
+                    state: neha::record::TaskState::InProgress,
+                    run: None,
+                    bot: None,
+                    by: account.id,
+                    reason: None,
+                    source: Some(neha::record::TaskTransitionSource::User),
+                })
+                .map_err(json_error)?,
+            )
+            .at_version(2),
+        );
+    }
     // Atomically fence every Run this Message intends to yield before staging
     // its queue seat in the background and committing its end. If a Worker
     // connected between `plan_send` and here, `try_claim_queued_bind` returns

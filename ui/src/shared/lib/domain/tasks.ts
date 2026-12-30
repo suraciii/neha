@@ -5,6 +5,7 @@ export const TASK_STATES: TaskState[] = [
   "waiting",
   "ready",
   "claimed",
+  "in_progress",
   "blocked",
   "completed",
   "failed",
@@ -31,6 +32,7 @@ export function boardTaskLane(state: TaskState): BoardTaskLane {
     case "ready":
       return "todo";
     case "claimed":
+    case "in_progress":
       return "doing";
     case "blocked":
     case "failed":

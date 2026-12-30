@@ -4,7 +4,8 @@ use neha::schema::{
     BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
     EVENT_FACTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
     MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SPACE_LIMITS_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    SPACE_LIMITS_SCHEMA_VERSION, TASK_STATUS_HONESTY_SCHEMA_VERSION,
+    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
     WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
@@ -243,6 +244,14 @@ impl Rollout {
         }
         if space_version < SPACE_LIMITS_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json")
+                .execute(&admin)
+                .await?;
+        }
+        if space_version < TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE tasks DROP COLUMN IF EXISTS state_reason")
+                .execute(&admin)
+                .await?;
+            sqlx::query("ALTER TABLE tasks DROP COLUMN IF EXISTS state_history_json")
                 .execute(&admin)
                 .await?;
         }
@@ -648,6 +657,12 @@ impl Rollout {
     async fn v80_objects_present(&self) -> Result<bool> {
         let mut connection = self.admin.acquire().await?;
         Ok(neha_record_sql::postgres::v80_schema_present(&mut connection).await?)
+    }
+
+    #[allow(dead_code)]
+    async fn v81_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v81_schema_present(&mut connection).await?)
     }
 
     async fn host_v20_objects_present(&self) -> Result<bool> {

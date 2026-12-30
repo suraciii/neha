@@ -386,6 +386,8 @@ async fn write_bot_tasks(
                         claimed_by: None,
                         created: neha::time::Timestamp::UNIX_EPOCH,
                         changed_seq: neha::seq::Seq::ZERO,
+                        state_reason: None,
+                        state_history: None,
                     },
                 )
             })
@@ -844,6 +846,7 @@ pub(crate) async fn set_state_from_bot(
     target: TaskState,
     title: Option<String>,
     assignee: Option<Id>,
+    reason: Option<String>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     let BoardWrite {
         store,
@@ -853,10 +856,29 @@ pub(crate) async fn set_state_from_bot(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
-    tasks::check_backlog_state(Some(target))?;
+    if !matches!(
+        target,
+        TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked
+    ) {
+        return Err(ApiError::invalid_argument(
+            "task_set_state accepts \"draft\", \"ready\", \"in_progress\", or \"blocked\"",
+        ));
+    }
     let title = tasks::normalize_optional_title(title)?;
+    let reason = tasks::normalize_optional_reason(reason)?;
+    if target == TaskState::Blocked && reason.is_none() {
+        return Err(ApiError::invalid_argument("a blocked Task needs a reason"));
+    }
+    if reason.is_some() && target != TaskState::Blocked {
+        return Err(ApiError::invalid_argument(
+            "a reason is only valid with state=\"blocked\"",
+        ));
+    }
     if target == TaskState::Draft || title.is_some() {
         tasks::require_unified_group_task_writable(store).await?;
+    }
+    if matches!(target, TaskState::InProgress | TaskState::Blocked) {
+        tasks::require_task_status_honesty_writable(store).await?;
     }
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
@@ -923,8 +945,11 @@ pub(crate) async fn set_state_from_bot(
             .flatten();
         (effective_assignee, next_assignee)
     };
-    let effective = if target == TaskState::Draft {
-        TaskState::Draft
+    let effective = if matches!(
+        target,
+        TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+    ) {
+        target
     } else {
         if matches!(view.state, TaskState::Claimed | TaskState::Blocked) {
             return Err(ApiError::invalid_argument(
@@ -982,11 +1007,21 @@ pub(crate) async fn set_state_from_bot(
             run: None,
             bot: None,
             by: acting,
-            reason: None,
+            reason: if effective == TaskState::Blocked {
+                reason.clone()
+            } else {
+                None
+            },
+            source: Some(TaskTransitionSource::Bot),
         },
     )?);
     let owns_claim = view.active_run == Some(run) && view.claimed_by == Some(bot);
-    if owns_claim && effective == TaskState::Draft {
+    if owns_claim
+        && matches!(
+            effective,
+            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+        )
+    {
         let chain = resolve_claim(store, state, &view).await?;
         let caller = std::collections::HashSet::from([run]);
         let cascade_ids: Vec<Id> = {
@@ -1046,7 +1081,13 @@ pub(crate) async fn set_state_from_bot(
         None,
     )
     .await?;
-    if !appended.existing && owns_claim && effective == TaskState::Draft {
+    if !appended.existing
+        && owns_claim
+        && matches!(
+            effective,
+            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+        )
+    {
         crate::commands::cleanup::release_ended_executions(
             &plane.runs,
             &plane.screens,
@@ -1167,6 +1208,7 @@ pub(crate) async fn settle_from_bot(
                 bot: None,
                 by: owner,
                 reason,
+                source: Some(TaskTransitionSource::Bot),
             })
             .map_err(json_error)?,
         )
@@ -1235,5 +1277,204 @@ pub(crate) async fn settle_from_bot(
     } else {
         Vec::new()
     };
+    Ok((result, queued))
+}
+
+/// Explicitly completes a Task from a Bot tool.
+///
+/// The gate runs before any write: an active Subagent, an undelivered child
+/// result, an unanswered wait, or a running `notify_on_exit` background
+/// process refuses the call. A bound claim the calling Run owns ends its child
+/// lanes except the caller's own turn, exactly as a release does.
+pub(crate) async fn complete_from_bot(
+    write: BoardWrite<'_>,
+    run: BoardRun,
+    task_id: Id,
+    summary: Option<String>,
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    let BoardWrite {
+        store,
+        state,
+        groups,
+        runs,
+        plane,
+    } = write;
+    let BoardRun { bot, run, acting } = run;
+    let summary = tasks::normalize_optional_reason(summary)?;
+    tasks::require_task_status_honesty_writable(store).await?;
+    let view = load_task(store, task_id).await?;
+    if view.owner != acting {
+        return Err(ApiError::forbidden("the Task belongs to another User"));
+    }
+    if view.state == TaskState::Canceled {
+        return Err(ApiError::invalid_argument(
+            "a canceled Task cannot be completed",
+        ));
+    }
+    if view.state == TaskState::Completed {
+        return Ok((
+            json!({"task": task_id, "state": TaskState::Completed}),
+            Vec::new(),
+        ));
+    }
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let live = state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active());
+        if !live {
+            return Err(ApiError::conflict("the Run already ended"));
+        }
+        require_bot_can_post(&state, view.group, bot, acting)?;
+        let allowed = acting == view.owner
+            || state
+                .container_role(view.group, acting)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager completes it",
+            ));
+        }
+    }
+    // Hard gate: reuse the claim snapshot plus the Thread's own work when the
+    // Task is unbound or bound to another Run.
+    let snapshot = crate::board::snapshot(
+        store.backend(),
+        state,
+        &view,
+        &crate::board::Batch::default(),
+        &HashMap::new(),
+    )
+    .await
+    .map_err(store_error)?;
+    let subagents = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == view.group
+                    && run.thread_id == Some(view.thread)
+                    && run.subagent.is_some()
+                    && run.status.is_active()
+            })
+            .count()
+    };
+    let running_processes = store
+        .backend()
+        .background_processes_for_bot(bot)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|row| {
+            row.status == neha_record::store::background::BackgroundProcessStatus::Running
+                && row.notify_on_exit
+                && row.chat_id == view.group
+                && row.thread_id.unwrap_or(row.origin_message_id) == view.thread
+                && row.acting_user_id == acting
+        })
+        .count();
+    let active_subagents = snapshot.active_children.max(subagents);
+    if active_subagents > 0 || snapshot.undelivered > 0 || snapshot.waiting || running_processes > 0
+    {
+        return Err(ApiError::conflict(format!(
+            "cannot complete Task while {active_subagents} Subagent, {} undelivered result, {} unanswered wait, and {running_processes} background process are still active; wait for them or stop them first",
+            snapshot.undelivered,
+            usize::from(snapshot.waiting),
+        )));
+    }
+    let _group_lock = groups.lock_many(&[view.group]).await;
+    let gate = runs.gate(bot).await;
+    let result = json!({"task": task_id, "state": TaskState::Completed});
+    let command = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            serde_json::to_value(TaskStateChanged {
+                task: task_id,
+                state: TaskState::Completed,
+                run: None,
+                bot: Some(bot),
+                by: acting,
+                reason: summary.clone(),
+                source: Some(TaskTransitionSource::Bot),
+            })
+            .map_err(json_error)?,
+        )
+        .acting(acting),
+    ];
+    if view.active_run.is_some() {
+        let chain = resolve_claim(store, state, &view).await?;
+        let caller = std::collections::HashSet::from([run]);
+        let cascade_ids: Vec<Id> = {
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|id| !caller.contains(id))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &store.reader(),
+            state,
+            &cascade_ids,
+        )
+        .await
+        .map_err(store_error)?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(claim_cascade_drafts_except(
+            &state,
+            &chain,
+            &caller,
+            &pending_approvals,
+        ));
+    }
+    let mut transitioned = std::collections::HashSet::from([task_id]);
+    let completed = std::collections::HashSet::from([task_id]);
+    drafts.extend(
+        crate::board::ready_dependents(
+            store.backend(),
+            &view,
+            bot,
+            &mut transitioned,
+            &completed,
+            Some(TaskTransitionSource::Bot),
+        )
+        .await
+        .map_err(store_error)?,
+    );
+    let appended = append(
+        store,
+        acting,
+        command,
+        format!("board.tool.complete:{command}"),
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    drop(gate);
+    drop(_group_lock);
+    if !appended.existing {
+        crate::commands::cleanup::release_ended_executions(
+            &plane.runs,
+            &plane.screens,
+            &appended.events,
+        );
+        if let Some(worker) = &plane.worker_runtime {
+            worker.clear_deferred_wakes_for_thread(view.group, view.thread);
+        }
+    }
+    let queued = schedule_container(
+        store,
+        state,
+        groups,
+        runs,
+        view.group,
+        plane.effective_max_concurrent_runs_per_bot(),
+    )
+    .await?;
     Ok((result, queued))
 }
