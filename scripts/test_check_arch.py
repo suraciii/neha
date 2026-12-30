@@ -2727,7 +2727,8 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
         assert set(check_arch.COMMAND_DOMAIN_MODULES).isdisjoint(
             check_arch.COMMAND_SHARED_MODULES
         )
-        assert {"dispatch", "management", "plane"} <= check_arch.COMMAND_SHARED_MODULES
+        assert {"dispatch", "management", "plane", "webhook"} <= check_arch.COMMAND_SHARED_MODULES
+        assert len(check_arch.COMMAND_SHARED_MODULES) == 20
 
 
 def test_command_domain_fence_requires_explicit_classification() -> None:

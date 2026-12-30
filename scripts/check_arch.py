@@ -348,10 +348,10 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
 }
 
 # The shared command support modules under `crates/neha-space/src/commands/`:
-# orchestration, policy, loops, fixtures, tests, and the `dispatch` router.
-# Domains may import these; every top-level module that is not a domain is
-# listed here explicitly so a new file cannot silently escape the domain
-# fence.
+# orchestration, policy, Webhook admission, loops, fixtures, tests, and the
+# `dispatch` router. Domains may import these; every top-level module that is
+# not a domain is listed here explicitly so a new file cannot silently escape
+# the domain fence.
 COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "admission",
     "authority",
@@ -372,6 +372,7 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "remote_mcp_url",
     "retention_loop",
     "tests",
+    "webhook",
 })
 
 # Shrinking ratchet of cross-domain imports between command domains, as
