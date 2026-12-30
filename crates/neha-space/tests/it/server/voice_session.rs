@@ -211,6 +211,10 @@ struct DialogScript {
     /// right before `response.done` when `response.cancel` arrives, modeling
     /// a tool call already on the wire when the cancel raced it.
     cancel_emits_pending_tool: bool,
+    /// When `cancel_emits_pending_tool` is set, also emit a message
+    /// `response.output_item.added` (`OutputStarted`) for the cancelled
+    /// response right before the racing `ToolCall`.
+    cancel_emits_output_before_tool: bool,
     /// Hold `session.created` so the adapter waits for its handshake.
     delay_created: bool,
     /// Answer `session.update` but never send `session.updated`.
@@ -586,6 +590,12 @@ impl FakeUpstream {
 
     fn dialog_cancel_emits_pending_tool(&self) {
         self.state.dialog.lock().unwrap().cancel_emits_pending_tool = true;
+    }
+
+    fn dialog_cancel_emits_output_and_pending_tool(&self) {
+        let mut dialog = self.state.dialog.lock().unwrap();
+        dialog.cancel_emits_pending_tool = true;
+        dialog.cancel_emits_output_before_tool = true;
     }
 
     /// Holds the next dialog response open before `response.created`.
@@ -2135,6 +2145,21 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: Di
                             json!({
                                 "type": "response.created",
                                 "response": {"id": response_id},
+                            }),
+                        )
+                        .await;
+                    }
+                    if script.cancel_emits_output_before_tool {
+                        send_dialog_frame(
+                            &mut socket,
+                            json!({
+                                "type": "response.output_item.added",
+                                "response_id": response_id,
+                                "item": {
+                                    "id": "item_late_cancelled",
+                                    "type": "message",
+                                    "status": "in_progress",
+                                },
                             }),
                         )
                         .await;
@@ -12279,6 +12304,74 @@ async fn native_barge_in_during_active_injected_response_rejects_in_flight_tool_
         assert!(
             state.runs.values().all(|run| run.chat != chat),
             "no new Run may start from a barged injected tool call"
+        );
+    }
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_barge_in_rejects_late_output_started_and_tool_call_for_cancelled_injected_response()
+{
+    let mut fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["Run finished."]);
+    let (chat_arrived, chat_release) = fixture.upstream.hold_reply_after(0);
+    fixture.upstream.script_dialog(
+        Vec::new(),
+        vec![dialog_tool(
+            "tool_injected",
+            "call_injected",
+            "delegate_to_bot",
+            json!({"instruction": "do injected work"}),
+        )],
+    );
+    fixture
+        .upstream
+        .dialog_cancel_emits_output_and_pending_tool();
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+    let _ = send_chat_message(&mut fixture.socket, chat, "do work").await;
+    let run = run_of_message(&mut fixture.socket, chat).await;
+    tokio::time::timeout(Duration::from_secs(10), chat_arrived.notified())
+        .await
+        .expect("the Run reached its held reply");
+
+    // Hold the injected conclusion right after response.created, then barge in
+    // while an in-flight OutputStarted + ToolCall for the cancelled resp_0
+    // arrives before response.done.
+    let (paused_arrived, _paused_release) = fixture.upstream.pause_dialog_before_output();
+    chat_release.notify_one();
+    let shown = wait_run(&mut fixture.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+    tokio::time::timeout(Duration::from_secs(10), paused_arrived.notified())
+        .await
+        .expect("the injected response reached its created pause");
+
+    voice.send(json!({"type": "barge_in"})).await;
+    wait_until(|| !fixture.upstream.dialog_tool_outputs().is_empty()).await;
+    let outputs = fixture.upstream.dialog_tool_outputs();
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let rejected: Value =
+        serde_json::from_str(outputs[0]["output"].as_str().expect("the tool output")).unwrap();
+    assert_eq!(
+        rejected,
+        json!({"status": "rejected", "reason": "stale_response"}),
+        "late OutputStarted must not resurrect a cancelled injected response: {outputs:?}"
+    );
+    assert_eq!(
+        fixture.upstream.dialog_response_creates(),
+        1,
+        "the rejected tool call must not request a follow-up response"
+    );
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    assert_eq!(texts_of(&messages), vec!["do work", "Run finished."]);
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            state.runs.values().all(|run| run.chat != chat),
+            "no new Run may start from a resurrected cancelled injected response"
         );
     }
 

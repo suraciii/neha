@@ -871,6 +871,9 @@ pub(super) struct TalkerCoordinator {
     /// Bounded archive of ended injected response ids, used only to explain a
     /// late stale tool call in diagnostics.
     injected_response_archive: VecDeque<String>,
+    /// Bounded archive of cancelled response ids so late `OutputStarted` frames
+    /// arriving after barge-in cannot resurrect a cancelled response.
+    cancelled_response_ids: VecDeque<String>,
     /// Whether the coordinator is switching to Cascade.
     switching: bool,
     /// Whether the coordinator is closing.
@@ -1249,6 +1252,7 @@ impl TalkerCoordinator {
             injection_requested: false,
             injection_after_current: false,
             injected_response_archive: VecDeque::new(),
+            cancelled_response_ids: VecDeque::new(),
             switching: false,
             closing: false,
             accept_input: true,
@@ -2218,6 +2222,14 @@ impl TalkerCoordinator {
                 item_id,
                 response_id,
             } => {
+                if !response_id.is_empty()
+                    && self
+                        .cancelled_response_ids
+                        .iter()
+                        .any(|cancelled| cancelled == &response_id)
+                {
+                    return None;
+                }
                 let system = self.begin_response(&response_id, false);
                 self.ensure_output(&item_id);
                 if !system && let Some(turn) = self.turn.as_mut() {
@@ -2458,6 +2470,9 @@ impl TalkerCoordinator {
     /// real id is known before its first item; a response that existed before
     /// an injection therefore never inherits the injection's mark.
     fn begin_response(&mut self, response_id: &str, tools_disabled: bool) -> bool {
+        if response_id.is_empty() && self.current_response_id.is_some() {
+            return self.injected_response_active();
+        }
         if self.current_response_id.as_deref() == Some(response_id) {
             if tools_disabled {
                 self.injected_responses.insert(response_id.to_owned());
@@ -2471,9 +2486,15 @@ impl TalkerCoordinator {
         self.response_input_bytes = self.input_audio_bytes;
         self.response_output_bytes = 0;
         self.injected_response_active = false;
-        if tools_disabled || self.injection_requested {
+        let archived_injected = self
+            .injected_response_archive
+            .iter()
+            .any(|archived| archived == response_id);
+        if tools_disabled || self.injection_requested || archived_injected {
             self.injected_responses.insert(response_id.to_owned());
-            self.injection_requested = false;
+            if !archived_injected {
+                self.injection_requested = false;
+            }
             self.injected_response_active = true;
         }
         self.injected_response_active()
@@ -2532,15 +2553,36 @@ impl TalkerCoordinator {
         self.injected_response_active = false;
     }
 
+    /// Remembers one cancelled response id so late output events cannot
+    /// resurrect it.
+    fn remember_cancelled_response(&mut self, response_id: &str) {
+        if response_id.is_empty()
+            || self
+                .cancelled_response_ids
+                .iter()
+                .any(|cancelled| cancelled == response_id)
+        {
+            return;
+        }
+        if self.cancelled_response_ids.len() >= MAX_INJECTED_RESPONSE_ARCHIVE {
+            self.cancelled_response_ids.pop_front();
+        }
+        self.cancelled_response_ids
+            .push_back(response_id.to_owned());
+    }
+
     /// Forgets every response and injection mark between engine phases.
     fn reset_response_tracking(&mut self) {
-        self.current_response_id = None;
         self.reset_injection_tracking();
+        self.current_response_id = None;
     }
 
     /// Cancels any active or queued Provider response and resets response
     /// tracking so a cancelled response cannot later accept tool calls.
     fn cancel_active_response(&mut self) {
+        if let Some(response_id) = self.current_response_id.clone() {
+            self.remember_cancelled_response(&response_id);
+        }
         if self.response_active() || self.injection_requested || self.injection_after_current {
             self.session.cancel();
         }
