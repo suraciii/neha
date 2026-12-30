@@ -262,6 +262,8 @@ async fn fake_s3_handler(
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         loop {
             let released = store.stall_release.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
             if !store.stall.load(std::sync::atomic::Ordering::SeqCst)
                 && !(is_part_upload && store.stall_parts.load(std::sync::atomic::Ordering::SeqCst))
             {
@@ -445,17 +447,20 @@ async fn fake_s3_handler(
     if method == Method::DELETE
         && let Some(upload_id) = query_parameter("uploadId")
     {
-        let removed = store.uploads.lock().unwrap().remove(&upload_id).is_some();
-        if !removed {
+        let mut uploads = store.uploads.lock().unwrap();
+        if uploads.remove(&upload_id).is_none() {
             return response(
                 StatusCode::NOT_FOUND,
                 &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
                 s3_error_body("NoSuchUpload"),
             );
         }
+        // Increment while holding `uploads` so any caller observing
+        // `pending_uploads() == 0` already sees the updated abort count.
         store
             .aborted_uploads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(uploads);
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
     if method == Method::GET
@@ -695,8 +700,10 @@ async fn fake_s3_handler(
                 b"s3 delete failed".to_vec(),
             );
         }
-        store.objects.lock().unwrap().remove(&key);
+        let mut objects = store.objects.lock().unwrap();
+        objects.remove(&key);
         store.deleted_keys.lock().unwrap().push(key);
+        drop(objects);
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
     if method == Method::HEAD {
