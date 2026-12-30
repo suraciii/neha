@@ -620,7 +620,11 @@ impl RedactingRuntime<'_> {
     /// moves it into a value that clears itself; the Computer fills it only
     /// after verifying the page's HTTPS origin. The browser command returns a
     /// fixed `done`; a batch reports only how many actions completed.
-    pub(super) async fn browser_act(&self, batch: BrowserBatch) -> Result<ActionResult, LoopError> {
+    pub(super) async fn browser_act(
+        &self,
+        batch: BrowserBatch,
+        approved_http_origin: Option<&str>,
+    ) -> Result<ActionResult, LoopError> {
         let required = match self.state.read() {
             Ok(state) => state.observation_required(self.run),
             Err(_) => true,
@@ -654,8 +658,13 @@ impl RedactingRuntime<'_> {
                     entry,
                     field,
                 } => {
-                    self.execute_browser_secret_fill(target, entry, field.as_deref())
-                        .await
+                    self.execute_browser_secret_fill(
+                        target,
+                        entry,
+                        field.as_deref(),
+                        approved_http_origin,
+                    )
+                    .await
                 }
             };
             if result.status != neha_computer::ActionStatus::Succeeded {
@@ -692,6 +701,7 @@ impl RedactingRuntime<'_> {
         target: &str,
         entry: &str,
         field: Option<&str>,
+        approved_http_origin: Option<&str>,
     ) -> ActionResult {
         let Some(secrets) = self.secrets else {
             return ActionResult::failed("the Space Vault is not available");
@@ -715,10 +725,31 @@ impl RedactingRuntime<'_> {
         };
         let entry = resolved.entry;
         let value = resolved.value;
+        // Defense in depth: a payment card never receives an HTTP allowance,
+        // even if a forged or stale approval carried one.
+        let is_card = self
+            .state
+            .read()
+            .ok()
+            .and_then(|state| {
+                state
+                    .vault_entry(entry)
+                    .map(|view| view.template == Some(neha::vault::VaultTemplate::Card))
+            })
+            .unwrap_or(false);
+        let (allow_http, expected_origin) = if is_card {
+            (false, None)
+        } else if let Some(origin) = approved_http_origin {
+            (true, Some(origin.to_owned()))
+        } else {
+            (false, None)
+        };
         let command = ScreenCommand::BrowserAct {
             action: neha_computer::BrowserAction::FillSecret {
                 target: target.to_owned(),
                 text: value.clone(),
+                allow_http,
+                expected_origin,
             },
         };
         // Both owners are `SecretText`: the action's copy, the scrubber copy,

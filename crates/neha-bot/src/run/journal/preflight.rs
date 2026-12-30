@@ -24,11 +24,49 @@ pub const LOCAL_OWNER_ONLY_REFUSAL: &str = "This Bot runs on its owner's Local C
      machine's owner can approve Local actions here. Move the Bot to a Hosted Computer to share it.";
 
 /// Outcome of the late app-control and blind secret-screen preflight phase.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AppSecretPreflight {
     /// Whether any referenced Vault secret is a pre-existing saved entry that
     /// requires a one-time User confirmation.
     pub forced_secret_fill: bool,
+    /// The exact `http://` origin of the latest browser observation when a
+    /// non-card secret fill needs one-time unencrypted-page approval.
+    pub http_fill_origin: Option<String>,
+}
+
+/// The refusal when a payment card fill is requested on an unencrypted page.
+pub const PAYMENT_CARD_HTTP_REFUSAL: &str = "payment cards cannot be filled on \
+     unencrypted HTTP pages; switch to HTTPS or complete payment directly on the Screen";
+
+/// Returns the scheme and origin of the latest successful browser observation
+/// (`browser_snapshot` or `browser_navigate`) for one target Computer.
+pub(super) fn latest_browser_page_origin(run: &RunView, computer: Id) -> Option<(String, String)> {
+    for action in run.actions.iter().rev() {
+        let on_target = action.computer == Some(computer)
+            || (action.computer.is_none() && run.computer.is_none_or(|home| home == computer));
+        if !on_target || action.status != neha::record::ActionStatus::Succeeded {
+            continue;
+        }
+        if !matches!(
+            action.tool.as_str(),
+            neha::tool::BROWSER_SNAPSHOT | neha::tool::BROWSER_NAVIGATE
+        ) {
+            continue;
+        }
+        let url = action
+            .output
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("URL: "))
+            .map(str::trim)
+            .filter(|url| !url.is_empty())?;
+        let parsed = url::Url::parse(url).ok()?;
+        return Some((
+            parsed.scheme().to_ascii_lowercase(),
+            parsed.origin().ascii_serialization(),
+        ));
+    }
+    None
 }
 
 /// Extracts every `(entry, field)` Vault secret reference that a screen,
@@ -198,6 +236,7 @@ pub(super) fn check_app_and_secret_screen(
     // exfiltrate saved passwords.
     let secret_fills = screen_secret_fills(call);
     let mut forced_secret_fill = false;
+    let mut has_card = false;
     for (entry_name, field) in &secret_fills {
         let Some(entry) = state
             .usable_vault_entries(acting, bot, Some(run))
@@ -217,6 +256,9 @@ pub(super) fn check_app_and_secret_screen(
             field.as_deref(),
         )?;
         let always_confirm = entry.template == Some(neha::vault::VaultTemplate::Card);
+        if always_confirm {
+            has_card = true;
+        }
         let authorized_in_run = !always_confirm
             && (entry.ephemeral_run == Some(run)
                 || match run_vault_requests {
@@ -231,7 +273,28 @@ pub(super) fn check_app_and_secret_screen(
             forced_secret_fill = true;
         }
     }
-    Ok(AppSecretPreflight { forced_secret_fill })
+    let mut http_fill_origin = None;
+    if !secret_fills.is_empty()
+        && matches!(
+            call.tool.as_str(),
+            neha_loop::tools::SCREEN_ACT | neha_loop::tools::BROWSER_ACT
+        )
+        && let Some((scheme, origin)) =
+            run_view.and_then(|view| latest_browser_page_origin(view, computer_view.id))
+        && scheme == "http"
+        && origin != "http://"
+        && origin != "null"
+    {
+        if has_card {
+            return Err(PAYMENT_CARD_HTTP_REFUSAL.to_owned());
+        }
+        forced_secret_fill = true;
+        http_fill_origin = Some(origin);
+    }
+    Ok(AppSecretPreflight {
+        forced_secret_fill,
+        http_fill_origin,
+    })
 }
 
 /// Returns the complete sentence a system-permission guide card shows when one
@@ -304,7 +367,7 @@ mod tests {
 
     use super::{
         AppSecretPreflight, LOCAL_OWNER_ONLY_REFUSAL, app_permission_sentence,
-        check_app_and_secret_screen, check_target_capabilities,
+        check_app_and_secret_screen, check_target_capabilities, latest_browser_page_origin,
     };
     use crate::error::BotError;
     use crate::ports::{BotComputerAccess, BotLinksPort, BotQuotaPort};
@@ -795,7 +858,8 @@ mod tests {
             )
             .unwrap(),
             AppSecretPreflight {
-                forced_secret_fill: true
+                forced_secret_fill: true,
+                http_fill_origin: None
             }
         );
 
@@ -839,7 +903,8 @@ mod tests {
             )
             .unwrap(),
             AppSecretPreflight {
-                forced_secret_fill: false
+                forced_secret_fill: false,
+                http_fill_origin: None
             }
         );
 
@@ -883,7 +948,8 @@ mod tests {
             )
             .unwrap(),
             AppSecretPreflight {
-                forced_secret_fill: true
+                forced_secret_fill: true,
+                http_fill_origin: None
             }
         );
 
@@ -987,7 +1053,342 @@ mod tests {
             )
             .unwrap(),
             AppSecretPreflight {
-                forced_secret_fill: true
+                forced_secret_fill: true,
+                http_fill_origin: None
+            }
+        );
+    }
+
+    fn action_view(
+        tool: &str,
+        output: &str,
+        computer: Option<Id>,
+        status: &str,
+    ) -> neha_record::state::ActionView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": tool,
+            "arguments": {},
+            "computer": computer,
+            "status": status,
+            "output": output,
+            "truncated": false,
+            "omitted_bytes": 0,
+            "error": null,
+        }))
+        .expect("an action view")
+    }
+
+    fn secret_entry(
+        owner: Id,
+        run: Id,
+        name: &str,
+        template: VaultTemplate,
+        ephemeral: bool,
+    ) -> VaultView {
+        VaultView {
+            entry: Id::new(),
+            owner,
+            kind: VaultKind::Secret,
+            name: name.to_owned(),
+            label: name.to_owned(),
+            hint: String::new(),
+            bots: VaultBots::All,
+            template: Some(template),
+            schema: None,
+            values: None,
+            ephemeral_run: ephemeral.then_some(run),
+            sealed: Some(Id::new()),
+            seq: Seq::from_i64(1).unwrap(),
+        }
+    }
+
+    #[test]
+    fn latest_browser_page_origin_uses_the_latest_successful_observation() {
+        let owner = Id::new();
+        let chat = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let computer = Id::new();
+        let other = Id::new();
+        let mut view = run_view(run, chat, bot, owner);
+        view.computer = Some(computer);
+        assert_eq!(latest_browser_page_origin(&view, computer), None);
+
+        view.actions.push(action_view(
+            neha::tool::BROWSER_SNAPSHOT,
+            "URL: http://127.0.0.1:8080/login\nTitle: Login",
+            None,
+            "succeeded",
+        ));
+        assert_eq!(
+            latest_browser_page_origin(&view, computer),
+            Some(("http".to_owned(), "http://127.0.0.1:8080".to_owned()))
+        );
+        // A later failed observation does not replace the last good one, and
+        // an observation on another Computer never applies to this target.
+        view.actions.push(action_view(
+            neha::tool::BROWSER_NAVIGATE,
+            "URL: https://example.com/next\nTitle: Next",
+            None,
+            "failed",
+        ));
+        view.actions.push(action_view(
+            neha::tool::BROWSER_SNAPSHOT,
+            "URL: https://other.example/\nTitle: Other",
+            Some(other),
+            "succeeded",
+        ));
+        assert_eq!(
+            latest_browser_page_origin(&view, computer),
+            Some(("http".to_owned(), "http://127.0.0.1:8080".to_owned()))
+        );
+
+        // A later successful navigation replaces it; default ports normalize
+        // to the same origin the browser reports.
+        view.actions.push(action_view(
+            neha::tool::BROWSER_NAVIGATE,
+            "URL: HTTPS://Example.com:443/path\nTitle: Secure",
+            None,
+            "succeeded",
+        ));
+        assert_eq!(
+            latest_browser_page_origin(&view, computer),
+            Some(("https".to_owned(), "https://example.com".to_owned()))
+        );
+
+        view.actions.push(action_view(
+            neha::tool::BROWSER_SNAPSHOT,
+            "URL: about:blank\nTitle: (untitled)",
+            None,
+            "succeeded",
+        ));
+        assert_eq!(
+            latest_browser_page_origin(&view, computer),
+            Some(("about".to_owned(), "null".to_owned()))
+        );
+    }
+
+    #[test]
+    fn http_pages_hard_refuse_cards_and_force_one_time_approval_for_other_entries() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let chat = Id::new();
+        let computer = computer_view(Id::new(), owner, "hosted", "Cloud");
+        let mut state = State::default();
+        state.vault.push(secret_entry(
+            owner,
+            run,
+            "travel-card",
+            VaultTemplate::Card,
+            true,
+        ));
+        state.vault.push(secret_entry(
+            owner,
+            run,
+            "saved-card",
+            VaultTemplate::Card,
+            false,
+        ));
+        state.vault.push(secret_entry(
+            owner,
+            run,
+            "github_login",
+            VaultTemplate::Login,
+            true,
+        ));
+        state.vault.push(secret_entry(
+            owner,
+            run,
+            "saved-login",
+            VaultTemplate::Login,
+            false,
+        ));
+        let mut view = run_view(run, chat, bot, owner);
+        view.computer = Some(computer.id);
+        view.actions.push(action_view(
+            neha::tool::BROWSER_SNAPSHOT,
+            "URL: http://127.0.0.1:8080/login\nTitle: Login",
+            None,
+            "succeeded",
+        ));
+        state.runs.insert(run, view);
+        let links = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true);
+        let card_fill = call(
+            neha_loop::tools::BROWSER_ACT,
+            json!({"actions": [{
+                "kind": "fill_secret",
+                "target": "@e1",
+                "entry": "travel-card",
+                "field": "card_number"
+            }]}),
+        );
+        let saved_card_fill = call(
+            neha_loop::tools::BROWSER_ACT,
+            json!({"actions": [{
+                "kind": "fill_secret",
+                "target": "@e1",
+                "entry": "saved-card",
+                "field": "card_number"
+            }]}),
+        );
+        let login_fill = call(
+            neha_loop::tools::BROWSER_ACT,
+            json!({"actions": [{
+                "kind": "fill_secret",
+                "target": "@e1",
+                "entry": "github_login",
+                "field": "password"
+            }]}),
+        );
+        let saved_login_fill = call(
+            neha_loop::tools::BROWSER_ACT,
+            json!({"actions": [{
+                "kind": "fill_secret",
+                "target": "@e1",
+                "entry": "saved-login",
+                "field": "password"
+            }]}),
+        );
+        let screen_login = call(
+            neha_loop::tools::SCREEN_ACT,
+            json!({
+                "actions": [{
+                    "kind": "type_secret",
+                    "entry": "github_login",
+                    "field": "password"
+                }],
+                "observe": false
+            }),
+        );
+        let screen_card = call(
+            neha_loop::tools::SCREEN_ACT,
+            json!({
+                "actions": [{
+                    "kind": "type_secret",
+                    "entry": "saved-card",
+                    "field": "card_number"
+                }],
+                "observe": false
+            }),
+        );
+
+        // Payment cards hard-refuse on HTTP, whether submitted this Run or saved.
+        for card_call in [&card_fill, &saved_card_fill, &screen_card] {
+            assert_eq!(
+                check_app_and_secret_screen(
+                    &state, &links, owner, bot, run, &computer, card_call, None,
+                )
+                .unwrap_err(),
+                super::PAYMENT_CARD_HTTP_REFUSAL
+            );
+        }
+        // Non-card fills force a one-time approval with the exact HTTP origin,
+        // even when the entry was just submitted in this Run.
+        for fill_call in [&login_fill, &saved_login_fill, &screen_login] {
+            assert_eq!(
+                check_app_and_secret_screen(
+                    &state, &links, owner, bot, run, &computer, fill_call, None,
+                )
+                .unwrap(),
+                AppSecretPreflight {
+                    forced_secret_fill: true,
+                    http_fill_origin: Some("http://127.0.0.1:8080".to_owned()),
+                }
+            );
+        }
+
+        // A later HTTPS navigation restores the existing behavior.
+        state.runs.get_mut(&run).unwrap().actions.push(action_view(
+            neha::tool::BROWSER_NAVIGATE,
+            "URL: https://example.com/login\nTitle: Login",
+            None,
+            "succeeded",
+        ));
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &links,
+                owner,
+                bot,
+                run,
+                &computer,
+                &login_fill,
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: false,
+                http_fill_origin: None,
+            }
+        );
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &links,
+                owner,
+                bot,
+                run,
+                &computer,
+                &saved_login_fill,
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: true,
+                http_fill_origin: None,
+            }
+        );
+
+        // An HTTP navigation alone (without a snapshot) also guards a screen fill.
+        state.runs.get_mut(&run).unwrap().actions.push(action_view(
+            neha::tool::BROWSER_NAVIGATE,
+            "URL: http://clinic.example/visit\nTitle: Clinic",
+            None,
+            "succeeded",
+        ));
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &links,
+                owner,
+                bot,
+                run,
+                &computer,
+                &screen_login,
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: true,
+                http_fill_origin: Some("http://clinic.example".to_owned()),
+            }
+        );
+
+        // A non-web page keeps the existing HTTPS-only daemon refusal path.
+        state.runs.get_mut(&run).unwrap().actions.push(action_view(
+            neha::tool::BROWSER_SNAPSHOT,
+            "URL: about:blank\nTitle: (untitled)",
+            None,
+            "succeeded",
+        ));
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &links,
+                owner,
+                bot,
+                run,
+                &computer,
+                &login_fill,
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: false,
+                http_fill_origin: None,
             }
         );
     }

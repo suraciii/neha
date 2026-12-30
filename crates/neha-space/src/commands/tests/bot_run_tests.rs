@@ -5477,6 +5477,194 @@ mod approval {
             other => panic!("an Allow for another Home must not dispatch: {other:?}"),
         }
     }
+
+
+    /// Records one finished browser observation the Run made on its Home Computer.
+    fn record_browser_observation(panel: &Panel, tool: &str, output: &str) {
+        let mut state = panel.space.state.write().expect("the Space state");
+        state
+            .runs
+            .get_mut(&panel.run.id)
+            .expect("the Run")
+            .actions
+            .push(neha_record::state::ActionView {
+                id: Id::new(),
+                step: 1,
+                tool: tool.to_owned(),
+                arguments: json!({}),
+                server: None,
+                computer: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                finished: true,
+                status: neha::record::ActionStatus::Succeeded,
+                output: output.to_owned(),
+                shell: None,
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: None,
+            });
+    }
+
+    /// Adds one Vault entry owned by the panel's owner and available to its Bot.
+    fn push_vault_entry(
+        panel: &Panel,
+        name: &str,
+        template: Option<neha::vault::VaultTemplate>,
+        ephemeral: bool,
+    ) {
+        let mut state = panel.space.state.write().expect("the Space state");
+        let seq = neha::seq::Seq::from_i64((state.vault.len() + 1) as i64).unwrap();
+        state.vault.push(neha_record::state::VaultView {
+            entry: Id::new(),
+            owner: panel.bot.owner,
+            kind: neha::vault::VaultKind::Secret,
+            name: name.to_owned(),
+            label: name.to_owned(),
+            hint: String::new(),
+            bots: neha::vault::VaultBots::All,
+            template,
+            schema: None,
+            values: None,
+            ephemeral_run: ephemeral.then_some(panel.run.id),
+            sealed: Some(Id::new()),
+            seq,
+        });
+    }
+
+    #[tokio::test]
+    async fn http_secret_fills_force_one_time_approval_and_refuse_cards() {
+        use neha::record::ApprovalMode;
+        use neha::vault::VaultTemplate;
+
+        let panel = panel_with("hosted", false, None).await;
+        push_vault_entry(&panel, "new-login", Some(VaultTemplate::Login), true);
+        push_vault_entry(&panel, "saved-login", Some(VaultTemplate::Login), false);
+        push_vault_entry(&panel, "new-card", Some(VaultTemplate::Card), true);
+        push_vault_entry(&panel, "saved-card", Some(VaultTemplate::Card), false);
+        record_browser_observation(
+            &panel,
+            neha::tool::BROWSER_SNAPSHOT,
+            "URL: http://127.0.0.1:8080/login\nTitle: Login",
+        );
+        let browser_fill = |entry: &str, field: &str| {
+            json!({"actions": [{
+                "kind": "fill_secret",
+                "target": "@e1",
+                "entry": entry,
+                "field": field
+            }]})
+        };
+        let screen_fill = |entry: &str, field: &str| {
+            json!({
+                "actions": [{
+                    "kind": "type_secret",
+                    "entry": entry,
+                    "field": field
+                }],
+                "observe": false
+            })
+        };
+
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            set_mode(&panel, mode);
+            // A card on HTTP is refused outright, without a card, even in
+            // Minimal prompts and when just submitted in this Run.
+            for (tool, arguments) in [
+                ("browser_act", browser_fill("new-card", "card_number")),
+                ("browser_act", browser_fill("saved-card", "card_number")),
+                ("screen_act", screen_fill("saved-card", "card_number")),
+            ] {
+                match panel.plan(tool, arguments) {
+                    ApprovalPlan::Refuse(reason) => assert_eq!(
+                        reason,
+                        neha_bot::run::journal::PAYMENT_CARD_HTTP_REFUSAL,
+                        "{mode:?} {tool}"
+                    ),
+                    _ => panic!("{mode:?} {tool}: expected HTTP card refusal"),
+                }
+            }
+            // Every non-card fill on HTTP forces a one-time human card with the
+            // exact origin, regardless of same-Run authorization or mode.
+            for (tool, arguments) in [
+                ("browser_act", browser_fill("new-login", "password")),
+                ("browser_act", browser_fill("saved-login", "password")),
+                ("screen_act", screen_fill("new-login", "password")),
+                ("screen_act", screen_fill("saved-login", "password")),
+            ] {
+                let ApprovalPlan::Wait(card) = panel.plan(tool, arguments) else {
+                    panic!("{mode:?} {tool}: HTTP secret fill must wait for the User");
+                };
+                assert_eq!(card.reason, ApprovalReason::Review, "{mode:?} {tool}");
+                assert_eq!(
+                    card.http_fill_origin.as_deref(),
+                    Some("http://127.0.0.1:8080"),
+                    "{mode:?} {tool}"
+                );
+                assert!(card.lasting_scope.is_none(), "{mode:?} {tool}");
+                assert!(!card.auto_review, "{mode:?} {tool}");
+                assert!(!card.review_only, "{mode:?} {tool}");
+            }
+        }
+
+        // An HTTPS observation keeps the existing behavior for both cards and
+        // non-card entries, with no HTTP origin attached.
+        record_browser_observation(
+            &panel,
+            neha::tool::BROWSER_NAVIGATE,
+            "URL: https://example.com/login\nTitle: Login",
+        );
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        assert!(matches!(
+            panel.plan("browser_act", browser_fill("new-login", "password")),
+            ApprovalPlan::Allow(_)
+        ));
+        let ApprovalPlan::Wait(card) =
+            panel.plan("browser_act", browser_fill("saved-login", "password"))
+        else {
+            panic!("a saved entry on HTTPS still asks once");
+        };
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.http_fill_origin, None);
+        assert!(card.lasting_scope.is_none());
+        let ApprovalPlan::Wait(card) =
+            panel.plan("browser_act", browser_fill("new-card", "card_number"))
+        else {
+            panic!("a payment card on HTTPS still asks once");
+        };
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.http_fill_origin, None);
+        assert!(!card.auto_review);
+
+        // A denied HTTP fill cannot be retried in the same Run.
+        let denied_arguments = browser_fill("saved-login", "password");
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .run_denied_calls
+            .entry(panel.run.id)
+            .or_default()
+            .push(neha_record::state::DeniedCallKey {
+                tool: "browser_act".to_owned(),
+                server: None,
+                arguments: denied_arguments.clone(),
+            });
+        match panel.plan("browser_act", denied_arguments) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("already tried this action and the user denied it"),
+                "{reason}"
+            ),
+            _ => panic!("a denied HTTP fill must not ask again"),
+        }
+    }
 }
 
 mod resolution {

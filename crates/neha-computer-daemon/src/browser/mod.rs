@@ -887,7 +887,15 @@ impl BrowserSession {
                 self.upload(bot, bot_folder, workspace_root, target, path)
                     .await
             }
-            BrowserAction::FillSecret { target, text } => self.fill_secret(target, text).await,
+            BrowserAction::FillSecret {
+                target,
+                text,
+                allow_http,
+                expected_origin,
+            } => {
+                self.fill_secret(target, text, *allow_http, expected_origin.as_deref())
+                    .await
+            }
         }
     }
 
@@ -943,7 +951,7 @@ impl BrowserSession {
                 target.unwrap_or("the control")
             ),
             "NOT_HTTPS" => {
-                "fill_secret refused: the page is not on a valid HTTPS origin; Vault secrets are filled only into HTTPS pages".to_owned()
+                "fill_secret refused: the page is not on a valid HTTPS or approved HTTP origin; Vault secrets are filled only into HTTPS pages or an approved non-card HTTP page".to_owned()
             }
             "ORIGIN_CHANGED" => {
                 "fill_secret refused: the page origin changed since the snapshot; call browser_snapshot again before filling".to_owned()
@@ -1159,20 +1167,41 @@ impl BrowserSession {
         Ok(format!("uploaded {file_name:?} to {target}"))
     }
 
-    /// Blindly fills a Vault secret into an HTTPS control after origin checks.
-    async fn fill_secret(&mut self, target: &str, secret: &str) -> Result<String, String> {
+    /// Blindly fills a Vault secret into an HTTPS control, or an approved
+    /// non-card HTTP control, after origin checks.
+    async fn fill_secret(
+        &mut self,
+        target: &str,
+        secret: &str,
+        allow_http: bool,
+        expected_origin: Option<&str>,
+    ) -> Result<String, String> {
         self.require_ref(target)?;
         let (origin, url) = {
             let snapshot = self.require_snapshot()?;
             (snapshot.origin.clone(), snapshot.url.clone())
         };
-        if !valid_https_origin(&origin, &url) {
+        if allow_http {
+            if !valid_http_or_https_origin(&origin, &url) {
+                return Err(Self::script_error("fill_secret", "NOT_HTTPS", Some(target)));
+            }
+            if let Some(expected) = expected_origin
+                && origin != expected
+            {
+                return Err(Self::script_error(
+                    "fill_secret",
+                    "ORIGIN_CHANGED",
+                    Some(target),
+                ));
+            }
+        } else if !valid_https_origin(&origin, &url) {
             return Err(Self::script_error("fill_secret", "NOT_HTTPS", Some(target)));
         }
         // The expression, its serialized parameters, and the JSON-RPC request
         // are clearing buffers; no copy of the secret enters a `serde_json`
         // value or an ordinary `String`.
-        let expression = script::secret_call_expression(target, &origin, secret);
+        let expected = expected_origin.unwrap_or(&origin);
+        let expression = script::secret_call_expression(target, expected, secret, allow_http);
         let value = self.eval_action(&expression, true).await?;
         // The script returns fixed object fields only; never read or echo any
         // value or length from the page.
@@ -1735,6 +1764,18 @@ fn valid_https_origin(origin: &str, url: &str) -> bool {
         && url.starts_with("https://")
 }
 
+/// Returns whether a snapshot origin and URL are a valid HTTPS page or a valid
+/// `http://` page for an approved non-card Vault fill.
+fn valid_http_or_https_origin(origin: &str, url: &str) -> bool {
+    if origin == "null" || origin.is_empty() {
+        return false;
+    }
+    let https =
+        origin.starts_with("https://") && origin != "https://" && url.starts_with("https://");
+    let http = origin.starts_with("http://") && origin != "http://" && url.starts_with("http://");
+    https || http
+}
+
 /// Returns the recoverable stale-snapshot error.
 fn stale_snapshot(target: Option<&str>) -> String {
     match target {
@@ -1970,5 +2011,40 @@ mod tests {
             "https://bank.example",
             "http://bank.example/x"
         ));
+    }
+
+    #[test]
+    fn an_approved_http_fill_accepts_only_real_http_or_https_pages() {
+        assert!(valid_http_or_https_origin(
+            "https://bank.example",
+            "https://bank.example/login"
+        ));
+        assert!(valid_http_or_https_origin(
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/login"
+        ));
+        assert!(valid_http_or_https_origin(
+            "http://clinic.example",
+            "http://clinic.example/visit"
+        ));
+        for (origin, url) in [
+            ("http://", "http://"),
+            ("https://", "https://"),
+            ("null", "about:blank"),
+            ("null", "file:///tmp/secret.html"),
+            ("null", "data:text/html,hi"),
+            ("null", "blob:http://example.com/id"),
+            ("null", "javascript:alert(1)"),
+            ("", "http://example.com"),
+            ("http://example.com", "https://example.com"),
+            ("https://example.com", "http://example.com"),
+            ("http://example.com", "about:blank"),
+            ("https://example.com", "file:///tmp/secret.html"),
+        ] {
+            assert!(
+                !valid_http_or_https_origin(origin, url),
+                "{origin} / {url} must not be a valid fill page"
+            );
+        }
     }
 }

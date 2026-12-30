@@ -77,6 +77,9 @@ pub struct ApprovalCard {
     /// The resolved application target or permission-guide sentence this card
     /// shows, when the call is an app tool or a system-permission guide.
     pub app_context: Option<AppApprovalContext>,
+    /// The exact `http://` origin pinned by a one-time approval for a
+    /// non-card Vault fill on an unencrypted page.
+    pub http_fill_origin: Option<String>,
     pub dispatched: Dispatched,
 }
 
@@ -578,6 +581,7 @@ fn plan_approval_bound_with_taint(
             mcp: None,
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
+            approved_http_origin: None,
         }));
     }
     // A managed session runs on a Computer this Space hosts. An SSH host has
@@ -690,9 +694,11 @@ fn plan_approval_bound_with_taint(
                     mcp: None,
                     computer: (computer != home).then_some(computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 },
                 outgoing_draft: None,
                 app_context: None,
+                http_fill_origin: None,
             }))
         };
         // Another User's Local action waits for the machine's owner every
@@ -775,6 +781,7 @@ fn plan_approval_bound_with_taint(
                         mcp: None,
                         computer: (computer != home).then_some(computer),
                         effective_arguments: None,
+                        approved_http_origin: None,
                     }));
                 }
                 if approval_mode != neha::record::ApprovalMode::Auto && {
@@ -799,6 +806,7 @@ fn plan_approval_bound_with_taint(
                         mcp: None,
                         computer: (computer != home).then_some(computer),
                         effective_arguments: None,
+                        approved_http_origin: None,
                     }));
                 }
                 return Ok(process_card(
@@ -842,6 +850,7 @@ fn plan_approval_bound_with_taint(
                     mcp: None,
                     computer: (computer != home).then_some(computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 }));
             }
             if never_ask {
@@ -850,6 +859,7 @@ fn plan_approval_bound_with_taint(
                     mcp: None,
                     computer: (computer != home).then_some(computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 }));
             }
             return Ok(process_card(ApprovalReason::Rule, None, true, false));
@@ -859,6 +869,7 @@ fn plan_approval_bound_with_taint(
             mcp: None,
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
+            approved_http_origin: None,
         }));
     }
     // A Local skill's script asks before its first run for the acting User. A
@@ -907,11 +918,13 @@ fn plan_approval_bound_with_taint(
             auto_review: false,
             review_only: false,
             outgoing_draft,
+            http_fill_origin: None,
             dispatched: Dispatched {
                 script: Some(resolved.identity()),
                 mcp: None,
                 computer: (computer != home).then_some(computer),
                 effective_arguments: None,
+                approved_http_origin: None,
             },
             app_context: None,
         })));
@@ -954,7 +967,10 @@ fn plan_approval_bound_with_taint(
         .collect();
     // Phase 2 capability preflight: app control (`offers_apps`) and blind
     // Vault secret typing (Vault entry & field-key validation).
-    let forced_secret_fill = match check_app_and_secret_screen(
+    let super::preflight::AppSecretPreflight {
+        forced_secret_fill,
+        http_fill_origin,
+    } = match check_app_and_secret_screen(
         state,
         log.links(),
         log.acting,
@@ -964,7 +980,7 @@ fn plan_approval_bound_with_taint(
         call,
         run_vault_requests,
     ) {
-        Ok(preflight) => preflight.forced_secret_fill,
+        Ok(preflight) => preflight,
         Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
     };
     let app_tool = neha::tool::is_app_tool(&call.tool);
@@ -1061,6 +1077,7 @@ fn plan_approval_bound_with_taint(
             mcp: None,
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
+            approved_http_origin: None,
         };
         // A Local app call whose operating-system permission is still missing
         // stops at a permission guide card before any first-use, rule, review,
@@ -1121,6 +1138,7 @@ fn plan_approval_bound_with_taint(
                 dispatched: local_dispatched(),
                 outgoing_draft: None,
                 app_context: app_context.clone(),
+                http_fill_origin: http_fill_origin.clone(),
             }))
         };
         // (b) Hard red lines and the User's own Ask rules decide before any
@@ -1169,6 +1187,7 @@ fn plan_approval_bound_with_taint(
                 dispatched: local_dispatched(),
                 outgoing_draft: None,
                 app_context: app_context.clone(),
+                http_fill_origin: http_fill_origin.clone(),
             })));
         }
         if forced_secret_fill {
@@ -1465,9 +1484,11 @@ fn plan_approval_bound_with_taint(
                     mcp: None,
                     computer: (computer != home).then_some(computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 },
                 outgoing_draft: None,
                 app_context: None,
+                http_fill_origin: None,
             })));
         }
         // A Hosted Computer is an isolated sandbox, so its built-in actions
@@ -1482,6 +1503,7 @@ fn plan_approval_bound_with_taint(
             mcp: None,
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
+            approved_http_origin: None,
         }));
     }
     let grant = grant_folder_for(&access, log.cwd.as_deref(), call, style);
@@ -1588,9 +1610,11 @@ fn plan_approval_bound_with_taint(
                         mcp: None,
                         computer: (computer != home).then_some(computer),
                         effective_arguments: None,
+                        approved_http_origin: None,
                     },
                     outgoing_draft: None,
                     app_context: None,
+                    http_fill_origin: None,
                 })));
             }
             return Ok(ApprovalPlan::Allow(Dispatched {
@@ -1598,6 +1622,7 @@ fn plan_approval_bound_with_taint(
                 mcp: None,
                 computer: (computer != home).then_some(computer),
                 effective_arguments: None,
+                approved_http_origin: None,
             }));
         }
         match decisive_rule(&matching) {
@@ -1615,6 +1640,7 @@ fn plan_approval_bound_with_taint(
                     mcp: None,
                     computer: (computer != home).then_some(computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 }));
             }
             None => (ApprovalReason::SshAction, None, false),
@@ -1669,6 +1695,7 @@ fn plan_approval_bound_with_taint(
                     mcp: None,
                     computer: (computer != home).then_some(computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 }));
             }
         }
@@ -1695,6 +1722,7 @@ fn plan_approval_bound_with_taint(
             mcp: None,
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
+            approved_http_origin: None,
         }));
     }
     let lasting_scope = match reason {
@@ -1799,9 +1827,11 @@ fn plan_approval_bound_with_taint(
             mcp: None,
             computer: (computer != home).then_some(computer),
             effective_arguments: None,
+            approved_http_origin: None,
         },
         outgoing_draft: None,
         app_context: None,
+        http_fill_origin,
     })))
 }
 

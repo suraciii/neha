@@ -602,6 +602,45 @@ describe("ApprovalCard", () => {
     }
   });
 
+  it("shows the unencrypted-page warning for an HTTP browser fill and no Always allow", () => {
+    const browserFill: Approval = {
+      ...byRule,
+      approval: "a-browser-fill",
+      reason: "review",
+      tool: "browser_act",
+      arguments: {
+        actions: [{ kind: "fill_secret", target: "@e3", entry: "bank", field: "password" }],
+      },
+      summary: 'browser_act: fill secret "bank" (password) into @e3',
+      lasting_scope: null,
+    };
+    const https = card(browserFill);
+    expect(https.container.textContent).toContain("Fill saved credential");
+    expect(https.container.textContent).not.toContain("unencrypted HTTP");
+    expect(element(https.container, ".approval__details").className).not.toContain(
+      "approval__details--collapsed",
+    );
+    https.unmount();
+
+    const http = card({
+      ...browserFill,
+      approval: "a-browser-fill-http",
+      http_fill_origin: "http://127.0.0.1:8080",
+    });
+    expect(http.container.textContent).toContain("Fill credential on an unencrypted HTTP page");
+    expect(http.container.textContent).toContain(
+      "This page (127.0.0.1:8080) uses an unencrypted HTTP connection. Others on the network may see what is filled.",
+    );
+    expect(element(http.container, ".approval__details").className).not.toContain(
+      "approval__details--collapsed",
+    );
+    expect(buttons(http.container).map((control) => control.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    expect(http.container.textContent).not.toContain("Always allow");
+  });
+
   it("keeps a long summary unfolded once the preference is on", () => {
     localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "true");
     const summary = `shell: ${"echo hi && ".repeat(40)}done`;

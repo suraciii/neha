@@ -5490,3 +5490,230 @@ async fn legacy_process_wake_trimmed_fallback_prevents_aliasing_and_verifies_wak
         "trimmed reconciled exit wake with matching ended-reconciled command id",
     );
 }
+
+#[tokio::test]
+async fn http_browser_secret_fills_force_one_time_approval_and_denied_calls_stay_denied() {
+    use neha::record::{ApprovalReason, ComputerSharing, RunStatus};
+    use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
+    use neha_bot::run::journal::{ApprovalPlan, PAYMENT_CARD_HTTP_REFUSAL, plan_approval_async};
+    use neha_record::state::{ActionView, ChatView, DeniedCallKey};
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let mut bot = crate::commands::fixtures::bot_view();
+    bot.owner = owner;
+    bot.computer = computer;
+    bot.chat = Id::new();
+    let mut run = crate::commands::fixtures::run_view(None);
+    run.id = Id::new();
+    run.bot = bot.id;
+    run.chat = bot.chat;
+    run.acting = owner;
+    run.computer = Some(computer);
+    run.status = RunStatus::Running;
+    let computer_view = neha_record::entities::recorded_computer(
+        computer,
+        owner,
+        "hosted".to_owned(),
+        "/workspace".to_owned(),
+        "Cloud".to_owned(),
+        ComputerSharing::Exclusive,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect("a Computer view");
+    {
+        let mut state = space.state.write().expect("the Space state");
+        state.computers.insert(computer, computer_view);
+        state.computer_order.push(computer);
+        state.chats.insert(
+            bot.chat,
+            serde_json::from_value::<ChatView>(json!({
+                "id": bot.chat,
+                "owner": owner,
+                "bot": bot.id,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(bot.id, bot.clone());
+        run.actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: neha::tool::BROWSER_SNAPSHOT.to_owned(),
+            arguments: json!({}),
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Succeeded,
+            output: "URL: http://127.0.0.1:8080/login\nTitle: Login".to_owned(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+        state.runs.insert(run.id, run.clone());
+        state.attended_runs.insert(run.id);
+    }
+    space
+        .record(
+            Id::new(),
+            "user-joined",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    for (name, template, schema, field, value) in [
+        (
+            "new-login",
+            VaultTemplate::Login,
+            VaultSchema::login(),
+            "password",
+            "s3cr3t",
+        ),
+        (
+            "saved-card",
+            VaultTemplate::Card,
+            VaultSchema::card(),
+            "card_number",
+            "4242424242424242",
+        ),
+    ] {
+        let entry = Id::new();
+        let sealed = Id::new();
+        let plaintext = neha::vault::encode_secret_values(
+            Some(&schema),
+            &std::collections::BTreeMap::from([(field.to_owned(), value.to_owned())]),
+        )
+        .expect("the secret values encode");
+        let ciphertext = space
+            .plane
+            .secrets
+            .seal_vault_value(entry, owner, sealed, &plaintext)
+            .unwrap();
+        let saved = neha::record::VaultSaved {
+            entry,
+            owner,
+            kind: VaultKind::Secret,
+            name: name.to_owned(),
+            label: name.to_owned(),
+            hint: String::new(),
+            bots: VaultBots::All,
+            request: None,
+            replaced: None,
+            sealed: Some(sealed),
+            template: Some(template),
+            schema: None,
+            values: None,
+            ephemeral_run: None,
+        };
+        space
+            .record_with_vault(
+                Id::new(),
+                "vault-saved",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        serde_json::to_value(saved).unwrap(),
+                    )
+                    .at_version(2)
+                    .acting(owner),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry,
+                    owner,
+                    sealed,
+                    ciphertext,
+                }],
+            )
+            .await;
+    }
+
+    let fill_arguments = json!({
+        "actions": [{
+            "kind": "fill_secret",
+            "target": "@e1",
+            "entry": "new-login",
+            "field": "password"
+        }]
+    });
+    let log = run_log_for(&space, bot.chat, bot.id, owner, run.id);
+    let plan = plan_approval_async(
+        &log,
+        &crate::commands::fixtures::call("browser_act", fill_arguments.clone()),
+    )
+    .await
+    .expect("the plan resolves");
+    let card = match plan {
+        ApprovalPlan::Wait(card) => card,
+        ApprovalPlan::Refuse(reason) => panic!("refused: {reason}"),
+        ApprovalPlan::Allow(_) => panic!("allowed without a card"),
+    };
+    assert_eq!(card.reason, ApprovalReason::Review);
+    assert_eq!(
+        card.http_fill_origin.as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+    assert!(card.lasting_scope.is_none());
+    assert!(!card.auto_review);
+    assert!(!card.review_only);
+
+    let card_arguments = json!({
+        "actions": [{
+            "kind": "fill_secret",
+            "target": "@e1",
+            "entry": "saved-card",
+            "field": "card_number"
+        }]
+    });
+    match plan_approval_async(
+        &log,
+        &crate::commands::fixtures::call("browser_act", card_arguments),
+    )
+    .await
+    .expect("the plan resolves")
+    {
+        ApprovalPlan::Refuse(reason) => assert_eq!(reason, PAYMENT_CARD_HTTP_REFUSAL),
+        _ => panic!("a payment card on HTTP must refuse"),
+    }
+
+    // A denied HTTP fill cannot be retried in the same Run.
+    space
+        .state
+        .write()
+        .expect("the Space state")
+        .run_denied_calls
+        .entry(run.id)
+        .or_default()
+        .push(DeniedCallKey {
+            tool: "browser_act".to_owned(),
+            server: None,
+            arguments: fill_arguments.clone(),
+        });
+    let log = run_log_for(&space, bot.chat, bot.id, owner, run.id);
+    match plan_approval_async(
+        &log,
+        &crate::commands::fixtures::call("browser_act", fill_arguments),
+    )
+    .await
+    .expect("the plan resolves")
+    {
+        ApprovalPlan::Refuse(reason) => assert!(
+            reason.contains("already tried this action and the user denied it"),
+            "{reason}"
+        ),
+        _ => panic!("a denied HTTP fill must not ask again"),
+    }
+}

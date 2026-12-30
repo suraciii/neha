@@ -1253,6 +1253,9 @@ const app: Record<AppKey, string> = {
   "chat.approval.reason.spaceManagement": "这个动作会管理你的 Bot 与群组。",
   "chat.approval.reason.sshAction": "这个动作会在 SSH 电脑上执行或写入，那里没有隔离围栏。",
   "chat.approval.reason.vaultFill": "填入已保存凭证",
+  "chat.approval.reason.vaultFillHttp": "在未加密网页（HTTP）填入凭证",
+  "chat.approval.httpFillWarning":
+    "当前网页（{host}）未使用加密连接（HTTP），网络上的其他人可能看到填入的内容。",
   "chat.aria": "与 {name} 的聊天",
   "chat.attach": "添加文件",
   "chat.attachments.label": "文件",

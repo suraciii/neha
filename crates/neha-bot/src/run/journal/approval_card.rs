@@ -224,6 +224,10 @@ pub(super) fn allow_for_approval(
     call: &LoopCall,
     mut dispatched: neha_loop::Dispatched,
 ) -> Result<neha_loop::Authorization, LoopError> {
+    // Only an answered card carries the one-time unencrypted-page origin to
+    // dispatch; every unapproved path keeps `None` and the daemon's strict
+    // HTTPS-only check.
+    dispatched.approved_http_origin = approval.http_fill_origin.clone();
     if let Some(draft) = &approval.outgoing_draft {
         let values = approval
             .decided_outgoing_draft
@@ -300,6 +304,9 @@ pub(super) struct ApprovalCardDraft {
     pub(super) review_unavailable: bool,
     /// Whether Auto review was chosen but the reviewer did not finish.
     pub(super) review_failed: bool,
+    /// The exact `http://` origin pinned by a one-time approval for a
+    /// non-card Vault fill on an unencrypted page.
+    pub(super) http_fill_origin: Option<String>,
     /// The editable outgoing draft, when this card asks to send externally.
     pub(super) outgoing_draft: Option<OutgoingDraft>,
 }
@@ -343,6 +350,7 @@ impl ApprovalCardDraft {
             review_reason: None,
             review_unavailable: false,
             review_failed: false,
+            http_fill_origin: None,
             outgoing_draft: None,
         }
     }
@@ -530,6 +538,7 @@ pub(super) async fn record_approval_requested(
         review_reason: draft.review_reason,
         review_unavailable: draft.review_unavailable,
         review_failed: draft.review_failed,
+        http_fill_origin: draft.http_fill_origin,
         outgoing_draft: draft.outgoing_draft,
     };
     let data = approval_requested_value(&requested, card.handoff)?;
@@ -775,6 +784,7 @@ mod tests {
             review_reason: None,
             review_unavailable: false,
             review_failed: false,
+            http_fill_origin: None,
             outgoing_draft: None,
         }
     }
@@ -865,6 +875,17 @@ mod tests {
             serde_json::from_value::<ApprovalRequested>(value)
                 .unwrap()
                 .review_failed
+        );
+
+        let mut http = requested.clone();
+        http.http_fill_origin = Some("http://127.0.0.1:8080".to_owned());
+        let value = approval_requested_value(&http, false).unwrap();
+        assert_eq!(value["http_fill_origin"], json!("http://127.0.0.1:8080"));
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequested>(value)
+                .unwrap()
+                .http_fill_origin,
+            Some("http://127.0.0.1:8080".to_owned())
         );
 
         plain.handoff = true;

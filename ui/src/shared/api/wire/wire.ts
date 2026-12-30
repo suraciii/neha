@@ -852,6 +852,9 @@ export interface Approval {
   // Auto review was chosen but the reviewer did not finish, so the card asks
   // the User. Absent on records written before the field existed.
   review_failed?: boolean;
+  // The exact `http://` page origin pinned by a one-time approval for a
+  // non-card Vault fill on an unencrypted page. Absent on every other card.
+  http_fill_origin?: string | null;
   // The editable outgoing draft, when this card asks to send externally.
   outgoing_draft?: OutgoingDraft | null;
   // The final edited values the User sent, when the answer carried a draft.

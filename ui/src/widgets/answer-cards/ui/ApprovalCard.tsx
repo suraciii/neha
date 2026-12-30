@@ -210,6 +210,14 @@ function isComputerUpdateScope(scope: unknown): boolean {
   return typeof scope === "object" && scope !== null && "computer_update" in scope;
 }
 
+function httpFillHost(origin: string): string {
+  try {
+    return escapeControls(new URL(origin).host);
+  } catch {
+    return escapeControls(origin);
+  }
+}
+
 // Whether the card still takes an answer: it waits, and its offer has not
 // ended.
 function isAnswerable(approval: Approval): boolean {
@@ -469,6 +477,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const sharesData = () => visibleCautions().includes("shares_data");
   const otherCautions = () => visibleCautions().filter((caution) => caution !== "shares_data");
   const externalHostPrefix = () => t("approval.externalHost", { host: "" }).trim();
+  const httpFillWarning = () => {
+    const origin = props.approval.http_fill_origin;
+    return isVaultFillApproval(props.approval) && origin
+      ? t("chat.approval.httpFillWarning", { host: httpFillHost(origin) })
+      : null;
+  };
 
   // Why the Bot asks.
   const deterministicReason = () => {
@@ -540,7 +554,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     ? t("chat.approval.reason.spaceManagement")
                     : approval.reason === "review"
                       ? isVaultFillApproval(approval)
-                        ? t("chat.approval.reason.vaultFill")
+                        ? approval.http_fill_origin
+                          ? t("chat.approval.reason.vaultFillHttp")
+                          : t("chat.approval.reason.vaultFill")
                         : props.group
                           ? t("chat.approval.reason.sharedConversation")
                           : approval.review_context === "process_wake"
@@ -791,8 +807,23 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   );
 
   const cautionsList = () => (
-    <Show when={otherCautions().length > 0 || sharesData() || externalHosts().length > 0}>
+    <Show
+      when={
+        otherCautions().length > 0 ||
+        sharesData() ||
+        externalHosts().length > 0 ||
+        httpFillWarning() !== null
+      }
+    >
       <ul class="approval__cautions">
+        <Show when={httpFillWarning()}>
+          {(warning) => (
+            <li class="approval__caution approval__caution--danger">
+              <Icon name="shield" size="sm" />
+              <span>{warning()}</span>
+            </li>
+          )}
+        </Show>
         <For each={otherCautions()}>
           {(caution) => (
             <li class="approval__caution approval__caution--danger">

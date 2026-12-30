@@ -241,6 +241,53 @@ describe("VaultFieldForm", () => {
     expect(secrets()).toEqual({ code: "482910" });
   });
 
+  it("renders a plain_secret visibly with its lock seal and clears it when the parent clears the draft", () => {
+    const schema: VaultSchema = {
+      type: "object",
+      fields: [
+        {
+          key: "id_number",
+          title: "ID number",
+          type: "string",
+          format: "plain_secret",
+          "x-secret": true,
+        },
+      ],
+      required: ["id_number"],
+    };
+    const [values, setValues] = createSignal<Record<string, unknown>>({});
+    const [secrets, setSecrets] = createSignal<Record<string, string>>({});
+    const screen = render(() => (
+      <VaultFieldForm
+        schema={schema}
+        values={values()}
+        secrets={secrets()}
+        canReveal={true}
+        onChange={(nextValues, nextSecrets) => {
+          setValues(nextValues);
+          setSecrets(nextSecrets);
+        }}
+      />
+    ));
+    const input = control<HTMLInputElement>(screen.container, "vault-field-id_number");
+    expect(input.type).toBe("text");
+    expect(input.getAttribute("autocomplete")).toBe("off");
+    expect(input.getAttribute("autocapitalize")).toBe("off");
+    expect(input.getAttribute("spellcheck")).toBe("false");
+    expect(screen.getByText(/Saved write-only/)).toBeTruthy();
+    // No eye toggle is rendered because the value is already visible while typed.
+    expect(screen.queryByRole("button", { name: "Show entered ID number" })).toBeNull();
+
+    flush(() => fireEvent.input(input, { target: { value: "110101199001011234" } }));
+    expect(input.value).toBe("110101199001011234");
+    expect(values()).toEqual({});
+    expect(secrets()).toEqual({ id_number: "110101199001011234" });
+    // Submitting or closing clears the parent-held secret, and the input empties.
+    flush(() => setSecrets({}));
+    expect(input.value).toBe("");
+    expect(secrets()).toEqual({});
+  });
+
   it("says the controls and the file action in the reader's language", async () => {
     const screen = form(ssh);
     flush(() => setLocale("zh-CN"));

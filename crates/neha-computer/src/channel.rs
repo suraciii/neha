@@ -2054,11 +2054,35 @@ mod tests {
             action: BrowserAction::FillSecret {
                 target: "@e2".to_owned(),
                 text: "top-secret-value".into(),
+                allow_http: false,
+                expected_origin: None,
             },
         };
         let debug = format!("{secret:?}");
         assert!(!debug.contains("top-secret-value"), "{debug}");
         assert!(debug.contains("FillSecret"), "{debug}");
+        let wire = serde_json::to_value(&secret).expect("a secret fill serializes");
+        assert!(
+            wire["action"].get("allow_http").is_none()
+                && wire["action"].get("expected_origin").is_none(),
+            "an HTTPS fill keeps the N-1 wire shape: {wire}"
+        );
+        let legacy: ScreenCommand = serde_json::from_value(serde_json::json!({
+            "kind": "browser_act",
+            "action": {
+                "kind": "fill_secret",
+                "target": "@e2",
+                "text": "top-secret-value"
+            }
+        }))
+        .expect("a legacy frame decodes");
+        let ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret { allow_http, .. },
+        } = legacy
+        else {
+            panic!("the legacy frame stayed a browser secret fill");
+        };
+        assert!(!allow_http, "a legacy frame stays fail-closed on HTTP");
         assert!(secret.is_browser());
         assert!(secret.is_input());
         assert!(!secret.has_horizontal_scroll());

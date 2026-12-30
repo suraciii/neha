@@ -8117,6 +8117,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
                 }),
                 computer: None,
                 effective_arguments: None,
+                approved_http_origin: None,
             },
             &[],
         )
