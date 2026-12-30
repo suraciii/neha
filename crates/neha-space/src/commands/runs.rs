@@ -839,10 +839,18 @@ pub(crate) async fn run_show(
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such run"))?;
         let process_labels = summary::ProcessLabels::from_actions(&selected.actions);
+        let home = selected
+            .computer
+            .or_else(|| state.bots.get(&selected.bot).map(|bot| bot.computer));
+        let app = summary::AppSummaryContext {
+            links: context.computers.links,
+            bot: selected.bot,
+            home,
+        };
         let charms = selected
             .actions
             .iter()
-            .map(|action| summary::for_action(&state, action, &process_labels))
+            .map(|action| summary::for_action(&state, action, &process_labels, Some(&app)))
             .collect::<Vec<_>>();
         (selected, charms)
     };

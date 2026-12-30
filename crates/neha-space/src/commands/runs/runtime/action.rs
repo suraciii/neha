@@ -37,6 +37,73 @@ fn timed_out_result(message: String) -> neha_computer::ActionResult {
     }
 }
 
+/// Which live-handle cache one app result feeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppResultKind {
+    Windows,
+    Observe,
+}
+
+impl AppResultKind {
+    /// Returns the cache an app action's result feeds, when it feeds one.
+    fn of(action: &neha_computer::Action) -> Option<Self> {
+        match action {
+            neha_computer::Action::Screen {
+                command: neha_computer::ScreenCommand::AppWindows { .. },
+            } => Some(Self::Windows),
+            neha_computer::Action::Screen {
+                command: neha_computer::ScreenCommand::AppObserve { .. },
+            } => Some(Self::Observe),
+            _ => None,
+        }
+    }
+}
+
+/// Records one successful app result's handles into the live connection cache.
+///
+/// Only a complete, untruncated success updates the cache: a failure or a
+/// truncated result cannot be parsed into the exact window or observation the
+/// Computer issued.
+fn record_app_result(
+    link: &crate::computer_link::ComputerLink,
+    bot: Id,
+    kind: Option<AppResultKind>,
+    result: &neha_computer::ActionResult,
+) {
+    let Some(kind) = kind else {
+        return;
+    };
+    if result.status != neha_computer::ActionStatus::Succeeded || result.output.truncated {
+        return;
+    }
+    match kind {
+        AppResultKind::Windows => link.record_app_windows(bot, &result.output.text),
+        AppResultKind::Observe => link.record_app_observe(bot, &result.output.text),
+    }
+}
+
+/// Records one app result only while the channel it ran on is still live.
+///
+/// A reconnect while the action was in flight replaces the live link. The old
+/// connection's handles must never enter the new connection's cache, so a
+/// result that lands after the replacement is dropped and summaries fall back
+/// to their safe defaults.
+fn record_app_result_if_live(
+    links: &crate::computer_link::ComputerLinks,
+    target: Id,
+    ran_on: &Arc<crate::computer_link::ComputerLink>,
+    bot: Id,
+    kind: Option<AppResultKind>,
+    result: &neha_computer::ActionResult,
+) {
+    if links
+        .link(target)
+        .is_some_and(|current| Arc::ptr_eq(&current, ran_on))
+    {
+        record_app_result(ran_on, bot, kind, result);
+    }
+}
+
 /// Whether this action must eagerly bind a lazy remote channel before either
 /// acquiring `screen_geometry` or auditing Vault use.
 ///
@@ -546,6 +613,10 @@ impl RedactingRuntime<'_> {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
         }
+        let app_result_kind = AppResultKind::of(&action);
+        // Capture the channel this action runs on: a reconnect that lands
+        // before the result is finalized must not receive its handles.
+        let link_before = self.plane.and_then(|plane| plane.links.link(target));
         let result = if screen_action {
             runtime
                 .execute_screen_bound(action, screen_generation)
@@ -559,8 +630,23 @@ impl RedactingRuntime<'_> {
             .map(|(_, value)| value.as_str())
             .into_iter()
             .collect();
-        self.finalize_result_with_extra(target, result, &selection, &extra)
-            .await
+        let result = self
+            .finalize_result_with_extra(target, result, &selection, &extra)
+            .await;
+        if self.log.is_some()
+            && let Some(link_before) = link_before
+            && let Some(plane) = self.plane
+        {
+            record_app_result_if_live(
+                plane.links.as_ref(),
+                target,
+                &link_before,
+                self.bot,
+                app_result_kind,
+                &result,
+            );
+        }
+        result
     }
 
     /// Hands one action its Vault entries and records their use.
@@ -994,10 +1080,14 @@ impl RedactingRuntime<'_> {
                 .plane
                 .is_some_and(|plane| plane.links.offers_screen(id, &view.kind));
             let app_control = neha_bot::computer_access::run_allows_app_control(&state, run)
-                && self
-                    .log
-                    .as_ref()
-                    .is_some_and(|log| log.links().offers_apps(&state, view, self.acting));
+                && self.log.as_ref().is_some_and(|log| {
+                    let links = log.links();
+                    // The capability says the app surface is ready, so the
+                    // driver and the operating-system grant must both be
+                    // present; tool visibility still follows `offers_apps`.
+                    links.offers_apps(&state, view, self.acting)
+                        && links.permission_granted(id, "accessibility") == Some(true)
+                });
             let app_control_reason = if view.kind == "local" && !app_control {
                 let flag = neha::flags::FeatureFlag::LocalAppControl;
                 Some(if run.subagent.is_some() {
@@ -1298,7 +1388,8 @@ impl RedactingRuntime<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        action_needs_preflight_bind, builtin_office_skill_text, missing_skill_reference_error,
+        AppResultKind, action_needs_preflight_bind, builtin_office_skill_text,
+        missing_skill_reference_error, record_app_result, record_app_result_if_live,
         resolve_skill_reference,
     };
 
@@ -1315,6 +1406,119 @@ mod tests {
         assert!(action_needs_preflight_bind(false, true, false, false));
         // Neither trigger applies to an action with no screen or Vault use.
         assert!(!action_needs_preflight_bind(false, false, false, false));
+    }
+
+    #[test]
+    fn app_result_kind_selects_the_handle_cache_and_skips_incomplete_results() {
+        use neha::computer::ScreenCommand;
+        use neha_computer::{Action, ActionResult, ToolOutput};
+
+        let windows = Action::Screen {
+            command: ScreenCommand::AppWindows { query: None },
+        };
+        let observe = Action::Screen {
+            command: ScreenCommand::AppObserve {
+                app: None,
+                window: None,
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: None,
+            },
+        };
+        assert_eq!(AppResultKind::of(&windows), Some(AppResultKind::Windows));
+        assert_eq!(AppResultKind::of(&observe), Some(AppResultKind::Observe));
+        assert_eq!(
+            AppResultKind::of(&Action::Shell {
+                command: "true".to_owned()
+            }),
+            None
+        );
+
+        let links = crate::computer_link::ComputerLinks::new();
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(4);
+        let link = links.connect(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+        );
+        let output = r#"[{"app":"app-1","window_id":"w1","title":"Inbox","app_name":"Notes"}]"#;
+
+        // A failed or truncated result updates nothing.
+        record_app_result(
+            &link,
+            bot,
+            Some(AppResultKind::Windows),
+            &ActionResult::failed("boom"),
+        );
+        let mut truncated = ActionResult::succeeded(ToolOutput {
+            text: output.to_owned(),
+            truncated: true,
+            omitted_bytes: 3,
+            shell: None,
+        });
+        record_app_result(&link, bot, Some(AppResultKind::Windows), &truncated);
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &serde_json::json!({"app": "app-1"}))
+                .is_none()
+        );
+        truncated.output.truncated = false;
+        record_app_result(&link, bot, Some(AppResultKind::Windows), &truncated);
+        let target = links
+            .resolve_app_target(computer, bot, &serde_json::json!({"app": "app-1"}))
+            .expect("a complete success feeds the live cache");
+        assert_eq!(target.app_name, "Notes");
+        assert_eq!(target.window_title, None);
+    }
+
+    #[test]
+    fn a_reconnected_link_never_receives_the_previous_channels_app_result() {
+        use neha::computer::ScreenCommand;
+        use neha_computer::{Action, ActionResult, ToolOutput};
+
+        let links = crate::computer_link::ComputerLinks::new();
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let (first_frames, _first_outgoing) = tokio::sync::mpsc::channel(4);
+        let first = links.connect(
+            computer,
+            first_frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+        );
+        let output = r#"[{"app":"app-1","window_id":"w1","title":"Inbox","app_name":"Notes"}]"#;
+        let result = ActionResult::succeeded(ToolOutput::full(output.to_owned()));
+        let kind = AppResultKind::of(&Action::Screen {
+            command: ScreenCommand::AppWindows { query: None },
+        });
+        assert_eq!(kind, Some(AppResultKind::Windows));
+
+        // A reconnect replaces the live link before the old result lands: the
+        // old channel's handles are dropped instead of entering the new cache.
+        let (second_frames, _second_outgoing) = tokio::sync::mpsc::channel(4);
+        let second = links.connect(
+            computer,
+            second_frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+        );
+        assert!(!std::sync::Arc::ptr_eq(&first, &second));
+        record_app_result_if_live(&links, computer, &first, bot, kind, &result);
+        assert!(
+            links
+                .resolve_app_target(computer, bot, &serde_json::json!({"app": "app-1"}))
+                .is_none(),
+            "the new channel must not inherit the old channel's handles"
+        );
+
+        // While the link is unchanged, the same result feeds the live cache.
+        record_app_result_if_live(&links, computer, &second, bot, kind, &result);
+        let target = links
+            .resolve_app_target(computer, bot, &serde_json::json!({"app": "app-1"}))
+            .expect("a complete success on the live link feeds the cache");
+        assert_eq!(target.app_name, "Notes");
     }
 
     #[test]

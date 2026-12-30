@@ -138,6 +138,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "summary": super::summary_schema(),
                     "actions": {
                         "type": "array",
                         "minItems": 1,
@@ -263,6 +264,7 @@ pub(super) fn batch(arguments: &str) -> Result<BrowserBatch, String> {
         Some(_) => return Err("browser_act actions must be an array".to_owned()),
         None => return Err("browser_act needs actions".to_owned()),
     };
+    take_summary(&mut fields)?;
     reject_extra(fields)?;
     let total = actions.len();
     if total == 0 {
@@ -452,6 +454,16 @@ fn take_string(fields: &mut Map<String, Value>, key: &str) -> Result<String, Str
         Some(Value::String(value)) => Ok(value),
         Some(_) => Err(format!("{key} must be a string")),
         None => Err(format!("browser tool needs {key}")),
+    }
+}
+
+/// Accepts and drops the optional live-progress `summary` argument.
+///
+/// The schema bounds its length; parsing only refuses a non-string value.
+fn take_summary(fields: &mut Map<String, Value>) -> Result<(), String> {
+    match fields.remove("summary") {
+        None | Some(Value::Null) | Some(Value::String(_)) => Ok(()),
+        Some(_) => Err("summary must be a string".to_owned()),
     }
 }
 

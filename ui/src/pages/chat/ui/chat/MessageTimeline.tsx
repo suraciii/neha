@@ -51,6 +51,7 @@ import {
   ControlRequestCard,
   CredentialDialog,
   GroupApprovalCard,
+  requestComputerPermissionGuide,
 } from "@/widgets/answer-cards";
 import { appContextKey } from "../../model/appContext";
 import {
@@ -877,6 +878,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 .every(
                   (card) =>
                     (!("reason" in card) || card.reason !== "cross_computer_pivot") &&
+                    (!("reason" in card) || card.reason !== "computer_permission") &&
                     !("outgoing_draft" in card && card.outgoing_draft != null),
                 )
             }
@@ -884,6 +886,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             readOnly={unavailable()}
             draftEditable={draftEditable()}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
+            onPermissionGuide={(approval, permission) =>
+              requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
+            }
             stack={props.status.waiting()}
             position={props.timeline.position()}
             onDecide={chat.session.onDecide}
@@ -898,6 +903,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         .filter(
                           (card): card is Approval =>
                             !isAudienceApproval(card) &&
+                            card.reason !== "computer_permission" &&
                             (card.outgoing_draft === undefined || card.outgoing_draft === null),
                         ),
                     )

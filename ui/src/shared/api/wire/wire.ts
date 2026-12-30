@@ -1033,6 +1033,11 @@ export interface ToolAction {
   // The event time the action started, when known, for ordering the live
   // stream beside Subagent key nodes.
   at?: string | null;
+  // The action waited for an Approval before it started, derived on the client
+  // from the record's `neha.approval.requested` event and never sent by Space.
+  // A live aggregation row starts anew at this action so the wait stays
+  // visible; a Run restored from `run_show` carries no such mark.
+  waited?: boolean;
 }
 
 // One Subagent key node shown in its parent Run's live action stream.

@@ -1237,6 +1237,8 @@ impl ApprovalCard {
             }
         } else if self.reason == neha::record::ApprovalReason::FirstScreenUse {
             "the Bot asks to use the screen".to_owned()
+        } else if self.reason == neha::record::ApprovalReason::ComputerPermission {
+            "the operating system has not granted the app-control permission yet".to_owned()
         } else if self.reason == neha::record::ApprovalReason::SshAction {
             "This action runs or writes on an SSH Computer, which no fence isolates.".to_owned()
         } else {

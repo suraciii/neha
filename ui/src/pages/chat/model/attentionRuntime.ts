@@ -259,10 +259,12 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
   // Group or Board reaches this path like a Chat; a bulk answer stays one-time.
   async function allowAllApprovals(cards: Approval[]): Promise<void> {
     for (const approval of cards) {
-      // A cross-Computer pivot is a one-time consent by design; a bulk answer
-      // must not carry it, so its card stays for the User.
+      // A cross-Computer pivot and a system-permission card are one-time
+      // consent by design; a bulk answer must not carry them, so their cards
+      // stay for the User.
       if (
         approval.reason !== "cross_computer_pivot" &&
+        approval.reason !== "computer_permission" &&
         (approval.outgoing_draft === undefined || approval.outgoing_draft === null)
       ) {
         await decideApproval(approval, true, false);

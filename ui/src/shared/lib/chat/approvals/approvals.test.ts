@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Approval, ApprovalAudienceView, RecordEvent } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import {
   APPROVAL_EXPAND_DETAILS_KEY,
   approvalAudience,
@@ -26,6 +28,8 @@ import {
   visibleExternalHosts,
 } from "@/shared/lib/chat";
 import { escapeControls } from "@/shared/lib/format";
+
+afterEach(() => flush(() => setLocale("en-US")));
 
 // An approval whose summary is prose for the User, not a tool-prefixed action.
 const shell: Approval = {
@@ -129,6 +133,32 @@ describe("approvals", () => {
       // A reason this parser does not name is a Card the browser never shows.
       expect(approvalRequested(event)).toMatchObject({ reason, tool });
     }
+  });
+
+  it("accepts a computer-permission card and names its target Computer", () => {
+    const event = {
+      seq: "11",
+      kind: "neha.approval.requested",
+      version: 1,
+      at: "2026-01-01T00:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        approval: "a11",
+        run: "r11",
+        bot: "b11",
+        chat: "h1",
+        action: "act11",
+        tool: "app_act",
+        summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+        reason: "computer_permission",
+        computer: "c2",
+      },
+    } as unknown as RecordEvent;
+    expect(approvalRequested(event)).toMatchObject({
+      reason: "computer_permission",
+      computer: "c2",
+      tool: "app_act",
+    });
   });
 
   it("carries an outgoing draft through the request and audience projections", () => {
@@ -1175,6 +1205,82 @@ describe("approvals", () => {
         "shell",
       ),
     ).toBe("docs: shell: run a search");
+  });
+
+  it("localizes app action chains in raw detail without rewriting app targets", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(rawApprovalDetail({ tool: "app_act", summary: "click → type" }, "操作应用")).toBe(
+      "点击 → 输入",
+    );
+    expect(
+      rawApprovalDetail({ tool: "app_act", summary: "app_act: click → type" }, "操作应用"),
+    ).toBe("点击 → 输入");
+    expect(
+      rawApprovalDetail(
+        { tool: "app_act", summary: "Google Chrome · 天眼日志（后台操作）" },
+        "操作应用",
+      ),
+    ).toBe("Google Chrome · 天眼日志（后台操作）");
+    expect(
+      rawApprovalDetail(
+        {
+          tool: "app_act",
+          summary: 'click → type → key → … · type secret "bank" (password)',
+        },
+        "操作应用",
+      ),
+    ).toBe("点击 → 输入 → 按键 → … · 输入密钥「bank」（password）");
+    expect(
+      rawApprovalDetail({ tool: "app_observe", summary: "app-1 window 12345" }, "查看应用"),
+    ).toBe("查看应用");
+  });
+
+  it("hides legacy agent-desktop handles in raw approval detail and intent", () => {
+    expect(rawApprovalDetail({ tool: "app_click", summary: "@snap-1:e1" }, "Click in app")).toBe(
+      "Click in app",
+    );
+    expect(
+      rawApprovalDetail({ tool: "app_snapshot", summary: "window notes" }, "Read app screen"),
+    ).toBe("Read app screen");
+    expect(
+      rawApprovalDetail(
+        { tool: "app_snapshot", summary: "app_snapshot: window w1" },
+        "Read app screen",
+      ),
+    ).toBe("Read app screen");
+    expect(rawApprovalDetail({ tool: "app_observe", summary: "window notes" }, "Observe app")).toBe(
+      "Observe app",
+    );
+    expect(
+      rawApprovalDetail(
+        { tool: "app_type_secret", summary: 'type secret "bank" into @obs-1:e4' },
+        "Type secret in app",
+      ),
+    ).toBe("Type secret in app");
+    expect(
+      rawApprovalDetail(
+        { tool: "app_type_secret", summary: 'type secret "bank" into @snap-1:e1' },
+        "Type secret in app",
+      ),
+    ).toBe("Type secret in app");
+    expect(
+      rawApprovalDetail(
+        {
+          tool: "app_type_secret",
+          summary: 'app_type_secret: type secret "bank" into window notes',
+        },
+        "Type secret in app",
+      ),
+    ).toBe("Type secret in app");
+    expect(
+      approvalIntent({ tool: "app_observe", arguments: { summary: "@snap-1:e1" } }),
+    ).toBeNull();
+    expect(
+      approvalIntent({ tool: "app_observe", arguments: { summary: "window notes" } }),
+    ).toBeNull();
+    expect(
+      approvalIntent({ tool: "app_observe", arguments: { summary: "app_snapshot: window w1" } }),
+    ).toBeNull();
   });
 
   it("derives concise deterministic 1-line facts and folds details when readable", () => {

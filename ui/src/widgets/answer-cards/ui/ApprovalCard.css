@@ -118,6 +118,50 @@
     line-height: 20px;
   }
 
+  /* A system-permission card states the request in one calm sentence, then
+   the live permission rows it reads from the Computer. */
+
+  .approval__permission-body {
+    margin: var(--gap-cluster) 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .approval__permissions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    margin: var(--gap-cluster) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .approval__permission {
+    display: block;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 20px;
+  }
+
+  .approval__permission-state {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .approval__permission-state--granted {
+    color: var(--success);
+  }
+
+  .approval__permission-note {
+    margin: var(--gap-cluster) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    overflow-wrap: anywhere;
+  }
+
   /* The expanded command toolbar and foldable raw detail block. Low-risk cards
    show only the quiet disclosure until the reader asks for the command. */
 

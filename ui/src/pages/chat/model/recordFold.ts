@@ -1328,6 +1328,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.approval.requested") {
     const audience = approvalAudience(event);
     if (audience) {
+      if (audience.action) host.activity?.noteApprovalWait?.(null, audience.action);
       host.groups.showGroupApproval(audience);
       if (audience.direct === true && audience.can_answer === true) {
         host.rememberAnswerable("approvals", audience.approval, audience.conversation);
@@ -1345,6 +1346,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     const approval = approvalRequested(event);
     if (!approval) return;
+    // The action this card waits for starts only after the User answers; mark
+    // it so its Activity row starts a new group instead of folding into the
+    // work that ran before the wait.
+    host.activity?.noteApprovalWait?.(approval.run, approval.action);
     if (host.isBoardConversation(approval.chat)) {
       host.setBoardContentEvents((count) => count + 1);
     }

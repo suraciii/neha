@@ -8815,6 +8815,10 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
     let listed_act = Id::new();
     let process_start_act = Id::new();
     let process_read_act = Id::new();
+    let app_windows_act = Id::new();
+    let app_observe_act = Id::new();
+    let app_act_act = Id::new();
+    let browser_act_act = Id::new();
     let mcp_server = Id::new();
     let skill_id = Id::new();
     let large_listing = (0..1500)
@@ -8972,6 +8976,56 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
                         json!({"run": summary_run, "step": 4, "action": process_read_act, "tool": "process_read", "status": "succeeded", "output": "ok"}),
                     )
                     .acting(owner),
+                    // App and browser tools carry their intent summary into
+                    // `RunActionTool.intent` like the other broad tools.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_windows_act, "tool": "app_windows", "arguments": {"query": "notes", "summary": "find the log window"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_windows_act, "tool": "app_windows", "status": "succeeded", "output": "[]"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_observe_act, "tool": "app_observe", "arguments": {"app": "app-1", "summary": "observe the log window"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_observe_act, "tool": "app_observe", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_act_act, "tool": "app_act", "arguments": {"app": "app-1", "actions": [{"kind": "click", "target": "@obs-1:e2"}], "summary": "click refresh"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": app_act_act, "tool": "app_act", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": browser_act_act, "tool": "browser_act", "arguments": {"actions": [{"kind": "click", "target": "@e1"}], "summary": "open the report"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 5, "action": browser_act_act, "tool": "browser_act", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
                     EventDraft::new(
                         EventKind::RunFinished,
                         Author::Bot(bot),
@@ -8987,7 +9041,7 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
     fixture.rebuild_projections().await;
     let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
     let summary_tools = &summary_by_id.runs[0].action_tools;
-    assert_eq!(summary_tools.len(), 9);
+    assert_eq!(summary_tools.len(), 13);
     assert_eq!(summary_tools[4].instructions_bot, Some(bot));
     assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
     assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
@@ -9052,6 +9106,22 @@ async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
         Some("sess-1"),
         "follow-up actions keep their session_id argument"
     );
+    for (index, (tool, intent)) in [
+        ("app_windows", "find the log window"),
+        ("app_observe", "observe the log window"),
+        ("app_act", "click refresh"),
+        ("browser_act", "open the report"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(summary_tools[9 + index].tool, tool);
+        assert_eq!(
+            summary_tools[9 + index].intent.as_deref(),
+            Some(intent),
+            "{tool} carries its summary as intent"
+        );
+    }
 }
 
 /// INT4-decoding projection reads, routing, cold read, projection metadata,

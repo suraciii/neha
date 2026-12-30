@@ -60,6 +60,7 @@ import {
   GroupApprovalCard,
   OutgoingDraftCard,
   QuestionCard,
+  requestComputerPermissionGuide,
 } from "@/widgets/answer-cards";
 import "./BoardRequestsSheet.css";
 
@@ -877,6 +878,13 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                         )?.computer ?? null
                                       }
                                       onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+                                      onPermissionGuide={(approval, permission) =>
+                                        requestComputerPermissionGuide(
+                                          props.commands,
+                                          approval,
+                                          permission,
+                                        )
+                                      }
                                       canLasting={cardLasting(entry, approval() as Approval)}
                                       pending={pending()}
                                       onDecide={(card, allow, lasting) =>
