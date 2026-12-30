@@ -58,8 +58,32 @@ struct InitiateMultipartUploadResult {
 #[serde(rename_all = "PascalCase", default)]
 struct ListPartsResult {
     is_truncated: bool,
-    next_part_number_marker: Option<u32>,
+    next_part_number_marker: Option<String>,
     part: Vec<ListedPart>,
+}
+
+impl ListPartsResult {
+    /// Returns the marker that continues a truncated listing.
+    ///
+    /// Some S3-compatible backends return an empty `NextPartNumberMarker` even
+    /// on the final page, so the value is only parsed while another page
+    /// remains. A marker must name a non-empty part number that moves forward
+    /// and leaves at least one legal part number for the next page.
+    fn next_marker(&self, previous: Option<u32>) -> Result<Option<u32>, BlobsError> {
+        if !self.is_truncated {
+            return Ok(None);
+        }
+        let next = self
+            .next_part_number_marker
+            .as_deref()
+            .filter(|marker| !marker.is_empty())
+            .and_then(|marker| marker.parse::<u32>().ok())
+            .ok_or_else(|| malformed("ListParts"))?;
+        if next <= previous.unwrap_or(0) || next >= MAX_PART_NUMBER {
+            return Err(malformed("ListParts"));
+        }
+        Ok(Some(next))
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -234,27 +258,15 @@ impl S3MultipartClient {
             let request = self.sign_headers(Method::GET, &url, &[], &[]).await?;
             let body = self.send("ListParts", request, Bytes::new()).await?;
             let page: ListPartsResult = parse_xml(&body).ok_or_else(|| malformed("ListParts"))?;
-            let ListPartsResult {
-                is_truncated,
-                next_part_number_marker,
-                part,
-            } = page;
-            parts.extend(part.into_iter().map(|part| UploadedPart {
+            let next = page.next_marker(marker)?;
+            parts.extend(page.part.into_iter().map(|part| UploadedPart {
                 part_number: part.part_number,
                 etag: part.etag,
                 size: part.size,
             }));
-            if !is_truncated {
+            let Some(next) = next else {
                 return Ok(parts);
-            }
-            let Some(next) = next_part_number_marker else {
-                return Err(malformed("ListParts"));
             };
-            // S3 may return short pages, but the marker must make progress
-            // and leave at least one legal part number for the next page.
-            if next <= marker.unwrap_or(0) || next >= MAX_PART_NUMBER {
-                return Err(malformed("ListParts"));
-            }
             marker = Some(next);
         }
     }
@@ -611,5 +623,57 @@ mod tests {
                 .unwrap()
                 .contains("us-west-2/s3/aws4_request")
         );
+    }
+
+    fn list_parts_xml(truncated: bool, next: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Bucket>bucket</Bucket><Key>key</Key><UploadId>upload</UploadId>\
+             <PartNumberMarker>0</PartNumberMarker><MaxParts>1000</MaxParts>\
+             <IsTruncated>{truncated}</IsTruncated>{next}\
+             <Part><PartNumber>1</PartNumber>\
+             <LastModified>2015-10-28T22:01:13.000Z</LastModified>\
+             <ETag>etag</ETag><Size>5</Size></Part></ListPartsResult>"
+        )
+    }
+
+    #[test]
+    fn a_complete_listing_tolerates_an_empty_next_marker() {
+        for empty in [
+            "<NextPartNumberMarker/>",
+            "<NextPartNumberMarker></NextPartNumberMarker>",
+        ] {
+            let page: ListPartsResult = parse_xml(list_parts_xml(false, empty).as_bytes()).unwrap();
+            assert_eq!(page.part.len(), 1);
+            assert_eq!(page.next_marker(None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_truncated_listing_requires_a_forward_marker_below_the_limit() {
+        let page = |marker: Option<&str>| ListPartsResult {
+            is_truncated: true,
+            next_part_number_marker: marker.map(str::to_owned),
+            part: Vec::new(),
+        };
+        assert_eq!(page(Some("5")).next_marker(None).unwrap(), Some(5));
+        assert_eq!(page(Some("9999")).next_marker(None).unwrap(), Some(9999));
+        assert_eq!(page(Some("6")).next_marker(Some(5)).unwrap(), Some(6));
+        for invalid in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("not-a-number"),
+            Some("4294967296"),
+            Some("10000"),
+        ] {
+            assert!(
+                page(invalid).next_marker(None).is_err(),
+                "{invalid:?} must not continue the listing"
+            );
+        }
+        assert!(page(Some("5")).next_marker(Some(5)).is_err());
+        assert!(page(Some("4")).next_marker(Some(5)).is_err());
     }
 }

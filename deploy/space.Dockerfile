@@ -92,6 +92,7 @@ RUN set -eu; \
     install -s -m 755 src/nft /out/nft
 COPY --from=rust-build-worker-musl /out/ /out/
 RUN set -eu; \
+    mkdir -p /workspace-empty; \
     for binary in /out/neha-worker /out/tini /out/nft; do \
       readelf -l -d "$binary" > /tmp/elf; \
       if grep -Eq 'INTERP|NEEDED' /tmp/elf; then echo "not static: $binary"; exit 1; fi; \
@@ -101,8 +102,8 @@ RUN set -eu; \
 FROM scratch AS worker-bin
 COPY --from=worker-tools /out/ /bin/
 COPY --from=rust-build-worker-musl /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=worker-tools --chown=10001:10001 /workspace-empty /workspace
 USER 10001:10001
-# Docker copies this ownership to a fresh named volume on restore.
 WORKDIR /workspace
 ENTRYPOINT ["/bin/neha-worker"]
 

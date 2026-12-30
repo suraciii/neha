@@ -38,6 +38,7 @@ const SPA_CHOICE_ENUM: u32 = 3;
 const SPA_CHOICE_FLAGS: u32 = 4;
 pub(super) const SPA_DATA_MEM_PTR: u32 = 1;
 pub(super) const SPA_DATA_MEM_FD: u32 = 2;
+pub(super) const SPA_CHUNK_FLAG_CORRUPTED: i32 = 1 << 0;
 pub(super) const SPA_CHUNK_FLAG_EMPTY: i32 = 1 << 1;
 pub(super) const SPA_POD_MAX_SIZE: u32 = 1 << 20;
 

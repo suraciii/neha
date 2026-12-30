@@ -664,7 +664,7 @@ const MAX_ARCHIVE_UPLOAD_BYTES: usize = neha::cluster::transfer::MAX_ARCHIVE_MAN
     + neha::cluster::transfer::MAX_TRANSFER_URL_BYTES
     + 16 * 1024;
 
-/// The most engine logs one finished transfer may produce.
+/// The most engine stdout one finished transfer may produce.
 ///
 /// The Worker only prints its result JSON and ordinary diagnostics; the bound
 /// keeps a runaway container from making the Supervisor buffer unbounded data.
@@ -971,7 +971,7 @@ impl Docker for HttpDocker {
             use futures_util::StreamExt as _;
 
             let request = DockerRequest::get(format!(
-                "/containers/{}/logs?stdout=1&stderr=1",
+                "/containers/{}/logs?stdout=1&stderr=0",
                 encode_component(container)
             ));
             let response = self
@@ -1503,6 +1503,45 @@ mod tests {
             ))
             .await
             .unwrap();
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn transfer_logs_request_only_stdout_and_unframe_the_payload() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::Router;
+        use axum::extract::RawQuery;
+        use axum::routing::get;
+
+        let seen = Arc::new(Mutex::new(None::<String>));
+        let handler_seen = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/v1.45/containers/abc/logs",
+            get(move |RawQuery(query): RawQuery| {
+                let seen = Arc::clone(&handler_seen);
+                async move {
+                    *seen.lock().unwrap() = query;
+                    let mut body = vec![2, 0, 0, 0, 0, 0, 0, 5];
+                    body.extend_from_slice(b"error");
+                    body.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 5]);
+                    body.extend_from_slice(b"hello");
+                    body
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = HttpDocker::connect(&DockerHost::Http(format!("http://{address}"))).unwrap();
+        assert_eq!(client.logs("abc").await.unwrap(), b"hello");
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some("stdout=1&stderr=0"),
+            "the transfer result is stdout only"
+        );
         task.abort();
     }
 

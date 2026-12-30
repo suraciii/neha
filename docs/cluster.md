@@ -305,7 +305,8 @@ Set these options on the Supervisor, not the Worker. Both switches default to
 - On Karpenter pools, `NEHA_WORKER_KARPENTER_PROTECT=true` marks running
   Workers and archive uploads with `karpenter.sh/do-not-disrupt`. Archive Pods
   can schedule on a cordoned or disrupting node to read the local volume.
-  Restore Jobs use normal scheduling.
+  Restore Jobs use normal scheduling. Hold Pods created for node-local storage
+  are marked too.
 - For node-local storage, `NEHA_WORKER_LOCAL_STORAGE_HOLD=true` keeps a small
   pause Pod on the stopped Worker's node. It mounts no working directory or
   credentials, has no network access, and does not count as an active Worker.

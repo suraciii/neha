@@ -49,8 +49,8 @@ use crate::picture::{CapturedPicture, encode_captured};
 mod format;
 
 use self::format::{
-    Negotiated, PixelFormat, SPA_CHUNK_FLAG_EMPTY, SPA_DATA_MEM_FD, SPA_DATA_MEM_PTR,
-    SPA_PARAM_FORMAT, SPA_POD_MAX_SIZE,
+    Negotiated, PixelFormat, SPA_CHUNK_FLAG_CORRUPTED, SPA_CHUNK_FLAG_EMPTY, SPA_DATA_MEM_FD,
+    SPA_DATA_MEM_PTR, SPA_PARAM_FORMAT, SPA_POD_MAX_SIZE,
 };
 
 /// The largest edge a PipeWire video frame may have.
@@ -722,9 +722,6 @@ unsafe fn read_frame(shared: &Shared, buffer: *mut PwBuffer) -> Result<Option<Ra
     // SAFETY: the chunk travels with the data plane while the buffer is
     // dequeued.
     let chunk = unsafe { &*data.chunk };
-    if chunk.flags & SPA_CHUNK_FLAG_EMPTY != 0 || chunk.size == 0 {
-        return Ok(None);
-    }
     let negotiated = *shared
         .negotiated
         .lock()
@@ -732,6 +729,24 @@ unsafe fn read_frame(shared: &Shared, buffer: *mut PwBuffer) -> Result<Option<Ra
     let Some(negotiated) = negotiated else {
         return Ok(None);
     };
+    // SAFETY: the plane and its chunk are still owned by the dequeued buffer.
+    unsafe { read_chunk(data, chunk, negotiated) }
+}
+
+/// # Safety
+/// The producer must keep the plane and its chunk alive and unchanged until
+/// this returns.
+unsafe fn read_chunk(
+    data: &SpaData,
+    chunk: &SpaChunk,
+    negotiated: Negotiated,
+) -> Result<Option<RawFrame>, String> {
+    // A chunk the producer marked empty or corrupted holds no complete frame.
+    // Skipping it leaves the previous snapshot in place and lets the caller
+    // queue the buffer back untouched.
+    if chunk.flags & (SPA_CHUNK_FLAG_EMPTY | SPA_CHUNK_FLAG_CORRUPTED) != 0 || chunk.size == 0 {
+        return Ok(None);
+    }
     // SAFETY: the plane and its chunk are still owned by the dequeued buffer.
     let rgb = unsafe { decode_plane(data, chunk, negotiated) }?;
     Ok(Some(RawFrame {
@@ -1035,6 +1050,39 @@ mod tests {
         assert!(decode_rgb(PixelFormat::Bgrx, 0, 2, 12, &[0; 24]).is_err());
         assert!(decode_rgb(PixelFormat::Bgrx, 20_000, 2, 80_000, &[0; 160_000]).is_err());
         assert!(decode_rgb(PixelFormat::Bgrx, 2, 2, 8, &[0; 16]).is_ok());
+    }
+
+    #[test]
+    fn a_producer_marked_corrupted_chunk_is_skipped_not_decoded() {
+        let mut plane = [0_u8; 8];
+        let data = SpaData {
+            type_: SPA_DATA_MEM_PTR,
+            flags: 0,
+            fd: -1,
+            mapoffset: 0,
+            maxsize: plane.len() as u32,
+            data: plane.as_mut_ptr().cast(),
+            chunk: ptr::null_mut(),
+        };
+        let format = Negotiated {
+            format: PixelFormat::Bgrx,
+            width: 1,
+            height: 1,
+        };
+        let read = |flags, size| {
+            let chunk = SpaChunk {
+                offset: 0,
+                size,
+                stride: 4,
+                flags,
+            };
+            // SAFETY: the plane and chunk outlive the call.
+            unsafe { read_chunk(&data, &chunk, format) }
+        };
+        assert!(read(SPA_CHUNK_FLAG_CORRUPTED, 4).unwrap().is_none());
+        assert!(read(SPA_CHUNK_FLAG_EMPTY, 4).unwrap().is_none());
+        assert!(read(0, 0).unwrap().is_none());
+        assert!(read(0, 4).unwrap().is_some());
     }
 
     #[test]

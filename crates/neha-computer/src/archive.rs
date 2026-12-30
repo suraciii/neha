@@ -518,15 +518,7 @@ fn multipart_pass(
     limit: u64,
     tx: mpsc::Sender<(u32, Vec<u8>)>,
 ) -> Result<ArchiveSummary, PackError> {
-    let mut sink = PartSink {
-        hasher: Sha256::new(),
-        bytes: 0,
-        limit,
-        part_size,
-        next_part: 1,
-        buffer: Vec::with_capacity(part_size),
-        tx,
-    };
+    let mut sink = PartSink::new(limit, part_size, tx);
     match write_archive_into(workspace, &mut sink) {
         Ok(()) => sink.finish().map_err(classify_pack_error),
         Err(error) => {
@@ -554,6 +546,18 @@ struct PartSink {
 }
 
 impl PartSink {
+    fn new(limit: u64, part_size: usize, tx: mpsc::Sender<(u32, Vec<u8>)>) -> Self {
+        Self {
+            hasher: Sha256::new(),
+            bytes: 0,
+            limit,
+            part_size,
+            next_part: 1,
+            buffer: Vec::new(),
+            tx,
+        }
+    }
+
     fn finish(mut self) -> Result<ArchiveSummary> {
         if !self.buffer.is_empty() {
             self.send_current()
@@ -571,7 +575,7 @@ impl PartSink {
     }
 
     fn send_current(&mut self) -> io::Result<()> {
-        let data = std::mem::replace(&mut self.buffer, Vec::with_capacity(self.part_size));
+        let data = std::mem::take(&mut self.buffer);
         let index = self.next_part;
         self.tx
             .blocking_send((index, data))
@@ -596,6 +600,9 @@ impl io::Write for PartSink {
         self.hasher.update(buffer);
         let mut remaining = buffer;
         while !remaining.is_empty() {
+            if self.buffer.is_empty() {
+                self.buffer = Vec::with_capacity(self.part_size);
+            }
             let room = self.part_size - self.buffer.len();
             let take = room.min(remaining.len());
             self.buffer.extend_from_slice(&remaining[..take]);
@@ -2347,6 +2354,44 @@ mod tests {
             .iter()
             .find(|entry| entry.path == path)
             .unwrap_or_else(|| panic!("missing archive entry {path}"))
+    }
+
+    #[test]
+    fn part_sink_reserves_a_part_only_while_collecting_its_bytes() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let mut sink = PartSink::new(u64::MAX, 8, tx);
+        assert_eq!(
+            sink.buffer.capacity(),
+            0,
+            "creating a sink reserves no archive part"
+        );
+
+        sink.write_all(b"abcd").unwrap();
+        assert_eq!(
+            sink.buffer.capacity(),
+            8,
+            "a part allocates lazily on its first byte"
+        );
+        sink.write_all(b"efgh").unwrap();
+        let (index, data) = rx.try_recv().unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(data.as_slice(), b"abcdefgh");
+        assert_eq!(
+            sink.buffer.capacity(),
+            0,
+            "a sent part leaves no empty reservation"
+        );
+
+        sink.write_all(b"tail").unwrap();
+        sink.send_current().unwrap();
+        let (index, data) = rx.try_recv().unwrap();
+        assert_eq!(index, 2);
+        assert_eq!(data.as_slice(), b"tail");
+        assert_eq!(
+            sink.buffer.capacity(),
+            0,
+            "the final partial part leaves no empty reservation"
+        );
     }
 
     #[test]
