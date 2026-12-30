@@ -11,7 +11,7 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import Roster from "./Roster";
+import Roster from "./Roster.testkit";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 

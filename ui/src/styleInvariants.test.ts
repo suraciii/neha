@@ -4196,7 +4196,9 @@ describe("the Bot overview's identity head", () => {
   });
 
   it("keeps Bot settings pencil target, mobile share circle, and touch avatar mark consistent", () => {
-    const botPanelTsx = readProduction(".tsx").find((f) => f.path === "pages/chat/ui/BotPanel.tsx");
+    const botPanelTsx = readProduction(".tsx").find(
+      (f) => f.path === "pages/chat/ui/botPanel/BotInfoTab.tsx",
+    );
     expect(botPanelTsx).toBeTruthy();
     const pencilButton = botPanelTsx
       ? jsxElements(botPanelTsx).find(

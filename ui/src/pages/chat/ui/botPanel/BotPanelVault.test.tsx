@@ -31,55 +31,77 @@ function renderPanel() {
   const answer = vi.fn(async () => true);
   return render(() => (
     <BotPanel
-      account={space.account}
-      boards={[]}
-      commands={commands}
-      bot={space.bot}
-      computer={null}
-      computers={[]}
-      models={[]}
-      providers={[]}
-      rules={[]}
-      memories={{ entries: [], used: {}, limits: {} }}
-      users={[]}
-      skills={[]}
-      mcps={[]}
-      status="idle"
-      activity={null}
-      busy={false}
-      error={null}
-      onClose={() => {}}
-      onRename={answer}
-      onDescription={answer}
-      onInstructions={answer}
-      onPicture={answer}
-      onAccess={() => ({ ok: true })}
-      onResponseMode={answer}
-      onManagePlugins={() => {}}
-      onRequestDelete={() => {}}
-      onModel={answer}
-      onGrantAdd={() => {}}
-      onGrantRemove={() => {}}
-      onReadGrantAdd={() => {}}
-      onReadGrantRemove={() => {}}
-      onFullAccess={() => {}}
-      onMove={() => {}}
-      onReset={() => {}}
-      onRuleAdd={() => {}}
-      onRulesRemove={() => {}}
-      onMemoryRemove={() => {}}
-      onMemorySave={answer}
-      standing={emptyAutomations()}
-      onAutomationLoad={() => {}}
-      onAutomationHistory={() => {}}
-      onAutomationPause={() => {}}
-      onAutomationRun={() => {}}
-      onAutomationRemove={async () => {}}
-      onAutomationEdit={() => {}}
-      notificationBusy={() => false}
-      notificationMuted={() => false}
-      onNotificationMute={answer}
-      groupIds={[]}
+      bot={{
+        bot: () => space.bot,
+        computer: () => null,
+        computers: () => [],
+        rules: () => [],
+        memories: () => ({ entries: [], used: {}, limits: {} }),
+        users: () => [],
+        skills: () => [],
+        mcps: () => [],
+        packages: () => undefined,
+        computeSupported: () => undefined,
+        standing: () => emptyAutomations(),
+        status: () => "idle",
+        activity: () => null,
+        busy: () => false,
+        error: () => null,
+        voiceConfig: () => undefined,
+        groupIds: () => [],
+        inGroup: () => undefined,
+        vaultEvents: () => undefined,
+      }}
+      workspace={{
+        account: () => space.account,
+        soloLocal: () => undefined,
+        mobile: () => undefined,
+        boards: () => [],
+        commands,
+        models: () => [],
+        providers: () => [],
+        deploymentCredit: () => undefined,
+        billingUrl: () => undefined,
+        allowPersonalProviders: () => undefined,
+        vendors: () => undefined,
+        publicPagesEnabled: () => undefined,
+        tempChatEnabled: () => undefined,
+        templateLink: () => null,
+        channelsEnabled: () => undefined,
+        settingsOpen: () => undefined,
+      }}
+      actions={{
+        renameBot: answer,
+        saveBotDescription: answer,
+        saveBotInstructions: answer,
+        saveBotPicture: answer,
+        updateBotAccess: async () => ({ ok: true }),
+        setResponseMode: answer,
+        saveBotModel: answer,
+        grantFolder: () => {},
+        dropGrant: () => {},
+        grantReadFolder: () => {},
+        dropReadGrant: () => {},
+        setFullAccess: () => {},
+        moveBotTo: () => {},
+        resetWorkspace: () => {},
+        removeRules: () => {},
+        saveMemory: answer,
+        removeMemory: () => {},
+        loadAutomations: () => {},
+      }}
+      nav={{
+        initialTab: () => undefined,
+        intent: () => null,
+        onClose: () => {},
+        managePlugins: () => {},
+        requestDelete: () => {},
+      }}
+      notifications={{
+        muted: () => false,
+        busy: () => false,
+        change: answer,
+      }}
     />
   ));
 }
