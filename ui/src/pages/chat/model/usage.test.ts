@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { usageOf } from "@/test/fakeSpace";
+import { usageOf } from "@/test/builders";
 import { UsageLedger } from "./usage";
 
 describe("UsageLedger", () => {

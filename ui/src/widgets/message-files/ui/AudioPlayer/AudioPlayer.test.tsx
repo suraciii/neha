@@ -5,7 +5,7 @@ import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { createAudioPlaybackController } from "@/shared/lib/interaction";
 import { claimAudioChannel } from "@/shared/voice";
-import { fileOf } from "@/test/fakeSpace";
+import { fileOf } from "@/test/builders";
 import AudioPlayer from "./AudioPlayer";
 
 function audioFile(overrides: Partial<FileSummary> = {}): FileSummary {

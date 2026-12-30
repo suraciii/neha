@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
+import { fileOf } from "@/test/builders";
 import {
   blobUrls,
   convertedPdf,
   forgetBlobUrls,
   spaceConvertsDocuments,
 } from "@/test/documentPreview";
-import { fileOf } from "@/test/fakeSpace";
 import FileCard from "./FileCard";
 
 function image(mediaType = "image/png"): FileSummary {
