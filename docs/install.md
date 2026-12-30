@@ -23,14 +23,11 @@ For multi-node Kubernetes deployments, see [Operate a Neha Cluster](cluster.md).
 
 The browser client also offers the installers: open **Get the app** in a Space's account menu, or **Add to Home Screen** on an iPhone, to install the desktop app, the Android app, or the web app itself. A self-hosted Deployment can serve its own copies; [Serve a Space on a domain](deploying.md#client-app-downloads) covers those settings.
 
-[GitHub Releases](https://github.com/suraciii/neha/releases) publishes two release channels:
+[GitHub Releases](https://github.com/suraciii/neha/releases) publishes Release builds (`YYYY.M.N`, such as `2026.12.3`). Container images use immutable Release tags and the rolling `:latest` tag.
 
-- **Stable** (`YYYY.M.N`, such as `2026.12.0`): standard releases tagged `:latest` on container images.
-- **Beta** (`YYYY.M.N-beta.K`, such as `2026.12.0-beta.1`): preview releases tagged `:beta` on container images.
+Nightly builds from `main` use desktop version `0.0.<N>-ci.g<sha7>` and publish `linux/amd64` container images under `:nightly` and immutable `:nightly-YYYYMMDD-g<sha7>` tags. Nightly desktop builds update from the official R2 Nightly feed at `/nightly/`; unsigned macOS builds do not update automatically. Linux `x86_64` archives and Android APKs remain GitHub Actions artifacts for 5 days.
 
-For testing unreleased changes from `main`, the Nightly workflow publishes `linux/amd64` container images to `ghcr.io/suraciii` under `:nightly` and dated `:nightly-YYYYMMDD-g<sha>` tags, and retains Linux `x86_64` archives, desktop installers, and Android APKs as GitHub Actions artifacts for 5 days.
-
-The desktop and Android apps include a **Receive Beta previews** toggle. Turning it off stops offering Beta updates without downgrading the installed app; the next Stable release brings the app back to the Stable track. See [Return to the Stable track](upgrading.md#return-to-the-stable-track).
+Nightly builds test unreleased changes from `main` and stay on the Nightly track. To return to Release, install a compatible Release build or restore a backup.
 
 ## Verify downloads
 
@@ -55,7 +52,7 @@ Use Docker Compose on a Linux server with Docker Engine, Compose v2, a public DN
    - `NEHA_HOST_DATA_DIR` — the absolute path to `deploy/data` on the Docker host (for example `$(pwd)/data` from inside `deploy/`).
    - `NEHA_SUPERVISOR_TOKEN` — a long random shared secret for the Space-to-Supervisor API.
    - `NEHA_POSTGRES_PASSWORD` — a long URL-safe random password for the bundled PostgreSQL service.
-   - `NEHA_IMAGE_TAG` — `latest` for Stable, `beta` for Beta previews, or an exact version such as `2026.12.0`.
+   - `NEHA_IMAGE_TAG` — `latest` for Release, `nightly` for Nightly (`linux/amd64` only), or an exact version such as `2026.12.3`.
 3. Pull the images, start the stack, and verify it from `deploy/`:
 
    ```bash
@@ -129,6 +126,22 @@ The Windows desktop installer packages the desktop client, a local Space runtime
 3. On first launch, choose **Start on this computer** for a Local Space, or **Connect to Neha remotely** to join an existing Space.
 
 See [Use Neha Desktop](desktop.md) for full desktop guidance.
+
+## Self-hosting and update feeds
+
+Official clients and Spaces use official update feeds by default. Desktop and Android apps check GitHub Releases for Release updates, Nightly desktop builds check the official R2 Nightly feed at `/nightly/`, and Spaces pull `ghcr.io/suraciii` images. A self-hosted Deployment does not need to run its own update feed.
+
+- **Space installers.** [Serve a Space on a domain](deploying.md#client-app-downloads) covers `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_CLIENT_DOWNLOADS_BASE_URL`, and `NEHA_CLIENT_DOWNLOADS_MODE`. `neha deployment downloads sync` mirrors Release installers only, not Nightly.
+- **Container registry.** For a private registry, set `NEHA_IMAGE_REGISTRY` and mirror every image the stack uses, including `neha-worker` and any `neha-worker-bin`, `neha-supervisor-k8s`, or `neha-relay` image you run. Keep all images on the same tag.
+- **Computer updates.** `NEHA_COMPUTER_RELEASES_DIR` and `NEHA_COMPUTER_UPDATE_UPSTREAM` mirror Release updates for paired Computers. `neha update --trust-space-builds` (or `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`) trusts a Space's own build; [Serve a Space on a domain](deploying.md#computer-update-sources) covers every source.
+
+To run a Nightly deployment without hosting a feed:
+
+1. Set `NEHA_IMAGE_TAG=nightly` (or pin `nightly-YYYYMMDD-g<sha7>`) in `deploy/.env`; Nightly images support `linux/amd64` only. Back up first, pull `neha-worker:nightly` explicitly, and remove old Workers as [Upgrade](container.md#upgrade) describes.
+2. Install Neha Desktop from the official R2 Nightly feed at `/nightly/`. The desktop app follows that feed automatically; the self-hosted Space does not serve a Nightly feed.
+3. For an independent CLI or Local Computer paired to a Nightly Space, set `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1` on the Space and opt in on the Computer with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true` in its `computer.json` entry.
+
+Do not use Nightly in a fully offline intranet that cannot reach the official feeds. Use a Release deployment with `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_COMPUTER_RELEASES_DIR`, and a private container registry instead.
 
 ## From source
 

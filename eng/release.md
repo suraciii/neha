@@ -17,7 +17,7 @@
 
 - Desktop packaging must inject the workspace version into `extraMetadata.version`. A Beta build must package the workspace Beta version and use the Beta update channel.
 - Nightly packaging must use `0.0.<N>-ci.g<sha7>`, where `N` is `GITHUB_RUN_NUMBER` from 1 to 65535 and `sha7` is the first seven characters of `GITHUB_SHA`; without CI it must use `0.0.0-ci.local`.
-- The nightly workflow must pass that version name as `NEHA_ANDROID_VERSION_NAME` and `N` as `NEHA_ANDROID_VERSION_CODE`, and must upload only Actions Artifacts.
+- The nightly workflow must pass that version name as `NEHA_ANDROID_VERSION_NAME` and `N` as `NEHA_ANDROID_VERSION_CODE`. Android Nightly APKs upload only as Actions Artifacts; desktop Nightly packages publish to the public R2 feed after their smoke checks pass, while Actions Artifacts remain available for manual download. Unsigned macOS Nightly builds omit update metadata and do not move the R2 pointer.
 - Android must receive the workspace version as `versionName`. Its `versionCode` must be `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, where `P` is `K` for a Beta and `99` for a Stable release, staying a positive signed 32-bit integer. The formula stays strictly increasing through `N = 999` and `K = 98`, and every Beta code stays below its Stable code.
 
 ## Release workflow and assets
@@ -90,3 +90,26 @@ For drafting user-facing bilingual release notes and walking through human confi
      Pass `-f notify_deploy=true` (the default) if the downstream deployment repository should deploy `<version>` upon promotion.
 
 5. If the release was cut on `release/<YYYY.M.N>`, open a docs-only PR syncing `CHANGELOG.md` and `CHANGELOG.zh-CN.md` back to `main`, and delete any superseded remote `release/*` branch.
+
+## Fix-forward releases and emergency yanks
+
+Fix forward by default: when a published release has a defect, cut `vYYYY.M.(N+1)` through the hotfix branch flow above and run the normal release flow. Space database migrations are forward-only, so upgraded deployments cannot safely downgrade by reinstalling an older release.
+
+For a severe blocking defect, yank the faulty release to stop new downloads and container pulls:
+
+1. **Stop the GitHub Release**: convert the faulty Release to a Draft, or delete the Release while keeping its Git Tag for audit. Never force-move or overwrite the tag. GitHub's `releases/latest` then falls back to the previous published Stable release, and already-upgraded clients stay on the faulty version rather than downgrading into an incompatible schema.
+2. **Move GHCR `:latest` back**: point `:latest` at the previous published Stable version for every image in the release set:
+
+   ```bash
+   PREVIOUS_VERSION=<previous-version>
+   for image in neha-worker neha-worker-bin neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+     docker buildx imagetools create \
+       -t "ghcr.io/suraciii/${image}:latest" \
+       "ghcr.io/suraciii/${image}:${PREVIOUS_VERSION}"
+   done
+   ```
+
+   Deployments pinned to an immutable version tag must redeploy that previous version explicitly.
+3. **Publish the hotfix**: cut `vYYYY.M.(N+1)` (skipping the faulty number) through the normal release flow. Do not reuse the yanked version or tag.
+
+The container images never self-update, and rolling back a tag does not roll back a database migration. Restore from backup when data compatibility is in doubt.

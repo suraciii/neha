@@ -256,6 +256,16 @@ The command verifies `manifest.json` against `manifest.json.sig` using the built
 
 Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the command fetched. The installers can share a directory with `NEHA_COMPUTER_RELEASES_DIR`, which reads the same signed `manifest.json`; the command fills only the installers, so keep that directory's `manifest.json` and `manifest.json.sig` in place (or regenerate them from the release) rather than letting the command manage them.
 
+### Official update feeds and Nightly
+
+Official clients update from official feeds by default, independent of the Space they connect to. Desktop and Android Release builds use GitHub Releases, Nightly desktop builds use the official R2 Nightly feed at `/nightly/`, and containers pull `ghcr.io/suraciii`. A self-hosted Deployment does not need to run its own update feed; [Install Neha](install.md#self-hosting-and-update-feeds) lists the mirroring options.
+
+With `NEHA_IMAGE_REGISTRY` or Kustomize image overrides, mirror every image the stack uses on the same tag, including `neha-worker`. `neha deployment downloads sync` mirrors Release installers only, not Nightly.
+
+To run a self-hosted Nightly deployment, set `NEHA_IMAGE_TAG=nightly` (or pin `nightly-YYYYMMDD-g<sha7>`) on `linux/amd64`, back up, and pull `neha-worker:nightly` explicitly. Install Neha Desktop from the official R2 Nightly feed at `/nightly/`; it follows that feed automatically. For an independent CLI or Local Computer paired to a Nightly Space, set `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1` on the Space and opt in with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true`.
+
+Fully offline intranets cannot reach the official Nightly feed. Use Release images with `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_COMPUTER_RELEASES_DIR`, and a private container registry instead.
+
 ## Work limits
 
 `$NEHA_HOME/spaces/<space_id>/config.toml` configures one Space's work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.
