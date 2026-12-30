@@ -129,7 +129,7 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         ToolSpec {
             name: PROCESS_READ.to_owned(),
             description: format!(
-                "Read output (up to {} ms; background <= {} ms, no wait_for_exit); `screen` \
+                "Read (up to {} ms; background <= {} ms, no wait_for_exit); `screen` \
                  renders terminal.",
                 MAX_PROCESS_WAIT_MS, MAX_BACKGROUND_PROCESS_WAIT_MS
             ),
@@ -159,8 +159,8 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["stream", "screen"],
-                        "description": "`screen` renders terminal."
+                        "enum": ["stream", "screen", "conversation"],
+                        "description": "`screen` terminal; `conversation` reads the agent's turn."
                     },
                     "watch_idle_secs": {
                         "type": "integer",
@@ -380,16 +380,20 @@ pub(super) fn process_call(
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             session(arguments.session_id.clone())?;
             let view = parse_process_read_view(arguments.view.as_deref())?;
-            if view == neha::computer::ProcessReadView::Screen
+            if view != neha::computer::ProcessReadView::Stream
                 && (arguments.stdout_cursor.unwrap_or(0) != 0
                     || arguments.stderr_cursor.unwrap_or(0) != 0
                     || arguments.wait_for_exit)
             {
-                return Err(
-                    "process_read with view `screen` names no cursors and does not wait for exit; \
+                let view_name = if view == neha::computer::ProcessReadView::Conversation {
+                    "conversation"
+                } else {
+                    "screen"
+                };
+                return Err(format!(
+                    "process_read with view `{view_name}` names no cursors and does not wait for exit; \
                      use the stream view to read output by cursor"
-                        .to_owned(),
-                );
+                ));
             }
             let watch = arguments.watch_idle_secs.map(process_watch_idle);
             Ok(neha::computer::ProcessCall::Read {
@@ -489,8 +493,9 @@ fn parse_process_read_view(view: Option<&str>) -> Result<neha::computer::Process
     match view.map(str::trim) {
         None | Some("" | "stream") => Ok(neha::computer::ProcessReadView::Stream),
         Some("screen") => Ok(neha::computer::ProcessReadView::Screen),
+        Some("conversation") => Ok(neha::computer::ProcessReadView::Conversation),
         Some(other) => Err(format!(
-            "process_read view is `stream` or `screen`, not `{other}`"
+            "process_read view is `stream`, `screen`, or `conversation`, not `{other}`"
         )),
     }
 }

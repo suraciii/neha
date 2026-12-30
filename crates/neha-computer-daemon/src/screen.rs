@@ -313,7 +313,7 @@ struct Desktop {
     /// a desktop is still a desktop while its X server answers.
     server: Child,
     manager: Child,
-    browser: Child,
+    browser: Option<Child>,
     /// The private IBus daemon for this display, when it started.
     #[cfg(target_os = "linux")]
     ibus: Option<Child>,
@@ -696,7 +696,12 @@ impl Desktops {
                     }
                 }
                 // A program this Computer cannot start again leaves the
-                // desktop unusable: the whole group is replaced below.
+                // desktop unusable: the whole group is replaced below. A
+                // shutdown stops immediately instead of starting a doomed
+                // replacement desktop.
+                Err(ScreenError::Unavailable(reason)) if self.closed.load(Ordering::SeqCst) => {
+                    return Err(ScreenError::Unavailable(reason));
+                }
                 Err(_) => self.stop(bot).await,
             }
         }
@@ -747,7 +752,7 @@ impl Desktops {
                 address: address.clone(),
                 server: started.server,
                 manager: started.manager,
-                browser: started.browser,
+                browser: Some(started.browser),
                 #[cfg(target_os = "linux")]
                 ibus: started.ibus,
                 #[cfg(target_os = "linux")]
@@ -796,114 +801,170 @@ impl Desktops {
 
     /// Replaces an input method that quit, then a window manager or browser.
     ///
-    /// The input-method rebuild is the only part that waits for a program to
-    /// start, so it runs outside the desktop-table lock; the sync repair below
-    /// re-checks that the same X server owns the display before writing back.
+    /// Both the input-method rebuild and browser replacement wait on child
+    /// processes without holding the desktop-table lock, and re-verify that
+    /// the same healthy X server still owns the display before attaching the
+    /// replacement.
     async fn repair(&self, bot: &str) -> Result<Option<(ScreenAddress, bool)>, ScreenError> {
         #[cfg(target_os = "linux")]
         self.restore_input_method(bot).await?;
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("the desktop table is not poisoned");
-        match inner.get_mut(bot) {
-            Some(desktop) => {
-                let address = desktop.address.clone();
-                let restarted = self.repair_programs(bot, desktop)?;
-                Ok(Some((address, restarted)))
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .expect("the desktop table is not poisoned");
+            let Some(desktop) = inner.get_mut(bot) else {
+                return Ok(None);
+            };
+            let display = format!(":{}", desktop.address.display);
+            // A reaped child's id is gone; the process group id is still the
+            // leader's, so capture it before `try_wait` reaps the leader.
+            let manager_pid = desktop.manager.id();
+            let manager_exited = desktop.manager.try_wait().map_err(|error| {
+                ScreenError::Starting(format!("the window manager could not be watched: {error}"))
+            })?;
+            if manager_exited.is_some() {
+                kill_group(manager_pid);
+                desktop.manager = start(
+                    manager_command(&self.settings, &display, desktop.address.display),
+                    "the window manager",
+                )?;
             }
-            None => Ok(None),
         }
-    }
-
-    /// Replaces a desktop's window manager or browser that quit.
-    ///
-    /// `try_wait` also reaps a child that has exited, so a crashed browser
-    /// leaves no `<defunct>` behind. The X server is not replaced here: the
-    /// caller only repairs a desktop whose server still answers.
-    fn repair_programs(&self, bot: &str, desktop: &mut Desktop) -> Result<bool, ScreenError> {
-        let display = format!(":{}", desktop.address.display);
-        // A reaped child's id is gone; the process group id is still the
-        // leader's, so capture it before `try_wait` reaps the leader.
-        let manager_pid = desktop.manager.id();
-        let manager_exited = desktop.manager.try_wait().map_err(|error| {
-            ScreenError::Starting(format!("the window manager could not be watched: {error}"))
-        })?;
-        if manager_exited.is_some() {
-            kill_group(manager_pid);
-            desktop.manager = start(
-                manager_command(&self.settings, &display, desktop.address.display),
-                "the window manager",
-            )?;
-        }
-        let browser_pid = desktop.browser.id();
-        let browser_exited = desktop.browser.try_wait().map_err(|error| {
-            ScreenError::Starting(format!("the browser could not be watched: {error}"))
-        })?;
-        let mut restarted = false;
-        if browser_exited.is_some() {
-            self.replace_browser(bot, desktop, browser_pid, true)?;
-            restarted = true;
-        }
-        Ok(restarted)
+        self.replace_browser_locked(bot, true).await
     }
 
     /// Replaces one desktop's browser while keeping its X server and window
-    /// manager.
+    /// manager, without holding `self.inner` across reaping or settling.
     ///
-    /// The old browser's process group is killed and waited for so its
-    /// renderers and helpers release the shared profile before the
-    /// replacement starts. A replacement that quits at once is refused so the
-    /// caller can replace the whole desktop instead of serving an empty screen.
-    fn replace_browser(
+    /// The caller must hold `self.starting`. When `only_if_exited` is true, a
+    /// still-running browser is left untouched and `Ok(Some((address, false)))`
+    /// is returned.
+    async fn replace_browser_locked(
         &self,
         bot: &str,
-        desktop: &mut Desktop,
-        browser_pid: Option<u32>,
-        already_exited: bool,
-    ) -> Result<(), ScreenError> {
+        only_if_exited: bool,
+    ) -> Result<Option<(ScreenAddress, bool)>, ScreenError> {
+        let taken = {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(ScreenError::Unavailable(
+                    "this Computer stopped serving screens".to_owned(),
+                ));
+            }
+            let mut inner = self
+                .inner
+                .lock()
+                .expect("the desktop table is not poisoned");
+            let Some(desktop) = inner.get_mut(bot) else {
+                return Ok(None);
+            };
+            if !self.cached_desktop_healthy(desktop) {
+                return Err(ScreenError::Starting(
+                    "the desktop X server is no longer running".to_owned(),
+                ));
+            }
+            let (browser_pid, already_exited) = match desktop.browser.as_mut() {
+                Some(browser) => {
+                    let pid = browser.id();
+                    let exited = browser.try_wait().map_err(|error| {
+                        ScreenError::Starting(format!("the browser could not be watched: {error}"))
+                    })?;
+                    if only_if_exited && exited.is_none() {
+                        return Ok(Some((desktop.address.clone(), false)));
+                    }
+                    (pid, exited.is_some())
+                }
+                None => (None, true),
+            };
+            let old_browser = desktop.browser.take();
+            desktop.browser_pipe = None;
+            let address = desktop.address.clone();
+            let display = address.display;
+            let x_pid = desktop.x_pid;
+            #[cfg(target_os = "linux")]
+            let ibus_address = desktop
+                .input
+                .as_ref()
+                .map(|_| crate::ibus_input::address(display));
+            #[cfg(not(target_os = "linux"))]
+            let ibus_address: Option<String> = None;
+            (
+                old_browser,
+                browser_pid,
+                already_exited,
+                address,
+                display,
+                x_pid,
+                ibus_address,
+            )
+        };
+        let (old_browser, browser_pid, already_exited, address, display, x_pid, ibus_address) =
+            taken;
+
         kill_browser_and_reap(
-            &mut desktop.browser,
+            old_browser,
             browser_pid,
             already_exited,
             Duration::from_millis(500),
-        );
+        )
+        .await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(ScreenError::Unavailable(
+                "this Computer stopped serving screens".to_owned(),
+            ));
+        }
+
         let folder = self.root.join(bot);
-        #[cfg(target_os = "linux")]
-        let ibus_address = desktop
-            .input
-            .as_ref()
-            .map(|_| crate::ibus_input::address(desktop.address.display));
-        #[cfg(not(target_os = "linux"))]
-        let ibus_address: Option<String> = None;
         let (mut browser, pipe) = start_browser(browser_command(
             &self.settings,
-            desktop.address.display,
+            display,
             &folder,
             self.browser_proxy,
             ibus_address.as_deref(),
         ))?;
-        // A browser that quits at once is not a repair: let the caller
-        // replace the whole desktop instead of serving an empty screen.
-        let replacement = browser.id();
-        match browser.try_wait() {
-            Ok(Some(status)) => {
-                kill_group(replacement);
-                return Err(ScreenError::Starting(format!(
-                    "the browser exited at once ({status})"
-                )));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                kill_group(replacement);
-                return Err(ScreenError::Starting(format!(
-                    "the browser could not be watched: {error}"
-                )));
-            }
+        let mut guard = StartGuard::new();
+        guard.watch(&browser);
+        if let Err(error) = settle_browser(&format!(":{display}"), &mut browser).await {
+            end(vec![browser]).await;
+            guard.disarm();
+            return Err(error);
         }
-        desktop.browser = browser;
-        desktop.browser_pipe = Some(pipe);
-        Ok(())
+
+        let attach_result = {
+            if self.closed.load(Ordering::SeqCst) {
+                Err(ScreenError::Unavailable(
+                    "this Computer stopped serving screens".to_owned(),
+                ))
+            } else {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .expect("the desktop table is not poisoned");
+                match inner.get_mut(bot) {
+                    Some(desktop) => {
+                        if desktop.x_pid == x_pid
+                            && desktop.address.display == display
+                            && self.cached_desktop_healthy(desktop)
+                        {
+                            desktop.browser = Some(browser);
+                            desktop.browser_pipe = Some(pipe);
+                            guard.disarm();
+                            return Ok(Some((address, true)));
+                        }
+                        Err(ScreenError::Starting(
+                            "the desktop X server is no longer running".to_owned(),
+                        ))
+                    }
+                    None => Err(ScreenError::Starting(
+                        "the desktop is not running".to_owned(),
+                    )),
+                }
+            }
+        };
+        drop(pipe);
+        end(vec![browser]).await;
+        guard.disarm();
+        attach_result
     }
 
     /// Restarts only a desktop's browser on the same display and profile.
@@ -911,21 +972,19 @@ impl Desktops {
     /// A lost DevTools pipe needs a fresh Chromium, not a fresh X server: a
     /// viewer may be watching the desktop, and replacing Xvnc would interrupt
     /// it.
-    fn restart_browser(&self, bot: &str) -> Result<(), ScreenError> {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("the desktop table is not poisoned");
-        let Some(desktop) = inner.get_mut(bot) else {
-            return Err(ScreenError::Starting(
-                "the desktop is not running".to_owned(),
+    async fn restart_browser(&self, bot: &str) -> Result<(), ScreenError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(ScreenError::Unavailable(
+                "this Computer stopped serving screens".to_owned(),
             ));
-        };
-        let browser_pid = desktop.browser.id();
-        let exited = desktop.browser.try_wait().map_err(|error| {
-            ScreenError::Starting(format!("the browser could not be watched: {error}"))
-        })?;
-        self.replace_browser(bot, desktop, browser_pid, exited.is_some())
+        }
+        let _one_start = self.starting.lock().await;
+        match self.replace_browser_locked(bot, false).await? {
+            Some(_) => Ok(()),
+            None => Err(ScreenError::Starting(
+                "the desktop is not running".to_owned(),
+            )),
+        }
     }
 
     /// Restarts the private input method when its daemon exited.
@@ -1197,8 +1256,11 @@ impl Desktops {
                     // the X server and any watching viewer intact. If the
                     // browser cannot be replaced, fall back to rebuilding the
                     // whole desktop once.
-                    match self.restart_browser(bot) {
+                    match self.restart_browser(bot).await {
                         Ok(()) => self.clear_browser_session(bot),
+                        Err(ScreenError::Unavailable(reason)) => {
+                            return Err(ScreenError::Unavailable(reason).to_string());
+                        }
                         Err(_) => {
                             self.stop(bot).await;
                             self.ensure(bot).await.map_err(|error| error.to_string())?;
@@ -1303,7 +1365,11 @@ impl Desktops {
             .map(|desktop| {
                 (
                     desktop.server.id().unwrap_or_default(),
-                    desktop.browser.id().unwrap_or_default(),
+                    desktop
+                        .browser
+                        .as_ref()
+                        .and_then(Child::id)
+                        .unwrap_or_default(),
                 )
             })
     }
@@ -1335,7 +1401,7 @@ impl Desktops {
             .expect("the desktop table is not poisoned");
         let desktop = inner.get(bot)?;
         let input = desktop.input.clone()?;
-        let browser = desktop.browser.id()?;
+        let browser = desktop.browser.as_ref().and_then(Child::id)?;
         Some((input, browser))
     }
 
@@ -1387,7 +1453,11 @@ impl Desktops {
                 [
                     desktop.server.id().unwrap_or_default(),
                     desktop.manager.id().unwrap_or_default(),
-                    desktop.browser.id().unwrap_or_default(),
+                    desktop
+                        .browser
+                        .as_ref()
+                        .and_then(Child::id)
+                        .unwrap_or_default(),
                 ]
             })
     }
@@ -1422,7 +1492,10 @@ impl Desktops {
             // otherwise Xvnc, openbox, Chromium, and the input method outlive
             // the bound by name.
             let mut guard = StopGuard::watch(&desktop);
-            let mut children = vec![desktop.server, desktop.manager, desktop.browser];
+            let mut children = vec![desktop.server, desktop.manager];
+            if let Some(browser) = desktop.browser {
+                children.push(browser);
+            }
             #[cfg(target_os = "linux")]
             if let Some(ibus) = desktop.ibus {
                 children.push(ibus);
@@ -1473,7 +1546,10 @@ impl Desktops {
             .into_iter()
             .map(|desktop| {
                 let guard = StopGuard::watch(&desktop);
-                let mut children = vec![desktop.server, desktop.manager, desktop.browser];
+                let mut children = vec![desktop.server, desktop.manager];
+                if let Some(browser) = desktop.browser {
+                    children.push(browser);
+                }
                 #[cfg(target_os = "linux")]
                 if let Some(ibus) = desktop.ibus {
                     children.push(ibus);
@@ -1826,10 +1902,13 @@ struct StopGuard {
 impl StopGuard {
     /// Copies the process groups of one stopped desktop's programs.
     fn watch(desktop: &Desktop) -> Self {
-        let mut pids: Vec<u32> = [&desktop.server, &desktop.manager, &desktop.browser]
+        let mut pids: Vec<u32> = [&desktop.server, &desktop.manager]
             .into_iter()
             .filter_map(Child::id)
             .collect();
+        if let Some(browser) = desktop.browser.as_ref().and_then(Child::id) {
+            pids.push(browser);
+        }
         #[cfg(target_os = "linux")]
         if let Some(ibus) = desktop.ibus.as_ref().and_then(Child::id) {
             pids.push(ibus);
@@ -2530,23 +2609,23 @@ fn kill_group(pid: Option<u32>) {
 /// Kills a process group and waits briefly until every member exits so a
 /// replacement browser does not race dying helper processes on the same profile.
 #[allow(unsafe_code)]
-fn kill_group_and_wait(pid: Option<u32>, limit: Duration) {
+async fn kill_group_and_wait(pid: Option<u32>, limit: Duration) {
     kill_group(pid);
     #[cfg(unix)]
     if let Some(pgid) = pid
         .and_then(|pid| i32::try_from(pid).ok())
         .filter(|&pid| pid > 0)
     {
-        let deadline = std::time::Instant::now() + limit;
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             // SAFETY: signal 0 only probes whether any process remains in the
             // killed process group; it delivers no signal.
             let gone = unsafe { libc::kill(-pgid, 0) != 0 }
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-            if gone || std::time::Instant::now() >= deadline {
+            if gone || tokio::time::Instant::now() >= deadline {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
     #[cfg(not(unix))]
@@ -2559,24 +2638,24 @@ fn kill_group_and_wait(pid: Option<u32>, limit: Duration) {
 /// A running browser still holds its child handle until it is reaped, so the
 /// replacement must wait for both the child and the helpers it forked before
 /// launching on the shared profile.
-fn kill_browser_and_reap(
-    browser: &mut Child,
+async fn kill_browser_and_reap(
+    browser: Option<Child>,
     pid: Option<u32>,
     already_exited: bool,
     limit: Duration,
 ) {
     kill_group(pid);
-    if !already_exited {
-        let deadline = std::time::Instant::now() + limit;
+    if !already_exited && let Some(mut browser) = browser {
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             match browser.try_wait() {
                 Ok(Some(_)) => break,
-                _ if std::time::Instant::now() >= deadline => break,
-                _ => std::thread::sleep(Duration::from_millis(5)),
+                _ if tokio::time::Instant::now() >= deadline => break,
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
             }
         }
     }
-    kill_group_and_wait(pid, limit);
+    kill_group_and_wait(pid, limit).await;
 }
 
 #[allow(unsafe_code)]
@@ -3417,7 +3496,7 @@ pub(crate) mod tests {
             address,
             server: sleeper(),
             manager: sleeper(),
-            browser: sleeper(),
+            browser: Some(sleeper()),
             #[cfg(target_os = "linux")]
             ibus: None,
             #[cfg(target_os = "linux")]
@@ -4663,7 +4742,7 @@ while True:
             address: ScreenAddress::of(display),
             server: sleeper(),
             manager: sleeper(),
-            browser: sleeper(),
+            browser: Some(sleeper()),
             ibus: None,
             input: Some(Arc::new(crate::ibus_input::IbusInput::stalled_for_test(
                 entered, release,
@@ -4998,5 +5077,240 @@ while True:
         desktops.shutdown().await;
         let error = desktops.ensure("bot-1").await.expect_err("closed");
         assert!(matches!(error, ScreenError::Unavailable(_)), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restart_browser_refuses_when_closed_or_x_server_dead_and_falls_back() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        // Helper to inject a poisoned BrowserSession so `perform_browser`
+        // enters its browser-restart recovery path.
+        async fn poison_session(desktops: &Desktops, root: &std::path::Path) {
+            let (commands, server_commands) =
+                std::os::unix::net::UnixStream::pair().expect("command pair");
+            let (responses, server_responses) =
+                std::os::unix::net::UnixStream::pair().expect("response pair");
+            drop(server_commands);
+            drop(server_responses);
+            let mut dead = crate::browser::BrowserSession::new();
+            dead.attach(crate::browser::BrowserPipes::from_std(commands, responses))
+                .expect("the closed pipe attaches");
+            let failed = crate::browser::perform(
+                &mut dead,
+                "bot-1",
+                None,
+                root,
+                &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+            )
+            .await;
+            assert!(failed.is_err());
+            assert!(dead.needs_restart());
+            desktops
+                .browser_sessions
+                .lock()
+                .expect("session lock")
+                .insert("bot-1".to_owned(), Arc::new(tokio::sync::Mutex::new(dead)));
+        }
+
+        // Case 1: closed manager refuses restart_browser with Unavailable and
+        // `perform_browser` propagates it without spawning a replacement.
+        {
+            let root = tempfile::tempdir().expect("a temporary root");
+            let starts = root.path().join("browser-starts");
+            let program = script(
+                root.path(),
+                &format!(
+                    "printf '%s\\n' \"$*\" >> '{}'; exec 3<&- 4>&-; sleep 60",
+                    starts.display()
+                ),
+            );
+            let displays = TestDisplays::new(2);
+            let settings = DesktopSettings {
+                server: program.clone(),
+                window_manager: program.clone(),
+                browser: program,
+                displays: displays.range(),
+                ready_limit: Duration::from_millis(300),
+                ..settings("x")
+            };
+            let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+            desktops.ensure("bot-1").await.expect("the desktop starts");
+            let (x_pid, _) = desktops.pids("bot-1").expect("running");
+            let browser_starts = || {
+                std::fs::read_to_string(&starts)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| line.contains("--remote-debugging-pipe"))
+                    .count()
+            };
+            assert_eq!(browser_starts(), 1);
+
+            desktops.close();
+            let err = desktops
+                .restart_browser("bot-1")
+                .await
+                .expect_err("closed manager refuses browser restart");
+            assert!(matches!(err, ScreenError::Unavailable(_)), "{err}");
+
+            poison_session(&desktops, root.path()).await;
+            let err = desktops
+                .perform_browser(
+                    "bot-1",
+                    None,
+                    &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+                )
+                .await
+                .expect_err("closed manager fails perform_browser");
+            assert!(err.contains("stopped serving screens"), "{err}");
+            assert_eq!(
+                browser_starts(),
+                1,
+                "no replacement browser spawned after close"
+            );
+            assert_eq!(desktops.pids("bot-1").expect("still in table").0, x_pid);
+            desktops.shutdown().await;
+        }
+
+        // Case 2: dead X server refuses browser-only restart (Starting) and
+        // `perform_browser` falls back to a full desktop rebuild.
+        {
+            let root = tempfile::tempdir().expect("a temporary root");
+            let starts = root.path().join("browser-starts");
+            let program = script(
+                root.path(),
+                &format!(
+                    "printf '%s\\n' \"$*\" >> '{}'; exec 3<&- 4>&-; sleep 60",
+                    starts.display()
+                ),
+            );
+            let dead_x_pid = Arc::new(AtomicU32::new(0));
+            let probe = {
+                let dead_x_pid = Arc::clone(&dead_x_pid);
+                Arc::new(move |pid: u32, _: &ScreenAddress| {
+                    pid != dead_x_pid.load(Ordering::SeqCst)
+                })
+            };
+            let displays = TestDisplays::new(2);
+            let settings = DesktopSettings {
+                server: program.clone(),
+                window_manager: program.clone(),
+                browser: program,
+                displays: displays.range(),
+                ready_limit: Duration::from_millis(300),
+                ..settings("x")
+            };
+            let desktops = Desktops::new_with_ready(root.path(), settings, probe);
+            desktops.ensure("bot-1").await.expect("the desktop starts");
+            let (old_x_pid, _) = desktops.pids("bot-1").expect("running");
+            let browser_starts = || {
+                std::fs::read_to_string(&starts)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| line.contains("--remote-debugging-pipe"))
+                    .count()
+            };
+            assert_eq!(browser_starts(), 1);
+
+            // Mark the first X server dead: browser-only restart must refuse
+            // without spawning a browser onto the dead display.
+            dead_x_pid.store(old_x_pid, Ordering::SeqCst);
+            let err = desktops
+                .restart_browser("bot-1")
+                .await
+                .expect_err("dead X server refuses browser-only restart");
+            assert!(matches!(err, ScreenError::Starting(_)), "{err}");
+            assert_eq!(
+                browser_starts(),
+                1,
+                "browser-only restart must not spawn onto a dead X server"
+            );
+
+            // `perform_browser` falls back to rebuilding the whole desktop.
+            poison_session(&desktops, root.path()).await;
+            let err = desktops
+                .perform_browser(
+                    "bot-1",
+                    None,
+                    &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+                )
+                .await
+                .expect_err("replacement closed pipe still fails CDP");
+            assert!(err.contains("browser tools are unavailable"), "{err}");
+            assert_eq!(browser_starts(), 2, "full fallback rebuilt the desktop");
+            assert_ne!(
+                desktops.pids("bot-1").expect("rebuilt desktop running").0,
+                old_x_pid,
+                "fallback replaced the dead X server"
+            );
+            desktops.shutdown().await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_browser_does_not_hold_table_lock_while_reaping_slow_browser() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let idle = script(root.path(), "sleep 60");
+        let displays = TestDisplays::new(2);
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            displays: displays.range(),
+            ready_limit: Duration::from_millis(300),
+            ..settings("x")
+        };
+        let desktops = Arc::new(Desktops::new_with_ready(
+            root.path(),
+            settings,
+            Arc::new(|_, _| true),
+        ));
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let (x_pid, old_browser_pid) = desktops.pids("bot-1").expect("running");
+
+        let restarting = tokio::spawn({
+            let desktops = Arc::clone(&desktops);
+            async move { desktops.restart_browser("bot-1").await }
+        });
+
+        // While `replace_browser_locked` reaps the old browser and runs
+        // `settle_browser` (at least `BROWSER_LIVENESS` = 75ms without an X
+        // server), `desktop.browser` is `None` and `self.inner` must remain
+        // unlocked for concurrent table readers.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut observed_unlocked_mid_restart = false;
+        while !restarting.is_finished() {
+            if let Ok(inner) = desktops.inner.try_lock()
+                && inner
+                    .get("bot-1")
+                    .is_some_and(|desktop| desktop.browser.is_none())
+            {
+                observed_unlocked_mid_restart = true;
+                drop(inner);
+                assert!(desktops.address("bot-1").is_some());
+                assert_eq!(desktops.running_bots(), vec!["bot-1".to_owned()]);
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting to observe unlocked table mid-restart"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(
+            observed_unlocked_mid_restart,
+            "table lock was never observed unlocked while browser replacement was in flight"
+        );
+
+        restarting
+            .await
+            .expect("restart task joined")
+            .expect("restart_browser succeeded");
+        let (same_x_pid, new_browser_pid) = desktops.pids("bot-1").expect("running");
+        assert_eq!(same_x_pid, x_pid, "the X server stayed up");
+        assert_ne!(new_browser_pid, 0, "the replacement browser is attached");
+        assert_ne!(new_browser_pid, old_browser_pid, "the browser was replaced");
+        desktops.stop("bot-1").await;
     }
 }

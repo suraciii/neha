@@ -38,6 +38,8 @@ Choose a short safe session ID whose first and last characters are letters or di
 
 Resume in the same `cwd` with the same command and `--session-id <id>`. Staying in one directory avoids the interactive fork prompt that `--session` raises across directories. The human handoff command is `pi --session <id>`.
 
+Stream directly to stdout/stderr; never redirect output to a `.log` file or append `; echo "EXIT=$?"`. The exit wake and `process_read(view: "conversation")` return the scrubbed reply and `agent_session_id`; pass the brief as the normal prompt argument (an inline heredoc is fine when convenient).
+
 With `--mode json`, `pi` still exits `0` when the assistant `stopReason` is `"error"`, `"aborted"`, or `"length"`. Wait for `agent_settled` and verify the final `message_end` event's `stopReason`.
 
 `pi` has no built-in tool sandbox. `--approve` and `--no-approve` control only project-local extension and skill trust (`.pi/*`), not tool execution approval. When `pi` itself runs inside a container or Hosted Worker, rely on the container boundary; there is no OS sandbox of its own to nest.

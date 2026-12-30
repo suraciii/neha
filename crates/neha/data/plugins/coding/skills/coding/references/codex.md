@@ -21,6 +21,7 @@ Install after User confirmation.
 
 - First run:
   `codex exec --json -s workspace-write "<task>"`
+- Stream directly to stdout/stderr; never redirect output to a `.log` file or append `; echo "EXIT=$?"`. The exit wake and `process_read(view: "conversation")` return the scrubbed reply and `agent_session_id`; pass the brief as the normal prompt argument.
 - Use `-s read-only` for read-only codebase analysis, or `codex exec review` for non-interactive code review.
 - Add `--skip-git-repo-check` outside a Git repository, and `--worktree` to isolate parallel changes in a managed Git worktree. `-o <file>` writes the final message cleanly to a file.
 - `--full-auto` was removed and is unavailable; use `--approve-for-me` when automatic approval is needed, or `codex -a never exec ...`.

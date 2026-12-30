@@ -3109,6 +3109,786 @@ async fn foreground_exit_consumption_covers_screen_read_and_immediate_background
     );
 }
 
+/// `process_read(view: "conversation")` returns the scrubbed, sanitized turn
+/// and session id, without the raw stream.
+#[tokio::test]
+async fn conversation_process_read_scrubs_and_sanitizes_the_live_turn() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let secret = "conv-secret-value-441";
+    let _entry = save_environment_credential(&space, owner, "conv-key", secret).await;
+    let owner_key = neha_bot::process_events::owner_key(chat, None, owner);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        &owner_key,
+        "bg-conv",
+        Some(Arc::clone(&launch)),
+    );
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-conv".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: owner,
+            owner_key: owner_key.clone(),
+            label: String::new(),
+            command_summary: "claude -p --output-format stream-json \"$(cat $WS/brief.txt)\""
+                .to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: Some("claude".to_owned()),
+            agent_session_id: Some("sess-conv-7".to_owned()),
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let turn = neha::coding_conversation::CodingConversationTurn {
+        agent_session_id: Some("sess-conv-7".to_owned()),
+        prompt: Some("$(cat $WS/brief.txt)".to_owned()),
+        replies: vec![format!("fixed with {secret}"), "done".to_owned()],
+        live_status: Some(neha::coding_conversation::CodingLiveStatus::Editing),
+        status: neha::coding_conversation::CodingTurnStatus::Completed,
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    };
+    let reply = neha_computer::ProcessReply {
+        watch_id: None,
+        session: "bg-conv".to_owned(),
+        stdout: neha_computer::local::ProcessChunk::default(),
+        stderr: neha_computer::local::ProcessChunk::default(),
+        exited: true,
+        exit_code: Some(0),
+        signal: None,
+        pty: false,
+        screen: None,
+        conversation: Some(turn),
+        written: 0,
+        note: None,
+    };
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the conversation read frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessRead {
+            id, session, view, ..
+        } = frame
+        else {
+            panic!("expected ProcessRead, got {frame:?}");
+        };
+        assert_eq!(session, "bg-conv");
+        assert_eq!(view, neha_computer::ProcessReadView::Conversation);
+        link.deliver(id, answer(&serde_json::to_string(&reply).unwrap()));
+    });
+    let result = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-conv".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Conversation,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    responder.await.unwrap();
+    assert_eq!(
+        result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{result:?}"
+    );
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    let turn = parsed.conversation.expect("the conversation turn");
+    assert_eq!(turn.agent_session_id.as_deref(), Some("sess-conv-7"));
+    assert_eq!(turn.prompt, None, "the shell-expression prompt is cleared");
+    assert_eq!(turn.prompt_source.as_deref(), Some("brief.txt"));
+    assert_eq!(
+        turn.replies,
+        vec!["fixed with [redacted]".to_owned(), "done".to_owned()]
+    );
+    assert_eq!(
+        turn.status,
+        neha::coding_conversation::CodingTurnStatus::Completed
+    );
+    assert_eq!(
+        turn.live_status, None,
+        "an exited turn carries no live word"
+    );
+    assert!(
+        !result.output.text.contains(secret),
+        "a Vault secret never reaches the Model: {:?}",
+        result.output.text
+    );
+    assert!(parsed.note.is_none(), "{:?}", parsed.note);
+    assert!(parsed.exited);
+    assert_eq!(parsed.exit_code, Some(0));
+    assert_eq!(
+        parsed.stdout.text, "",
+        "the conversation view carries no raw stream"
+    );
+}
+
+/// A conversation read with no structured content explains why and points at
+/// the raw stream instead of returning an empty object.
+#[tokio::test]
+async fn conversation_process_read_explains_missing_structured_data() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    let scrubber = process_scrubber(None, &launch, &[]);
+    let call = neha_computer::ProcessCall::Read {
+        session: "conv-empty".to_owned(),
+        stdout_cursor: None,
+        stderr_cursor: None,
+        wait_ms: 0,
+        wait_for_exit: false,
+        view: neha_computer::ProcessReadView::Conversation,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+    let reply_with = |conversation| neha_computer::ProcessReply {
+        watch_id: None,
+        session: "conv-empty".to_owned(),
+        stdout: neha_computer::local::ProcessChunk::default(),
+        stderr: neha_computer::local::ProcessChunk::default(),
+        exited: true,
+        exit_code: Some(0),
+        signal: None,
+        pty: false,
+        screen: None,
+        conversation,
+        written: 0,
+        note: None,
+    };
+
+    // 1. A transcript-proven empty turn keeps no_turn_recorded and explains it.
+    let no_turn = reply_with(Some(neha::coding_conversation::CodingConversationTurn {
+        agent_session_id: Some("sess-empty".to_owned()),
+        no_turn_recorded: true,
+        status: neha::coding_conversation::CodingTurnStatus::Completed,
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    }));
+    let result = rt
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &call,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&no_turn).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: None,
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    assert!(parsed.conversation.unwrap().no_turn_recorded);
+    let note = parsed.note.expect("a readable degradation note");
+    assert!(note.contains("before recording a turn"), "{note}");
+    assert!(note.contains("view: \"stream\""), "{note}");
+
+    // 2. A finished turn with an instruction but no reply explains the gap.
+    let no_reply = reply_with(Some(neha::coding_conversation::CodingConversationTurn {
+        prompt: Some("fix the build".to_owned()),
+        status: neha::coding_conversation::CodingTurnStatus::Completed,
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    }));
+    let result = rt
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &call,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&no_reply).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: None,
+        })
+        .await;
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    let note = parsed.note.expect("a readable degradation note");
+    assert!(note.contains("no natural-language reply"), "{note}");
+    assert!(note.contains("view: \"stream\""), "{note}");
+
+    // 3. A reply without a conversation field still explains the absence.
+    let result = rt
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &call,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&reply_with(None)).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: None,
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    assert!(parsed.conversation.is_none());
+    let note = parsed.note.expect("a readable degradation note");
+    assert!(
+        note.contains("returned no structured coding conversation"),
+        "{note}"
+    );
+    assert!(note.contains("view: \"stream\""), "{note}");
+}
+
+/// An older Computer is never sent a conversation view it cannot decode, and
+/// a non-coding session's refusal becomes a readable pointer to the stream.
+#[tokio::test]
+async fn conversation_process_read_degrades_on_old_computers_and_non_agent_sessions() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION - 1);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let owner_key = neha_bot::process_events::owner_key(chat, None, owner);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        &owner_key,
+        "bg-old",
+        Some(Arc::clone(&launch)),
+    );
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-old".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: owner,
+            owner_key: owner_key.clone(),
+            label: String::new(),
+            command_summary: "claude -p --output-format stream-json 'fix'".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: Some("claude".to_owned()),
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let old_result = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-old".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Conversation,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        old_result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{old_result:?}"
+    );
+    let parsed: neha_computer::ProcessReply =
+        serde_json::from_str(&old_result.output.text).unwrap();
+    let note = parsed
+        .note
+        .expect("an old Computer explains the degradation");
+    assert!(note.contains("software is older"), "{note}");
+    assert!(note.contains("view: \"stream\""), "{note}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no conversation frame may be sent to an older Computer"
+    );
+
+    // A same-channel daemon from an earlier build refuses the read view with
+    // its peek-only message; the Space still degrades to the readable note.
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        &owner_key,
+        "bg-olddaemon",
+        Some(Arc::clone(&launch)),
+    );
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-olddaemon".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: owner,
+            owner_key: owner_key.clone(),
+            label: String::new(),
+            command_summary: "claude -p --output-format stream-json 'fix'".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: Some("claude".to_owned()),
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the conversation read frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessRead { id, .. } = frame else {
+            panic!("expected ProcessRead, got {frame:?}");
+        };
+        link.deliver(
+            id,
+            failed_answer("a conversation read is a snapshot and does not wait; use a peek"),
+        );
+    });
+    let old_daemon = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-olddaemon".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Conversation,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    responder.await.unwrap();
+    assert_eq!(
+        old_daemon.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{old_daemon:?}"
+    );
+    let parsed: neha_computer::ProcessReply =
+        serde_json::from_str(&old_daemon.output.text).unwrap();
+    let note = parsed
+        .note
+        .expect("a same-channel old daemon explains the degradation");
+    assert!(note.contains("software is older"), "{note}");
+    assert!(note.contains("view: \"stream\""), "{note}");
+
+    // A current Computer refuses a non-coding session; the Space turns that
+    // refusal into the same readable pointer to the raw stream.
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        &owner_key,
+        "bg-shell",
+        Some(Arc::clone(&launch)),
+    );
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-shell".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: owner,
+            owner_key: owner_key.clone(),
+            label: String::new(),
+            command_summary: "echo hi".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the conversation read frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessRead { id, .. } = frame else {
+            panic!("expected ProcessRead, got {frame:?}");
+        };
+        link.deliver(
+            id,
+            failed_answer("this session does not run a recognized coding agent"),
+        );
+    });
+    let shell_result = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-shell".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Conversation,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    responder.await.unwrap();
+    assert_eq!(
+        shell_result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{shell_result:?}"
+    );
+    let parsed: neha_computer::ProcessReply =
+        serde_json::from_str(&shell_result.output.text).unwrap();
+    assert!(parsed.conversation.is_none());
+    let note = parsed
+        .note
+        .expect("a non-agent session explains the degradation");
+    assert!(
+        note.contains("does not run a recognized coding agent"),
+        "{note}"
+    );
+    assert!(note.contains("view: \"stream\""), "{note}");
+}
+
+/// The in-process managed Computer answers the conversation view through the
+/// same process_read chain, scrubbing its turn and degrading a shell session.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn conversation_process_read_works_on_the_in_process_managed_computer() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let secret = "managed-conv-secret-551";
+    let _entry = save_environment_credential(&space, owner, "managed-conv-key", secret).await;
+    let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf())
+        .unwrap()
+        .with_process_manager(space.plane.local_process_manager(computer));
+    let inner = Arc::new(RunRuntime::Managed(local));
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let shim = dir.path().join("dsh");
+    std::fs::write(
+        &shim,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' '{{\"type\":\"session\",\"sessionId\":\"session-managed\"}}'\n",
+                "printf '%s\\n' '{{\"type\":\"text\",\"text\":\"managed reply with {secret}\"}}'\n",
+                "printf '%s\\n' '{{\"type\":\"final\",\"sessionId\":\"session-managed\",\"reason\":{{\"kind\":\"completed\"}}}}'\n",
+            ),
+            secret = secret
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: format!("{} --profile headless --json", shim.display()),
+                cwd: None,
+                pty: false,
+                wait_ms: 1_000,
+                background: true,
+                label: Some("managed conversation".to_owned()),
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{started:?}"
+    );
+    let started_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&started.output.text).unwrap();
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: started_reply.session.clone(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Conversation,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{read:?}"
+    );
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&read.output.text).unwrap();
+    let turn = parsed.conversation.expect("the managed conversation turn");
+    assert_eq!(turn.agent_session_id.as_deref(), Some("session-managed"));
+    assert_eq!(
+        turn.replies,
+        vec!["managed reply with [redacted]".to_owned()]
+    );
+    assert!(
+        !read.output.text.contains(secret),
+        "the managed turn scrubs its secret: {:?}",
+        read.output.text
+    );
+
+    // A managed shell session is not a coding agent and degrades clearly.
+    let shell_start = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: "echo hi".to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 1_000,
+                background: false,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        shell_start.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{shell_start:?}"
+    );
+    let shell_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&shell_start.output.text).unwrap();
+    let shell_read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: shell_reply.session,
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Conversation,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        shell_read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{shell_read:?}"
+    );
+    let parsed: neha_computer::ProcessReply =
+        serde_json::from_str(&shell_read.output.text).unwrap();
+    assert!(parsed.conversation.is_none());
+    let note = parsed
+        .note
+        .expect("a managed shell session explains the degradation");
+    assert!(
+        note.contains("does not run a recognized coding agent"),
+        "{note}"
+    );
+    assert!(note.contains("view: \"stream\""), "{note}");
+}
+
+/// A masking `; echo "EXIT=$?"` coding-agent start gets a zero-blocking note
+/// while the start answer and exit status stay unchanged.
+#[tokio::test]
+async fn process_start_notes_a_masked_exit_code_without_blocking() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    let scrubber = process_scrubber(None, &launch, &[]);
+    let reply = |session: &str, note: Option<&str>| neha_computer::ProcessReply {
+        watch_id: None,
+        session: session.to_owned(),
+        stdout: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 2,
+            text: "ok".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+            full_output_path: None,
+        },
+        stderr: neha_computer::local::ProcessChunk::default(),
+        exited: false,
+        exit_code: Some(7),
+        signal: None,
+        pty: false,
+        screen: None,
+        conversation: None,
+        written: 0,
+        note: note.map(str::to_owned),
+    };
+    let start = |command: &str| neha_computer::ProcessCall::Start {
+        command: command.to_owned(),
+        cwd: None,
+        pty: false,
+        wait_ms: 0,
+        background: false,
+        label: None,
+        notify_on_exit: false,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+
+    let masked = start("dsh --profile headless --json -p hi; echo \"EXIT=$?\"");
+    let result = runtime
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &masked,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&reply("s-mask", Some("existing note"))).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: None,
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    let note = parsed.note.expect("the masking reminder note");
+    assert!(note.contains("existing note"), "{note}");
+    assert!(note.contains("exit code with 0"), "{note}");
+    assert!(
+        note.contains("process_read(view: \"conversation\")"),
+        "{note}"
+    );
+    assert_eq!(parsed.exit_code, Some(7), "the exit code is not rewritten");
+    assert!(!parsed.exited, "the reminder does not block the start");
+    assert_eq!(parsed.stdout.text, "ok");
+
+    for (command, session) in [
+        ("dsh --profile headless --json -p hi", "s-clean"),
+        ("echo hi; echo \"EXIT=$?\"", "s-shell"),
+    ] {
+        let call = start(command);
+        let result = runtime
+            .window_process_result(WindowProcessResult {
+                computer,
+                call: &call,
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply(session, None)).unwrap(),
+                )),
+                scrubber: &scrubber,
+                launch: Some(Arc::clone(&launch)),
+                connection: None,
+                owner_key: None,
+            })
+            .await;
+        let parsed: neha_computer::ProcessReply =
+            serde_json::from_str(&result.output.text).unwrap();
+        assert!(
+            parsed.note.is_none(),
+            "{command} must not get a masking reminder: {:?}",
+            parsed.note
+        );
+    }
+}
+
 #[tokio::test]
 async fn load_background_processes_enforces_thread_user_and_subagent_isolation() {
     use neha_bot::process_events::owner_key;

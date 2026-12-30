@@ -124,11 +124,24 @@ async fn a_plain_shell_session_has_no_coding_conversation() {
             None,
         )
         .await
-        .expect_err("a conversation read is refused");
+        .expect_err("a non-coding conversation read is refused");
     assert_eq!(
         refused,
-        "a conversation read is a snapshot and does not wait; use a peek"
+        "this session does not run a recognized coding agent"
     );
+    let refused = manager
+        .read(
+            owner,
+            &started.session,
+            Cursors::default(),
+            Duration::from_millis(0),
+            true,
+            ProcessReadView::Conversation,
+            None,
+        )
+        .await
+        .expect_err("a conversation read does not wait for exit");
+    assert!(refused.contains("does not wait for exit"), "{refused}");
     let missing = manager
         .conversation(owner, "session-missing")
         .await
@@ -222,6 +235,19 @@ async fn a_coding_agent_session_answers_its_conversation_with_the_written_prompt
         neha::coding_conversation::CodingTurnStatus::Completed
     );
     assert_eq!(turn.live_status, None);
+    let read = manager
+        .read(
+            owner,
+            &started.session,
+            Cursors::default(),
+            Duration::from_millis(0),
+            false,
+            ProcessReadView::Conversation,
+            None,
+        )
+        .await
+        .expect("a conversation read answers");
+    assert_eq!(read.conversation.as_ref(), Some(&turn));
     let peeked = manager
         .peek(owner, &started.session, ProcessReadView::Conversation)
         .await

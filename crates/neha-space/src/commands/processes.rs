@@ -388,9 +388,6 @@ pub(crate) async fn inspect_conversation_with_source(
         let (mut chain, chain_truncated) =
             stitched_chain(&target_row, kind, rows, MAX_HISTORY_TURNS + 2);
         truncated |= chain_truncated;
-        let has_history_rows = chain
-            .iter()
-            .any(|candidate| candidate.session_id != target_row.session_id);
         let mut history_scrubber: Option<Scrubbed> = used_snapshot.then(|| target_scrubber.clone());
         if exited {
             let target_needs = used_snapshot && snapshot_needs_backfill(&target);
@@ -406,9 +403,14 @@ pub(crate) async fn inspect_conversation_with_source(
                         })
             });
             if (target_needs || chain_needs) && source.available(context, row.computer_id) {
-                if history_scrubber.is_none() && (target_needs || has_history_rows) {
-                    history_scrubber = Some(resolve_snapshot_scrubber(context, row).await?);
-                }
+                let snapshot_scrubber = match history_scrubber.as_ref() {
+                    Some(scrubber) => scrubber.clone(),
+                    None => {
+                        let scrubber = resolve_snapshot_scrubber(context, row).await?;
+                        history_scrubber = Some(scrubber.clone());
+                        scrubber
+                    }
+                };
                 let boundaries = context
                     .core
                     .store
@@ -416,8 +418,9 @@ pub(crate) async fn inspect_conversation_with_source(
                     .background_processes_for_chat(row.chat_id)
                     .await
                     .unwrap_or_default();
-                if target_needs
-                    && let Some((updated, snapshot)) = backfill_stored_turn(
+                let mut source_available = true;
+                if target_needs {
+                    match backfill_stored_turn(
                         context,
                         account,
                         &target_row,
@@ -425,25 +428,34 @@ pub(crate) async fn inspect_conversation_with_source(
                         session_id,
                         &target,
                         &boundaries,
+                        &snapshot_scrubber,
                         source,
                     )
                     .await
-                {
-                    target_row.conversation_snapshot = Some(snapshot);
-                    target = sanitized_snapshot_turn(kind, &target_row, &updated, &target_scrubber);
-                    truncated |= target.truncated;
-                    if let Some(entry) = chain
-                        .iter_mut()
-                        .find(|candidate| candidate.session_id == target_row.session_id)
                     {
-                        *entry = target_row.clone();
+                        BackfillOutcome::Updated(updated, snapshot) => {
+                            target_row.conversation_snapshot = Some(snapshot);
+                            target = sanitized_snapshot_turn(
+                                kind,
+                                &target_row,
+                                &updated,
+                                &target_scrubber,
+                            );
+                            truncated |= target.truncated;
+                            if let Some(entry) = chain
+                                .iter_mut()
+                                .find(|candidate| candidate.session_id == target_row.session_id)
+                            {
+                                *entry = target_row.clone();
+                            }
+                        }
+                        BackfillOutcome::Skipped => {}
+                        BackfillOutcome::SourceUnavailable => {
+                            source_available = false;
+                        }
                     }
                 }
-                if chain_needs {
-                    let history_scrubber = match history_scrubber.as_ref() {
-                        Some(scrubber) => scrubber.clone(),
-                        None => resolve_snapshot_scrubber(context, row).await?,
-                    };
+                if source_available && chain_needs {
                     for candidate in chain
                         .iter_mut()
                         .filter(|candidate| candidate.session_id != target_row.session_id)
@@ -455,13 +467,13 @@ pub(crate) async fn inspect_conversation_with_source(
                         else {
                             continue;
                         };
-                        let mut sanitized = scrub_turn(&stored, &history_scrubber);
+                        let mut sanitized = scrub_turn(&stored, &snapshot_scrubber);
                         sanitize_turn_prompt(kind, &mut sanitized, &candidate.command_summary);
                         clear_transient_live_fields(&mut sanitized);
                         if !snapshot_needs_backfill(&sanitized) {
                             continue;
                         }
-                        if let Some((_updated, snapshot)) = backfill_stored_turn(
+                        match backfill_stored_turn(
                             context,
                             account,
                             candidate,
@@ -469,11 +481,16 @@ pub(crate) async fn inspect_conversation_with_source(
                             session_id,
                             &sanitized,
                             &boundaries,
+                            &snapshot_scrubber,
                             source,
                         )
                         .await
                         {
-                            candidate.conversation_snapshot = Some(snapshot);
+                            BackfillOutcome::Updated(_updated, snapshot) => {
+                                candidate.conversation_snapshot = Some(snapshot);
+                            }
+                            BackfillOutcome::Skipped => {}
+                            BackfillOutcome::SourceUnavailable => break,
                         }
                     }
                 }
@@ -1021,12 +1038,23 @@ async fn backfill_inspect_scrubber(
     }
 }
 
+/// What one historical transcript backfill attempt produced.
+enum BackfillOutcome {
+    /// An authoritative slice was processed and persisted with `backfill_attempted`.
+    Updated(CodingConversationTurn, String),
+    /// This row was skipped (not a candidate, launch rules withheld, missing
+    /// window, or snapshot could not be encoded); the source itself stayed up.
+    Skipped,
+    /// The Computer is unavailable or failed to answer the slice transport call;
+    /// callers should stop issuing further backfill requests for this chain.
+    SourceUnavailable,
+}
+
 /// Attempts one fail-closed historical transcript backfill for an empty or
 /// dirty stored snapshot and persists the scrubbed result with its marker.
 ///
-/// Returns the updated turn and its serialized snapshot when an attempt was
-/// made; `None` when the row is not a candidate, the Computer cannot serve the
-/// slice, or the scrubbers cannot be verified. A process ended past
+/// The caller supplies the verified `snapshot_scrubber` for this chain's
+/// permission domain so it is resolved once per inspect. A process ended past
 /// `EXITED_BACKGROUND_RETENTION` may have lost its sealed launch rules; it
 /// falls back to the snapshot scrubber alone, which still fails closed.
 #[allow(clippy::too_many_arguments)]
@@ -1038,27 +1066,30 @@ async fn backfill_stored_turn(
     session_id: &str,
     stored: &CodingConversationTurn,
     boundaries: &[BackgroundProcessRow],
+    snapshot_scrubber: &Scrubbed,
     source: &dyn TranscriptSliceSource,
-) -> Option<(CodingConversationTurn, String)> {
+) -> BackfillOutcome {
     if row.status != StoredBackgroundProcessStatus::Exited
         || !is_safe_session_id(session_id)
         || !snapshot_needs_backfill(stored)
-        || !source.available(context, row.computer_id)
     {
-        return None;
+        return BackfillOutcome::Skipped;
     }
-    // Resolve the Vault and launch scrubbers before asking the Computer for
-    // any text: the Computer must never return text this Space cannot scrub.
-    // An unverifiable current or historical Vault key fails closed; so does a
-    // missing launch rule inside its retention window.
-    let snapshot_scrubber = resolve_snapshot_scrubber(context, row).await.ok()?;
+    if !source.available(context, row.computer_id) {
+        return BackfillOutcome::SourceUnavailable;
+    }
+    // Resolve the launch scrubber before asking the Computer for any text: the
+    // Computer must never return text this Space cannot scrub. A missing launch
+    // rule inside its retention window fails closed without reading.
     let inspect = match backfill_inspect_scrubber(context, account, row).await {
         BackfillInspect::Verified(scrubber) => Some(scrubber),
         BackfillInspect::Swept => None,
-        BackfillInspect::Withheld => return None,
+        BackfillInspect::Withheld => return BackfillOutcome::Skipped,
     };
-    let (started_at, ended_at) = backfill_window(row, kind, session_id, boundaries)?;
-    let slice = source
+    let Some((started_at, ended_at)) = backfill_window(row, kind, session_id, boundaries) else {
+        return BackfillOutcome::Skipped;
+    };
+    let Some(slice) = source
         .read_slice(
             context,
             BackfillRequest {
@@ -1069,7 +1100,10 @@ async fn backfill_stored_turn(
                 ended_at,
             },
         )
-        .await?;
+        .await
+    else {
+        return BackfillOutcome::SourceUnavailable;
+    };
     let mut updated = stored.clone();
     updated.agent_session_id = Some(session_id.to_owned());
     updated.backfill_attempted = true;
@@ -1097,10 +1131,12 @@ async fn backfill_stored_turn(
         None => updated,
     };
     sanitize_turn_prompt(kind, &mut updated, &row.command_summary);
-    let mut updated = scrub_turn(&updated, &snapshot_scrubber);
+    let mut updated = scrub_turn(&updated, snapshot_scrubber);
     clear_transient_live_fields(&mut updated);
     let updated = fit_turn(updated);
-    let snapshot = snapshot_json(&updated)?;
+    let Some(snapshot) = snapshot_json(&updated) else {
+        return BackfillOutcome::Skipped;
+    };
     if let Err(error) = context
         .core
         .store
@@ -1121,7 +1157,7 @@ async fn backfill_stored_turn(
             "a backfilled coding conversation snapshot could not be recorded"
         );
     }
-    Some((updated, snapshot))
+    BackfillOutcome::Updated(updated, snapshot)
 }
 
 /// Resolves the current-key scrubber one stored conversation snapshot needs.

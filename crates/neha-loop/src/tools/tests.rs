@@ -4095,6 +4095,66 @@ fn a_screen_read_names_no_cursor_and_returns_at_once_when_rearming() {
 }
 
 #[test]
+fn a_conversation_read_is_a_snapshot_and_keeps_stream_as_the_default_view() {
+    let default = parse(PROCESS_READ, r#"{"session_id":"process-1"}"#).unwrap();
+    let Call::Process(neha::computer::ProcessCall::Read { view, .. }) = default else {
+        panic!("a read parses");
+    };
+    assert_eq!(
+        view,
+        neha::computer::ProcessReadView::Stream,
+        "omitting view keeps the stream default"
+    );
+
+    let conversation = parse(
+        PROCESS_READ,
+        r#"{"session_id":"process-1","view":"conversation","watch_idle_secs":20}"#,
+    )
+    .unwrap();
+    let Call::Process(neha::computer::ProcessCall::Read {
+        view,
+        wait_ms,
+        watch_idle_secs,
+        stdout_cursor,
+        stderr_cursor,
+        wait_for_exit,
+        ..
+    }) = conversation
+    else {
+        panic!("a conversation read parses");
+    };
+    assert_eq!(view, neha::computer::ProcessReadView::Conversation);
+    assert_eq!(stdout_cursor, None);
+    assert_eq!(stderr_cursor, None);
+    assert!(!wait_for_exit);
+    assert_eq!(watch_idle_secs, Some(20));
+    assert_eq!(wait_ms, 0, "a conversation read answers at once");
+    for arguments in [
+        r#"{"session_id":"process-1","view":"conversation","stdout_cursor":10}"#,
+        r#"{"session_id":"process-1","view":"conversation","stderr_cursor":1}"#,
+        r#"{"session_id":"process-1","view":"conversation","wait_for_exit":true}"#,
+    ] {
+        assert!(
+            parse(PROCESS_READ, arguments).is_err(),
+            "a conversation read refuses cursors and wait_for_exit: {arguments}"
+        );
+    }
+
+    let spec = specs()
+        .into_iter()
+        .find(|spec| spec.name == PROCESS_READ)
+        .expect("process_read is offered");
+    assert!(
+        spec.parameters["properties"]["view"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|view| view == "conversation"),
+        "the schema offers the conversation view"
+    );
+}
+
+#[test]
 fn the_target_computer_is_not_part_of_the_action() {
     // The target travels beside the action for the Space's router; each
     // tool parses the arguments it always parsed.

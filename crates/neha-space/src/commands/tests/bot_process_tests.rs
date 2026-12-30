@@ -1999,6 +1999,23 @@ mod process_events {
 
     impl WakeFixture {
         async fn open(notify_on_exit: bool) -> Self {
+            Self::open_with(notify_on_exit, |_| {}).await
+        }
+
+        async fn open_coding(notify_on_exit: bool) -> Self {
+            Self::open_with(notify_on_exit, |process| {
+                process.command_summary =
+                    "dsh --profile headless --json \"fix the build\"".to_owned();
+                process.agent_tool = Some("dsh".to_owned());
+                process.agent_session_id = Some("session-wake".to_owned());
+            })
+            .await
+        }
+
+        async fn open_with(
+            notify_on_exit: bool,
+            configure: impl FnOnce(&mut BackgroundProcessRow),
+        ) -> Self {
             let space = TestSpace::open().await;
             let owner = Id::new();
             let bot = Id::new();
@@ -2062,6 +2079,7 @@ mod process_events {
             );
             process.origin_message_id = message;
             process.notify_on_exit = notify_on_exit;
+            configure(&mut process);
             space
                 .plane
                 .store
@@ -2104,6 +2122,119 @@ mod process_events {
             inputs.sort_by_key(|(seq, _)| *seq);
             inputs.into_iter().map(|(_, input)| input).collect()
         }
+    }
+
+    /// A coding agent's exit wake carries the scrubbed refined reply and
+    /// session id instead of the raw NDJSON tail.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exit_wake_delivers_the_scrubbed_conversation_turn() {
+        let fixture = WakeFixture::open_coding(true).await;
+        let plane = fixture.space.deps().plane.clone();
+        let secret = "wake-conv-secret-661";
+        let launch = Arc::new(LaunchSecrets {
+            token: None,
+            values: vec![secret.into()],
+        });
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::clone(&launch)),
+        );
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+        let link = fixture.space.plane.links.connect_with_version(
+            fixture.computer,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        let turn = neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-wake".to_owned()),
+            prompt: Some("fix the build".to_owned()),
+            replies: vec![format!("fixed with {secret}"), "all checks pass".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Completed,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        };
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: neha_computer::local::ProcessChunk::default(),
+            stderr: neha_computer::local::ProcessChunk::default(),
+            exited: true,
+            exit_code: Some(0),
+            signal: None,
+            pty: false,
+            screen: None,
+            conversation: Some(turn),
+            written: 0,
+            note: None,
+        };
+        let responder = tokio::spawn(async move {
+            let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+                .await
+                .expect("the exit capture asks for the conversation")
+                .expect("the link stays open");
+            let HostFrame::ProcessPeek {
+                id, session, view, ..
+            } = frame
+            else {
+                panic!("expected ProcessPeek, got {frame:?}");
+            };
+            assert_eq!(session, "bg-1");
+            assert_eq!(view, neha_computer::ProcessReadView::Conversation);
+            link.deliver(
+                id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                    ),
+                    picture: None,
+                },
+            );
+        });
+        on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha::computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("{\"type\":\"result\",\"raw\":\"RAW-NDJSON-TAIL\"}\n".to_owned()),
+            },
+        )
+        .await;
+        responder.await.unwrap();
+        let input = fixture.wake_input("bg-1").expect("the exit wake is queued");
+        assert!(
+            input.contains("Coding agent session: session-wake"),
+            "{input}"
+        );
+        assert!(input.contains("Status: completed"), "{input}");
+        assert!(input.contains("Reply:\nfixed with [redacted]"), "{input}");
+        assert!(input.contains("all checks pass"), "{input}");
+        assert!(!input.contains(secret), "{input}");
+        assert!(!input.contains("RAW-NDJSON-TAIL"), "{input}");
+        assert!(!input.contains("Last output:"), "{input}");
+        let stored = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the row stays");
+        assert!(stored.conversation_snapshot.is_some());
+        assert_eq!(stored.agent_session_id.as_deref(), Some("session-wake"));
     }
 
     /// One Computer as the live State holds it, for startup reconciliation.
