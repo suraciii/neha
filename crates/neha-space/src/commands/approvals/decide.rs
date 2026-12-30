@@ -309,13 +309,6 @@ pub(crate) async fn approval_decide(
                 RunOrigin::ProcessEvent | RunOrigin::SubagentDelivery
             )
         });
-    let first_use_owner_wake_writable = first_use_owner_wake
-        && context
-            .core
-            .store
-            .schema_75_events_writable()
-            .await
-            .map_err(store_error)?;
     let (mut decision, mut result) = decision_draft(
         approval,
         account.id,
@@ -325,7 +318,7 @@ pub(crate) async fn approval_decide(
         lasting_rule,
         final_draft,
     );
-    if first_use_owner_wake_writable {
+    if first_use_owner_wake {
         decision = decision.at_version(3);
     }
     let mut drafts = vec![decision];

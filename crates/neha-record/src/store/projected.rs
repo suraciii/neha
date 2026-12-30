@@ -17,6 +17,7 @@ use neha::time::Timestamp;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::clock::Clock;
 use crate::commit::CommitPlan;
 use crate::projection::HydratedProjectionTrust;
 use crate::state::{ColdStore, FatalHandlers, SharedState, State, WakeupState};
@@ -69,6 +70,9 @@ struct BeforeStateWrite {
 
 struct ProjectedStoreInner {
     record: Arc<dyn RecordBackend>,
+    /// The injected wall clock for event timestamps and presence/lease
+    /// deadlines, so `domain` code never reads the operating system clock.
+    clock: Arc<dyn Clock>,
     write_lock: Arc<tokio::sync::Mutex<()>>,
     state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
@@ -98,13 +102,20 @@ impl ProjectedStore {
     /// Hot directory cache (`State`) in a single pass. Canonical tables are the
     /// authoritative truth; a Space that cannot be trusted at `last_seq` is
     /// refused and must be restored from a backup.
-    pub async fn open(record: Arc<dyn RecordBackend>) -> Result<Arc<Self>, StoreError> {
+    /// Opens a record with an explicit injected wall clock.
+    ///
+    /// Production opens call this with the Space's clock, so event timestamps
+    /// and checkpoint deadlines follow the same seam as every other timer.
+    pub async fn open_with_clock(
+        record: Arc<dyn RecordBackend>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Arc<Self>, StoreError> {
         let metadata = record.projection_metadata().await?;
         let projected = match metadata.trust_and_hydrate() {
             HydratedProjectionTrust::Fresh => {
                 let wakeup = WakeupState::from_state(&State::default(), &ColdStore::complete())
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, State::default(), Seq::ZERO, wakeup)?
+                Self::from_state_and_wakeup(record, State::default(), Seq::ZERO, wakeup, clock)?
             }
             HydratedProjectionTrust::Trusted(state) => {
                 let state = *state;
@@ -113,7 +124,7 @@ impl ProjectedStore {
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
                 let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)?
+                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup, clock)?
             }
             HydratedProjectionTrust::Refuse(reason) => {
                 tracing::error!(
@@ -137,15 +148,16 @@ impl ProjectedStore {
         Ok(projected)
     }
 
-    /// Adopts an already replayed State and its cursor.
-    pub fn from_state(
+    /// Adopts an already replayed State and its cursor with an explicit clock.
+    pub fn from_state_with_clock(
         record: Arc<dyn RecordBackend>,
         state: State,
         seq: Seq,
+        clock: Arc<dyn Clock>,
     ) -> Result<Arc<Self>, StoreError> {
         let wakeup =
             WakeupState::from_state(&state, &ColdStore::complete()).map_err(StoreError::Corrupt)?;
-        Self::from_state_and_wakeup(record, state, seq, wakeup)
+        Self::from_state_and_wakeup(record, state, seq, wakeup, clock)
     }
 
     fn from_state_and_wakeup(
@@ -153,6 +165,7 @@ impl ProjectedStore {
         state: State,
         seq: Seq,
         wakeup: WakeupState,
+        clock: Arc<dyn Clock>,
     ) -> Result<Arc<Self>, StoreError> {
         let wakeup_record = Arc::clone(&record);
         let write_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -160,6 +173,7 @@ impl ProjectedStore {
         let projected = Arc::new(Self {
             inner: Arc::new(ProjectedStoreInner {
                 record,
+                clock,
                 write_lock: Arc::clone(&write_lock),
                 cache: Arc::new(Mutex::new(ProjectionCache {
                     seq,
@@ -723,7 +737,10 @@ impl ProjectedStore {
     /// commit, which the caller must treat as a lease-expiry fallback.
     pub async fn settle_handoff(&self) -> Result<(), StoreError> {
         self.drain().await;
-        self.inner.record.settle_handoff(Timestamp::now()).await
+        self.inner
+            .record
+            .settle_handoff(self.inner.clock.now())
+            .await
     }
 
     async fn checkpoint_with(&self, drain: bool) -> Result<bool, StoreError> {
@@ -738,7 +755,7 @@ impl ProjectedStore {
                 "the checkpoint was refused for a test".to_owned(),
             ));
         }
-        let now = Timestamp::now();
+        let now = self.inner.clock.now();
         let checkpoint = (|| {
             let state =
                 self.inner.state.read().map_err(|_| {
@@ -930,13 +947,6 @@ impl ProjectedStore {
         Ok(cache.wakeup.denied_waiting_runs().clone())
     }
 
-    pub async fn unified_group_task_writable(&self) -> Result<bool, StoreError> {
-        self.inner.record.unified_group_task_writable().await
-    }
-
-    pub async fn schema_75_events_writable(&self) -> Result<bool, StoreError> {
-        self.inner.record.schema_75_events_writable().await
-    }
     pub async fn workspace_archive_multipart_writable(&self) -> Result<bool, StoreError> {
         self.inner
             .record
@@ -1053,7 +1063,7 @@ impl ProjectedStoreInner {
         // cursor and wakeup state cannot move underneath this batch; the
         // backend transaction only has to re-check that the record cursor still
         // equals the expected cursor before writing the prebuilt plan.
-        let at = request.at.unwrap_or_else(Timestamp::now);
+        let at = request.at.unwrap_or_else(|| self.clock.now());
         request.at = Some(at);
         let (expected_seq, planned) = {
             let state = self

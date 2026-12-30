@@ -63,6 +63,7 @@ async fn push() -> (tempfile::TempDir, Arc<Push>) {
         "mailto:test@example.com".to_owned(),
     )
     .await;
+    push.set_address_policy_for_test(AddressPolicy::with_loopback());
     (directory, push)
 }
 
@@ -353,6 +354,16 @@ async fn a_private_push_destination_is_refused() {
             P256DH,
             AUTH,
             AddressPolicy::default(),
+        )
+        .is_err(),
+        "loopback HTTP is refused unless the Space explicitly admits loopback"
+    );
+    assert!(
+        validate_subscription_with_policy(
+            "http://127.0.0.1/push",
+            P256DH,
+            AUTH,
+            AddressPolicy::with_loopback(),
         )
         .is_ok()
     );
@@ -857,6 +868,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         "mailto:test@example.com".to_owned(),
     )
     .await;
+    push.set_address_policy_for_test(AddressPolicy::with_loopback());
     assert!(
         push.status().await.is_none(),
         "a failed load installs no VAPID key"
@@ -2067,10 +2079,10 @@ async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
     )
     .await;
     let push = Arc::get_mut(&mut push).unwrap();
-    push.address_policy = AddressPolicy {
+    push.set_address_policy_for_test(AddressPolicy {
         allow_loopback: false,
         allow_benchmark: false,
-    };
+    });
     let subscription = Subscription {
         endpoint: "http://localhost/push".to_owned(),
         p256dh: P256DH.to_owned(),
@@ -2371,6 +2383,9 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
         .await
         .unwrap(),
     );
+    server
+        .push
+        .set_address_policy_for_test(AddressPolicy::with_loopback());
     let account = server
         .identity
         .create_delegated_account("neha-host", "test:ada", "Ada", neha::role::Role::Member)

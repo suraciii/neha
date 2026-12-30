@@ -50,6 +50,38 @@ pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
 pub use sqlite::{SqliteDurability, SqliteOpenOptions};
 
+/// The wall clock of a record handle that was opened without an injected one.
+///
+/// Production Spaces pass their own [`Clock`] through
+/// [`Store::open_projected_with_clock`](handle::Store::open_projected_with_clock);
+/// this system clock keeps test fixtures, benchmarks, and offline tools that
+/// call the plain open path zero-change.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl neha_record::clock::Clock for SystemClock {
+    fn now(&self) -> neha::time::Timestamp {
+        neha::time::Timestamp::now()
+    }
+
+    fn monotonic_now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn sleep_until(
+        &self,
+        at: neha::time::Timestamp,
+    ) -> futures_util::future::BoxFuture<'static, ()> {
+        let delay = at
+            .as_microseconds()
+            .saturating_sub(neha::time::Timestamp::now().as_microseconds())
+            .max(0);
+        Box::pin(tokio::time::sleep(std::time::Duration::from_micros(
+            u64::try_from(delay).unwrap_or(0),
+        )))
+    }
+}
+
 /// Verifies one specified Space or every Space registered in `host_spaces` on
 /// a PostgreSQL deployment.
 ///
@@ -261,64 +293,6 @@ pub(crate) fn push_split_increment_columns(
         .push("_lo + EXCLUDED.")
         .push(column)
         .push("_lo) % 1000000000 END");
-}
-
-/// Returns whether the schema 69 usage summary tables are readable in the
-/// caller's transaction.
-///
-/// SQLite migrates synchronously on open, so it always has them. PostgreSQL
-/// runs a rolling upgrade: a Schema-69 Pod may serve a database whose
-/// `min_reader_version` is still 68 until `migrate-schema --contract`
-/// backfills the tables and flips the version. The gate is read inside the
-/// same transaction as the aggregation so a long-lived Pod never serves a
-/// stale flag across the flip.
-pub(crate) async fn usage_totals_readable(
-    exec: &mut crate::db::DbExec<'_>,
-) -> Result<bool, SqlError> {
-    match exec.dialect() {
-        crate::db::Dialect::Sqlite => Ok(true),
-        crate::db::Dialect::Postgres => {
-            let mut q = exec.sql();
-            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
-            Ok(exec.fetch_i64(q).await? >= neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION)
-        }
-    }
-}
-
-/// Returns whether schema 73 unified Group/Task fields (`TaskState::Draft`,
-/// `Task.title`, and `EventKind::GroupArchived`) may be written right now.
-///
-/// SQLite migrates synchronously on open, so it always may. PostgreSQL runs a
-/// rolling upgrade: a Schema-73 Pod may serve a database whose
-/// `min_reader_version` is still 72 until `migrate-schema --contract` advances
-/// it, so v2 Task events and `GroupArchived` must wait until every N-1 Pod is
-/// gone.
-pub(crate) async fn unified_group_task_writable(
-    exec: &mut crate::db::DbExec<'_>,
-) -> Result<bool, SqlError> {
-    match exec.dialect() {
-        crate::db::Dialect::Sqlite => Ok(true),
-        crate::db::Dialect::Postgres => {
-            let mut q = exec.sql();
-            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
-            Ok(exec.fetch_i64(q).await? >= neha::schema::UNIFIED_GROUP_TASK_SCHEMA_VERSION)
-        }
-    }
-}
-
-/// Returns whether writes requiring schema 75 may be written right now.
-pub(crate) async fn schema_75_events_writable(
-    exec: &mut crate::db::DbExec<'_>,
-) -> Result<bool, SqlError> {
-    match exec.dialect() {
-        crate::db::Dialect::Sqlite => Ok(true),
-        crate::db::Dialect::Postgres => {
-            let mut q = exec.sql();
-            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
-            Ok(exec.fetch_i64(q).await?
-                >= neha::schema::BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION)
-        }
-    }
 }
 
 /// Returns whether schema 79 Workspace archive multipart uploads may be

@@ -44,11 +44,7 @@ impl ExternalSignIn {
         if auth.providers.is_empty() {
             return Ok(None);
         }
-        let mut egress = security;
-        // A unit test starts the deployment with an identity provider on
-        // loopback, so the test build admits it the way a Local deployment's
-        // own machine does.
-        egress.allow_private_endpoints |= cfg!(test);
+        let egress = security;
         let Some(client) = build_client(&egress) else {
             return Err(
                 "a configured identity provider needs an outbound client, and the deployment's \

@@ -87,9 +87,6 @@ UNKEYED_TEST_STATIC_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
 # entry in the PR that replaces the fork with configuration (stale entries fail).
 PRODUCTION_TEST_SPLIT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
-        # Remaining security/address-policy splits.
-        ("crates/neha-host/src/oauth.rs", "new::allow_private_endpoints"),
-        ("crates/neha-space/src/push.rs", "default::allow_loopback"),
         # Remaining timing splits (including deferred `neha-supervisor-client/src/config.rs`
         # and recent `#1439`/`#1447` additions).
         ("crates/neha-app/src/computer.rs", "restart_min::Duration"),

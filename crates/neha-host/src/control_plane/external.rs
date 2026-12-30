@@ -115,6 +115,24 @@ pub struct CompletedIdentityLink {
     pub verified_email: bool,
 }
 
+/// One external identity linked to an Account, resolved against the
+/// configured provider for presentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedIdentity {
+    /// The link's identifier.
+    pub id: Id,
+    /// The provider this identity belongs to.
+    pub provider_id: String,
+    /// `google`, `github`, `microsoft`, or `oidc`.
+    pub kind: String,
+    /// The name the Account security page shows for the provider.
+    pub display_name: String,
+    /// The address the provider reported when the link was last used.
+    pub email: Option<String>,
+    /// When the link was made.
+    pub created_at: i64,
+}
+
 impl std::fmt::Debug for ExternalStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExternalStep")
@@ -222,6 +240,61 @@ impl ControlPlane {
     /// Whether the deployment admits a password sign-in.
     pub fn password_login(&self) -> bool {
         self.auth.password_login
+    }
+
+    /// Lists the external identities linked to one Account, oldest first,
+    /// each resolved against the providers this deployment configures.
+    ///
+    /// A link whose provider was since removed still answers with the
+    /// provider's stored identifier and the generic OIDC kind.
+    pub async fn linked_identities(
+        &self,
+        account: Id,
+    ) -> Result<Vec<LinkedIdentity>, HostingError> {
+        let providers = self.external_providers();
+        let identities = self.store.identities(account).await?;
+        Ok(identities
+            .into_iter()
+            .map(|identity| {
+                let provider = providers
+                    .iter()
+                    .find(|provider| provider.id == identity.provider_id);
+                LinkedIdentity {
+                    id: identity.id,
+                    kind: provider
+                        .map_or("oidc", |provider| provider_kind_name(provider.kind))
+                        .to_owned(),
+                    display_name: provider.map_or_else(
+                        || identity.provider_id.clone(),
+                        |provider| provider.brand_display_name().to_owned(),
+                    ),
+                    provider_id: identity.provider_id,
+                    email: identity.email,
+                    created_at: identity.created_at,
+                }
+            })
+            .collect())
+    }
+
+    /// Removes one external identity from an Account, refusing the last way
+    /// in when neither a password nor an email code remains.
+    pub async fn unlink_identity(&self, account: Id, identity: Id) -> Result<(), HostingError> {
+        // A way in counts only when this Deployment can actually offer it.
+        let providers: Vec<&str> = self
+            .external_providers()
+            .iter()
+            .map(|provider| provider.id.as_str())
+            .collect();
+        self.store
+            .unlink_identity(
+                account,
+                identity,
+                self.password_login(),
+                self.email_otp_enabled(),
+                &providers,
+            )
+            .await?;
+        Ok(())
     }
 
     /// The providers the sign-in page offers, in display order.
@@ -1123,6 +1196,16 @@ impl ControlPlane {
 
 /// Signs an external identity in as a browser.
 const BROWSER_CLIENT_KIND: &str = "browser";
+
+/// The wire name of one provider kind.
+fn provider_kind_name(kind: ExternalProviderKind) -> &'static str {
+    match kind {
+        ExternalProviderKind::Google => "google",
+        ExternalProviderKind::GitHub => "github",
+        ExternalProviderKind::Microsoft => "microsoft",
+        ExternalProviderKind::Oidc => "oidc",
+    }
+}
 
 /// The issuer one provider's discovery document must name.
 fn expected_issuer(provider: &ExternalProvider) -> String {

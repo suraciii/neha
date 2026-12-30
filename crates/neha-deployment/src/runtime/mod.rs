@@ -2429,7 +2429,13 @@ impl DeploymentRuntime {
         if hosts_spaces {
             Self::check_deployment_storage(&storage).await?;
         }
-        let backend = crate::runtime::cluster::open_backend(
+        let crate::runtime::cluster::OpenedBackend {
+            store,
+            space_backend,
+            auth_state,
+            placement,
+            cluster_pool,
+        } = crate::runtime::cluster::open_backend(
             &database_plan,
             deployment,
             role,
@@ -2440,7 +2446,7 @@ impl DeploymentRuntime {
         )
         .await?;
         let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
-        backend.store.set_subject_key(key);
+        store.set_subject_key(key);
         let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
@@ -2452,26 +2458,24 @@ impl DeploymentRuntime {
         if let Some(url) = plan_gateway_url {
             let _ = gateway_url.set(url);
         }
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&backend.auth_state), "host");
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
-            security::passkeys(origin, Arc::clone(&backend.auth_state), "host-external")
+            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
         });
-        let authenticators = neha_host::authenticator::Challenges::with_backend(
-            Arc::clone(&backend.auth_state),
-            "host",
-        );
+        let authenticators =
+            neha_host::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security.clone();
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage,
                 config,
-                host_schema_version: backend.store.schema_version(),
-                store: backend.store,
-                space_backend: backend.space_backend,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend,
                 key,
                 plugin_seed,
-                auth_state: backend.auth_state,
+                auth_state,
                 reads_shared_direct_invitations: deployment.is_cluster() && role == Role::Space,
                 auth,
                 external: external_sign_in,
@@ -2494,7 +2498,7 @@ impl DeploymentRuntime {
                 billing_support_url,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads,
-                cluster_pool: backend.cluster_pool,
+                cluster_pool,
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -2504,7 +2508,7 @@ impl DeploymentRuntime {
                 ),
             })),
             feature_flags,
-            placement: backend.placement,
+            placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             default_local_space_name,

@@ -124,6 +124,7 @@ fn decrypt_push_body(
 }
 
 async fn delivery_subscribe(fixture: &GroupFixture, token: &str, device: &PushDevice) {
+    neha_space::test_support::server::allow_loopback_push_for_test(&fixture.running);
     let authenticated =
         neha_space::test_support::server::authenticated(&fixture.running, token).await;
     neha_space::test_support::server::subscribe_push(
@@ -977,6 +978,7 @@ async fn delivery_mention_push_payload_names_the_sender_without_message_text() {
     use p256::elliptic_curve::sec1::ToSec1Point as _;
 
     let (mut fixture, _outsider) = group_fixture(&["Scout"], vec![]).await;
+    neha_space::test_support::server::allow_loopback_push_for_test(&fixture.running);
     let device = push_device().await;
     let browser = p256::SecretKey::generate();
     let ua_public = browser
@@ -1327,7 +1329,9 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
     let home = test_home(fixture.dir.path());
     fixture.running.shutdown().await;
     crate::support::rebuild_projections_offline(&home).await;
-    let restarted = crate::start(home, 0).await.unwrap();
+    let restarted = crate::support::start_with_loopback_push(home, 0)
+        .await
+        .unwrap();
     let mut owner = open_socket(&restarted, &owner_token).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

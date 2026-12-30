@@ -476,6 +476,13 @@ impl ControlPlane {
         HostMaintenance::new(self)
     }
 
+    /// Returns the Host database backend name (`sqlite` or `postgres`), for
+    /// operator diagnostics.
+    #[must_use]
+    pub fn database_backend(&self) -> &'static str {
+        self.store.backend_name()
+    }
+
     /// Closes the database pools exclusively owned by this Control Plane.
     pub async fn close(&self) {
         self.store.close().await;

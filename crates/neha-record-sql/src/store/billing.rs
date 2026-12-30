@@ -23,7 +23,6 @@ use super::sql_error::SqlError as StoreError;
 use super::{
     CommandRecord, MemberQuotaWrite, QuotaPolicyWrite, push_saturating_sum,
     push_split_increment_columns, read_saturating_sum, read_split_usage_u64, split_usage_u64,
-    usage_totals_readable,
 };
 
 /// The portable column list of `usage_records`.
@@ -833,27 +832,10 @@ pub async fn run_costs(
 
 /// Aggregates caller-scoped ledger cost totals per Bot.
 ///
-/// SQLite always serves the schema 69 summary tables (they migrate on open).
-/// PostgreSQL serves them only once `min_reader_version` reaches 69; until the
-/// `Contract` backfill flips it, the legacy all-time ledger scan stays
-/// authoritative for old Pods and fresh Expand-only schemas.
+/// All-time cost and savings come from the schema 69 `bot_usage_cost_totals`
+/// summary, plus the trailing 30 days of ledger rows for the bounded
+/// week/month windows.
 pub async fn bot_usage_costs(
-    exec: &mut DbExec<'_>,
-    acting_user: Id,
-    bot_filter: Option<Id>,
-    now_micros: i64,
-) -> Result<HashMap<Id, BotCostTotals>, StoreError> {
-    if usage_totals_readable(exec).await? {
-        bot_usage_costs_from_totals(exec, acting_user, bot_filter, now_micros).await
-    } else {
-        bot_usage_costs_legacy(exec, acting_user, bot_filter, now_micros).await
-    }
-}
-
-/// The schema 69 fast path: all-time cost and savings from
-/// `bot_usage_cost_totals` plus the trailing 30 days of ledger rows for the
-/// bounded week/month windows.
-async fn bot_usage_costs_from_totals(
     exec: &mut DbExec<'_>,
     acting_user: Id,
     bot_filter: Option<Id>,
@@ -1031,155 +1013,6 @@ async fn bot_usage_costs_from_totals(
         if let Some(costs) = totals.get_mut(&bot_id) {
             costs.total_deployment_cost_micro_usd = dep_total;
         }
-    }
-    Ok(totals)
-}
-
-/// The pre-schema-69 aggregate: one all-time scan of `usage_records`,
-/// clamped non-negative and summed with the split-safe helpers.
-async fn bot_usage_costs_legacy(
-    exec: &mut DbExec<'_>,
-    acting_user: Id,
-    bot_filter: Option<Id>,
-    now_micros: i64,
-) -> Result<HashMap<Id, BotCostTotals>, StoreError> {
-    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-    let week_cutoff = now_micros.saturating_sub(7 * DAY_MICROS);
-    let month_cutoff = now_micros.saturating_sub(30 * DAY_MICROS);
-    let dialect = exec.dialect();
-    let mut q = exec.sql();
-    q.push("WITH bounds(now_at, cut_30, cut_7) AS (SELECT CAST(")
-        .bind(now_micros)
-        .push(" AS BIGINT), CAST(")
-        .bind(month_cutoff)
-        .push(" AS BIGINT), CAST(")
-        .bind(week_cutoff)
-        .push(" AS BIGINT)) SELECT bot_id");
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
-        "total_cost",
-        "total_cost_hi",
-        "total_cost_lo",
-    );
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN cache_savings_micro_usd > 0 THEN cache_savings_micro_usd ELSE 0 END",
-        "cache_savings",
-        "cache_savings_hi",
-        "cache_savings_lo",
-    );
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN created_at <= bounds.now_at AND created_at >= bounds.cut_30 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
-        "month_cost",
-        "month_cost_hi",
-        "month_cost_lo",
-    );
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN created_at <= bounds.now_at AND created_at >= bounds.cut_7 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
-        "week_cost",
-        "week_cost_hi",
-        "week_cost_lo",
-    );
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN provider_scope = 'deployment' AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
-        "total_dep_cost",
-        "total_dep_cost_hi",
-        "total_dep_cost_lo",
-    );
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN provider_scope = 'deployment' AND created_at <= bounds.now_at AND created_at >= bounds.cut_30 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
-        "month_dep_cost",
-        "month_dep_cost_hi",
-        "month_dep_cost_lo",
-    );
-    push_saturating_sum(
-        &mut q,
-        dialect,
-        "CASE WHEN provider_scope = 'deployment' AND created_at <= bounds.now_at AND created_at >= bounds.cut_7 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
-        "week_dep_cost",
-        "week_dep_cost_hi",
-        "week_dep_cost_lo",
-    );
-    q.push(" FROM usage_records CROSS JOIN bounds WHERE ")
-        .where_space()
-        .push("acting_user_id = ")
-        .bind(acting_user)
-        .push(" AND bot_id IS NOT NULL");
-    if let Some(bot) = bot_filter {
-        q.push(" AND bot_id = ").bind(bot);
-    }
-    q.push(" GROUP BY bot_id");
-    let mut totals = HashMap::new();
-    for row in exec.fetch_all(q).await? {
-        let bot_id = row
-            .get_str("bot_id")?
-            .parse::<Id>()
-            .map_err(|_| corrupt("usage bot_id"))?;
-        totals.insert(
-            bot_id,
-            BotCostTotals {
-                total_cost_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "total_cost",
-                    "total_cost_hi",
-                    "total_cost_lo",
-                )?,
-                cache_savings_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "cache_savings",
-                    "cache_savings_hi",
-                    "cache_savings_lo",
-                )?,
-                last_30_days_cost_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "month_cost",
-                    "month_cost_hi",
-                    "month_cost_lo",
-                )?,
-                last_7_days_cost_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "week_cost",
-                    "week_cost_hi",
-                    "week_cost_lo",
-                )?,
-                total_deployment_cost_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "total_dep_cost",
-                    "total_dep_cost_hi",
-                    "total_dep_cost_lo",
-                )?,
-                last_30_days_deployment_cost_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "month_dep_cost",
-                    "month_dep_cost_hi",
-                    "month_dep_cost_lo",
-                )?,
-                last_7_days_deployment_cost_micro_usd: read_saturating_sum(
-                    &row,
-                    dialect,
-                    "week_dep_cost",
-                    "week_dep_cost_hi",
-                    "week_dep_cost_lo",
-                )?,
-            },
-        );
     }
     Ok(totals)
 }

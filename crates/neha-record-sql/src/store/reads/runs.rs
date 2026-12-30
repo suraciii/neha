@@ -568,11 +568,7 @@ pub(super) async fn read_run_input_messages(
         }
     }
     if max_seq > min_seq {
-        if event_facts_readable(exec).await? {
-            read_run_steers(exec, &unique_runs, min_seq, max_seq, &mut by_run).await?;
-        } else {
-            read_run_steers_from_events(exec, &unique_runs, min_seq, max_seq, &mut by_run).await?;
-        }
+        read_run_steers(exec, &unique_runs, min_seq, max_seq, &mut by_run).await?;
     }
     Ok(by_run)
 }
@@ -604,46 +600,6 @@ async fn read_run_steers(
             let list = by_run.entry(run_id).or_default();
             if !list.contains(&message_id) {
                 list.push(message_id);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Reads each Run's steering Message IDs in `(min_seq, max_seq]` from the
-/// `RunSteered` events.
-///
-/// Only the pre-schema-77 PostgreSQL mixed-version fallback uses this read.
-async fn read_run_steers_from_events(
-    exec: &mut DbExec<'_>,
-    runs: &[Id],
-    min_seq: Seq,
-    max_seq: Seq,
-    by_run: &mut HashMap<Id, Vec<Id>>,
-) -> Result<(), StoreError> {
-    for chunk in batch_chunks(exec.dialect(), runs) {
-        let run_ids = id_strings(chunk);
-        let mut q = exec.sql();
-        q.push("SELECT data FROM events WHERE ")
-            .where_space()
-            .push("kind = ")
-            .bind(EventKind::RunSteered.as_str())
-            .push(" AND seq > ")
-            .bind(min_seq.as_i64())
-            .push(" AND seq <= ")
-            .bind(max_seq.as_i64())
-            .push(" AND ")
-            .json_text_field("data", "run")
-            .push(" ")
-            .in_strings(&run_ids)
-            .push(" ORDER BY seq ASC");
-        for row in exec.fetch_all(q).await? {
-            let data = row.get_str("data")?;
-            if let Ok(steered) = serde_json::from_str::<neha::record::RunSteered>(&data) {
-                let list = by_run.entry(steered.run).or_default();
-                if !list.contains(&steered.message) {
-                    list.push(steered.message);
-                }
             }
         }
     }

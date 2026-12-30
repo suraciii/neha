@@ -786,9 +786,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
-        let projected = neha_record_sql::store::ProjectedStore::open(store.backend())
-            .await
-            .unwrap();
+        let projected = neha_record_sql::store::ProjectedStore::open_with_clock(
+            store.backend(),
+            std::sync::Arc::new(neha_record_sql::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let owner = Id::new();
         projected
             .append(neha_record_sql::store::AppendRequest::new(
@@ -868,9 +871,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
-        let projected = neha_record_sql::store::ProjectedStore::open(store.backend())
-            .await
-            .unwrap();
+        let projected = neha_record_sql::store::ProjectedStore::open_with_clock(
+            store.backend(),
+            std::sync::Arc::new(neha_record_sql::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let owner = Id::new();
         projected
             .append(neha_record_sql::store::AppendRequest::new(
@@ -918,9 +924,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
-        let projected = neha_record_sql::store::ProjectedStore::open(store.backend())
-            .await
-            .unwrap();
+        let projected = neha_record_sql::store::ProjectedStore::open_with_clock(
+            store.backend(),
+            std::sync::Arc::new(neha_record_sql::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let first = Id::new();
         let second = Id::new();
         for (index, (user, is_admin)) in [(1, (first, true)), (2, (second, false))] {
@@ -967,9 +976,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
-        let projected = neha_record_sql::store::ProjectedStore::open(store.backend())
-            .await
-            .unwrap();
+        let projected = neha_record_sql::store::ProjectedStore::open_with_clock(
+            store.backend(),
+            std::sync::Arc::new(neha_record_sql::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let owner = Id::new();
         projected
             .append(neha_record_sql::store::AppendRequest::new(

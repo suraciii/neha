@@ -1015,11 +1015,13 @@ pub(crate) async fn open_backend(
                 (*pools.control).clone(),
             )
             .await?;
-            let space_backend: Arc<dyn SpaceBackend> =
-                Arc::new(neha_space::space_backend::postgres::PgSpaceBackend::new(
+            let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+                neha_space::space_backend::postgres::PgSpaceBackend::new(
                     (*pools.business).clone(),
                     (*pools.control).clone(),
-                ));
+                )
+                .with_clock(Arc::new(neha_space::clock::SystemClock)),
+            );
             (store, space_backend)
         }
         neha_record_sql::postgres::Database::Sqlite => {

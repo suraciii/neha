@@ -117,6 +117,18 @@ pub async fn start_with_options_for_test(
     Ok(running)
 }
 
+/// Starts a test Space whose Web Push delivery may reach a loopback fake
+/// device.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_with_loopback_push(home: Home, port: u16) -> Result<Running, ServerError> {
+    let mut options = SpaceOptions::from_env(home)?;
+    options.public_url = public_url_from_env()?;
+    options.allow_loopback_push = true;
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
+}
+
 /// Starts a test Space with an explicit clock for expiry, presence, token
 /// lifetimes, and background backoff.
 #[cfg(any(test, feature = "test-support"))]

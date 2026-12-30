@@ -551,7 +551,9 @@ async fn a_restart_notifies_about_the_run_it_fails() {
     store.close().await.unwrap();
     rebuild_projections_offline(&home).await;
 
-    let running = crate::start(home, 0).await.unwrap();
+    let running = crate::support::start_with_loopback_push(home, 0)
+        .await
+        .unwrap();
     neha_space::test_support::server::register_test_session(
         &running,
         registered,
