@@ -8,6 +8,7 @@ import type { VoiceClientFrame } from "@/generated/voice";
 import { resampleLinear } from "../resample";
 import type { VoiceSessionFailure, VoiceSessionState } from "../voiceSession";
 import { closeAudioContext } from "./capturePipeline";
+import { numberValue } from "./protocol";
 
 export const VOICE_SESSION_PLAYER_WORKLET_URL = "/pcm-player.worklet.js";
 export const VOICE_SESSION_PLAYBACK_RATE = 24000;
@@ -15,10 +16,6 @@ export const VOICE_SESSION_PLAYBACK_RATE = 24000;
 export const VOICE_SESSION_PLAYBACK_REPORT_INTERVAL_MS = 100;
 
 type PlaybackAudioFormat = "pcm" | "mp3";
-
-export function numberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
-}
 
 // Same tolerant Int16LE decoder the read-aloud player uses: a chunk can end
 // between the two bytes of a sample, so the leftover byte waits for the next.
