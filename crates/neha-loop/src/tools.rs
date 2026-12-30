@@ -353,7 +353,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// field before execution, and the recording layer sanitizes the raw value.
 #[must_use]
 pub fn takes_summary(tool: &str) -> bool {
-    matches!(tool, SHELL | SCREEN_ACT | RUN_SKILL_SCRIPT)
+    matches!(tool, SHELL | SCREEN_ACT | RUN_SKILL_SCRIPT | TASK_COMPLETE)
 }
 
 /// Returns whether a tool is a Record tool the loop answers itself.

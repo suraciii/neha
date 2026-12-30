@@ -1568,7 +1568,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        227,
+        228,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

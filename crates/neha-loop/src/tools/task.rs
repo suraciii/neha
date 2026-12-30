@@ -161,11 +161,11 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_SET_STATE.to_owned(),
-            description: "Move a Task between \"draft\" (Backlog alignment), \"ready\" \
-                          (autonomous execution), \"in_progress\" (between Runs / reopening a \
-                          completed Task), and \"blocked\" (waiting on a person; needs reason), \
-                          optionally refining its title or assignee. When setting this Thread's \
-                          Task to \"ready\" for yourself, confirm briefly and end your turn."
+            description: "Move a Task between \"draft\" (Backlog), \"ready\" (execution), \
+                          \"in_progress\" (between Runs / reopen), and \"blocked\" (waiting on a \
+                          person; needs reason), optionally refining title or assignee. When \
+                          setting this Thread's Task to \"ready\" for yourself, confirm briefly \
+                          and end your turn."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
