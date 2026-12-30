@@ -1644,6 +1644,8 @@ fn every_guide_body_fits_and_names_only_real_tools() {
         "draft",
         "ready",
         "claimed",
+        "in_progress",
+        "blocked",
         "state",
         "start_run",
         // Cross-container read parameter named in the `collaboration` guide.
@@ -7542,7 +7544,7 @@ fn tracked_work_pointer_matches_self_containers_owner_chat_gate() {
 }
 
 #[test]
-fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() {
+fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     let task_id = Id::new();
     let make_task = |state: TaskState, title: Option<&str>| neha_record::state::TaskView {
         task: task_id,
@@ -7574,32 +7576,59 @@ fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() 
         "task_set_state(task=\"{task_id}\", state=\"ready\")"
     )));
 
+    let blocked_call =
+        format!("task_set_state(task=\"{task_id}\", state=\"blocked\", reason=\"...\")");
+    let complete_call = format!("task_complete(task=\"{task_id}\")");
+    let reopen_call = format!("task_set_state(task=\"{task_id}\", state=\"in_progress\")");
+    let draft_call = format!("task_set_state(task=\"{task_id}\", state=\"draft\")");
+
     let claimed_untitled =
         format_task_context(&make_task(TaskState::Claimed, None)).expect("claimed task");
-    assert!(claimed_untitled.contains(&format!("Task ({task_id}) is `claimed`")));
+    assert!(claimed_untitled.starts_with(TASK_CONTEXT_PREFIX));
     assert!(claimed_untitled.contains(&format!(
-        "task_set_state(task=\"{task_id}\", state=\"draft\")"
+        "Task ({task_id}) is in progress (delegated delivery)."
     )));
+    assert!(claimed_untitled.contains("Ending this turn does not complete the Task"));
+    assert!(claimed_untitled.contains(&blocked_call));
+    assert!(claimed_untitled.contains(&complete_call));
+    assert!(claimed_untitled.contains(&draft_call));
 
-    let mut blocked_active = make_task(TaskState::Blocked, Some("Waiting on subagent"));
-    blocked_active.active_run = Some(Id::new());
-    let blocked_active_ctx =
-        format_task_context(&blocked_active).expect("active blocked task keeps claimed anchor");
-    assert!(blocked_active_ctx.contains("`claimed` (delegated delivery)"));
+    let in_progress = format_task_context(&make_task(TaskState::InProgress, Some("In flight")))
+        .expect("in_progress task");
+    assert!(in_progress.contains(&format!(
+        "Task \"In flight\" ({task_id}) is in progress (delegated delivery)."
+    )));
+    assert!(in_progress.contains("Ending this turn does not complete the Task"));
+    assert!(in_progress.contains(&blocked_call));
+    assert!(in_progress.contains(&complete_call));
 
-    let mut blocked_claimed = make_task(TaskState::Blocked, Some("Waiting on approval"));
-    blocked_claimed.claimed_by = Some(Id::new());
-    let blocked_claimed_ctx =
-        format_task_context(&blocked_claimed).expect("claimed blocked task keeps claimed anchor");
-    assert!(blocked_claimed_ctx.contains("`claimed` (delegated delivery)"));
+    let mut blocked_reason = make_task(TaskState::Blocked, Some("Waiting on approval"));
+    blocked_reason.state_reason = Some("Waiting on owner D1-D2".to_owned());
+    let blocked_reason_ctx = format_task_context(&blocked_reason).expect("blocked task");
+    assert!(blocked_reason_ctx.contains(&format!(
+        "Task \"Waiting on approval\" ({task_id}) is `blocked` (needs attention)."
+    )));
+    assert!(blocked_reason_ctx.contains("Reason: \"Waiting on owner D1-D2\"."));
+    assert!(blocked_reason_ctx.contains(&blocked_call));
+    assert!(blocked_reason_ctx.contains(&complete_call));
+
+    let blocked_plain = format_task_context(&make_task(TaskState::Blocked, Some("Waiting")))
+        .expect("blocked task without a reason");
+    assert!(blocked_plain.contains("`blocked` (needs attention)."));
+    assert!(!blocked_plain.contains("Reason:"));
+
+    let completed = format_task_context(&make_task(TaskState::Completed, Some("Done")))
+        .expect("completed task");
+    assert!(completed.contains(&format!("Task \"Done\" ({task_id}) is `completed`.")));
+    assert!(completed.contains("thanking you or asking a brief follow-up"));
+    assert!(completed.contains("keep it completed"));
+    assert!(completed.contains(&reopen_call));
 
     for inactive in [
         TaskState::Ready,
         TaskState::Waiting,
-        TaskState::Blocked,
-        TaskState::Completed,
-        TaskState::Canceled,
         TaskState::Failed,
+        TaskState::Canceled,
     ] {
         assert_eq!(
             format_task_context(&make_task(inactive, Some("Other"))),
@@ -7607,6 +7636,11 @@ fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() 
             "state {inactive:?} should not emit a Task context anchor"
         );
     }
+
+    // The dynamic anchor never changes the static system prompt bytes.
+    let static_prompt = prompt(&fixture(false, false));
+    assert!(!static_prompt.contains(TASK_CONTEXT_PREFIX));
+    assert!(static_prompt.chars().count() <= 6_600);
 
     // User text mentioning `[Task context]` must not suppress appending the real anchor,
     // and appending the exact anchor twice stays idempotent.
