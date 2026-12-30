@@ -1171,16 +1171,19 @@ impl DeploymentRuntime {
                     }
                     return Ok(space);
                 }
-                let runtime = match self.open_runtime_for(&space).await {
+                let runtime = match self.open_runtime_for_result(&space).await {
                     Ok(runtime) => runtime,
-                    Err(error) => {
-                        if error == StatusCode::NOT_FOUND {
+                    Err(failure) => {
+                        if matches!(
+                            &failure,
+                            OpenFailure::Status(status) if *status == StatusCode::NOT_FOUND
+                        ) {
                             return Err(HostingError::NotFound("no such Space"));
                         }
                         self.compensate_failed_unfreeze(id).await;
-                        return Err(HostingError::Unavailable(
-                            "the Space could not be opened".to_owned(),
-                        ));
+                        return Err(failure.into_hosting_error(|_| {
+                            HostingError::Unavailable("the Space could not be opened".to_owned())
+                        }));
                     }
                 };
                 if let Err(error) = self.cleanup_pending_members(id, &runtime).await {

@@ -79,6 +79,7 @@ See [Reach a Local Space from a phone or another computer](remote-access.md) for
 Packaged builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically and notify you in the menu and the **Spaces** footer.
 
 - Before installing an update, Neha stops your Local Space and Local Computer cleanly and backs up the local databases automatically.
+- If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.
 - Choose **Restart to Update** when you are ready; closing the window never triggers an unexpected install.
 - Use the **Receive Beta previews** toggle in the **Spaces** footer to opt in to or out of Beta releases. Turning Beta off never downgrades an installed app; it simply waits for the next Stable release.
 
@@ -86,9 +87,10 @@ Packaged builds check [GitHub Releases](https://github.com/suraciii/neha/release
 
 Neha backs up the Local Space data before installing an update. If the Local Space cannot open after the update, Neha pauses it and opens a recovery page instead of showing an error.
 
-- **Restore from the backup**: When an automatic backup is available, the page shows when it was made and which version made it. Choose **Restore backup and open** to replace the Local Space data with that backup and open it again. The copy that cannot open stays complete in a recovery folder, and changes made after the backup are not included.
+- **Restore from the backup**: When an automatic backup is available, the page shows when it was made and which version made it. Choose **Restore backup and open**, then confirm **Restore backup** to replace the Local Space data with that backup and open it again. The copy that cannot open stays complete in a recovery folder, and changes made after the backup are not included.
 - **If the Space list also needs restoring**: The recovery page says so before you restore, and the same backup restores both together.
 - **No automatic backup**: If no backup is found, your files and logs are not deleted. Choose **Try again**, open the logs folder, or switch to another Space.
+- **If it still does not open**: When the backup was restored but the Local Space still did not open, choose **Try again**. If an update starts while the backup is being restored, the page says the Local Space will open after the update.
 - **Nothing restores by itself**: Neha never restores a backup or replaces data without your choice on the recovery page. If the restored backup still cannot open, open the logs folder and share the log with support.
 
 ## Language, time zone, and logs

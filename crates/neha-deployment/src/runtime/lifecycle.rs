@@ -50,6 +50,21 @@ impl OpenFailure {
             Self::Refused { .. } => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
+
+    /// Turns this open failure into the error a control-plane route reports.
+    /// A refused saved store keeps its Space and reason so Host API routes
+    /// answer `503 space_store_refused`; every other failure keeps the
+    /// caller's existing mapping.
+    pub(crate) fn into_hosting_error(
+        self,
+        otherwise: impl FnOnce(StatusCode) -> HostingError,
+    ) -> HostingError {
+        match self {
+            Self::Refused { space_id, reason } => HostingError::SpaceRefused { space_id, reason },
+            Self::Status(status) => otherwise(status),
+            Self::Message(_) => otherwise(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    }
 }
 
 pub(crate) type OpenResult = Result<Arc<SpaceRuntime>, OpenFailure>;
@@ -785,13 +800,13 @@ impl DeploymentRuntime {
         self.space_for(&space).await
     }
 
-    /// Returns the running Space for an already-read Space row and finishes
-    /// any pending Member cleanup that is due a check.
-    pub(crate) async fn space_for(
+    /// Returns the running Space for an already-read Space row, finishes any
+    /// pending Member cleanup that is due a check, and keeps the failure typed.
+    pub(crate) async fn space_for_result(
         self: &Arc<Self>,
         space: &HostSpace,
-    ) -> Result<Arc<SpaceRuntime>, StatusCode> {
-        let runtime = self.open_runtime_for(space).await?;
+    ) -> Result<Arc<SpaceRuntime>, OpenFailure> {
+        let runtime = self.open_runtime_for_result(space).await?;
         if self.member_cleanup_check_due(space.id)
             && let Ok(pending) = self
                 .cp
@@ -804,6 +819,17 @@ impl DeploymentRuntime {
                 .await;
         }
         Ok(runtime)
+    }
+
+    /// Returns the running Space for an already-read Space row and finishes
+    /// any pending Member cleanup that is due a check.
+    pub(crate) async fn space_for(
+        self: &Arc<Self>,
+        space: &HostSpace,
+    ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        self.space_for_result(space)
+            .await
+            .map_err(|failure| failure.status())
     }
 
     /// Reads one Space row by address under the background step budget.
@@ -1709,15 +1735,20 @@ impl DeploymentRuntime {
         if space.compute_pool != self.compute_pool {
             return Err(HostingError::OwnerMoved);
         }
-        let runtime = self.open_runtime_for(&space).await.map_err(|status| {
-            if status == StatusCode::MISDIRECTED_REQUEST {
-                HostingError::OwnerMoved
-            } else {
-                HostingError::Unavailable(format!(
-                    "the Space could not be woken locally ({status})"
-                ))
-            }
-        })?;
+        let runtime = self
+            .open_runtime_for_result(&space)
+            .await
+            .map_err(|failure| {
+                failure.into_hosting_error(|status| {
+                    if status == StatusCode::MISDIRECTED_REQUEST {
+                        HostingError::OwnerMoved
+                    } else {
+                        HostingError::Unavailable(format!(
+                            "the Space could not be woken locally ({status})"
+                        ))
+                    }
+                })
+            })?;
         runtime.wake();
         Ok(())
     }
@@ -1739,13 +1770,20 @@ impl DeploymentRuntime {
         }
         #[cfg(any(test, feature = "test-support"))]
         let _done = UnfreezeDoneGuard(self.take_unfreeze_done(id));
-        let runtime = self.open_runtime_for(&space).await.map_err(|status| {
-            if status == StatusCode::MISDIRECTED_REQUEST {
-                HostingError::OwnerMoved
-            } else {
-                HostingError::Unavailable(format!("the Space could not be opened ({status})"))
-            }
-        })?;
+        let runtime = self
+            .open_runtime_for_result(&space)
+            .await
+            .map_err(|failure| {
+                failure.into_hosting_error(|status| {
+                    if status == StatusCode::MISDIRECTED_REQUEST {
+                        HostingError::OwnerMoved
+                    } else {
+                        HostingError::Unavailable(format!(
+                            "the Space could not be opened ({status})"
+                        ))
+                    }
+                })
+            })?;
         runtime.wake();
         #[cfg(any(test, feature = "test-support"))]
         self.pause_unfreeze_cleanup(id).await;

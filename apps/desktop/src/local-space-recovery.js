@@ -6,12 +6,11 @@
 const defaultFs = require("node:fs");
 const defaultPath = require("node:path");
 const { renameWithRetry } = require("./rename-file");
-const { BACKUP_META_FILE } = require("./updater");
+const { BACKUP_META_FILE, SPACE_ID_PATTERN } = require("./updater");
 
 const QUARANTINE_DIR = "space-db-quarantine";
 const BACKUP_DIRS = ["space-db-backup", "space-db-backup.old"];
 const SQLITE_SUFFIXES = ["", "-wal", "-shm"];
-const SPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MANIFEST_FILE_PATTERN =
   /^(?:host\/host\.db|spaces\/[A-Za-z0-9_-]+\/neha\.sqlite3)(?:-wal|-shm)?$/;
 
@@ -476,17 +475,26 @@ function createLocalSpaceRecovery({ ctx, lib }) {
           if (!backup.hostSuffixes.includes(suffix))
             created.push(path.join(liveHostDir, `host.db${suffix}`));
         }
-        if (
-          hostSpaceState({ fs, path, sqlite, spaceHome: liveRootReal, spaceId: backup.spaceId }) !==
-          "ok"
-        ) {
+        const state = hostSpaceState({
+          fs,
+          path,
+          sqlite,
+          spaceHome: liveRootReal,
+          spaceId: backup.spaceId,
+        });
+        if (state === "missing") {
           throw new Error("the restored Host does not contain the Local Space");
+        }
+        if (state === "unknown") {
+          // A read-only probe can fail on a restored database that still
+          // needs WAL recovery. The Local Space's own start verifies it.
+          ctx.log("the restored Host database could not be checked before opening");
         }
       }
     } catch (error) {
       for (const file of created) {
         try {
-          fs.rmSync(file, { force: true });
+          if (fs.existsSync(file)) await unlinkWithRetry(file);
         } catch {
           ctx.log("could not remove a partially restored Local Space file:", file);
         }
@@ -571,9 +579,13 @@ function createLocalSpaceRecovery({ ctx, lib }) {
       ctx.localOrigin = null;
       ctx.localListening = undefined;
       ctx.localSpaceNeedsStart = false;
-      // A quit or update that waited for the copy owns the next start.
-      if (ctx.quitting || ctx.desktopUpdater?.getState().status === "installing")
-        return { ok: true };
+      // A quit that waited for the copy owns the next start; the app is exiting.
+      if (ctx.quitting) return { ok: true };
+      // An update took over while the copy ran. The restored data stays in
+      // place, and the page keeps a clear state until the update finishes.
+      if (ctx.desktopUpdater?.getState().status === "installing") {
+        return failed(snapshot, "local_recovery.install_pending");
+      }
       try {
         await ctx.openLocalSpace();
       } catch (error) {

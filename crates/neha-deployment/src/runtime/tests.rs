@@ -214,6 +214,47 @@ async fn a_refused_space_store_keeps_its_refusal_typed_instead_of_a_generic_stat
     assert_eq!(failure, axum::http::StatusCode::SERVICE_UNAVAILABLE);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+async fn refuse_space_open(
+    hosting: &Arc<Hosting>,
+    directory: &tempfile::TempDir,
+    space: &HostSpace,
+) {
+    let runtime = hosting
+        .open_runtime(&space.address)
+        .await
+        .expect("the Space opens once");
+    drop(runtime);
+    hosting.stop_space_runtime(space.id).await;
+    let database = directory
+        .path()
+        .join("spaces")
+        .join(space.id.to_string())
+        .join("db")
+        .join("neha.sqlite3");
+    neha_record_sql::store::sqlite::refuse_open_for_test(&database)
+        .await
+        .expect("the Space store refuses the next open");
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn local_wake_and_unfreeze_keep_a_refused_store_typed() {
+    let (directory, hosting, space) = deployment_with_space("refused-wake").await;
+    refuse_space_open(&hosting, &directory, &space).await;
+
+    let wake = hosting.wake_space_local(space.id).await;
+    assert!(
+        matches!(&wake, Err(HostingError::SpaceRefused { space_id, .. }) if *space_id == space.id),
+        "wake: {wake:?}"
+    );
+    let unfreeze = hosting.unfreeze_space_local(space.id).await;
+    assert!(
+        matches!(&unfreeze, Err(HostingError::SpaceRefused { space_id, .. }) if *space_id == space.id),
+        "unfreeze: {unfreeze:?}"
+    );
+}
+
 #[tokio::test]
 async fn cluster_open_copies_shared_config_for_host_and_space() {
     let (directory, mut hosting, space) =

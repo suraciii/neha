@@ -1178,6 +1178,41 @@ test("a failed menu Open Local Space in Browser reports a localized dialog", asy
   assert.equal(main.errors.length, 0, "the failure uses the message dialog, not an error box");
 });
 
+test("a refused Local Space opens recovery instead of a generic browser failure", async (t) => {
+  const main = createSessionShell(t);
+  setModel(main, withLocal(emptyModel(), { localComputer: false }));
+  const calls = [];
+  main.ctx.showMainWindow = () => calls.push("main");
+  main.ctx.showLocalRecovery = () => calls.push("recovery");
+  main.ctx.ensureLocalSpace = async () => {
+    main.ctx.localSpaceRecovery = {
+      spaceRefused: true,
+      spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      reason: "previous projection rebuild did not finish",
+    };
+    const error = new Error("the local Space refused to open its saved data");
+    error.spaceRefused = true;
+    throw error;
+  };
+
+  assert.deepEqual(await main.ctx.openLocalSpaceInBrowser(), {
+    ok: false,
+    spaceRefused: true,
+  });
+  assert.deepEqual(calls, ["main", "recovery"]);
+
+  calls.length = 0;
+  main.ctx.installMenu();
+  const local = main.menu().find((item) => item.label === "Local Computer");
+  const item = local.submenu.find((entry) => entry.label === "Open Local Space in Browser");
+  assert.ok(item);
+  item.click();
+  await until(() => calls.includes("recovery"), "the recovery page opens");
+  await flush();
+  assert.deepEqual(calls, ["main", "recovery"]);
+  assert.equal(main.dialogs.length, 0, "the recovery page replaces the generic failure dialog");
+});
+
 test("a menu action whose system browser fails reports a localized dialog", async (t) => {
   const main = createSessionShell(t);
   setModel(main, {

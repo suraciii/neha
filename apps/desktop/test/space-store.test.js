@@ -291,3 +291,31 @@ test("a Subdomain root's sign-in page on a Space beneath it still opens the root
   ]);
   assert.deepEqual(ctx.model.remotes, []);
 });
+
+test("showing the next Space after a drop opens recovery when the Local Space is refused", async (t) => {
+  const main = createTestShell(t);
+  const calls = [];
+  main.ctx.model = selection.withLocal(selection.emptyModel(), { localComputer: false });
+  main.ctx.activeKey = null;
+  main.ctx.rootActive = false;
+  main.ctx.pickerOpen = false;
+  main.ctx.showSpace = async (key) => {
+    calls.push(["space", key]);
+    main.ctx.localSpaceRecovery = {
+      spaceRefused: true,
+      spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      reason: "previous projection rebuild did not finish",
+    };
+    const error = new Error("the local Space refused to open its saved data");
+    error.spaceRefused = true;
+    throw error;
+  };
+  main.ctx.showMainWindow = () => calls.push("main");
+  main.ctx.showLocalRecovery = () => {
+    calls.push("recovery");
+    return Promise.resolve();
+  };
+
+  await main.ctx.showAfterDrop();
+  assert.deepEqual(calls, [["space", selection.LOCAL_KEY], "main", "recovery"]);
+});

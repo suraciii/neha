@@ -514,7 +514,7 @@ const core = {
   "desktop.recovery.backupAvailable":
     "An automatic backup from before the last update is available.",
   "desktop.recovery.backupChanged":
-    "The backup changed after this page opened. Reload this page and try again.",
+    "The backup changed after this page opened. Check the details now shown and try again.",
   "desktop.recovery.backupTime": "Backed up {time}",
   "desktop.recovery.backupVersion": "Made by Neha {version} before the update",
   "desktop.recovery.checking": "Checking your Local Space…",
@@ -524,6 +524,8 @@ const core = {
     "The Space list also needs to be restored, but this backup does not include it. Open the logs folder for help.",
   "desktop.recovery.hostRestoreNote":
     "The Space list from the same backup is restored too, so both stay in step.",
+  "desktop.recovery.installPending":
+    "The backup was restored. Neha will open your Local Space after the update.",
   "desktop.recovery.logsFailed": "The logs folder could not be opened.",
   "desktop.recovery.noBackup":
     "No automatic backup was found. Your files and logs have not been deleted.",
@@ -533,6 +535,9 @@ const core = {
     "The copy that cannot open stays complete in a separate recovery folder. Changes made after the backup are not included when you restore.",
   "desktop.recovery.ready": "Your Local Space can open normally again.",
   "desktop.recovery.restore": "Restore backup and open",
+  "desktop.recovery.restoreConfirm": "Restore backup",
+  "desktop.recovery.restoreHint":
+    "Your Local Space reopens from this backup. Changes made after the backup are not included.",
   "desktop.recovery.restoring": "Restoring the backup…",
   "desktop.recovery.retry": "Try again",
   "desktop.recovery.retryFailed":
@@ -540,7 +545,7 @@ const core = {
   "desktop.recovery.startFailed":
     "The backup was restored, but the Local Space still did not open. Try again or open the logs folder.",
   "desktop.recovery.scopeChanged":
-    "The recovery options changed after this page opened. Reload this page and try again.",
+    "The recovery options changed after this page opened. Check the details now shown and try again.",
   "desktop.recovery.stillRefused":
     "The restored backup could not open either. Your files are still kept; open the logs folder for help.",
   "desktop.recovery.switchSpace": "Switch to another Space",

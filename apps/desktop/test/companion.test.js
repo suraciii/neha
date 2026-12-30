@@ -467,6 +467,137 @@ test("companion locks window navigation/popups and refuses switching to unsaved 
   shell.destroyCompanion();
 });
 
+test("companion switching to a refused Local Space opens recovery and broadcasts the state", async () => {
+  const calls = [];
+  const windows = [];
+  class FakeWindow {
+    constructor(opts) {
+      this.bounds = {
+        x: opts.x ?? 0,
+        y: opts.y ?? 0,
+        width: opts.width ?? 0,
+        height: opts.height ?? 0,
+      };
+      this.visible = false;
+      this.destroyed = false;
+      this.wcEvents = new Map();
+      this.sent = [];
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        on: (event, callback) => this.wcEvents.set(event, callback),
+        setWindowOpenHandler: () => {},
+        send: (channel, payload) => this.sent.push({ channel, payload }),
+      };
+      windows.push(this);
+    }
+    on(event, callback) {
+      this.wcEvents.set(event, callback);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    loadURL() {
+      return Promise.resolve();
+    }
+    show() {
+      this.visible = true;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    focus() {}
+    isVisible() {
+      return this.visible;
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    getBounds() {
+      return this.bounds;
+    }
+    setBounds(bounds) {
+      this.bounds = bounds;
+    }
+    destroy() {
+      this.destroyed = true;
+    }
+  }
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "launcher",
+    activeKey: selection.LOCAL_KEY,
+    model: selection.withLocal(selection.emptyModel(), { localComputer: true }),
+    spaces: new Map(),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "This computer",
+    writeModel(next) {
+      this.model = next;
+    },
+    installMenu() {},
+    showMainWindow() {
+      calls.push("main");
+    },
+    showSpace: async (key) => {
+      calls.push(["space", key]);
+      ctx.localSpaceRecovery = {
+        spaceRefused: true,
+        spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+        reason: "previous projection rebuild did not finish",
+      };
+      const error = new Error("the local Space refused to open its saved data");
+      error.spaceRefused = true;
+      throw error;
+    },
+    showLocalRecovery: async () => {
+      calls.push("recovery");
+    },
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: FakeWindow,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+        getCursorScreenPoint: () => ({ x: 500, y: 400 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+    },
+  });
+
+  shell.setCompanionSettings({ enabled: true });
+  shell.openCompanionBar();
+  for (const win of windows) win.sent.length = 0;
+
+  assert.deepEqual(shell.handleCompanionAction({ type: "switchSpace", key: selection.LOCAL_KEY }), {
+    ok: true,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [["space", selection.LOCAL_KEY], "main", "recovery"]);
+  assert.equal(
+    windows.some((win) =>
+      win.sent.some((message) => message.channel === CHANNELS.companionChanged),
+    ),
+    true,
+    "the companion state broadcasts after the failed switch",
+  );
+  shell.destroyCompanion();
+});
+
 test("barSubmitting clears on Space switch, view reload, sending/superseding reply, and timeout", (t) => {
   const OTHER = "https://other.example.com";
   const makeView = () => ({

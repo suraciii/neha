@@ -635,6 +635,19 @@ function createIpc({ ctx, electron, lib }) {
   }
 
   /**
+   * Whether an event comes from the trusted Local Space recovery page.
+   * @param {IpcInvokeEvent} event
+   */
+  function isRecoveryPageSender(event) {
+    if (!ctx.launcherView || ctx.launcherView.webContents !== event.sender) return false;
+    try {
+      return new URL(String(event.senderFrame?.url ?? "")).searchParams.get("recovery") === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Whether an event comes from the main frame of one of this shell's Spaces.
    *
    * Fail-closed: the sender must be a Space this shell created, and the event
@@ -1199,9 +1212,12 @@ function createIpc({ ctx, electron, lib }) {
         await ctx.stopSpace();
         ctx.localUrl = null;
         ctx.localOrigin = null;
+        const fromRecovery = isRecoveryPageSender(event);
         if (ctx.localSpaceRecovery?.spaceRefused === true) {
-          ctx.showLocalRecovery();
-        } else {
+          // A recovery page that is already open owns the refusal and shows
+          // the returned error inline; only another trusted page navigates.
+          if (!fromRecovery) ctx.showLocalRecovery();
+        } else if (!fromRecovery) {
           await ctx.showLauncher();
           ctx.showLocalStartFailure(error);
         }

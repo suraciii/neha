@@ -230,7 +230,19 @@ impl Hosting {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
-        self.refresh_directory_for(&space).await?;
+        if let Err(error) = self.refresh_directory_for(&space).await {
+            // A refused saved store also fails the cold offline directory read.
+            // Open the runtime so the refusal stays typed for the request
+            // instead of becoming a generic store failure.
+            if matches!(&error, HostingError::Store(_)) {
+                match self.open_runtime_for_result(&space).await {
+                    Ok(_) => self.refresh_directory_for(&space).await?,
+                    Err(failure) => return Err(failure.into_hosting_error(|_| error)),
+                }
+            } else {
+                return Err(error);
+            }
+        }
         let space = self
             .cp
             .spaces()
@@ -284,9 +296,13 @@ impl Hosting {
                 });
         }
         let runtime = self
-            .open_runtime_for(&space)
+            .open_runtime_for_result(&space)
             .await
-            .map_err(|_| HostingError::Unavailable("the Space is unavailable".to_owned()))?;
+            .map_err(|failure| {
+                failure.into_hosting_error(|_| {
+                    HostingError::Unavailable("the Space is unavailable".to_owned())
+                })
+            })?;
         let Some(local) = runtime
             .server
             .identity
@@ -1098,12 +1114,14 @@ impl Hosting {
                 }
             }
         } else {
-            let runtime = self.space_for(&space).await.map_err(|status| {
-                if status == StatusCode::NOT_FOUND {
-                    HostingError::NotFound("no such Space")
-                } else {
-                    HostingError::Unavailable("the Space could not be opened".to_owned())
-                }
+            let runtime = self.space_for_result(&space).await.map_err(|failure| {
+                failure.into_hosting_error(|status| {
+                    if status == StatusCode::NOT_FOUND {
+                        HostingError::NotFound("no such Space")
+                    } else {
+                        HostingError::Unavailable("the Space could not be opened".to_owned())
+                    }
+                })
             })?;
             if role == "owner" {
                 runtime

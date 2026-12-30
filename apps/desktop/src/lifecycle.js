@@ -323,6 +323,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
               ctx.syncCompanion?.();
               return restored;
             },
+            shouldBackupDatabase: () => ctx.localSpaceRecovery?.spaceRefused !== true,
             localState: ctx.updaterLocalState,
             log: ctx.log,
             logger: ctx.desktopLog.scope("updater"),

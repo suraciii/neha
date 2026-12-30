@@ -13,12 +13,15 @@ const INSTALL_WATCHDOG_MS = 15_000;
 const RELEASES_URL = "https://github.com/suraciii/neha/releases";
 const UPDATE_FILE = "desktop-update.json";
 const BACKUP_META_FILE = "backup-meta.json";
+// Space directories are named by their stable id. Import staging directories
+// (`<id>.import-<nonce>`) sit beside them and are never backup sources.
+const SPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** @typedef {number[]} VersionParts */
 /** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} UpdaterState */
 /** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, downloadedFile: string | null, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
 /** @typedef {{ failure: Promise<unknown>, fail: (error: unknown) => void, installStarted: boolean, watchdogTimer: any, exitController: AbortController | null, promise: Promise<any> }} InstallTask */
-/** @typedef {{ fs?: any, path?: any, electron?: any, loadElectron?: () => any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
+/** @typedef {{ fs?: any, path?: any, electron?: any, loadElectron?: () => any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, shouldBackupDatabase?: () => boolean, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
 
 const STATUS = Object.freeze({
   IDLE: "idle",
@@ -283,6 +286,7 @@ function createUpdater(options) {
   const onInstallAborted = options.onInstallAborted ?? (() => {});
   const waitForInstallExit = options.waitForInstallExit ?? (() => new Promise(() => {}));
   const localState = options.localState ?? (() => ({}));
+  const shouldBackupDatabase = options.shouldBackupDatabase ?? (() => true);
   const log = options.log ?? (() => {});
   const hashFile = /** @type {(file: string) => Promise<string>} */ (
     options.hashFile ?? ((file) => sha256File(file, fs))
@@ -1023,7 +1027,7 @@ function createUpdater(options) {
     const spaces = path.join(root, "spaces");
     if (fs.existsSync(spaces)) {
       for (const entry of fs.readdirSync(spaces, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || !SPACE_ID_PATTERN.test(entry.name)) continue;
         const source = path.join(spaces, entry.name, "db", "neha.sqlite3");
         if (fs.existsSync(source)) {
           sources.push({
@@ -1186,11 +1190,17 @@ function createUpdater(options) {
       if (getQuitState().userQuitting) {
         return { ok: false, message: "Neha is quitting." };
       }
-      try {
-        await backupDatabase();
-      } catch (error) {
-        /** @type {Error & { code?: string }} */ (error).code = "BACKUP_FAILED";
-        throw error;
+      if (shouldBackupDatabase()) {
+        try {
+          await backupDatabase();
+        } catch (error) {
+          /** @type {Error & { code?: string }} */ (error).code = "BACKUP_FAILED";
+          throw error;
+        }
+      } else {
+        log(
+          "the pre-update Space database backup was skipped because the Local Space is awaiting recovery",
+        );
       }
       setQuitState({ quitting: true, cleanupDone: true });
       task.installStarted = true;
@@ -1711,6 +1721,7 @@ module.exports = {
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,
   INSTALL_WATCHDOG_MS,
+  SPACE_ID_PATTERN,
   STATUS,
   compareVersions,
   createDesktopUpdater,

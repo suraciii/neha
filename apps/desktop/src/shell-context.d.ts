@@ -671,7 +671,7 @@ export interface ShellContext {
   installDeepLinks: () => void;
   installUiProtocol: () => void;
   isSetupPath: (url: unknown) => boolean;
-  openLocalSpaceInBrowser: () => Promise<{ ok: boolean; message?: string }>;
+  openLocalSpaceInBrowser: () => Promise<{ ok: boolean; message?: string; spaceRefused?: boolean }>;
   openLocalSpaceInBrowserFromMenu: () => void;
   handleDesktopLink: (value: unknown) => void;
   markDesktopLinkReady: () => void;

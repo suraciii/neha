@@ -1123,3 +1123,37 @@ test("startup resumes saved paired remote Spaces after the saved Space opens", a
     "every saved paired remote Space starts after the saved Space is resolved",
   );
 });
+
+test("the desktop updater skips its backup while the Local Space awaits recovery", async (t) => {
+  let ready;
+  let updaterOptions;
+  const main = createLifecycleShell(t, {
+    onReady: (callback) => {
+      ready = callback;
+    },
+    lib: {
+      updater: {
+        createDesktopUpdater: (options) => {
+          updaterOptions = options;
+          return { subscribe() {}, start() {}, stop() {} };
+        },
+      },
+    },
+  });
+  main.ctx.installUiProtocol = () => {};
+  main.ctx.installTray = () => {};
+  main.ctx.createWindow = () => {};
+  main.ctx.registerIpc = () => {};
+  main.ctx.installMenu = () => {};
+  main.ctx.openSavedSpace = async () => {};
+  await ready();
+  assert.equal(typeof updaterOptions.shouldBackupDatabase, "function");
+  main.ctx.localSpaceRecovery = {
+    spaceRefused: true,
+    spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    reason: "previous projection rebuild did not finish",
+  };
+  assert.equal(updaterOptions.shouldBackupDatabase(), false);
+  main.ctx.localSpaceRecovery = null;
+  assert.equal(updaterOptions.shouldBackupDatabase(), true);
+});
