@@ -495,8 +495,9 @@ async fn conversation_targets(
 ///
 /// OpenAI's realtime transcription defaults to semantic VAD (with an explicit
 /// server preference kept as server VAD). DashScope Qwen3-ASR Realtime and
-/// Deepgram Nova have only server-side VAD, so Automatic and Semantic resolve
-/// to server VAD for them. The live-only OpenAI names that do not take
+/// Deepgram Nova/Flux have only server-side VAD (Flux's turn detection is
+/// controlled by its URL EOT settings), so Automatic and Semantic resolve to
+/// server VAD for them. The live-only OpenAI names that do not take
 /// `turn_detection` resolve to off automatically, and an explicit `off` turns
 /// it off for every Model.
 fn resolve_turn_detection(preference: VadPreference, model_name: &str) -> Option<SttTurnDetection> {
@@ -506,9 +507,11 @@ fn resolve_turn_detection(preference: VadPreference, model_name: &str) -> Option
         return None;
     }
     match dialect {
-        // Deepgram Nova and Qwen expose server-side VAD only; there is no
+        // Deepgram Nova/Flux and Qwen expose server-side VAD only; there is no
         // semantic VAD request shape for them.
-        SttDialect::DashScopeQwen | SttDialect::DeepgramNova => Some(SttTurnDetection::ServerVad),
+        SttDialect::DashScopeQwen | SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
+            Some(SttTurnDetection::ServerVad)
+        }
         SttDialect::OpenAi => {
             let lower = model_name.trim().to_ascii_lowercase();
             if lower.contains("live-transcribe") || lower.contains("realtime-whisper") {
@@ -1471,11 +1474,40 @@ mod tests {
                 "Off on {name:?}"
             );
         }
-        assert_eq!(
-            resolve_turn_detection(VadPreference::Auto, "flux-general-en"),
-            None,
-            "Flux uses a different event model and is not a Nova transcriber"
-        );
+        // Deepgram Flux uses its own v2 turn controls but still resolves to
+        // server VAD for Automatic/Semantic/Server; Off selects manual
+        // ForceEndTurn. Flux TTS voices are not streaming STT Models.
+        for name in [
+            "flux-general-en",
+            "flux-general-multi",
+            "FLUX-GENERAL-EN",
+            "deepgram/flux-general-multi",
+            "flux-general-en-v1",
+        ] {
+            for preference in [
+                VadPreference::Auto,
+                VadPreference::Semantic,
+                VadPreference::Server,
+            ] {
+                assert_eq!(
+                    resolve_turn_detection(preference, name),
+                    Some(SttTurnDetection::ServerVad),
+                    "{preference:?} on {name:?}"
+                );
+            }
+            assert_eq!(
+                resolve_turn_detection(VadPreference::Off, name),
+                None,
+                "Off on {name:?}"
+            );
+        }
+        for name in ["flux-tts", "flux-1-aura-en"] {
+            assert_eq!(
+                resolve_turn_detection(VadPreference::Auto, name),
+                None,
+                "Flux TTS {name:?} is not a streaming transcriber"
+            );
+        }
         assert_eq!(
             resolve_turn_detection(VadPreference::Off, "gpt-4o-transcribe"),
             None

@@ -34,6 +34,7 @@ struct Seen {
     headers: BTreeMap<String, String>,
     frames: Vec<Value>,
     binary: Vec<u8>,
+    pings: usize,
     closed: bool,
 }
 
@@ -230,6 +231,7 @@ fn stt_request<'a>(base_url: &'a str, dialect: SttDialect) -> RealtimeSttRequest
             SttDialect::OpenAi => "gpt-4o-transcribe",
             SttDialect::DashScopeQwen => "qwen3-asr-flash-realtime",
             SttDialect::DeepgramNova => "nova-3",
+            SttDialect::DeepgramFlux => "flux-general-en",
         },
         provider: "fake",
         provider_scope: ProviderScope::Space,
@@ -250,6 +252,20 @@ fn deepgram_request<'a>(base_url: &'a str) -> RealtimeSttRequest<'a> {
         protocol: ProviderProtocol::ChatCompletions,
         dialect: SttDialect::DeepgramNova,
         language: Some("en-US"),
+        turn_detection: None,
+    }
+}
+
+fn flux_request<'a>(base_url: &'a str) -> RealtimeSttRequest<'a> {
+    RealtimeSttRequest {
+        base_url,
+        api_key: "sk-test",
+        model: "flux-general-en",
+        provider: "deepgram",
+        provider_scope: ProviderScope::Space,
+        protocol: ProviderProtocol::ChatCompletions,
+        dialect: SttDialect::DeepgramFlux,
+        language: None,
         turn_detection: None,
     }
 }
@@ -537,6 +553,9 @@ async fn a_session_without_a_language_leaves_the_field_off_the_wire() {
             ),
             SttDialect::DeepgramNova => {
                 panic!("Deepgram sends no session transcription configuration")
+            }
+            SttDialect::DeepgramFlux => {
+                panic!("Deepgram Flux sends no session transcription configuration")
             }
         }
         assert!(seen.closed);
@@ -2571,4 +2590,640 @@ fn deepgram_frames_map_results_speech_and_errors() {
     assert_eq!(turn.finish("world"), "hello world");
     assert_eq!(turn.finish(""), "");
     assert_eq!(turn.finish("again"), "again");
+}
+
+#[tokio::test]
+async fn flux_vad_session_maps_turn_info_without_finalizing_eager_turns() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        let first = next_binary(&mut socket, &seen).await;
+        assert_eq!(first, ramp());
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "StartOfTurn",
+                "turn_index": 0,
+                "audio_window_start": 0.0,
+                "audio_window_end": 1.0,
+            }),
+        )
+        .await;
+        let rest = read_binary_at_least(&mut socket, &seen, ramp().len() * 2).await;
+        assert_eq!(rest, [ramp(), ramp()].concat());
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "Update",
+                "transcript": "hel",
+                "turn_index": 0,
+            }),
+        )
+        .await;
+        // A repeated Update with the same text must not reach the caller twice.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "Update",
+                "transcript": "hel",
+                "turn_index": 0,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "EagerEndOfTurn",
+                "transcript": "hello",
+                "turn_index": 0,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "TurnResumed",
+                "transcript": "hell",
+                "turn_index": 0,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "EndOfTurn",
+                "transcript": "hello world",
+                "turn_index": 0,
+                "trigger": "model",
+            }),
+        )
+        .await;
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(&mut socket, &json!({"type": "CloseStream"})).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = flux_request(&base);
+    request.turn_detection = Some(SttTurnDetection::ServerVad);
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    session.send_pcm16(&ramp());
+    session.send_pcm16(&ramp());
+    assert_eq!(partial(next_stt(session.events()).await), "hel");
+    assert_eq!(
+        partial(next_stt(session.events()).await),
+        "hello",
+        "EagerEndOfTurn is only a partial, never a Final"
+    );
+    assert_eq!(
+        partial(next_stt(session.events()).await),
+        "hell",
+        "TurnResumed continues the same turn"
+    );
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("hello world".to_owned(), Some(200)),
+        "only EndOfTurn finishes the turn"
+    );
+    session.finish();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.uri,
+        "/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=0.7&eot_timeout_ms=5000"
+    );
+    assert_eq!(seen.headers["authorization"], "Token sk-test");
+    assert!(!seen.headers.contains_key("openai-beta"));
+    assert_eq!(seen.binary, [ramp(), ramp(), ramp()].concat());
+    assert_eq!(
+        seen.frames,
+        vec![json!({"type": "CloseStream"})],
+        "Flux sends no session.update, Finalize, or KeepAlive"
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn flux_manual_session_uses_force_end_turn_and_close_stream() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        let first = next_binary(&mut socket, &seen).await;
+        assert_eq!(first, ramp());
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "Update",
+                "transcript": "hel",
+                "turn_index": 0,
+            }),
+        )
+        .await;
+        let second = next_binary(&mut socket, &seen).await;
+        assert_eq!(second, ramp());
+        let force = next_json(&mut socket, &seen).await;
+        assert_eq!(force, json!({"type": "ForceEndTurn"}));
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "EndOfTurn",
+                "transcript": "hello world",
+                "turn_index": 0,
+                "trigger": "manual",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(flux_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&ramp());
+    assert_eq!(partial(next_stt(session.events()).await), "hel");
+    session.send_pcm16(&ramp());
+    session.commit();
+    session.finish();
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("hello world".to_owned(), Some(200))
+    );
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.uri,
+        "/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=1.0&eot_timeout_ms=30000"
+    );
+    assert_eq!(seen.headers["authorization"], "Token sk-test");
+    assert_eq!(seen.binary, [ramp(), ramp()].concat());
+    assert_eq!(
+        seen.frames,
+        vec![
+            json!({"type": "ForceEndTurn"}),
+            json!({"type": "CloseStream"})
+        ],
+        "manual Flux uses ForceEndTurn and CloseStream, never Finalize or KeepAlive"
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn flux_manual_empty_audio_is_skipped_and_empty_end_of_turn_emits_final() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        // No binary frame may precede ForceEndTurn for an empty audio chunk.
+        let force = next_json(&mut socket, &seen).await;
+        assert_eq!(force, json!({"type": "ForceEndTurn"}));
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "TurnInfo",
+                "event": "EndOfTurn",
+                "transcript": "",
+                "turn_index": 0,
+                "trigger": "manual",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(flux_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&[]);
+    session.commit();
+    session.finish();
+    let final_event = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("an empty EndOfTurn finishes the manual turn immediately");
+    assert_eq!(final_(final_event), (String::new(), Some(0)));
+    let closed = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("the manual Flux session closes after the empty final");
+    assert!(matches!(closed, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.binary.is_empty(), "empty audio is never sent");
+    assert_eq!(
+        seen.frames,
+        vec![
+            json!({"type": "ForceEndTurn"}),
+            json!({"type": "CloseStream"})
+        ]
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn flux_provider_errors_are_scrubbed_and_close_once() {
+    for fatal in [false, true] {
+        let (base, task) = fake_socket(move |mut socket, seen| async move {
+            send_json(
+                &mut socket,
+                &json!({"type": "Connected", "request_id": "req_flux"}),
+            )
+            .await;
+            let error = if fatal {
+                json!({
+                    "type": "FatalError",
+                    "error": {"code": "INTERNAL", "message": "sk-test is not available"},
+                })
+            } else {
+                json!({
+                    "type": "Error",
+                    "code": "UNAUTHORIZED",
+                    "description": "sk-test is not accepted here",
+                })
+            };
+            send_json(&mut socket, &error).await;
+            read_until_close(&mut socket, &seen).await;
+        })
+        .await;
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        let mut session = client
+            .connect_realtime_stt(flux_request(&base))
+            .await
+            .unwrap();
+        assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+        match next_stt(session.events()).await {
+            SttEvent::Error(ModelError::ProviderStream { message, .. }) => {
+                assert_eq!(
+                    message,
+                    if fatal {
+                        "[redacted] is not available"
+                    } else {
+                        "[redacted] is not accepted here"
+                    }
+                );
+            }
+            other => panic!("expected a scrubbed provider error, got {other:?}"),
+        }
+        assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+        assert!(session.is_closed());
+        drop(session);
+        assert!(task.await.unwrap().lock().unwrap().closed);
+    }
+}
+
+#[test]
+fn flux_endpoint_derives_v2_listen_and_eot_controls() {
+    fn request(base_url: &str) -> RealtimeSttRequest<'_> {
+        RealtimeSttRequest {
+            base_url,
+            api_key: "sk-test",
+            model: "flux-general-en",
+            provider: "deepgram",
+            provider_scope: ProviderScope::Space,
+            protocol: ProviderProtocol::ChatCompletions,
+            dialect: SttDialect::DeepgramFlux,
+            language: None,
+            turn_detection: None,
+        }
+    }
+    let manual_url = "wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=1.0&eot_timeout_ms=30000";
+    let manual = stt_endpoint(&request("https://api.deepgram.com")).unwrap();
+    assert_eq!(manual.url, manual_url);
+    assert_eq!(
+        manual.headers,
+        vec![("authorization", "Token sk-test".to_owned())]
+    );
+    assert_eq!(
+        stt_endpoint(&request("https://api.deepgram.com/v2"))
+            .unwrap()
+            .url,
+        manual_url
+    );
+    assert_eq!(
+        stt_endpoint(&request("https://api.deepgram.com/v1"))
+            .unwrap()
+            .url,
+        manual_url,
+        "a configured v1 base names the Flux v2 endpoint"
+    );
+    let prefixed = stt_endpoint(&request("https://gw.example.com/deepgram/v1/")).unwrap();
+    assert_eq!(
+        prefixed.url,
+        "wss://gw.example.com/deepgram/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=1.0&eot_timeout_ms=30000"
+    );
+    let mut vad = request("https://api.deepgram.com");
+    vad.turn_detection = Some(SttTurnDetection::ServerVad);
+    assert_eq!(
+        stt_endpoint(&vad).unwrap().url,
+        "wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=0.7&eot_timeout_ms=5000"
+    );
+    let mut semantic = request("https://api.deepgram.com");
+    semantic.turn_detection = Some(SttTurnDetection::SemanticVad {
+        eagerness: SttEagerness::Auto,
+    });
+    assert!(
+        stt_endpoint(&semantic)
+            .unwrap()
+            .url
+            .ends_with("&eot_threshold=0.7&eot_timeout_ms=5000")
+    );
+    let mut lang = request("https://api.deepgram.com");
+    lang.language = Some("en-US");
+    assert_eq!(
+        stt_endpoint(&lang).unwrap().url,
+        manual_url,
+        "a Flux Model names its language in the model id, not the query"
+    );
+    let mut keyed = request("https://api.deepgram.com");
+    keyed.api_key = " sk-test ";
+    assert_eq!(
+        stt_endpoint(&keyed).unwrap().headers[0],
+        ("authorization", "Token sk-test".to_owned())
+    );
+    let mut keyless = request("https://api.deepgram.com");
+    keyless.api_key = "";
+    assert!(stt_endpoint(&keyless).unwrap().headers.is_empty());
+    assert!(stt_endpoint(&request("ftp://api.deepgram.com")).is_err());
+    assert_eq!(
+        SttDialect::from(neha::model::StreamingTranscribeKind::DeepgramFlux),
+        SttDialect::DeepgramFlux
+    );
+    assert_eq!(
+        turn_detection_settings(SttDialect::DeepgramFlux, None),
+        Value::Null
+    );
+    assert_eq!(
+        turn_detection_settings(SttDialect::DeepgramFlux, Some(SttTurnDetection::ServerVad)),
+        Value::Null
+    );
+}
+
+#[test]
+fn flux_turn_info_frames_map_turns_and_errors() {
+    use super::SttFrame;
+
+    let secrets = neha::redact::SecretSet::single("sk-test");
+    assert!(
+        stt_frame(
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+            &secrets
+        )
+        .is_none()
+    );
+    assert!(matches!(
+        stt_frame(
+            &json!({"type": "TurnInfo", "event": "StartOfTurn", "transcript": ""}),
+            &secrets
+        ),
+        Some(SttFrame::SpeechStarted)
+    ));
+    let partial = |value: Value| match stt_frame(&value, &secrets) {
+        Some(SttFrame::Partial(text)) => text,
+        other => panic!("expected a partial, got {other:?}"),
+    };
+    assert_eq!(
+        partial(json!({"type": "TurnInfo", "event": "Update", "transcript": "hel"})),
+        "hel"
+    );
+    assert_eq!(
+        partial(json!({"type": "TurnInfo", "event": "EagerEndOfTurn", "transcript": "hello"})),
+        "hello",
+        "EagerEndOfTurn stays a partial"
+    );
+    assert_eq!(
+        partial(json!({"type": "TurnInfo", "event": "TurnResumed", "transcript": "hell"})),
+        "hell",
+        "TurnResumed stays a partial"
+    );
+    assert!(
+        stt_frame(
+            &json!({"type": "TurnInfo", "event": "Update", "transcript": ""}),
+            &secrets
+        )
+        .is_none()
+    );
+    assert!(
+        stt_frame(
+            &json!({"type": "TurnInfo", "event": "EagerEndOfTurn", "transcript": "   "}),
+            &secrets
+        )
+        .is_none()
+    );
+    let final_text = |value: Value| match stt_frame(&value, &secrets) {
+        Some(SttFrame::Final(text)) => text,
+        other => panic!("expected a final, got {other:?}"),
+    };
+    assert_eq!(
+        final_text(json!({
+            "type": "TurnInfo",
+            "event": "EndOfTurn",
+            "transcript": "hello world",
+            "trigger": "model",
+        })),
+        "hello world"
+    );
+    assert_eq!(
+        final_text(json!({"type": "TurnInfo", "event": "EndOfTurn", "transcript": ""})),
+        "",
+        "an empty EndOfTurn is still a Final"
+    );
+    assert!(
+        stt_frame(
+            &json!({"type": "TurnInfo", "event": "Unknown", "transcript": "x"}),
+            &secrets
+        )
+        .is_none()
+    );
+    assert!(
+        matches!(
+            stt_frame(
+                &json!({
+                    "type": "Warning",
+                    "code": "FORCE_END_TURN_NO_ACTIVE_TURN",
+                    "description": "ForceEndTurn was sent while no turn was active",
+                }),
+                &secrets
+            ),
+            Some(SttFrame::Final(text)) if text.is_empty()
+        ),
+        "a ForceEndTurn with no active turn releases the manual turn with an empty Final"
+    );
+    assert!(
+        stt_frame(
+            &json!({"type": "Warning", "code": "SOME_OTHER_WARNING"}),
+            &secrets
+        )
+        .is_none(),
+        "other Flux warnings carry no transcript event"
+    );
+    for (error, expected) in [
+        (
+            json!({"type": "Error", "code": "sk-test-code"}),
+            "[redacted]-code",
+        ),
+        (
+            json!({
+                "type": "FatalError",
+                "error": {"code": "INTERNAL", "message": "sk-test fatal"},
+            }),
+            "[redacted] fatal",
+        ),
+        (
+            json!({"type": "Error", "description": "sk-test is not accepted"}),
+            "[redacted] is not accepted",
+        ),
+    ] {
+        match stt_frame(&error, &secrets) {
+            Some(SttFrame::Failed(ModelError::ProviderStream { message, .. })) => {
+                assert_eq!(message, expected);
+            }
+            other => panic!("expected a scrubbed provider error, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn flux_idle_pings_the_provider_without_json_keepalive() {
+    let pinged = Arc::new(tokio::sync::Notify::new());
+    let notifier = Arc::clone(&pinged);
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        let message = socket
+            .next()
+            .await
+            .expect("a frame")
+            .expect("a clean frame");
+        let Message::Ping(payload) = message else {
+            panic!("expected a Flux WebSocket Ping, not JSON KeepAlive: {message:?}");
+        };
+        assert!(payload.is_empty());
+        seen.lock().unwrap().pings += 1;
+        notifier.notify_one();
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(&mut socket, &json!({"type": "CloseStream"})).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(flux_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    tokio::time::timeout(Duration::from_secs(60), pinged.notified())
+        .await
+        .expect("a WebSocket Ping after 20 idle seconds");
+    session.finish();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.pings, 1);
+    assert_eq!(
+        seen.frames,
+        vec![json!({"type": "CloseStream"})],
+        "Flux never receives the Nova JSON KeepAlive"
+    );
+    assert_eq!(
+        seen.uri,
+        "/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=1.0&eot_timeout_ms=30000"
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn flux_force_end_turn_warning_without_active_turn_emits_empty_final_immediately() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "Connected", "request_id": "req_flux"}),
+        )
+        .await;
+        let force = next_json(&mut socket, &seen).await;
+        assert_eq!(force, json!({"type": "ForceEndTurn"}));
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Warning",
+                "code": "FORCE_END_TURN_NO_ACTIVE_TURN",
+                "description": "ForceEndTurn was sent while no turn was active",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(flux_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&[]);
+    session.commit();
+    session.finish();
+    let final_event = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("the no-active-turn Warning releases the manual turn immediately");
+    assert_eq!(final_(final_event), (String::new(), Some(0)));
+    let closed = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("the session closes after the empty final instead of waiting for the deadline");
+    assert!(matches!(closed, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.binary.is_empty());
+    assert_eq!(
+        seen.frames,
+        vec![
+            json!({"type": "ForceEndTurn"}),
+            json!({"type": "CloseStream"})
+        ]
+    );
+    assert!(seen.closed);
 }
