@@ -26,6 +26,7 @@ use neha_record::locks::GroupLocks;
 use neha_record::state::{AccessView, ActionView, RunStatus, StateCollections as _};
 use neha_ssh::{SshRuntime, SshTarget};
 
+mod cross_container;
 mod screen;
 mod view_card;
 mod web_search;

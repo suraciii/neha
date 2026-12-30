@@ -1639,7 +1639,7 @@ pub(crate) async fn serve_self_container<'a>(
             }
             (result, outcome.queued)
         }
-        SelfContainerCall::ListMyGroups => unreachable!("handled by self_containers"),
+        SelfContainerCall::ListMyGroups { .. } => unreachable!("handled by self_containers"),
     };
 
     for bot in queued {
@@ -2858,6 +2858,39 @@ async fn read(
     action: Id,
     call: SpaceManagementCall,
 ) -> Result<Value, ApiError> {
+    let (shared_container, shared_chat) = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let chat = state.runs.get(&log.run).map_or(log.chat, |run| run.chat);
+        (
+            neha_record::state::StateAccess::is_shared_container(&*state, chat),
+            chat,
+        )
+    };
+    if shared_container {
+        match &call {
+            SpaceManagementCall::ListGroups
+            | SpaceManagementCall::ListBoards
+            | SpaceManagementCall::AttentionSummary => {
+                return Err(ApiError::forbidden(
+                    "This shared Group or Board cannot read Space-wide overviews; ask the User to return to a 1:1 Chat to inspect them.",
+                ));
+            }
+            SpaceManagementCall::ReadBoard(arguments) if arguments.board != shared_chat => {
+                return Err(ApiError::forbidden(
+                    "This shared Group or Board cannot read another Group or Board; ask the User to return to a 1:1 Chat to inspect it.",
+                ));
+            }
+            SpaceManagementCall::ReadContext(arguments) if arguments.board != shared_chat => {
+                return Err(ApiError::forbidden(
+                    "This shared Group or Board cannot read another Group or Board; ask the User to return to a 1:1 Chat to inspect it.",
+                ));
+            }
+            _ => {}
+        }
+    }
     match call {
         SpaceManagementCall::ListBots => {
             let state = plane

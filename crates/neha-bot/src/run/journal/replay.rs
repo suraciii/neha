@@ -38,13 +38,15 @@ impl RunRecorder<'_, '_> {
         if let Some(answer) = self.recorded_answer(step, call)? {
             return Ok(ToolOutput::full(answer));
         }
-        let scope = {
+        let (scope, initially_allowed) = {
             let state = self
                 .log
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            HistoryScope::for_run(&state, self.log.run)?
+            let scope = HistoryScope::for_run(&state, self.log.run)?;
+            let allowed = action::still_allowed_for_call(&state, &scope, request);
+            (scope, allowed)
         };
         let answer = answer_history(
             self.log.store().backend(),
@@ -68,7 +70,7 @@ impl RunRecorder<'_, '_> {
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            if action::still_allowed(&state, &scope) {
+            if action::still_allowed_for_call(&state, &scope, request) || !initially_allowed {
                 answer
             } else {
                 action::lost_access_answer(&scope)

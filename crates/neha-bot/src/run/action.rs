@@ -32,7 +32,11 @@ use serde::Serialize;
 
 use crate::run::McpCatalog;
 use crate::run::recovery::recorded_call_result_with;
-use neha_record::state::{FileView, MessageView, PageView, State};
+use neha_record::state::{
+    CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE, FileView, MessageView,
+    NO_SUCH_READABLE_CONTAINER, PageView, SHARED_CROSS_CONTAINER_REFUSAL,
+    SOLO_CROSS_CONTAINER_REFUSAL, State, StateAccess, resolve_readable_target_container,
+};
 use neha_record::store::read::{
     HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest, ThreadActivityRequest,
 };
@@ -135,6 +139,19 @@ pub fn still_allowed(state: &State, scope: &HistoryScope) -> bool {
     access(state, scope, None, true).is_ok()
 }
 
+/// Whether the Run may still run one read-only call, including its target.
+///
+/// A cross-container call is rechecked against the live target Grants before
+/// its answer commits; the other history calls keep their Conversation check.
+pub fn still_allowed_for_call(state: &State, scope: &HistoryScope, request: &MemoryCall) -> bool {
+    match request {
+        MemoryCall::GroupRead(call) => resolve_for_call(state, scope, call.group, false).is_ok(),
+        MemoryCall::GroupSearch(call) => resolve_for_call(state, scope, call.group, false).is_ok(),
+        MemoryCall::LibrarySearch(call) => resolve_for_call(state, scope, call.group, true).is_ok(),
+        _ => still_allowed(state, scope),
+    }
+}
+
 /// The answer a call reads when its Conversation boundary closed mid-query.
 pub fn lost_access_answer(scope: &HistoryScope) -> String {
     if scope.group {
@@ -175,11 +192,6 @@ fn chat_thread_refusal() -> String {
     "This Chat has no Threads; its history is the Messages in this Chat.".to_owned()
 }
 
-/// Refuses a Group tool in a Chat, which has no Group history.
-fn chat_group_refusal() -> String {
-    "This tool reads a Group; this Run works in a Chat.".to_owned()
-}
-
 /// The Group refusal text, for tests outside this crate.
 #[cfg(any(test, feature = "test-support"))]
 pub fn group_refusal_for_test() -> String {
@@ -190,12 +202,6 @@ pub fn group_refusal_for_test() -> String {
 #[cfg(any(test, feature = "test-support"))]
 pub fn chat_closed_refusal_for_test() -> String {
     chat_closed_refusal()
-}
-
-/// The Chat Group-tool refusal text, for tests outside this crate.
-#[cfg(any(test, feature = "test-support"))]
-pub fn chat_group_refusal_for_test() -> String {
-    chat_group_refusal()
 }
 
 /// The refusal for a Thread the Group does not hold.
@@ -218,9 +224,9 @@ fn access(
     if scope.group {
         // Both the acting User and the Bot must still read the Group: a Run
         // that outlives either membership must fail closed.
-        if !neha_record::state::StateAccess::reads_container(state, scope.chat, scope.acting)
-            || neha_record::state::StateAccess::bot_container_role(state, scope.chat, scope.bot)
-                .is_none()
+        if !StateAccess::reads_container(state, scope.chat, scope.acting)
+            || !(state.manages_space(scope.bot, scope.acting)
+                || StateAccess::bot_container_role(state, scope.chat, scope.bot).is_some())
         {
             return Err(group_refusal());
         }
@@ -244,6 +250,61 @@ fn access(
             return Err(chat_thread_refusal());
         }
         Ok(None)
+    }
+}
+
+/// Whether `acting` and `bot` may both read one threaded container.
+fn reads_target(state: &State, target: Id, bot: Id, acting: Id) -> bool {
+    StateAccess::is_threaded_container(state, target)
+        && StateAccess::reads_container(state, target, acting)
+        && (state.manages_space(bot, acting)
+            || StateAccess::bot_container_role(state, target, bot).is_some())
+}
+
+/// Resolves one Group tool call's target, reading the live Run when present.
+///
+/// The pure `resolve_readable_target_container` rule owns the decision. A
+/// scope built without a Run view (unit fixtures) still checks its current
+/// container against live Grants and fails closed for any other target.
+fn resolve_for_call(
+    state: &State,
+    scope: &HistoryScope,
+    requested_group: Option<Id>,
+    allow_chat_self: bool,
+) -> Result<Id, String> {
+    if let Some(run) = state.runs.get(&scope.run) {
+        return resolve_readable_target_container(state, run, requested_group, allow_chat_self)
+            .map_err(str::to_owned);
+    }
+    let threaded = StateAccess::is_threaded_container(state, scope.chat);
+    match requested_group {
+        None if threaded => {
+            if reads_target(state, scope.chat, scope.bot, scope.acting) {
+                Ok(scope.chat)
+            } else {
+                Err(CONTAINER_CLOSED_REFUSAL.to_owned())
+            }
+        }
+        None if allow_chat_self
+            && state
+                .reads_chat(scope.chat, scope.acting)
+                .is_some_and(|chat| chat.bot == scope.bot) =>
+        {
+            Ok(scope.chat)
+        }
+        None => Err(CROSS_CONTAINER_GROUP_GUIDANCE.to_owned()),
+        Some(target) if threaded && target == scope.chat => {
+            if reads_target(state, target, scope.bot, scope.acting) {
+                Ok(target)
+            } else {
+                Err(CONTAINER_CLOSED_REFUSAL.to_owned())
+            }
+        }
+        Some(_) if threaded && StateAccess::is_shared_container(state, scope.chat) => {
+            Err(SHARED_CROSS_CONTAINER_REFUSAL.to_owned())
+        }
+        Some(_) if threaded => Err(SOLO_CROSS_CONTAINER_REFUSAL.to_owned()),
+        Some(_) => Err(NO_SUCH_READABLE_CONTAINER.to_owned()),
     }
 }
 
@@ -537,17 +598,28 @@ async fn group_read(
     scope: &HistoryScope,
     call: &GroupReadCall,
 ) -> Result<String, LoopError> {
-    if !scope.group {
-        return Ok(chat_group_refusal());
-    }
+    let target = {
+        let state = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        match resolve_for_call(&state, scope, call.group, false) {
+            Ok(target) => target,
+            Err(refusal) => return Ok(refusal),
+        }
+    };
+    let target_scope = HistoryScope {
+        chat: target,
+        group: true,
+        ..*scope
+    };
     let live = live_seq(store).await?;
     match call.thread {
-        Some(thread) => group_thread(store, state, scope, thread, call, live).await,
+        Some(thread) => group_thread(store, state, scope, &target_scope, thread, call, live).await,
         None => {
             thread_list(
                 store,
                 state,
-                scope,
+                &target_scope,
                 &ThreadListQuery {
                     max_seq: live,
                     since: None,
@@ -567,13 +639,14 @@ async fn group_thread(
     store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
+    target_scope: &HistoryScope,
     thread: Id,
     call: &GroupReadCall,
     live: Seq,
 ) -> Result<String, LoopError> {
     let thread_exists = store
         .reader()
-        .thread(Some(scope.chat), thread)
+        .thread(Some(target_scope.chat), thread)
         .await
         .map_err(|error| LoopError::Record(format!("Group Thread read: {error}")))?
         .is_some();
@@ -581,16 +654,21 @@ async fn group_thread(
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        // The Thread must still belong to the live Group, not just the one the
-        // Run started in.
-        if let Err(refusal) = access(&state, scope, Some(thread), thread_exists) {
-            return Ok(refusal);
+        // The target container and the Thread must both still be readable and
+        // belong together.
+        match resolve_for_call(&state, scope, call.group, false) {
+            Ok(target) if target == target_scope.chat => {}
+            Ok(_) => return Ok(NO_SUCH_READABLE_CONTAINER.to_owned()),
+            Err(refusal) => return Ok(refusal),
+        }
+        if !thread_exists {
+            return Ok(unknown_thread_refusal(thread));
         }
     }
     let messages = store
         .reader()
         .read_conversation_window(HistoryWindowRequest {
-            chat: scope.chat,
+            chat: target_scope.chat,
             thread: Some(thread),
             around_seq: None,
             after_seq: None,
@@ -603,7 +681,7 @@ async fn group_thread(
     let file_ids: Vec<Id> = messages.iter().flat_map(MessageView::file_ids).collect();
     let files = store
         .reader()
-        .files_in_scope(scope.chat, file_ids)
+        .files_in_scope(target_scope.chat, file_ids)
         .await
         .map_err(|error| LoopError::Record(format!("Group Thread files: {error}")))?;
     let mut page_ids: Vec<Id> = Vec::new();
@@ -630,7 +708,9 @@ async fn group_thread(
     // other Page read applies; an unauthorized Page keeps its compact line.
     let page_titles: HashMap<Id, String> = pages
         .into_iter()
-        .filter(|view| state.can_read_page(&view.access, view.owner, view.chat, scope.acting))
+        .filter(|view| {
+            state.can_read_page(&view.access, view.owner, view.chat, target_scope.acting)
+        })
         .filter_map(|view| {
             let title = neha::entity_ref::sanitize_display_text(
                 &view.title,
@@ -644,7 +724,7 @@ async fn group_thread(
         &state,
         &files,
         &page_titles,
-        scope,
+        target_scope,
         messages,
     ))
 }
@@ -656,14 +736,25 @@ async fn group_search(
     scope: &HistoryScope,
     call: &GroupSearchCall,
 ) -> Result<String, LoopError> {
-    if !scope.group {
-        return Ok(chat_group_refusal());
-    }
+    let target = {
+        let state = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        match resolve_for_call(&state, scope, call.group, false) {
+            Ok(target) => target,
+            Err(refusal) => return Ok(refusal),
+        }
+    };
+    let target_scope = HistoryScope {
+        chat: target,
+        group: true,
+        ..*scope
+    };
     let live = live_seq(store).await?;
     let answer = search_matches(
         store,
         state,
-        scope,
+        &target_scope,
         &SearchQuery {
             words: &call.terms,
             thread: None,
@@ -679,7 +770,7 @@ async fn group_search(
     // The Group's Canvas is part of the history a Bot may search: a hit is
     // reported beside the Message matches, with the revision it read so the
     // Bot can open or edit it without a second read.
-    let Some(canvas) = canvas_hit(state, scope, &call.terms) else {
+    let Some(canvas) = canvas_hit(state, &target_scope, &call.terms) else {
         return Ok(answer);
     };
     fit_canvas_hit(answer, canvas)
@@ -746,7 +837,7 @@ fn canvas_hit(
     words: &[String],
 ) -> Option<CanvasHit> {
     let state = state.read().ok()?;
-    if access(&state, scope, None, true).is_err() {
+    if !reads_target(&state, scope.chat, scope.bot, scope.acting) {
         return None;
     }
     let terms: Vec<String> = words
@@ -845,11 +936,25 @@ async fn library_search(
     scope: &HistoryScope,
     call: &LibrarySearchCall,
 ) -> Result<String, LoopError> {
+    let target = {
+        let state = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        match resolve_for_call(&state, scope, call.group, true) {
+            Ok(target) => target,
+            Err(refusal) => return Ok(refusal),
+        }
+    };
+    let target_scope = HistoryScope {
+        chat: target,
+        group: target != scope.chat || scope.group,
+        ..*scope
+    };
     let board_scope = {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        neha_record::state::StateAccess::container_kind(&*state, scope.chat)
+        neha_record::state::StateAccess::container_kind(&*state, target_scope.chat)
             == Some(neha_record::state::ContainerKind::Board)
     };
     let library = store
@@ -865,7 +970,7 @@ async fn library_search(
         Some(
             store
                 .reader()
-                .files_page(scope.chat, None, neha::surface::MAX_LIBRARY_ITEMS)
+                .files_page(target_scope.chat, None, neha::surface::MAX_LIBRARY_ITEMS)
                 .await
                 .map_err(|error| LoopError::Record(format!("library search: {error}")))?,
         )
@@ -876,7 +981,7 @@ async fn library_search(
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-    let entries = library_entries(&state, scope, call, &library.pages, files);
+    let entries = library_entries(&state, &target_scope, call, &library.pages, files);
 
     serialize(&entries)
 }
@@ -889,10 +994,11 @@ async fn library_search(
 /// Board keeps both the acting User's and the Bot's live Grants. A deleted
 /// Container has no row, so it fails closed.
 fn library_reads_conversation(state: &State, scope: &HistoryScope) -> bool {
-    if neha_record::state::StateAccess::is_threaded_container(state, scope.chat) {
-        neha_record::state::StateAccess::reads_container(state, scope.chat, scope.acting)
-            && neha_record::state::StateAccess::bot_container_role(state, scope.chat, scope.bot)
-                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    if StateAccess::is_threaded_container(state, scope.chat) {
+        StateAccess::reads_container(state, scope.chat, scope.acting)
+            && (state.manages_space(scope.bot, scope.acting)
+                || StateAccess::bot_container_role(state, scope.chat, scope.bot)
+                    .is_some_and(|role| role.includes(neha::record::GroupRole::Read)))
     } else {
         state
             .reads_chat(scope.chat, scope.acting)
@@ -2496,6 +2602,7 @@ mod library_tests {
 
     fn call(query: &str, kind: LibraryKind, limit: usize) -> LibrarySearchCall {
         LibrarySearchCall {
+            group: None,
             query: query.to_owned(),
             kind,
             limit,

@@ -14,7 +14,7 @@ mod action;
 #[cfg(any(test, feature = "test-support"))]
 pub use action::{
     HistoryScope, THREAD_PREVIEW_BYTES_FOR_TEST, answer, chat_closed_refusal_for_test,
-    chat_group_refusal_for_test, group_refusal_for_test,
+    group_refusal_for_test, still_allowed_for_call,
 };
 pub use action::{MAX_ANSWER_BYTES, page_reference};
 pub use auto_review::{

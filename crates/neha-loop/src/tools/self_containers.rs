@@ -26,7 +26,7 @@ pub const CREATE_BOARD: &str = "create_board";
 /// Creates a private Group owned by the acting User with this Bot as member.
 pub const CREATE_GROUP: &str = "create_group";
 
-/// Lists unarchived Groups shared between the acting User and this Bot.
+/// Lists Groups and standalone Boards shared between the acting User and this Bot.
 pub const LIST_MY_GROUPS: &str = "list_my_groups";
 
 /// Creates a tracked Task (and its Thread) in one of those Groups from a 1:1
@@ -113,7 +113,10 @@ pub enum SelfContainerCall {
     /// Creates a private solo Group with this Bot as member.
     CreateGroup(SelfCreateGroupArguments),
     /// Lists unarchived Groups where both this Bot and the acting User may post.
-    ListMyGroups,
+    ListMyGroups {
+        /// Whether archived containers are included (read-only); default false.
+        include_archived: bool,
+    },
     /// Creates a Task + Thread in a shared Group and posts a Task Card into the 1:1 Chat.
     CreateTask(SelfCreateTaskArguments),
 }
@@ -127,6 +130,15 @@ pub fn self_container_specs() -> Vec<ToolSpec> {
         list_my_groups_spec(),
         create_task_spec(),
     ]
+}
+
+/// Returns the schemas of the `containers` group's write tools.
+///
+/// `list_my_groups` is offered directly in a 1:1 Chat, so the on-demand group
+/// carries only the writes and `present_action` (added by the catalog).
+#[must_use]
+pub fn self_container_write_specs() -> Vec<ToolSpec> {
+    vec![create_board_spec(), create_group_spec(), create_task_spec()]
 }
 
 /// Schema of `create_board`.
@@ -205,12 +217,20 @@ pub fn create_group_spec() -> ToolSpec {
 pub fn list_my_groups_spec() -> ToolSpec {
     ToolSpec {
         name: LIST_MY_GROUPS.to_owned(),
-        description: "List active Groups where both this Bot and the acting User can post, so \
-                      you can pick an existing project Group before creating a Task or new Group."
+        description: "List Groups and standalone Boards where both this Bot and the acting User \
+                      can read, so you can pick a container before reading it with group_read, \
+                      group_search, canvas_read, task_list, or library_search, or before \
+                      creating a Task or new Group. Archived containers are hidden unless \
+                      include_archived is true."
             .to_owned(),
         parameters: json!({
             "type": "object",
-            "properties": {},
+            "properties": {
+                "include_archived": {
+                    "type": "boolean",
+                    "description": "Include archived Groups and Boards (read-only); default false."
+                }
+            },
             "additionalProperties": false
         }),
     }
@@ -369,9 +389,15 @@ pub fn parse_self_container(name: &str, arguments: &str) -> Result<SelfContainer
         LIST_MY_GROUPS => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
-            struct Empty {}
-            serde_json::from_str::<Empty>(arguments).map_err(|error| error.to_string())?;
-            Ok(SelfContainerCall::ListMyGroups)
+            struct ListMyGroupsArguments {
+                #[serde(default)]
+                include_archived: bool,
+            }
+            let args: ListMyGroupsArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(SelfContainerCall::ListMyGroups {
+                include_archived: args.include_archived,
+            })
         }
         CREATE_TASK => {
             let mut args: SelfCreateTaskArguments =

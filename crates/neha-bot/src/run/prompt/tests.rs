@@ -1645,6 +1645,8 @@ fn every_guide_body_fits_and_names_only_real_tools() {
         "claimed",
         "state",
         "start_run",
+        // Cross-container read parameter named in the `collaboration` guide.
+        "group",
         // Interactive widget fields and runtime terms used by the
         // `visual-page` guide.
         "visual-page",

@@ -23,13 +23,13 @@ async fn a_long_chat_compacts_before_the_run() {
     .await;
     // The pressure threshold includes the current tool schemas; adjust the
     // window when the advertised schemas grow so the third run is still the
-    // first to cross it (64,000 tokens with a 100-token output prunes at
-    // 51,200), while the two seed turns stay below the 39,936-token soft line
+    // first to cross it (68,000 tokens with a 100-token output prunes at
+    // 54,400), while the two seed turns stay below the 42,432-token soft line
     // so the background pre-compaction does not run before the third turn.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 64_000, 100),
+        provider_add_limits(base, 68_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
@@ -345,13 +345,13 @@ async fn a_stop_during_pre_run_compaction_records_no_summary_and_starts_no_step(
         text("must not be sent after the stop"),
     ])
     .await;
-    // 64,000 tokens with a 100-token output prunes at 51,200 and has a
-    // 39,936-token soft line: both seed turns stay below the soft line, so the
+    // 68,000 tokens with a 100-token output prunes at 54,400 and has a
+    // 42,432-token soft line: both seed turns stay below the soft line, so the
     // third Run is the one that compacts before its first step.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 64_000, 100),
+        provider_add_limits(base, 68_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;

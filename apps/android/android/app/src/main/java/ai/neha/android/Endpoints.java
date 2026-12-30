@@ -304,6 +304,7 @@ final class Endpoints {
         static final String BOT_PAGES_BY_PAGE = "/api/bot/pages/{page}";
         static final String BOT_TASKS = "/api/bot/tasks";
         static final String BOT_TASKS_BY_TASK = "/api/bot/tasks/{task}";
+        static final String BOT_THREADS = "/api/bot/threads";
         static final String BOT_THREADS_BY_THREAD = "/api/bot/threads/{thread}";
         static final String CHANNELS = "/api/channels";
         static final String CHANNELS_TELEGRAM_AUTH_START = "/api/channels/telegram/auth/start";

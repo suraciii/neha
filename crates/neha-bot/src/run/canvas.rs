@@ -20,7 +20,9 @@ use serde_json::json;
 
 use crate::run::action::HistoryScope;
 use crate::run::journal::RunLog;
-use neha_record::state::{CanvasView, ContainerKind, State, StateAccess};
+use neha_record::state::{
+    CanvasView, ContainerKind, State, StateAccess, resolve_readable_target_container,
+};
 
 /// Answers one Canvas tool call from the record.
 pub async fn answer(
@@ -30,7 +32,7 @@ pub async fn answer(
     request: &MemoryCall,
 ) -> Result<ToolOutput, LoopError> {
     match request {
-        MemoryCall::CanvasRead => read(log, step, call).await,
+        MemoryCall::CanvasRead { group } => read(log, step, call, *group).await,
         MemoryCall::CanvasEdit(request) => edit(log, step, call, request).await,
         _ => Err(LoopError::Record(
             "the Canvas reader was given another memory call".to_owned(),
@@ -42,7 +44,12 @@ pub async fn answer(
 ///
 /// The answer is recorded under the same lock a memory write takes, so a
 /// replay reads the exact text the Model read the first time.
-async fn read(log: &RunLog<'_>, step: u32, call: &LoopCall) -> Result<ToolOutput, LoopError> {
+async fn read(
+    log: &RunLog<'_>,
+    step: u32,
+    call: &LoopCall,
+    group: Option<neha::id::Id>,
+) -> Result<ToolOutput, LoopError> {
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }
@@ -56,7 +63,14 @@ async fn read(log: &RunLog<'_>, step: u32, call: &LoopCall) -> Result<ToolOutput
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let scope = HistoryScope::for_run(&state, log.run)?;
-        read_answer(&state, &scope)
+        let run = state
+            .runs
+            .get(&log.run)
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+        match resolve_readable_target_container(&state, run, group, false) {
+            Ok(target) => read_answer(&state, &scope, target),
+            Err(refusal) => refusal.to_owned(),
+        }
     };
     log.append(vec![answered(log, step, call, &answer)?])
         .await?;
@@ -186,14 +200,14 @@ fn current_canvas(state: &State, chat: neha::id::Id) -> Option<&CanvasView> {
 }
 
 /// States the Canvas a reader may see, or the refusal that closes the Group.
-fn read_answer(state: &State, scope: &HistoryScope) -> String {
-    if !scope.group {
+fn read_answer(state: &State, scope: &HistoryScope, target: neha::id::Id) -> String {
+    if !state.is_threaded_container(target) {
         return chat_refusal();
     }
-    if !still_reads(state, scope) {
+    if !still_reads(state, scope, target) {
         return group_refusal();
     }
-    let canvas = current_canvas(state, scope.chat);
+    let canvas = current_canvas(state, target);
     let answer = ReadAnswer {
         revision: canvas.map_or(0, |canvas| canvas.revision),
         content: canvas.map_or("", |canvas| canvas.content.as_str()),
@@ -279,10 +293,11 @@ fn plan_edit(
     }
 }
 
-/// Whether the acting User and the Bot still read the Group.
-fn still_reads(state: &State, scope: &HistoryScope) -> bool {
-    state.reads_container(scope.chat, scope.acting)
-        && state.bot_container_role(scope.chat, scope.bot).is_some()
+/// Whether the acting User and the Bot still read the target container.
+fn still_reads(state: &State, scope: &HistoryScope, target: neha::id::Id) -> bool {
+    state.reads_container(target, scope.acting)
+        && (state.manages_space(scope.bot, scope.acting)
+            || state.bot_container_role(target, scope.bot).is_some())
 }
 
 /// The answer a Canvas call reads when the Run works in a Chat.
@@ -494,7 +509,8 @@ mod tests {
     #[test]
     fn an_empty_canvas_reads_as_revision_zero() {
         let (state, scope) = canvas_state(None);
-        let answer: serde_json::Value = serde_json::from_str(&read_answer(&state, &scope)).unwrap();
+        let answer: serde_json::Value =
+            serde_json::from_str(&read_answer(&state, &scope, scope.chat)).unwrap();
 
         assert_eq!(answer["revision"], 0);
         assert_eq!(answer["content"], "");
@@ -613,8 +629,7 @@ mod tests {
     fn a_read_whose_group_closed_answers_the_refusal() {
         let (state, mut scope) = canvas_state(Some("notes"));
         scope.acting = Id::new();
-        assert_eq!(read_answer(&state, &scope), group_refusal());
-        scope.group = false;
-        assert_eq!(read_answer(&state, &scope), chat_refusal());
+        assert_eq!(read_answer(&state, &scope, scope.chat), group_refusal());
+        assert_eq!(read_answer(&state, &scope, Id::new()), chat_refusal());
     }
 }

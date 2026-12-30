@@ -508,6 +508,7 @@ fn scope(space: &LibrarySpace, member: bool) -> HistoryScope {
 /// One `library_search` call.
 fn search(query: &str, kind: LibraryKind, limit: usize) -> MemoryCall {
     MemoryCall::LibrarySearch(LibrarySearchCall {
+        group: None,
         query: query.to_owned(),
         kind,
         limit,

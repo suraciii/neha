@@ -107,9 +107,9 @@ pub const CONTAINERS_GROUP: &str = "containers";
 
 /// The single summary line that stands for the built-in `containers` group.
 ///
-/// All three tools are named so a non-Primary Bot in an owner's 1:1 Chat loads
+/// All four tools are named so a non-Primary Bot in an owner's 1:1 Chat loads
 /// exactly the schema it needs in one `load_tools` call.
-const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot and open it with an action Card (`create_board`, `create_group`, `present_action`)";
+const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot, create a Task in one of your Groups, or open a page with an action Card (`create_board`, `create_group`, `create_task`, `present_action`)";
 
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
@@ -725,7 +725,7 @@ impl McpCatalog {
     /// full `neha` group, and a Subagent, an unattended Run, a Group or Board,
     /// and a non-owner never get this group.
     pub fn with_containers_group(mut self) -> Self {
-        let mut specs = neha_loop::tools::self_container_specs();
+        let mut specs = neha_loop::tools::self_container_write_specs();
         specs.push(neha_loop::tools::present_action_spec());
         self.set_group(BuiltinGroup {
             name: CONTAINERS_GROUP,

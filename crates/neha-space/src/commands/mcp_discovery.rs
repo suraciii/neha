@@ -522,19 +522,61 @@ pub(crate) async fn offered_tools_with(
         webhook_triggers,
     )
     .await;
-    // Thread history, Tasks and handoffs are available on Boards too.
-    let in_group = chat.is_some_and(|chat| {
-        state.read().is_ok_and(|state| {
-            neha_record::state::StateAccess::is_threaded_container(&*state, chat)
-        })
-    });
-    if !in_group {
-        offered.tools.retain(|tool| {
-            tool.name != neha_loop::tools::HANDOFF_TO_BOT
-                && !neha_loop::tools::is_task(&tool.name)
-                && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
-                && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
+    // Thread history, Tasks and handoffs are available on Boards too. A 1:1
+    // Chat keeps the read-only Group tools directly when cross-container reads
+    // are allowed, and offers `list_my_groups` to a non-Primary Bot so it can
+    // find its own Groups and Boards without a `load_tools` turn.
+    let (in_group, cross_container_read, manages_space) =
+        chat.map_or((false, false, false), |chat| {
+            state.read().map_or((false, false, false), |state| {
+                let in_group =
+                    neha_record::state::StateAccess::is_threaded_container(&*state, chat);
+                let cross_container_read = !in_group
+                    && run.is_some_and(|run| {
+                        state.runs.get(&run).is_some_and(|view| {
+                            neha_record::state::cross_container_read_allowed(
+                                &state, bot, acting, chat, view,
+                            )
+                        })
+                    });
+                (
+                    in_group,
+                    cross_container_read,
+                    state.manages_space(bot, acting),
+                )
+            })
         });
+    if !in_group {
+        if cross_container_read {
+            offered.tools.retain(|tool| {
+                !matches!(
+                    tool.name.as_str(),
+                    neha_loop::tools::HANDOFF_TO_BOT
+                        | neha_loop::tools::CANVAS_EDIT
+                        | neha_loop::tools::TASK_CREATE
+                        | neha_loop::tools::TASK_ATTACH
+                        | neha_loop::tools::TASK_SET_STATE
+                        | neha_loop::tools::TASK_PLAN
+                        | neha_loop::tools::TASK_RELEASE
+                        | neha_loop::tools::TASK_FAIL
+                )
+            });
+            if !manages_space
+                && !offered
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == neha_loop::tools::LIST_MY_GROUPS)
+            {
+                offered.tools.push(neha_loop::tools::list_my_groups_spec());
+            }
+        } else {
+            offered.tools.retain(|tool| {
+                tool.name != neha_loop::tools::HANDOFF_TO_BOT
+                    && !neha_loop::tools::is_task(&tool.name)
+                    && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
+                    && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
+            });
+        }
     }
     // The Skill save and Bot template tools are offered on demand only to an
     // eligible owner 1:1 Chat. Each gate reads Hot state and fails closed; the

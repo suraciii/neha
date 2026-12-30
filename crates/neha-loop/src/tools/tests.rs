@@ -871,9 +871,21 @@ fn the_credential_tools_are_their_own_kind() {
     assert_eq!(
         parse(LIST_MY_GROUPS, "{}").expect("list_my_groups parses"),
         Call::Space(SpaceCall::SelfContainer(
-            super::SelfContainerCall::ListMyGroups
+            super::SelfContainerCall::ListMyGroups {
+                include_archived: false,
+            }
         ))
     );
+    assert_eq!(
+        parse(LIST_MY_GROUPS, r#"{"include_archived":true}"#)
+            .expect("list_my_groups with archived parses"),
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::ListMyGroups {
+                include_archived: true,
+            }
+        ))
+    );
+    assert!(parse(LIST_MY_GROUPS, r#"{"include_archived":"yes"}"#).is_err());
     let target_group = neha::id::Id::new();
     let created_task = parse(
         CREATE_TASK,
@@ -2099,6 +2111,23 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 }
 
 #[test]
+fn task_list_parses_no_argument_or_one_group() {
+    assert_eq!(
+        parse(TASK_LIST, "{}").unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::List { group: None }))
+    );
+    let group = Id::new();
+    assert_eq!(
+        parse(TASK_LIST, &serde_json::json!({"group": group}).to_string()).unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::List {
+            group: Some(group)
+        }))
+    );
+    assert!(parse(TASK_LIST, r#"{"unknown":true}"#).is_err());
+    assert!(parse(TASK_LIST, r#"{"group":"not-an-id"}"#).is_err());
+}
+
+#[test]
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
@@ -2436,6 +2465,7 @@ fn a_group_read_call_defaults_and_bounds_its_pages() {
     assert_eq!(
         parse(GROUP_READ, "{}").unwrap(),
         Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: None,
             limit: DEFAULT_GROUP_THREADS,
             before: None,
@@ -2449,9 +2479,24 @@ fn a_group_read_call_defaults_and_bounds_its_pages() {
         )
         .unwrap(),
         Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: Some(thread),
             limit: DEFAULT_GROUP_MESSAGES,
             before: Seq::from_i64(7),
+        }))
+    );
+    let target = Id::new();
+    assert_eq!(
+        parse(
+            GROUP_READ,
+            &serde_json::json!({"group": target, "limit": 5}).to_string()
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+            group: Some(target),
+            thread: None,
+            limit: 5,
+            before: None,
         }))
     );
     let Call::Memory(MemoryCall::GroupRead(call)) = parse(
@@ -2491,7 +2536,21 @@ fn a_group_search_call_requires_a_bounded_query() {
     assert_eq!(
         parse(GROUP_SEARCH, r#"{"query":"  deploy   notes Deploy "}"#).unwrap(),
         Call::Memory(MemoryCall::GroupSearch(GroupSearchCall {
+            group: None,
             terms: vec!["deploy".to_owned(), "notes".to_owned()],
+            limit: 10,
+        }))
+    );
+    let target = Id::new();
+    assert_eq!(
+        parse(
+            GROUP_SEARCH,
+            &serde_json::json!({"group": target, "query": "deploy"}).to_string()
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::GroupSearch(GroupSearchCall {
+            group: Some(target),
+            terms: vec!["deploy".to_owned()],
             limit: 10,
         }))
     );
@@ -2576,7 +2635,18 @@ fn the_canvas_tools_are_declared_and_run_as_record_calls() {
 fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
     assert_eq!(
         parse(CANVAS_READ, "{}").unwrap(),
-        Call::Memory(MemoryCall::CanvasRead)
+        Call::Memory(MemoryCall::CanvasRead { group: None })
+    );
+    let target = Id::new();
+    assert_eq!(
+        parse(
+            CANVAS_READ,
+            &serde_json::json!({"group": target}).to_string()
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::CanvasRead {
+            group: Some(target),
+        })
     );
     assert_eq!(
         parse(
@@ -2632,8 +2702,9 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
     );
     assert!(
         parse(CANVAS_READ, r#"{"limit":1}"#).is_err(),
-        "canvas_read takes no argument"
+        "canvas_read takes only group"
     );
+    assert!(parse(CANVAS_READ, r#"{"group":"not-an-id"}"#).is_err());
 }
 
 #[test]

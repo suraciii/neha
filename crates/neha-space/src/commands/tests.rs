@@ -8,6 +8,7 @@ mod board_chain;
 mod board_tasks;
 mod bot_approval_tests;
 mod bot_capabilities;
+mod bot_cross_container;
 mod bot_error;
 mod bot_process_tests;
 mod bot_run_tests;

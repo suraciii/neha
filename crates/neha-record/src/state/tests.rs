@@ -46,6 +46,7 @@ mod legacy_computers;
 
 mod approvals;
 mod compaction;
+mod cross_container;
 mod delta;
 
 mod bot_templates;
