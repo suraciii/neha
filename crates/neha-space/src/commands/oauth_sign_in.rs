@@ -22,6 +22,7 @@ use crate::commands::remote_mcp_url::check_mcp_allowed_domain;
 use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
 use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 use neha_record_sql::store::{ProjectedStore, SecretWrite};
+use neha_space_api::endpoints as ep;
 use neha_space_api::responses::{McpSignInState, McpSignInStatusResult};
 
 use super::{
@@ -806,8 +807,9 @@ pub(super) async fn mcp_sign_in_start(
     // command that started it is the authenticated initiator.
     let sign_in = Id::new();
     let bind_url = format!(
-        "{}/api/mcp/signin/bind?sign_in={sign_in}",
-        context.browser_origin.trim_end_matches('/')
+        "{}{}?sign_in={sign_in}",
+        context.browser_origin.trim_end_matches('/'),
+        ep::MCP_SIGNIN_BIND
     );
     let nonce = random_nonce();
     if let Err(error) = context

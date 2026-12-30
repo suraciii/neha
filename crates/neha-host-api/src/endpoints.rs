@@ -75,7 +75,7 @@ macro_rules! with_host_endpoints {
             LOGIN_AUTHENTICATOR => "/api/host/login/authenticator";
             LOGIN_CODE_REQUEST => "/api/host/login/code/request";
             LOGIN_CODE_VERIFY => "/api/host/login/code/verify";
-            // Compatibility route for Hosts predating login/authenticator.
+            // Legacy 404 fallback for rolling upgrades from older Hosts.
             LOGIN_TOTP => "/api/host/login/totp";
             LOGOUT => "/api/host/logout";
             ME => "/api/host/me";

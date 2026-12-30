@@ -16,6 +16,7 @@ use neha::routing::{
     RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
     is_internal_path, is_ip_authority, is_probe_path, normalize_domain,
 };
+use neha_host_api::endpoints as ep;
 use neha_net::authority::same_authority;
 use neha_space::channel::ChannelInbound;
 use tower::ServiceExt as _;
@@ -223,7 +224,7 @@ impl DeploymentRuntime {
                     "actor": "human",
                     "action": "complete_initial_setup",
                     "command": "neha deployment setup-url",
-                    "status_endpoint": "/api/host/config",
+                    "status_endpoint": ep::CONFIG,
                 },
             })),
         )
