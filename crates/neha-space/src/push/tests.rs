@@ -77,6 +77,15 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
     let reply = Id::new();
     let computer = Id::new();
     let mut state = ReplayState::default();
+    state.users.insert(
+        user,
+        UserView {
+            id: user,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
     state.bots.insert(
         bot,
         BotView {
