@@ -52,8 +52,8 @@ pub use sqlite::{SqliteDurability, SqliteOpenOptions};
 
 /// The wall clock of a record handle that was opened without an injected one.
 ///
-/// Production Spaces pass their own [`Clock`] through
-/// [`Store::open_projected_with_clock`](handle::Store::open_projected_with_clock);
+/// Production Spaces pass their own [`neha_record::clock::Clock`] through
+/// [`Store::open_projected_with_clock`](Store::open_projected_with_clock);
 /// this system clock keeps test fixtures, benchmarks, and offline tools that
 /// call the plain open path zero-change.
 #[derive(Clone, Copy, Debug, Default)]
