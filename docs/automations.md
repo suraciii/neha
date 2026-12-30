@@ -28,6 +28,8 @@ The command runs on the Bot's Computer, so it can reach what that Computer can r
 
 The default Watcher interval is 15 minutes.
 
+A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Chat, single-owner Group, or solo Board; a Watcher's checks always run on the Bot's Home Computer.
+
 ### Trigger with a Webhook
 
 Webhook triggers are a Space experimental feature (`webhook_triggers`, off by default): a Space Owner or Admin enables it in **Settings → Preferences → Experimental features** or with `neha feature enable webhook_triggers --space`. While the feature is off, Webhook setup stays hidden, the endpoint answers `404`, and existing rows and Firing history stay readable.

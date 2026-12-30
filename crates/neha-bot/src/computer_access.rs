@@ -12,7 +12,10 @@
 //!    Group, or solo Board);
 //! 5. the Run came from the acting User, a solo Board Task, a Subagent
 //!    delivery, a background process wake, or an owner-watched Subagent
-//!    inheriting an already-allowed Local Computer (never SSH or Automation).
+//!    inheriting an already-allowed Local Computer, or it is the owner's own
+//!    clean Schedule Automation in a solo owner container (never a Watcher,
+//!    quiet check, Webhook firing, externally tainted Automation, or SSH
+//!    Subagent).
 
 use neha::folder::PathStyle;
 use neha::id::Id;
@@ -25,11 +28,13 @@ use crate::ports::BotLinksPort;
 /// Returns whether one Run origin may use a granted Computer in a solo owner
 /// container.
 ///
-/// `Automation` stays out: a scheduled Automation Run is not the owner
-/// watching. `ProcessEvent` is included so a background process the Bot
-/// started can wake it to act on the same granted Local Computer. `Subagent`
-/// is gated separately by [`run_allows_granted_computer`] (solo `OwnerWatched`
-/// Local grants only, never SSH).
+/// `Automation` is gated separately by [`run_allows_granted_computer`]: only
+/// the owner's own clean Schedule Automation qualifies, never a Watcher, quiet
+/// check, Webhook firing, or externally tainted Automation. `ProcessEvent` is
+/// included so a background process the Bot started can wake it to act on the
+/// same granted Local Computer. `Subagent` is gated separately by
+/// [`run_allows_granted_computer`] (solo `OwnerWatched` Local grants only,
+/// never SSH).
 #[must_use]
 pub const fn origin_allows_granted_computer(origin: RunOrigin) -> bool {
     matches!(
@@ -45,11 +50,14 @@ pub const fn origin_allows_granted_computer(origin: RunOrigin) -> bool {
 ///
 /// Top-level owner-driven Runs (`User`, `BoardTask`, `SubagentDelivery`,
 /// `ProcessEvent`) may use any granted Local or SSH Computer in a solo owner
-/// container. A `Subagent` may inherit a granted **Local** Computer only when
-/// it was spawned from an owner-watched solo Run (`origin_attended`) and the
-/// owner has already permanently allowed the parent Bot on that Local Computer
-/// (`Allow`, or `AskFirst` with prior lasting first-use consent — never
-/// `AskEvery`, `Disabled`, or SSH).
+/// container. The owner's own clean Schedule Automation (`OwnerSchedule`
+/// trust tier: an owner-authored Schedule, never a Watcher, quiet check,
+/// Webhook firing, or externally tainted Automation) may too. A `Subagent`
+/// may inherit a granted **Local** Computer only when it was spawned from an
+/// owner-watched solo Run (`origin_attended`) and the owner has already
+/// permanently allowed the parent Bot on that Local Computer (`Allow`, or
+/// `AskFirst` with prior lasting first-use consent — never `AskEvery`,
+/// `Disabled`, or SSH).
 #[must_use]
 pub fn run_allows_granted_computer(
     state: &State,
@@ -65,6 +73,9 @@ pub fn run_allows_granted_computer(
     }
     if origin_allows_granted_computer(run.origin) {
         return true;
+    }
+    if run.origin == RunOrigin::Automation {
+        return state.local_trust_tier(run) == neha_record::state::LocalTrustTier::OwnerSchedule;
     }
     run.origin == RunOrigin::Subagent
         && run.origin_attended
@@ -297,7 +308,8 @@ pub enum ComputerUseError {
     NotComputerOwner,
     /// No grant names this `(Computer, Bot)` pair.
     NotGranted,
-    /// A grant applies only in a private, attended Chat.
+    /// A grant applies only in a solo owner container during an
+    /// owner-trusted Run.
     RequiresPrivateAttendedChat,
     /// This version grants Local and SSH Computers only.
     NotGrantable,
@@ -313,7 +325,7 @@ impl ComputerUseError {
             Self::NotComputerOwner => "the Computer belongs to someone else",
             Self::NotGranted => "this Bot has no grant for that Computer",
             Self::RequiresPrivateAttendedChat => {
-                "a granted Computer applies only in the owner's own Chat, solo Group, or solo Board during an owner-watched Run"
+                "a granted Computer applies only in the owner's own Chat, solo Group, or solo Board during an owner-watched Run or the owner's own clean Schedule Automation (never a Watcher, Webhook, or externally tainted Run)"
             }
             Self::NotGrantable => {
                 "only a Local Computer or an SSH Computer can be granted to a Bot in this version"
@@ -669,7 +681,38 @@ pub fn resolve_named_computer(
             })
             .collect();
         match matches.len() {
-            0 => return Err(format!("there is no Computer named {named:?}")),
+            0 => {
+                // A Computer the acting User owns may exist but be outside
+                // this Run's grant rules. Name the real refusal and a
+                // concrete path instead of claiming it does not exist, which
+                // makes a Model silently fall back to the Home Computer.
+                // Another User's Computer is never revealed by name.
+                let mut own: Vec<Id> = state
+                    .computers
+                    .values()
+                    .filter(|view| {
+                        view.owner == run.acting && view.name.eq_ignore_ascii_case(named)
+                    })
+                    .map(|view| view.id)
+                    .collect();
+                match own.len() {
+                    0 => return Err(unknown_computer_message(state, run, bot, named)),
+                    1 => {
+                        let target = own.remove(0);
+                        return match resolve_run_computer_use(state, run, bot, target) {
+                            Ok(_) => Ok(target),
+                            Err(error) => {
+                                Err(computer_use_error_message(state, run, bot, target, error))
+                            }
+                        };
+                    }
+                    _ => {
+                        return Err(format!(
+                            "more than one Computer is named {named:?}; pass its exact ID"
+                        ));
+                    }
+                }
+            }
             1 => matches.remove(0),
             _ => {
                 return Err(format!(
@@ -679,8 +722,62 @@ pub fn resolve_named_computer(
         }
     };
     resolve_run_computer_use(state, run, bot, target)
-        .map_err(|error| error.message().to_owned())?;
+        .map_err(|error| computer_use_error_message(state, run, bot, target, error))?;
     Ok(target)
+}
+
+/// Returns the Model-facing refusal for a name no Computer available to this
+/// Run answers to. It names the Home Computer the Run may still use without
+/// confirming whether another User's Computer exists.
+fn unknown_computer_message(state: &State, run: &RunView, bot: &BotView, named: &str) -> String {
+    let home = home_computer(run, bot);
+    match state.computers.get(&home).map(|view| view.name.as_str()) {
+        Some(home_name) => format!(
+            "there is no Computer named {named:?} available to this Run; use the Bot's Home Computer {home_name:?} instead"
+        ),
+        None => format!("there is no Computer named {named:?}"),
+    }
+}
+
+/// Returns the Model-facing refusal for an unavailable Computer, with the
+/// Home Computer and a move-or-grant path so the caller can recover without
+/// substituting another machine.
+fn computer_use_error_message(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    target: Id,
+    error: ComputerUseError,
+) -> String {
+    let message = error.message();
+    if error == ComputerUseError::NotFound {
+        return message.to_owned();
+    }
+    let home = home_computer(run, bot);
+    let Some(home_name) = state.computers.get(&home).map(|view| view.name.as_str()) else {
+        return message.to_owned();
+    };
+    let target_name = state
+        .computers
+        .get(&target)
+        .filter(|view| view.owner == run.acting)
+        .map(|view| view.name.as_str());
+    let home_hint = format!("Use the Bot's Home Computer {home_name:?} instead.");
+    match (error, target_name) {
+        (ComputerUseError::NotBotOwner, Some(name)) => format!(
+            "{message}. {home_hint} Ask the Bot's owner to move the Bot to {name:?} or run this from their own Chat."
+        ),
+        (ComputerUseError::NotBotOwner, None) => {
+            format!("{message}. {home_hint} Ask the Bot's owner to run this from their own Chat.")
+        }
+        (ComputerUseError::NotGranted, Some(name)) => format!(
+            "{message}. {home_hint} To use {name:?} without moving the Bot, grant it to this Bot first."
+        ),
+        (_, Some(name)) => format!(
+            "{message}. {home_hint} To act on {name:?}, the Bot's owner can move the Bot there so it becomes its Home Computer."
+        ),
+        (_, None) => format!("{message}. {home_hint}"),
+    }
 }
 
 /// Returns whether a Run read content from outside the Space's own machines.

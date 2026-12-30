@@ -4436,6 +4436,54 @@ fn a_granted_read_only_ssh_computer_is_marked_in_the_computer_list() {
     );
 }
 
+#[test]
+fn an_owner_schedule_automation_sees_a_granted_computer_in_its_prompt() {
+    let mut fixture = fixture(false, false);
+    let pluto = Id::new();
+    let mut view = fixture.state.computers[&fixture.computer].clone();
+    view.id = pluto;
+    view.name = "pluto".to_owned();
+    view.kind = "local".to_owned();
+    view.working_dir = "/data".to_owned();
+    fixture.state.computers.insert(pluto, view);
+    fixture.state.computer_order.push(pluto);
+    fixture.state.computer_grants.insert((pluto, fixture.bot));
+    let work = Id::new();
+    let mut automation: neha_record::state::AutomationView = serde_json::from_value(json!({
+        "work": work,
+        "bot": fixture.bot,
+        "conversation": fixture.chat,
+        "creator": fixture.owner,
+        "name": "pluto disk check",
+        "trigger": {"kind": "schedule", "every_seconds": 3600},
+        "prompt": "Check pluto's disks.",
+        "time_zone": "UTC",
+        "paused": false,
+        "done": false,
+        "next_due": null,
+        "failures": 0,
+        "seq": "1",
+    }))
+    .expect("an Automation view");
+    automation.prompt_author = Some(fixture.owner);
+    fixture.state.automation.insert(work, automation);
+    {
+        let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
+        run.origin = RunOrigin::Automation;
+        run.automation = Some(work);
+        run.automation_scheduled_at = Some(Timestamp::UNIX_EPOCH);
+        run.quiet = false;
+        run.external_taint = None;
+    }
+    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+    let text = multi_computer_prompt(&state, fixture.run, fixture.bot, None)
+        .expect("the clean Schedule Automation lists the granted Computer");
+    assert!(
+        text.contains("pluto") && text.contains("Granted:"),
+        "the Automation prompt names pluto: {text}"
+    );
+}
+
 struct DeclaredPathLinks {
     styles: HashMap<Id, PathStyle>,
     versions: HashMap<Id, u32>,
