@@ -400,6 +400,9 @@ struct Session {
     /// The Bot whose screen it shows.
     bot: Id,
     shared: bool,
+    /// Whether this session only holds a control lease (opened by voice pause)
+    /// and never relays RFB bytes.
+    control_only: bool,
     /// The account watching; only it may take control through this session.
     account: Id,
     /// The viewer's frames, until the Computer's connection takes them.
@@ -455,11 +458,6 @@ pub struct Screens {
     /// bounds the whole Space so a burst of conversations cannot pile captures
     /// on one Computer, and enforces a minimum interval between captures.
     inspect: Mutex<InspectGate>,
-    /// The internal control-only session a voice pause opened, by screen.
-    ///
-    /// The Talker owns closing it (and its two-minute reconnect grace); this
-    /// map lets a snapshot name it and keeps a repeated pause idempotent.
-    voice_controls: Mutex<HashMap<(Id, Id), String>>,
 }
 
 /// The bounded screenshot captures a Space admits at once.
@@ -517,7 +515,6 @@ impl Default for Screens {
                 control::DEFAULT_GRACE_EXPIRY_MAX_BACKOFF.as_millis() as u64,
             ),
             inspect: Mutex::new(InspectGate::default()),
-            voice_controls: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -633,6 +630,7 @@ impl Screens {
                     bot,
                     account,
                     shared,
+                    control_only: false,
                     from_viewer: Some(from_viewer),
                     bytes_tx,
                     control_tx,
@@ -651,6 +649,38 @@ impl Screens {
             cancelled,
             inherited_control,
         }
+    }
+
+    /// Opens an internal control-only session (no RFB relay) for a voice pause
+    /// and returns its session identifier.
+    pub(crate) fn open_control_only(
+        &self,
+        computer: Id,
+        bot: Id,
+        account: Id,
+        shared: bool,
+    ) -> String {
+        let session = Id::new().to_string();
+        let (bytes_tx, _to_viewer) = mpsc::channel(1);
+        let (control_tx, _control_events) = mpsc::unbounded_channel();
+        let (cancel, _cancelled) = tokio::sync::watch::channel(false);
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.sessions.insert(
+                session.clone(),
+                Session {
+                    computer,
+                    bot,
+                    account,
+                    shared,
+                    control_only: true,
+                    from_viewer: None,
+                    bytes_tx,
+                    control_tx,
+                    cancel,
+                },
+            );
+        }
+        session
     }
 
     /// Hands the Computer's connection the other end of a session.
@@ -695,22 +725,33 @@ impl Screens {
     /// Returns the Bots whose screens a client is watching.
     #[must_use]
     pub fn watched_bots(&self) -> Vec<(Id, Id)> {
-        let voice_sessions: Vec<String> = self
-            .voice_controls
-            .lock()
-            .map(|map| map.values().cloned().collect())
-            .unwrap_or_default();
         self.inner
             .lock()
             .map(|inner| {
                 inner
                     .sessions
-                    .iter()
-                    .filter(|(session, _)| !voice_sessions.iter().any(|voice| voice == *session))
-                    .map(|(_, entry)| (entry.computer, entry.bot))
+                    .values()
+                    .filter(|entry| !entry.control_only)
+                    .map(|entry| (entry.computer, entry.bot))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Returns whether `session` is a live control-only session owned by
+    /// `account`.
+    #[must_use]
+    pub(crate) fn is_control_only_for(&self, session: &str, account: Id) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| {
+                inner
+                    .sessions
+                    .get(session)
+                    .map(|entry| entry.control_only && entry.account == account)
+            })
+            .unwrap_or(false)
     }
 
     /// Admits one screenshot capture for a `(chat, bot)` conversation, or
@@ -735,46 +776,6 @@ impl Screens {
         gate.global += 1;
         gate.last.insert(key, Instant::now());
         Some(ScreenInspectGuard { screens: self, key })
-    }
-
-    /// Records the internal control-only session a voice pause opened.
-    pub(crate) fn mark_voice_control(&self, computer: Id, bot: Id, session: &str) {
-        if let Ok(mut map) = self.voice_controls.lock() {
-            map.insert((computer, bot), session.to_owned());
-        }
-    }
-
-    /// Returns the voice pause's internal session for one screen, while it
-    /// still names a live or reconnect-grace control.
-    pub(crate) fn voice_control_session(&self, computer: Id, bot: Id) -> Option<String> {
-        let Ok(mut map) = self.voice_controls.lock() else {
-            return None;
-        };
-        let session = map.get(&(computer, bot)).cloned()?;
-        let still_held = self
-            .inner
-            .lock()
-            .map(|inner| inner.controls.contains_key(&(computer, bot)))
-            .unwrap_or(false);
-        if !still_held {
-            map.remove(&(computer, bot));
-            return None;
-        }
-        Some(session)
-    }
-
-    /// Forgets the voice pause's internal session once its voice call ends.
-    pub(crate) fn clear_voice_control(&self, computer: Id, bot: Id) {
-        if let Ok(mut map) = self.voice_controls.lock() {
-            map.remove(&(computer, bot));
-        }
-    }
-
-    /// Forgets any voice pause session registration naming `session`.
-    pub(crate) fn forget_voice_control_session(&self, session: &str) {
-        if let Ok(mut map) = self.voice_controls.lock() {
-            map.retain(|_, named| named != session);
-        }
     }
 
     /// Cancels every screen reader belonging to one Account, then settles any

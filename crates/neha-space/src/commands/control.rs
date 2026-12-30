@@ -524,12 +524,8 @@ pub(crate) enum ScreenPauseOutcome {
         session: String,
     },
     /// The account already holds the screen (through the UI, a voice pause,
-    /// or another Bot on a shared Local Computer). The named session is the
-    /// voice pause's own session when it is still the one holding the screen.
-    AlreadyPaused {
-        /// The voice pause's internal session, when one still holds the screen.
-        session: Option<String>,
-    },
+    /// or another Bot on a shared Local Computer).
+    AlreadyPaused,
     /// Another account controls the screen, the Bot has no controllable
     /// screen, or the caller may not control it.
     ScreenUnavailable,
@@ -556,13 +552,11 @@ pub(crate) enum ScreenResumeOutcome {
 /// The screen-control state one voice call reads to rebuild its view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScreenControlSnapshot {
-    /// Whether any account holds the Bot's screen.
+    /// Whether this account holds the Bot's screen (or its shared Local
+    /// Computer).
     pub controlled: bool,
     /// The Bot's current Computer, when the Bot exists.
     pub computer: Option<Id>,
-    /// The internal control-only session a voice pause opened, while it holds
-    /// the screen or its reconnect grace.
-    pub voice_session: Option<String>,
     /// The Bot's Runs standing aside with `reason = control`.
     pub paused_runs: Vec<Id>,
 }
@@ -662,9 +656,8 @@ pub(crate) async fn pause_screen(
     let local = kind == "local";
     match screens.controller(computer, bot) {
         Some(holder) if holder == account => {
-            let session = screens.voice_control_session(computer, bot);
             drop(ordering);
-            return ScreenPauseOutcome::AlreadyPaused { session };
+            return ScreenPauseOutcome::AlreadyPaused;
         }
         Some(_) => {
             drop(ordering);
@@ -674,9 +667,8 @@ pub(crate) async fn pause_screen(
     }
     if local {
         if screens.controls_computer(computer, account) {
-            let session = screens.voice_control_session(computer, bot);
             drop(ordering);
-            return ScreenPauseOutcome::AlreadyPaused { session };
+            return ScreenPauseOutcome::AlreadyPaused;
         }
         if screens.computer_held(computer) {
             drop(ordering);
@@ -698,22 +690,18 @@ pub(crate) async fn pause_screen(
         return ScreenPauseOutcome::WaitingOnScreen;
     }
     if paused_for_control {
-        let session = screens.voice_control_session(computer, bot);
         drop(ordering);
-        return ScreenPauseOutcome::AlreadyPaused { session };
+        return ScreenPauseOutcome::AlreadyPaused;
     }
     // The internal session exists only as the control lease's owner: it is
     // never attached to the Computer's screen relay and carries no input.
-    let viewer = screens.open_scoped(computer, bot, account, local);
-    let session = viewer.session.clone();
-    drop(viewer);
+    let session = screens.open_control_only(computer, bot, account, local);
     let claim = match screens.claim_intent(&session) {
         Ok(crate::screens::ControlClaim::Claimed(change)) => change,
         Ok(_) => {
             let _ = screens.close(&session);
             drop(ordering);
-            let session = screens.voice_control_session(computer, bot);
-            return ScreenPauseOutcome::AlreadyPaused { session };
+            return ScreenPauseOutcome::AlreadyPaused;
         }
         Err(_) => {
             let _ = screens.close(&session);
@@ -740,6 +728,7 @@ pub(crate) async fn pause_screen(
     }
     let applied = screens.claim(&session);
     if applied.is_err() {
+        let _ = screens.close(&session);
         drop(ordering);
         return ScreenPauseOutcome::Failed;
     }
@@ -747,7 +736,6 @@ pub(crate) async fn pause_screen(
     if let Some(worker) = context.computers.worker {
         worker.mark_interactive(computer);
     }
-    screens.mark_voice_control(computer, bot, &session);
     drop(ordering);
     ScreenPauseOutcome::Paused { session }
 }
@@ -768,25 +756,28 @@ pub(crate) async fn resume_screen(
     bot: Id,
 ) -> ScreenResumeOutcome {
     let screens = context.computers.screens;
-    let computer = {
+    let (computer, local) = {
         let Ok(state) = context.core.state.read() else {
             return ScreenResumeOutcome::Failed;
         };
         let Some(view) = state.owned_bot(bot, account) else {
             return ScreenResumeOutcome::NotControlling;
         };
-        view.computer
+        let local = state
+            .computers
+            .get(&view.computer)
+            .is_some_and(|computer_view| computer_view.kind == "local");
+        (view.computer, local)
     };
     let ordering = match screens.lock_control(computer, bot).await {
         Ok(ordering) => ordering,
         Err(_) => return ScreenResumeOutcome::Failed,
     };
-    if !screens.holds(computer, bot, account) {
+    let Some(held_bot) = screens.held_bot_for(computer, bot, account, local) else {
         drop(ordering);
         return ScreenResumeOutcome::NotControlling;
-    }
-    let voice_session = screens.voice_control_session(computer, bot);
-    let Some(change) = screens.release_held_intent(computer, bot, account) else {
+    };
+    let Some(change) = screens.release_held_intent(computer, held_bot, account) else {
         drop(ordering);
         return ScreenResumeOutcome::NotControlling;
     };
@@ -819,17 +810,13 @@ pub(crate) async fn resume_screen(
         drop(ordering);
         return ScreenResumeOutcome::Failed;
     }
-    let released = screens.release_held(computer, bot, account);
+    let released = screens.release_held(computer, held_bot, account);
     debug_assert!(
         released.is_some(),
         "the screen's guard holds the control the release planned on"
     );
     notify_control_change(context.computers.links, context.core.state, &change);
     screens.report(change.session(), computer, ScreenEvent::ControlReleased);
-    if let Some(session) = voice_session {
-        let _ = screens.close(&session);
-    }
-    screens.clear_voice_control(computer, bot);
     drop(ordering);
     if let Some(deps) = run_wake {
         for bot in resumed {
@@ -844,21 +831,23 @@ pub(crate) async fn resume_screen(
 /// The session ends through the existing screen teardown, so control waits
 /// for its account through the normal two-minute reconnect grace and the
 /// grace timer records its end and resumes the Bot's Runs if the account does
-/// not return. The Talker keeps the session id from `pause_screen` and calls
-/// this when the voice conversation closes.
+/// not return. Only the owning account may close a control-only session.
 pub(crate) async fn close_voice_control<S: crate::screens::ScreenHost + 'static>(
     server: &Arc<S>,
+    account: Id,
     session: &str,
 ) {
-    server.screens().forget_voice_control_session(session);
+    if !server.screens().is_control_only_for(session, account) {
+        return;
+    }
     crate::screens::control::end_session(server, session).await;
 }
 
 /// Reads the Bot's screen-control state for the Talker's hydration.
 ///
 /// The projection supplies the Runs waiting for control; the live screen
-/// state supplies whether anyone holds the screen and which internal session
-/// a voice pause opened. Returns `None` when the account may not read the Bot.
+/// state supplies whether `account` holds the screen (or its shared Local
+/// Computer). Returns `None` when the account may not read the Bot.
 pub(crate) fn screen_control_snapshot(
     context: &WorkspaceEnv<'_>,
     account: Id,
@@ -868,6 +857,10 @@ pub(crate) fn screen_control_snapshot(
     let state = context.core.state.read().ok()?;
     let view = state.can_use_bot(bot, account)?;
     let computer = view.computer;
+    let is_local = state
+        .computers
+        .get(&computer)
+        .is_some_and(|computer_view| computer_view.kind == "local");
     let paused_runs = state
         .runs
         .values()
@@ -881,10 +874,11 @@ pub(crate) fn screen_control_snapshot(
         })
         .map(|run| run.id)
         .collect();
+    let controlled = screens.holds(computer, bot, account)
+        || (is_local && screens.controls_computer(computer, account));
     Some(ScreenControlSnapshot {
-        controlled: screens.controlled(computer, bot),
+        controlled,
         computer: Some(computer),
-        voice_session: screens.voice_control_session(computer, bot),
         paused_runs,
     })
 }
@@ -1170,19 +1164,24 @@ mod tests {
         let snapshot = screen_control_snapshot(&context.workspace_env(), owner.id, bot).unwrap();
         assert!(snapshot.controlled);
         assert_eq!(snapshot.computer, Some(computer));
-        assert_eq!(snapshot.voice_session.as_deref(), Some(session.as_str()));
+        assert!(
+            space.plane.screens.is_control_only_for(&session, owner.id),
+            "voice pause registers an internal control-only session"
+        );
+        assert!(
+            space.plane.screens.watched_bots().is_empty(),
+            "control-only sessions never appear as watched viewers"
+        );
         assert!(
             events(&space).await.iter().any(|event| {
                 event.kind == EventKind::ScreenControl && event.data["action"] == json!("claimed")
             }),
             "the pause records the same claimed event a viewer does"
         );
-        // Pausing again is the same answer and keeps the internal session.
+        // Pausing again is idempotent without transferring ownership.
         assert_eq!(
             pause_screen(&context.workspace_env(), owner.id, bot).await,
-            ScreenPauseOutcome::AlreadyPaused {
-                session: Some(session.clone())
-            }
+            ScreenPauseOutcome::AlreadyPaused
         );
 
         let run = space.queue_run_for_test(bot, chat, owner.id);
@@ -1192,6 +1191,7 @@ mod tests {
             ScreenResumeOutcome::Resumed
         );
         assert!(!space.plane.screens.controlled(computer, bot));
+        assert!(!space.plane.screens.is_control_only_for(&session, owner.id));
         let recorded = events(&space).await;
         assert!(recorded.iter().any(|event| {
             event.kind == EventKind::ScreenControl && event.data["action"] == json!("released")
@@ -1208,11 +1208,10 @@ mod tests {
             ScreenResumeOutcome::NotControlling
         );
         assert_eq!(events(&space).await.len(), before);
-        assert_eq!(
-            screen_control_snapshot(&context.workspace_env(), owner.id, bot)
+        assert!(
+            !screen_control_snapshot(&context.workspace_env(), owner.id, bot)
                 .unwrap()
-                .voice_session,
-            None
+                .controlled
         );
     }
 
@@ -1266,7 +1265,7 @@ mod tests {
         wait_run_for_control(&space, owner.id, bot, computer, run).await;
         assert_eq!(
             pause_screen(&context.workspace_env(), owner.id, bot).await,
-            ScreenPauseOutcome::AlreadyPaused { session: None }
+            ScreenPauseOutcome::AlreadyPaused
         );
 
         // Another account's live control is never taken over.
@@ -1294,7 +1293,7 @@ mod tests {
         let run = space.queue_run_for_test(bot, chat, owner.id);
         wait_run_for_control(&space, owner.id, bot, computer, run).await;
 
-        close_voice_control(&space, &session).await;
+        close_voice_control(&space, owner.id, &session).await;
         let held = space
             .plane
             .screens
@@ -1302,10 +1301,7 @@ mod tests {
             .expect("the control waits through its grace");
         assert!(held.in_grace());
         assert!(space.plane.screens.controlled(computer, bot));
-        assert_eq!(
-            space.plane.screens.voice_control_session(computer, bot),
-            None
-        );
+        assert!(!space.plane.screens.is_control_only_for(&session, owner.id));
         // The grace timer records the end and resumes the waiting Run.
         let mut released = false;
         for _ in 0..100 {
@@ -1323,6 +1319,196 @@ mod tests {
         assert!(recorded.iter().any(|event| {
             event.kind == EventKind::RunResumed
                 && event.data["run"] == json!(run)
+                && event.data["reason"] == json!("control")
+        }));
+    }
+
+    #[tokio::test]
+    async fn control_only_sessions_are_reclaimed_on_release_takeover_and_failed_claim() {
+        let (space, owner, computer, bot, _chat, _link, _incoming) = screen_space().await;
+        let context = space.context();
+
+        // 1. UI release_held reclaims the control-only session cleanly.
+        let ScreenPauseOutcome::Paused { session } =
+            pause_screen(&context.workspace_env(), owner.id, bot).await
+        else {
+            panic!("pause should succeed");
+        };
+        assert!(space.plane.screens.is_control_only_for(&session, owner.id));
+        assert!(space.plane.screens.watched_bots().is_empty());
+        assert!(
+            space
+                .plane
+                .screens
+                .release_held(computer, bot, owner.id)
+                .is_some()
+        );
+        assert!(
+            !space.plane.screens.is_control_only_for(&session, owner.id),
+            "release_held removes the control-only session"
+        );
+        assert!(space.plane.screens.watched_bots().is_empty());
+
+        // 2. A viewer claim taking over the same account's control-only session
+        //    reclaims the control-only session while keeping the viewer live.
+        let ScreenPauseOutcome::Paused { session } =
+            pause_screen(&context.workspace_env(), owner.id, bot).await
+        else {
+            panic!("pause should succeed");
+        };
+        let viewer = space
+            .plane
+            .screens
+            .open_scoped(computer, bot, owner.id, true);
+        let claim = space.plane.screens.claim(&viewer.session).unwrap();
+        assert_eq!(
+            claim,
+            crate::screens::ControlClaim::TakenOver {
+                previous: session.clone()
+            }
+        );
+        assert!(
+            !space.plane.screens.is_control_only_for(&session, owner.id),
+            "takeover removes the superseded control-only session"
+        );
+        assert_eq!(space.plane.screens.watched_bots(), vec![(computer, bot)]);
+        let _ = space.plane.screens.close(&viewer.session);
+        let _ = space.plane.screens.release_held(computer, bot, owner.id);
+        assert!(space.plane.screens.watched_bots().is_empty());
+
+        // 3. A failed claim leaves no leaked control-only session behind.
+        let other = account(false);
+        let blocker = space
+            .plane
+            .screens
+            .open_scoped(computer, bot, other.id, true);
+        assert!(space.plane.screens.claim(&blocker.session).is_ok());
+        let failed_session = space
+            .plane
+            .screens
+            .open_control_only(computer, bot, owner.id, true);
+        assert!(space.plane.screens.claim(&failed_session).is_err());
+        let _ = space.plane.screens.close(&failed_session);
+        assert!(
+            !space
+                .plane
+                .screens
+                .is_control_only_for(&failed_session, owner.id)
+        );
+        let _ = space.plane.screens.close(&blocker.session);
+        let _ = space.plane.screens.release_held(computer, bot, other.id);
+        assert!(space.plane.screens.watched_bots().is_empty());
+    }
+
+    #[tokio::test]
+    async fn foreign_user_cannot_close_voice_control_or_see_controlled_snapshot() {
+        let (space, owner, computer, bot, _chat, _link, _incoming) = screen_space().await;
+        let other = account(false);
+        {
+            let mut state = space.state.write().unwrap();
+            state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
+        }
+        let space = Arc::new(space);
+        let context = space.context();
+        let ScreenPauseOutcome::Paused { session } =
+            pause_screen(&context.workspace_env(), owner.id, bot).await
+        else {
+            panic!("owner pause should succeed");
+        };
+
+        // The owner sees controlled: true; a foreign user with Bot access sees false.
+        assert!(
+            screen_control_snapshot(&context.workspace_env(), owner.id, bot)
+                .unwrap()
+                .controlled
+        );
+        assert!(
+            !screen_control_snapshot(&context.workspace_env(), other.id, bot)
+                .unwrap()
+                .controlled,
+            "another user must not see the owner's control as their own"
+        );
+
+        // A foreign user's close_voice_control cannot terminate or downgrade the owner's lease.
+        close_voice_control(&space, other.id, &session).await;
+        assert!(space.plane.screens.is_control_only_for(&session, owner.id));
+        let held = space
+            .plane
+            .screens
+            .held_screen(computer, bot)
+            .expect("owner lease remains live");
+        assert!(
+            !held.in_grace(),
+            "foreign close_voice_control must not move owner lease into grace"
+        );
+        assert!(space.plane.screens.holds(computer, bot, owner.id));
+    }
+
+    #[tokio::test]
+    async fn cross_bot_shared_local_computer_resume_releases_and_wakes_runs() {
+        let (space, owner, computer, bot_a, chat_a, _link, _incoming) = screen_space().await;
+        let (bot_b, chat_b) = (Id::new(), Id::new());
+        space
+            .record(
+                Id::new(),
+                "second-local-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot_b, "owner": owner.id, "name": "Helper",
+                            "computer": computer, "chat": chat_b,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat_b, "owner": owner.id, "bot": bot_b}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let context = space.context();
+        let ScreenPauseOutcome::Paused { session } =
+            pause_screen(&context.workspace_env(), owner.id, bot_a).await
+        else {
+            panic!("bot_a pause should succeed");
+        };
+        assert!(
+            screen_control_snapshot(&context.workspace_env(), owner.id, bot_b)
+                .unwrap()
+                .controlled,
+            "shared Local Computer control is visible from the sibling Bot"
+        );
+
+        let run_a = space.queue_run_for_test(bot_a, chat_a, owner.id);
+        wait_run_for_control(&space, owner.id, bot_a, computer, run_a).await;
+
+        // Releasing from bot_b releases the shared Local Computer lease held under bot_a.
+        assert_eq!(
+            resume_screen(
+                &context.workspace_env(),
+                context.run_wake(),
+                owner.id,
+                bot_b
+            )
+            .await,
+            ScreenResumeOutcome::Resumed
+        );
+        assert!(!space.plane.screens.controls_computer(computer, owner.id));
+        assert!(!space.plane.screens.is_control_only_for(&session, owner.id));
+        let recorded = events(&space).await;
+        assert!(recorded.iter().any(|event| {
+            event.kind == EventKind::ScreenControl
+                && event.data["action"] == json!("released")
+                && event.data["bot"] == json!(bot_a)
+        }));
+        assert!(recorded.iter().any(|event| {
+            event.kind == EventKind::RunResumed
+                && event.data["run"] == json!(run_a)
                 && event.data["reason"] == json!("control")
         }));
     }

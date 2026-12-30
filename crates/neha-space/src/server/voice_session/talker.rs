@@ -1547,14 +1547,12 @@ impl TalkerCoordinator {
                     self.after_wait_resolved().await;
                 }
                 self.screen_control.paused_runs.insert(run);
-                self.apply_screen_control(true, None, false, false).await;
             }
             TailEvent::ControlResumed { run } => {
                 self.screen_control.paused_runs.remove(&run);
                 if self.waits.resolve(run).is_some() {
                     self.after_wait_resolved().await;
                 }
-                self.apply_screen_control(false, None, false, false).await;
             }
             TailEvent::ScreenControl {
                 controlled,
@@ -1652,7 +1650,7 @@ impl TalkerCoordinator {
         } else {
             self.screen_control.controlled = false;
             if let Some(session) = self.screen_control.voice_session.take() {
-                crate::commands::close_voice_control(&self.server, &session).await;
+                crate::commands::close_voice_control(&self.server, self.account.id, &session).await;
             }
             self.screen_control.paused_runs.clear();
         }
@@ -1705,7 +1703,7 @@ impl TalkerCoordinator {
     /// when it paused the screen, keeping the normal reconnect grace.
     async fn close_voice_screen_control(&mut self) {
         if let Some(session) = self.screen_control.voice_session.take() {
-            crate::commands::close_voice_control(&self.server, &session).await;
+            crate::commands::close_voice_control(&self.server, self.account.id, &session).await;
         }
     }
 
@@ -1727,7 +1725,15 @@ impl TalkerCoordinator {
                 self.apply_screen_control(false, None, false, false).await;
             }
             crate::commands::ScreenResumeOutcome::NotControlling => {
+                let was = self.screen_control.controlled;
                 self.refresh_screen_control();
+                if was && !self.screen_control.controlled {
+                    self.send_frame(VoiceServerFrame::ScreenControl {
+                        controlled: false,
+                        open_screen: false,
+                    })
+                    .await;
+                }
             }
             crate::commands::ScreenResumeOutcome::Failed => {
                 self.refresh_screen_control();
@@ -2091,6 +2097,16 @@ impl TalkerCoordinator {
         self.injected_responses.contains(response_id)
     }
 
+    /// Whether the active or pending response was requested by a spoken
+    /// context injection, during which tool calls are disabled.
+    fn in_injected_response(&self) -> bool {
+        self.injection_requested
+            || self
+                .current_response_id
+                .as_ref()
+                .is_some_and(|id| self.injected_responses.contains(id))
+    }
+
     /// Forgets pending injection marks when the active response is cancelled
     /// or abandoned; the adapter drops a queued `response.create` with it.
     fn reset_injection_tracking(&mut self) {
@@ -2420,6 +2436,13 @@ impl TalkerCoordinator {
 
     /// Handles one tool call from the Provider.
     async fn on_tool_call(&mut self, call_id: String, name: String, arguments: String) {
+        if self.in_injected_response() {
+            let parts = [RealtimeToolOutputPart::Text(
+                tool_error("tools_disabled").to_string(),
+            )];
+            self.send_tool_parts(&call_id, &parts, false).await;
+            return;
+        }
         self.in_response = true;
         if let Some(turn) = self.turn.as_mut() {
             turn.saw_response = true;
@@ -2549,10 +2572,8 @@ impl TalkerCoordinator {
                 })
                 .to_string()
             }
-            ScreenPauseOutcome::AlreadyPaused { session } => {
-                let from_voice = session.is_some();
-                self.apply_screen_control(true, session, true, from_voice)
-                    .await;
+            ScreenPauseOutcome::AlreadyPaused => {
+                self.apply_screen_control(true, None, true, false).await;
                 json!({ "status": "already_paused" }).to_string()
             }
             ScreenPauseOutcome::ScreenUnavailable => tool_error("screen_unavailable").to_string(),

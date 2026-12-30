@@ -90,10 +90,35 @@ trait TailSource: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<EventPage, StoreError>>;
     fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>>;
+    fn same_local_screen(&self, _bot: Id, _other: Id) -> bool {
+        false
+    }
+}
+
+/// Whether two Bots share the same Local Computer screen.
+pub(super) fn same_local_screen(
+    state: &neha_record::state::SharedState,
+    bot: Id,
+    other: Id,
+) -> bool {
+    let Ok(state) = state.read() else {
+        return false;
+    };
+    let (Some(first), Some(second)) = (state.bots.get(&bot), state.bots.get(&other)) else {
+        return false;
+    };
+    first.computer == second.computer
+        && state
+            .computers
+            .get(&first.computer)
+            .is_some_and(|computer| computer.kind == "local")
 }
 
 /// The Space record as an ordered event source.
-struct ServerTail(Arc<dyn RecordBackend>);
+struct ServerTail {
+    record: Arc<dyn RecordBackend>,
+    state: neha_record::state::SharedState,
+}
 
 impl TailSource for ServerTail {
     fn events_from<'a>(
@@ -101,11 +126,15 @@ impl TailSource for ServerTail {
         cursor: Seq,
         limit: usize,
     ) -> BoxFuture<'a, Result<EventPage, StoreError>> {
-        self.0.events_from(cursor, limit)
+        self.record.events_from(cursor, limit)
     }
 
     fn last_seq<'a>(&'a self) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        self.0.last_seq()
+        self.record.last_seq()
+    }
+
+    fn same_local_screen(&self, bot: Id, other: Id) -> bool {
+        same_local_screen(&self.state, bot, other)
     }
 }
 
@@ -139,7 +168,10 @@ impl RecordTail {
         cursor: Seq,
     ) -> Self {
         Self::from_source(
-            Arc::new(ServerTail(server.store.record())),
+            Arc::new(ServerTail {
+                record: server.store.record(),
+                state: server.state.clone(),
+            }),
             chat,
             bot,
             account,
@@ -368,7 +400,11 @@ impl RecordTail {
                 }
             }
             EventKind::ScreenControl => {
-                if id_at(&event.data, "bot") != Some(self.bot) {
+                if id_at(&event.data, "controller") != Some(self.account) {
+                    return None;
+                }
+                let event_bot = id_at(&event.data, "bot")?;
+                if event_bot != self.bot && !self.source.same_local_screen(self.bot, event_bot) {
                     return None;
                 }
                 let action: ScreenControlAction =
@@ -557,7 +593,7 @@ pub(super) fn screen_control_state(
     Some(ScreenControlState {
         controlled: snapshot.controlled,
         paused_runs,
-        voice_session: snapshot.voice_session,
+        voice_session: None,
     })
 }
 
@@ -795,6 +831,7 @@ mod tests {
         let account = Id::new();
         let run = Id::new();
         let other_bot = Id::new();
+        let other_account = Id::new();
         let events = vec![
             event(
                 1,
@@ -839,8 +876,19 @@ mod tests {
                     "action": "claimed",
                 }),
             ),
+            // Another account's screen control on the same Bot is ignored.
             event(
                 6,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "foreign-session",
+                    "bot": bot,
+                    "controller": other_account,
+                    "action": "claimed",
+                }),
+            ),
+            event(
+                7,
                 EventKind::RunResumed,
                 serde_json::json!({
                     "run": run,
@@ -849,7 +897,7 @@ mod tests {
                 }),
             ),
             event(
-                7,
+                8,
                 EventKind::RunWaiting,
                 serde_json::json!({
                     "run": run,
@@ -859,7 +907,7 @@ mod tests {
                 }),
             ),
             event(
-                8,
+                9,
                 EventKind::RunResumed,
                 serde_json::json!({
                     "run": run,
@@ -868,12 +916,12 @@ mod tests {
                 }),
             ),
             event(
-                9,
+                10,
                 EventKind::RunWaiting,
                 serde_json::json!({"run": run, "reason": "control"}),
             ),
             event(
-                10,
+                11,
                 EventKind::RunResumed,
                 serde_json::json!({
                     "run": run,
@@ -882,7 +930,7 @@ mod tests {
                 }),
             ),
             event(
-                11,
+                12,
                 EventKind::ScreenControl,
                 serde_json::json!({
                     "session": "voice-session",
@@ -895,9 +943,9 @@ mod tests {
         let source = FakeTail::new(
             vec![Ok(EventPage {
                 events,
-                next: seq(11),
+                next: seq(12),
             })],
-            seq(11),
+            seq(12),
         );
         let mut tail = RecordTail::from_source(source, chat, bot, account, Seq::ZERO);
         let page = tail.poll().await.unwrap();
