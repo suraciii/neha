@@ -185,6 +185,9 @@ pub struct DeploymentRuntime {
     /// Test-only pauses and holds scoped to this runtime.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) barriers: Arc<DeploymentTestBarriers>,
+    /// Opens local SQLite Host and Space databases with fast test durability.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fast_sqlite_for_test: bool,
 }
 
 /// The historical name of the Deployment runtime.
@@ -206,6 +209,9 @@ struct RuntimeTimers {
     cluster_round_interval: Duration,
     /// Argon2id cost parameters for Control Plane password hashing.
     password_hash_params: neha_host::password::PasswordHashParams,
+    /// Opens local SQLite Host and Space databases with fast test durability.
+    #[cfg(any(test, feature = "test-support"))]
+    fast_sqlite_for_test: bool,
 }
 
 impl RuntimeTimers {
@@ -218,6 +224,8 @@ impl RuntimeTimers {
         member_provision_rewake: Duration::from_secs(1),
         cluster_round_interval: Duration::from_secs(1),
         password_hash_params: neha_host::password::PasswordHashParams::PRODUCTION,
+        #[cfg(any(test, feature = "test-support"))]
+        fast_sqlite_for_test: false,
     };
 
     /// Short budgets for integration fixtures so no test waits out a
@@ -237,6 +245,8 @@ impl RuntimeTimers {
         member_provision_rewake: Duration::from_millis(50),
         cluster_round_interval: Duration::from_millis(25),
         password_hash_params: neha_host::password::PasswordHashParams::FAST_FOR_TEST,
+        #[cfg(any(test, feature = "test-support"))]
+        fast_sqlite_for_test: true,
     };
 }
 
@@ -1931,6 +1941,8 @@ impl DeploymentRuntime {
             channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: timers.fast_sqlite_for_test,
         });
         hosting.install_space_control();
         hosting
@@ -2443,6 +2455,8 @@ impl DeploymentRuntime {
             &pool_config,
             hosts_spaces,
             addr,
+            #[cfg(any(test, feature = "test-support"))]
+            timers.fast_sqlite_for_test,
         )
         .await?;
         let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
@@ -2553,6 +2567,8 @@ impl DeploymentRuntime {
             channel_config,
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: timers.fast_sqlite_for_test,
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await
@@ -3125,6 +3141,8 @@ impl DeploymentRuntime {
             channel_config,
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fast_sqlite_for_test: timers.fast_sqlite_for_test,
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await

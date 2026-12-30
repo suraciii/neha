@@ -121,7 +121,9 @@ async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -190,7 +192,9 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -285,7 +289,9 @@ async fn postgres_hosting() -> Option<(tempfile::TempDir, Arc<Hosting>, Arc<sqlx
         return None;
     };
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -863,7 +869,9 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
 #[tokio::test]
 async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1004,7 +1012,9 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
 #[tokio::test]
 async fn cluster_shutdown_exits_cluster_task_promptly_without_waiting_for_grace() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut hosting = Hosting::for_test(

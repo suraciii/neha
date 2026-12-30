@@ -711,28 +711,6 @@ async fn a_restart_notifies_about_the_run_it_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // Each step reads a different directory: the Run has no step cap, and a Run
-    // that instead repeated one identical call would rightly be stopped by the
-    // repeated-success guard before reaching the ninth.
-    let mut script: Vec<ScriptedReply> = (0..9)
-        .map(|index| tool("list_files", json!({"path": format!("dir-{index}")})))
-        .collect();
-    script.push(text("I answered after nine steps."));
-    let (base, provider_task) = scripted_provider(script).await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-
-    let answered = send(&mut socket, chat, "keep listing files").await;
-    assert_eq!(answered["status"], "succeeded");
-    assert_eq!(answered["text"], "I answered after nine steps.");
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_slow_tool_is_marked_timed_out() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();

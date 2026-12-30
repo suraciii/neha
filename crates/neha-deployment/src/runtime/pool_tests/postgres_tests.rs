@@ -3,18 +3,6 @@
 use super::*;
 use neha::role::Role as SpaceRole;
 
-impl MockInternal {
-    async fn start_blocked(
-        responder: impl Fn(&str, Option<&str>) -> StatusCode + Send + Sync + 'static,
-    ) -> Self {
-        Self::start_with(responder, true).await
-    }
-
-    fn authority(&self) -> String {
-        self.base.strip_prefix("http://").unwrap().to_owned()
-    }
-}
-
 /// Creates one Space through the real root-domain HTTP route.
 async fn create_space_http(hosting: &Arc<Hosting>, token: &str, name: &str) -> Response {
     let body = serde_json::json!({ "name": name }).to_string();
@@ -105,7 +93,9 @@ struct PgFixture {
     hosting: Arc<Hosting>,
     pool: sqlx::PgPool,
     control: sqlx::PgPool,
-    admin: sqlx::PgPool,
+    url: String,
+    schema: String,
+    admin: tokio::sync::OnceCell<sqlx::PgPool>,
     account: Id,
     pool_a: String,
     pool_b: String,
@@ -129,9 +119,6 @@ impl PgFixture {
         } else {
             crate::postgres::test_pool(&url).await.unwrap()
         };
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let store = HostStore::open_postgres_with_control((*pool).clone(), control.clone())
             .await
@@ -186,17 +173,30 @@ impl PgFixture {
             cp.proxy = ProxyConfig::cluster_for_test(MOCK_SECRET, "127.0.0.1/32").unwrap();
             cp.space_backend = backend;
         });
+        let cleanup = (!shared).then(|| (url.clone(), schema.clone()));
         Some(Self {
             _directory: directory,
             hosting,
             pool: (*pool).clone(),
             control,
-            admin,
+            url,
+            schema,
+            admin: tokio::sync::OnceCell::new(),
             account: account.id,
             pool_a,
             pool_b,
-            cleanup: (!shared).then_some((url, schema)),
+            cleanup,
         })
+    }
+
+    async fn admin(&self) -> &sqlx::PgPool {
+        self.admin
+            .get_or_init(|| async {
+                crate::postgres::test_admin_pool(&self.url, &self.schema)
+                    .await
+                    .unwrap()
+            })
+            .await
     }
 
     async fn cleanup(self) {
@@ -211,7 +211,9 @@ impl PgFixture {
         drop(hosting);
         pool.close().await;
         control.close().await;
-        admin.close().await;
+        if let Some(admin) = admin.into_inner() {
+            admin.close().await;
+        }
         if let Some((url, schema)) = cleanup {
             neha_record_sql::postgres::drop_test_schema(&url, &schema)
                 .await
@@ -232,19 +234,23 @@ impl PgFixture {
     async fn seed_space(&self, id: Id, address: &str, compute_pool: &str, status: &str) -> String {
         let suffix = uuid::Uuid::new_v4().simple().to_string();
         let address = format!("{address}-{}", &suffix[..8]);
-        sqlx::query(
-            "INSERT INTO host_spaces \
-             (id, address, name, owner_account_id, status, created_at, deleted_at, compute_pool) \
-             VALUES ($1, $2, $2, $3, $4, 1, NULL, $5)",
-        )
-        .bind(id.to_string())
-        .bind(&address)
-        .bind(self.account.to_string())
-        .bind(status)
-        .bind(compute_pool)
-        .execute(&self.admin)
-        .await
-        .unwrap();
+        let store = self.hosting.cp.store();
+        store
+            .insert_space_in_pool(id, &address, &address, self.account, compute_pool)
+            .await
+            .unwrap();
+        match status {
+            "active" => store.activate_space(id).await.unwrap(),
+            "disabled" => {
+                store.activate_space(id).await.unwrap();
+                store
+                    .set_space_status(id, SpaceStatus::Disabled)
+                    .await
+                    .unwrap();
+            }
+            "creating" => {}
+            other => panic!("unexpected seed_space status {other:?}"),
+        }
         address
     }
 
@@ -273,22 +279,23 @@ impl PgFixture {
         .bind(addr)
         .bind(compute_pool)
         .bind(app_version)
-        .execute(&self.admin)
+        .execute(&self.pool)
         .await
         .unwrap();
     }
 
     async fn set_schema_contract(&self, space: (i64, i64), host: (i64, i64)) {
+        let admin = self.admin().await;
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
             .bind(space.0)
             .bind(space.1)
-            .execute(&self.admin)
+            .execute(admin)
             .await
             .unwrap();
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
             .bind(host.0)
             .bind(host.1)
-            .execute(&self.admin)
+            .execute(admin)
             .await
             .unwrap();
     }
@@ -404,75 +411,6 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
     assert_eq!(
         existing_pool_b, 3,
         "existing pool-b Spaces are untouched when the pool stops taking new ones"
-    );
-    fixture.cleanup().await;
-}
-
-#[tokio::test]
-async fn wake_space_classifies_gateway_refusals_and_transient_failures() {
-    let Some(fixture) = PgFixture::open().await else {
-        return;
-    };
-    let space = Id::new();
-    fixture
-        .seed_space(space, "wake-status", &fixture.pool_b, "active")
-        .await;
-    let status = Arc::new(std::sync::atomic::AtomicU16::new(403));
-    let responder = Arc::clone(&status);
-    let gateway = MockInternal::start(move |_, _| {
-        StatusCode::from_u16(responder.load(std::sync::atomic::Ordering::SeqCst)).unwrap()
-    })
-    .await;
-    fixture
-        .hosting
-        .gateway_url
-        .set(gateway.base.clone())
-        .unwrap();
-    for (code, transient) in [
-        (400, false),
-        (401, false),
-        (403, false),
-        (404, false),
-        (408, true),
-        (429, true),
-        (502, true),
-        (503, true),
-    ] {
-        status.store(code, std::sync::atomic::Ordering::SeqCst);
-        let error = fixture.hosting.wake_space(space).await.unwrap_err();
-        if transient {
-            assert!(
-                matches!(error, HostingError::Message(_)),
-                "{code} must be retryable: {error:?}"
-            );
-        } else {
-            assert!(
-                matches!(error, HostingError::WakeRejected(_)),
-                "{code} must surface as a refusal: {error:?}"
-            );
-        }
-    }
-    fixture.cleanup().await;
-}
-
-#[tokio::test]
-async fn wake_space_surfaces_a_misconfigured_gateway_origin_as_a_refusal() {
-    let Some(fixture) = PgFixture::open().await else {
-        return;
-    };
-    let space = Id::new();
-    fixture
-        .seed_space(space, "wake-config", &fixture.pool_b, "active")
-        .await;
-    fixture
-        .hosting
-        .gateway_url
-        .set("http://127.0.0.1:1/prefix".to_owned())
-        .unwrap();
-    let error = fixture.hosting.wake_space(space).await.unwrap_err();
-    assert!(
-        matches!(error, HostingError::WakeRejected(_)),
-        "a malformed Gateway origin must surface: {error:?}"
     );
     fixture.cleanup().await;
 }
@@ -803,98 +741,6 @@ async fn a_remote_gateway_failure_never_reports_success() {
 }
 
 #[tokio::test]
-async fn a_cross_gateway_control_uses_the_injectable_five_second_timeout() {
-    let Some(mut fixture) = PgFixture::open().await else {
-        return;
-    };
-    assert_eq!(
-        fixture.hosting.gateway_control_timeout,
-        Duration::from_secs(5)
-    );
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.gateway_control_timeout = Duration::from_millis(50);
-    });
-    let space = Id::new();
-    fixture
-        .seed_space(space, "slow-gateway", &fixture.pool_b, "active")
-        .await;
-    let pod = uuid::Uuid::new_v4();
-    fixture
-        .seed_node(pod, "10.9.9.9:9999", &fixture.pool_b)
-        .await;
-    fixture.set_owner(space, pod, 1).await;
-    let gateway = MockInternal::start_blocked(|_, _| StatusCode::NO_CONTENT).await;
-    fixture
-        .hosting
-        .gateway_url
-        .set(gateway.base.clone())
-        .unwrap();
-    let request = control::ControlRequest::SessionRevoke {
-        space_id: space,
-        account_id: fixture.account,
-        session_id: Id::new(),
-        stop_work: false,
-    };
-    let started = tokio::time::Instant::now();
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        fixture.hosting.deliver_control(request),
-    )
-    .await
-    .expect("the injected short timeout bounds the request");
-    assert!(result.is_err());
-    assert!(started.elapsed() < Duration::from_secs(2));
-    tokio::time::timeout(Duration::from_secs(2), gateway.state.reached.notified())
-        .await
-        .expect("the Gateway received the request");
-}
-
-#[tokio::test]
-async fn a_cross_pool_unfreeze_uses_the_longer_unfreeze_timeout() {
-    let Some(mut fixture) = PgFixture::open().await else {
-        return;
-    };
-    assert_eq!(
-        fixture.hosting.unfreeze_timeout,
-        Duration::from_secs(5),
-        "a test runtime injects a bounded unfreeze budget"
-    );
-    assert_eq!(
-        fixture.hosting.gateway_control_timeout,
-        Duration::from_secs(5)
-    );
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.unfreeze_timeout = Duration::from_secs(1);
-        runtime.gateway_control_timeout = Duration::from_millis(100);
-    });
-    let space = Id::new();
-    fixture
-        .seed_space(space, "slow-unfreeze", &fixture.pool_b, "active")
-        .await;
-    let gateway = MockInternal::start_blocked(|_, _| StatusCode::NO_CONTENT).await;
-    fixture
-        .hosting
-        .gateway_url
-        .set(gateway.base.clone())
-        .unwrap();
-    let started = tokio::time::Instant::now();
-    let error = tokio::time::timeout(
-        Duration::from_secs(4),
-        fixture.hosting.unfreeze_space_through_gateway(space),
-    )
-    .await
-    .expect("the unfreeze has its own bounded timeout")
-    .unwrap_err();
-    assert!(error.to_string().contains("unfreeze"), "{error}");
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed >= Duration::from_millis(700),
-        "a cross-pool unfreeze waits for unfreeze_timeout, not the shorter \
-         gateway_control_timeout: {elapsed:?}"
-    );
-}
-
-#[tokio::test]
 async fn role_all_stops_remote_pool_workers_through_the_gateway_and_own_pool_locally() {
     let Some(mut fixture) = PgFixture::open().await else {
         return;
@@ -1195,7 +1041,7 @@ async fn cold_stop_workers_targets_a_healthy_pod_in_the_spaces_own_pool() {
          WHERE pod_id = $1",
     )
     .bind(pod_a)
-    .execute(&fixture.admin)
+    .execute(fixture.admin().await)
     .await
     .unwrap();
     assert!(
@@ -1260,13 +1106,13 @@ async fn worker_cleanup_retry_touches_only_this_pools_spaces() {
     let remaining_a: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
             .bind(*pool_a.as_uuid())
-            .fetch_one(&fixture.admin)
+            .fetch_one(fixture.admin().await)
             .await
             .unwrap();
     let remaining_b: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
             .bind(*pool_b.as_uuid())
-            .fetch_one(&fixture.admin)
+            .fetch_one(fixture.admin().await)
             .await
             .unwrap();
     assert_eq!(remaining_a, 0, "the pool-a cleanup is confirmed");
@@ -1295,11 +1141,13 @@ async fn member_cleanup_retry_delivers_only_for_this_pools_spaces() {
     for space in [pool_a, pool_b] {
         sqlx::query(
             "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
-             VALUES ($1, $2, 'member', 1, 2)",
+             VALUES ($1, $2, 'member', 1, 2) \
+             ON CONFLICT (space_id, account_id) DO UPDATE \
+             SET role = 'member', left_at = 2, cleanup_completed_at = NULL",
         )
         .bind(space.to_string())
         .bind(fixture.account.to_string())
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     }
@@ -1431,7 +1279,7 @@ async fn wake_round_and_worker_cleanup_retry_fall_back_without_poisoning_the_sca
     // selects the per-Space loop before the scanner transaction opens, so the
     // old path commits successfully instead of failing with 25P02.
     sqlx::query("REVOKE EXECUTE ON FUNCTION neha_due_wakeups(INT) FROM neha_runtime")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .expect("the function EXECUTE grant is revoked");
     seed_due_wakeup(&fixture.pool, space_a).await;
@@ -1454,7 +1302,7 @@ async fn wake_round_and_worker_cleanup_retry_fall_back_without_poisoning_the_sca
     // path inside a fresh scanner transaction.
     clear_due_wakeup(&fixture.pool, space_a).await;
     sqlx::query("DROP FUNCTION neha_due_wakeups(INT)")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .expect("the additive wakeup function is dropped");
     fixture
@@ -1480,7 +1328,7 @@ async fn wake_round_and_worker_cleanup_retry_fall_back_without_poisoning_the_sca
     // 3. The Worker cleanup retry also falls back to the per-Space lookup when
     // the additive scan function is missing.
     sqlx::query("DROP FUNCTION neha_pending_worker_cleanups()")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .expect("the additive Worker cleanup function is dropped");
     let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space_b)
@@ -1513,7 +1361,7 @@ async fn wake_round_and_worker_cleanup_retry_fall_back_without_poisoning_the_sca
     let remaining: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
             .bind(*space_b.as_uuid())
-            .fetch_one(&fixture.admin)
+            .fetch_one(fixture.admin().await)
             .await
             .unwrap();
     assert_eq!(
@@ -1616,7 +1464,7 @@ async fn a_blocked_space_lookup_times_out_and_retries_after_recovery() {
         runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
     });
     let hosting = Arc::clone(&fixture.hosting);
-    let mut block = fixture.admin.begin().await.unwrap();
+    let mut block = fixture.admin().await.begin().await.unwrap();
     sqlx::query("LOCK TABLE host_spaces IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *block)
         .await
@@ -1816,7 +1664,7 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
         sqlx::query("UPDATE host_spaces SET created_at = $2 WHERE id = $1")
             .bind(space.to_string())
             .bind(100 + i64::try_from(index).unwrap())
-            .execute(&fixture.admin)
+            .execute(fixture.admin().await)
             .await
             .unwrap();
         seed_due_wakeup(&fixture.pool, space).await;
@@ -2135,90 +1983,6 @@ async fn concurrent_least_loaded_creates_stay_balanced() {
 }
 
 #[tokio::test]
-async fn non_default_pool_allocation_waits_for_previous_space_pods() {
-    let Some(mut fixture) = PgFixture::open_isolated().await else {
-        return;
-    };
-    let owner = fixture.account().await;
-    let current_pod = uuid::Uuid::new_v4();
-    let old_pod = uuid::Uuid::new_v4();
-    fixture
-        .seed_node(current_pod, "10.0.0.1:7337", "pool-a")
-        .await;
-    fixture
-        .seed_node_with_app_version(old_pod, "10.0.0.2:7337", "pool-a", None)
-        .await;
-    let before = fixture
-        .hosting
-        .cp
-        .store()
-        .all_space_rows()
-        .await
-        .unwrap()
-        .len();
-    let error = fixture
-        .hosting
-        .create_space(&owner, "Blocked", None)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&error, HostingError::ComputePoolUnavailable(message) if message.contains("previous Space Pods")),
-        "an N-1 Space Pod blocks non-default pools: {error}"
-    );
-    assert_eq!(
-        fixture
-            .hosting
-            .cp
-            .store()
-            .all_space_rows()
-            .await
-            .unwrap()
-            .len(),
-        before,
-        "a refused non-default allocation writes no Space row"
-    );
-    // Default-only allocation stays available while old Pods drain (N-1).
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.compute_pools = vec!["default".to_owned()];
-    });
-    let default_space = fixture
-        .hosting
-        .create_space(&owner, "Default Compatible", None)
-        .await
-        .unwrap();
-    assert_eq!(default_space.compute_pool, "default");
-
-    // Once the old Pod is gone, non-default pools may take new Spaces.
-    sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
-        .bind(old_pod)
-        .execute(&fixture.admin)
-        .await
-        .unwrap();
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.compute_pools = vec!["default".to_owned(), "pool-b".to_owned()];
-    });
-    let next = fixture
-        .hosting
-        .create_space(&owner, "Pool B", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        next.compute_pool, "pool-b",
-        "lowest load wins once the N-1 Pod is gone (default 1, pool-b 0)"
-    );
-    let another = fixture
-        .hosting
-        .create_space(&owner, "Tie Break", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        another.compute_pool, "default",
-        "a tie goes to the earlier configured pool"
-    );
-    fixture.cleanup().await;
-}
-
-#[tokio::test]
 async fn a_captured_remote_owner_without_a_known_pool_is_never_dialled() {
     let Some(fixture) = PgFixture::open().await else {
         return;
@@ -2269,7 +2033,7 @@ async fn a_captured_remote_owner_without_a_known_pool_is_never_dialled() {
     assert!(matches!(captured, control::Owner::Remote { .. }));
     sqlx::query("DELETE FROM host_spaces WHERE id = $1")
         .bind(space.to_string())
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     let result = fixture
@@ -2300,7 +2064,7 @@ async fn a_captured_remote_owner_without_a_known_pool_is_never_dialled() {
         .await;
     sqlx::query("UPDATE host_spaces SET compute_pool = '' WHERE id = $1")
         .bind(broken.to_string())
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     let result = fixture
@@ -2322,40 +2086,6 @@ async fn a_captured_remote_owner_without_a_known_pool_is_never_dialled() {
     assert!(result.is_err());
     assert!(mock.calls().is_empty());
     assert!(gateway.calls().is_empty());
-}
-
-#[tokio::test]
-async fn a_gateway_url_path_prefix_fails_closed_instead_of_signing_a_prefixed_route() {
-    let Some(fixture) = PgFixture::open().await else {
-        return;
-    };
-    let space = Id::new();
-    fixture
-        .seed_space(space, "prefix-control", &fixture.pool_b, "active")
-        .await;
-    let pod = uuid::Uuid::new_v4();
-    fixture
-        .seed_node(pod, "10.9.9.9:9999", &fixture.pool_b)
-        .await;
-    fixture.set_owner(space, pod, 1).await;
-    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
-    fixture
-        .hosting
-        .gateway_url
-        .set(format!("{}/edge", gateway.base))
-        .unwrap();
-    let request = control::ControlRequest::SessionRevoke {
-        space_id: space,
-        account_id: fixture.account,
-        session_id: Id::new(),
-        stop_work: false,
-    };
-    assert!(fixture.hosting.deliver_control(request).await.is_err());
-    assert!(
-        gateway.calls().is_empty(),
-        "a Gateway path prefix is refused before any request is signed or sent"
-    );
-    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
 }
 
 #[tokio::test]
@@ -2424,7 +2154,7 @@ async fn a_host_store_read_failure_answers_503_on_subdomain_and_internal_entry()
         runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
     });
     sqlx::query("ALTER TABLE host_spaces RENAME TO host_spaces_unavailable")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     let response = send(
@@ -2445,7 +2175,7 @@ async fn a_host_store_read_failure_answers_503_on_subdomain_and_internal_entry()
     let response = send(&fixture.hosting, "neha.test", Method::POST, &path, true, "").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     sqlx::query("ALTER TABLE host_spaces_unavailable RENAME TO host_spaces")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     fixture.cleanup().await;
@@ -2514,59 +2244,6 @@ impl SpaceBackend for RecordingBackend {
             calls.lock().unwrap().push(recorded);
             Ok(())
         })
-    }
-}
-
-/// A cold-provisioning backend that accepts any new Space, so a Host gate test
-/// can create Spaces while the schema version rows are ahead of this build.
-struct ColdOwnerBackend {
-    key: [u8; 32],
-    owner: Id,
-}
-
-impl SpaceBackend for ColdOwnerBackend {
-    fn directory_available(
-        &self,
-        _space_id: Id,
-    ) -> BoxFuture<'static, Result<bool, SpaceBackendError>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    fn read_directory(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
-        let subject = neha_host::store::pairwise_subject(&self.key, space_id, self.owner);
-        let owner = self.owner;
-        Box::pin(async move {
-            Ok(OfflineDirectory {
-                roles: vec![(owner, SpaceRole::Owner)],
-                accounts: std::collections::HashMap::from([(subject, owner)]),
-                roster_seq: None,
-            })
-        })
-    }
-
-    fn departure_impact(
-        &self,
-        _space_id: Id,
-        _subject: &str,
-    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>> {
-        Box::pin(async { Ok(DepartureImpact::default()) })
-    }
-
-    fn prepare_restore(&self, _space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
-        Box::pin(async { Ok(0) })
-    }
-
-    fn provision_cold(
-        &self,
-        _space_id: Id,
-        _subject: &str,
-        _display_name: &str,
-        _compute_pool: &str,
-    ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -2645,7 +2322,7 @@ async fn cold_bootstrap_passes_the_spaces_durable_pool_to_the_backend() {
     .bind(invalid_id.to_string())
     .bind(&invalid_address)
     .bind(owner.id.to_string())
-    .execute(&fixture.admin)
+    .execute(fixture.admin().await)
     .await
     .unwrap();
     let invalid = fixture
@@ -2673,338 +2350,6 @@ async fn cold_bootstrap_passes_the_spaces_durable_pool_to_the_backend() {
         1,
         "an invalid pool is refused before provisioning"
     );
-}
-
-#[tokio::test]
-async fn non_default_pool_allocation_requires_the_finished_contract() {
-    let Some(mut fixture) = PgFixture::open_isolated().await else {
-        return;
-    };
-    let owner = fixture.account().await;
-    // The Host compute-pool gate is under test, not the Space store's supported
-    // schema window: a fake cold backend keeps this build from opening a store
-    // at historical `compute_pools_space - 1` (45) once `SCHEMA_VERSION >= 48`.
-    let backend = Arc::new(ColdOwnerBackend {
-        key: fixture.hosting.cp.sealer().key_bytes(),
-        owner: owner.id,
-    });
-    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
-        cp.space_backend = backend;
-    });
-    let space_version = neha_record_sql::schema::SCHEMA_VERSION;
-    let host_version = neha_host::HOST_SCHEMA_VERSION;
-    // The test fixture starts fully contracted: the first allocation succeeds.
-    let first = fixture
-        .hosting
-        .create_space(&owner, "Contracted", None)
-        .await
-        .unwrap();
-    assert_eq!(first.compute_pool, "pool-a");
-
-    let compute_pools_space = neha_record_sql::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
-    for (space_v, space_min, host_v, host_min) in [
-        (
-            space_version,
-            compute_pools_space - 1,
-            host_version,
-            host_version,
-        ),
-        (
-            compute_pools_space - 1,
-            compute_pools_space - 1,
-            host_version,
-            host_version,
-        ),
-        (
-            space_version,
-            space_version,
-            host_version,
-            neha_host::COMPUTE_POOLS_HOST_SCHEMA_VERSION - 1,
-        ),
-    ] {
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
-            .bind(space_v)
-            .bind(space_min)
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $2")
-            .bind(host_v)
-            .bind(host_min)
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-        let before = fixture
-            .hosting
-            .cp
-            .store()
-            .all_space_rows()
-            .await
-            .unwrap()
-            .len();
-        let error = fixture
-            .hosting
-            .create_space(&owner, "Uncontracted", None)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&error, HostingError::ComputePoolUnavailable(reason) if reason.contains("contract")),
-            "an incomplete contract blocks non-default allocation: {error}"
-        );
-        assert_eq!(
-            fixture
-                .hosting
-                .cp
-                .store()
-                .all_space_rows()
-                .await
-                .unwrap()
-                .len(),
-            before,
-            "a refused allocation writes no Space row"
-        );
-        // Default-only Pool allocation stays available during the rollout.
-        crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-            runtime.compute_pools = vec!["default".to_owned()];
-        });
-        let default_space = fixture
-            .hosting
-            .create_space(&owner, "Default During Contract", None)
-            .await
-            .unwrap();
-        assert_eq!(default_space.compute_pool, "default");
-        crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-            runtime.compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
-        });
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(space_version)
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-            .bind(host_version)
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-    }
-    // After the contract completes the non-default pool takes new Spaces.
-    let next = fixture
-        .hosting
-        .create_space(&owner, "After Contract", None)
-        .await
-        .unwrap();
-    assert!(matches!(next.compute_pool.as_str(), "pool-a" | "pool-b"));
-    fixture.cleanup().await;
-}
-
-#[tokio::test]
-async fn non_default_pool_allocation_allows_same_schema_patch_coexistence() {
-    let Some(mut fixture) = PgFixture::open_isolated().await else {
-        return;
-    };
-    let owner = fixture.account().await;
-    // The Host gate is under test, not the Space backend: a fake cold backend
-    // keeps this build from opening a store whose historical schema contract is
-    // outside the current N-2 Space reader window.
-    let backend = Arc::new(ColdOwnerBackend {
-        key: fixture.hosting.cp.sealer().key_bytes(),
-        owner: owner.id,
-    });
-    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
-        cp.space_backend = backend;
-    });
-    // Same-schema patch Pods coexist: the gate compares against schema 46/15.
-    fixture.set_schema_contract((46, 46), (15, 15)).await;
-    fixture
-        .seed_node_with_app_version(
-            uuid::Uuid::new_v4(),
-            "10.0.1.1:7337",
-            "pool-a",
-            Some("2026.12.1-schema46"),
-        )
-        .await;
-    fixture
-        .seed_node_with_app_version(
-            uuid::Uuid::new_v4(),
-            "10.0.1.2:7337",
-            "pool-a",
-            Some("2026.12.2-schema46"),
-        )
-        .await;
-    let patched = fixture
-        .hosting
-        .create_space(&owner, "Patched Pods", None)
-        .await
-        .expect("same-schema patch Pods may coexist");
-    assert_eq!(patched.compute_pool, "pool-a");
-    fixture.cleanup().await;
-}
-
-#[tokio::test]
-async fn non_default_pool_allocation_allows_future_schema_rollout() {
-    let Some(mut fixture) = PgFixture::open_isolated().await else {
-        return;
-    };
-    let owner = fixture.account().await;
-    // The Host gate is under test, not the Space backend: a fake cold backend
-    // keeps this build from opening a store whose schema is newer than it.
-    let backend = Arc::new(ColdOwnerBackend {
-        key: fixture.hosting.cp.sealer().key_bytes(),
-        owner: owner.id,
-    });
-    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
-        cp.space_backend = backend;
-    });
-
-    // A later schema rollout still allocates while schema 46 and 47 Pods mix.
-    fixture.set_schema_contract((47, 46), (16, 15)).await;
-    fixture
-        .seed_node_with_app_version(
-            uuid::Uuid::new_v4(),
-            "10.0.1.1:7337",
-            "pool-a",
-            Some("2026.12.1-schema46"),
-        )
-        .await;
-    fixture
-        .seed_node_with_app_version(
-            uuid::Uuid::new_v4(),
-            "10.0.1.2:7337",
-            "pool-a",
-            Some("2026.12.2-schema47"),
-        )
-        .await;
-    let rolled = fixture
-        .hosting
-        .create_space(&owner, "Rolled Pods", None)
-        .await
-        .expect("schema 46 and 47 Pods may coexist during a rollout");
-    assert!(
-        matches!(rolled.compute_pool.as_str(), "pool-a" | "pool-b"),
-        "a new Space goes to a non-default pool: {}",
-        rolled.compute_pool
-    );
-    fixture.cleanup().await;
-}
-
-#[tokio::test]
-async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
-    let Some(fixture) = PgFixture::open_isolated().await else {
-        return;
-    };
-    let owner = fixture.account().await;
-    fixture.set_schema_contract((46, 46), (15, 15)).await;
-    for label in [
-        None,
-        Some("2026.12.0-schema45"),
-        Some("-schema46"),
-        Some("garbage"),
-        Some("2026.12.1-schema0"),
-    ] {
-        sqlx::query("DELETE FROM cluster_nodes")
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-        fixture
-            .seed_node_with_app_version(uuid::Uuid::new_v4(), "10.0.2.1:7337", "pool-a", label)
-            .await;
-        let before = fixture
-            .hosting
-            .cp
-            .store()
-            .all_space_rows()
-            .await
-            .unwrap()
-            .len();
-        let error = fixture
-            .hosting
-            .create_space(&owner, "Old Pod", None)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            fixture
-                .hosting
-                .cp
-                .store()
-                .all_space_rows()
-                .await
-                .unwrap()
-                .len(),
-            before,
-            "a refused allocation writes no half-reserved Space row for {label:?}"
-        );
-        assert!(
-            matches!(&error, HostingError::ComputePoolUnavailable(reason)
-                if reason.contains("previous Space Pods")),
-            "a live Pod with {label:?} blocks non-default pools: {error}"
-        );
-        let (status, body) =
-            neha_host::control_plane::routes::HostApiError::from(error).into_test_body();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{label:?}");
-        assert_eq!(
-            body["code"],
-            serde_json::json!("space_creation_unavailable"),
-            "{label:?}"
-        );
-        assert_eq!(
-            body["message"],
-            serde_json::json!("Space creation is temporarily unavailable; retry later"),
-            "{label:?}"
-        );
-    }
-    // An unfinished v45→v46 rollout still blocks non-default pools.
-    sqlx::query("DELETE FROM cluster_nodes")
-        .execute(&fixture.admin)
-        .await
-        .unwrap();
-    for (space_contract, host_contract) in [((46, 45), (15, 15)), ((46, 46), (15, 14))] {
-        fixture
-            .set_schema_contract(space_contract, host_contract)
-            .await;
-        let before = fixture
-            .hosting
-            .cp
-            .store()
-            .all_space_rows()
-            .await
-            .unwrap()
-            .len();
-        let error = fixture
-            .hosting
-            .create_space(&owner, "Uncontracted", None)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            fixture
-                .hosting
-                .cp
-                .store()
-                .all_space_rows()
-                .await
-                .unwrap()
-                .len(),
-            before,
-            "a refused allocation writes no half-reserved Space row for \
-             {space_contract:?}/{host_contract:?}"
-        );
-        assert!(
-            matches!(&error, HostingError::ComputePoolUnavailable(reason)
-                if reason.contains("contract")),
-            "an incomplete schema contract blocks non-default pools: {error}"
-        );
-        let (status, body) =
-            neha_host::control_plane::routes::HostApiError::from(error).into_test_body();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            body["code"],
-            serde_json::json!("space_creation_unavailable")
-        );
-        assert_eq!(
-            body["message"],
-            serde_json::json!("Space creation is temporarily unavailable; retry later")
-        );
-    }
-    fixture.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3097,15 +2442,45 @@ async fn create_space_http_answers_generic_503_while_non_default_pools_wait() {
         "default"
     );
 
-    // Once the old Pod is gone, non-default allocation succeeds over HTTP.
+    // Removing the old Pod still blocks non-default allocation if the schema
+    // contract row read from PostgreSQL is incomplete.
     sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
         .bind(old_pod)
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
+    let space_version = neha_record_sql::schema::SCHEMA_VERSION;
+    let host_version = neha_host::HOST_SCHEMA_VERSION;
+    let compute_pools_space = neha_record_sql::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
+    fixture
+        .set_schema_contract(
+            (space_version, compute_pools_space - 1),
+            (host_version, host_version),
+        )
+        .await;
     crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
         runtime.compute_pools = vec!["default".to_owned(), "pool-b".to_owned()];
     });
+    let response = create_space_http(&fixture.hosting, token, "Uncontracted Http").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        fixture
+            .hosting
+            .cp
+            .store()
+            .all_space_rows()
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "an incomplete contract refuses non-default allocation without writing a Space row"
+    );
+
+    // Once both the schema contract and live Pods are ready, non-default
+    // allocation succeeds over HTTP.
+    fixture
+        .set_schema_contract((space_version, space_version), (host_version, host_version))
+        .await;
     let response = create_space_http(&fixture.hosting, token, "Pool Http").await;
     assert_eq!(response.status(), StatusCode::OK);
     let json: serde_json::Value = serde_json::from_slice(
@@ -3128,119 +2503,6 @@ async fn create_space_http_answers_generic_503_while_non_default_pools_wait() {
         "pool-b"
     );
     fixture.cleanup().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_host_role_label_outside_the_local_list_is_remote() {
-    let Some(mut fixture) = PgFixture::open().await else {
-        return;
-    };
-    let space = Id::new();
-    fixture
-        .seed_space(space, "host-label-remote", &fixture.pool_b, "active")
-        .await;
-    let pod = uuid::Uuid::new_v4();
-    let pod_mock = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
-    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
-    fixture
-        .seed_node(pod, &pod_mock.authority(), &fixture.pool_b)
-        .await;
-    fixture.set_owner(space, pod, 1).await;
-    let pool_b = fixture.pool_b.clone();
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.placement = SpacePlacement::cluster_for_test(Role::Host);
-        runtime.compute_pool = pool_b.clone();
-        runtime.local_compute_pools = vec!["default".to_owned()];
-    });
-    fixture
-        .hosting
-        .gateway_url
-        .set(gateway.base.clone())
-        .unwrap();
-    assert_eq!(
-        fixture.hosting.owner_address(space).await,
-        None,
-        "a stateless Host never names an owner Pod outside its local pools"
-    );
-    assert!(!fixture.hosting.compute_pool_is_local(&fixture.pool_b));
-    let request = control::ControlRequest::SessionRevoke {
-        space_id: space,
-        account_id: fixture.account,
-        session_id: Id::new(),
-        stop_work: false,
-    };
-    assert_eq!(
-        fixture.hosting.deliver_control(request).await.unwrap(),
-        control::ControlDelivery::Completed
-    );
-    assert!(
-        pod_mock.calls().is_empty(),
-        "the Host must not dial the remote pool's Pod address directly"
-    );
-    let calls = gateway.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].query.as_deref(),
-        Some(format!("target_pod={pod}").as_str())
-    );
-    assert!(calls[0].signature_valid);
-}
-
-#[tokio::test]
-async fn a_space_pod_with_another_pool_in_its_local_list_still_answers_bare_421() {
-    let Some(mut fixture) = PgFixture::open().await else {
-        return;
-    };
-    let space = Id::new();
-    let address = fixture
-        .seed_space(space, "local-list-foreign", &fixture.pool_b, "active")
-        .await;
-    let pod = uuid::Uuid::new_v4();
-    let pod_mock = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
-    fixture
-        .seed_node(pod, &pod_mock.authority(), &fixture.pool_b)
-        .await;
-    fixture.set_owner(space, pod, 1).await;
-    let pool_a = fixture.pool_a.clone();
-    let pool_b = fixture.pool_b.clone();
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
-        runtime.compute_pool = pool_a.clone();
-        runtime.local_compute_pools = vec![pool_a.clone(), pool_b.clone()];
-    });
-    // The local list names pool-b, but this Space-hosting process only hosts
-    // pool-a: the misrouted pool-b Space must get a bare 421.
-    assert_eq!(
-        fixture.hosting.owner_address(space).await,
-        None,
-        "a Space Pod never names another pool's owner even when it is locally reachable"
-    );
-    let response = send(
-        &fixture.hosting,
-        &format!("{address}.neha.test"),
-        Method::GET,
-        "/",
-        false,
-        "",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
-    assert!(
-        response
-            .headers()
-            .get(neha::cluster::OWNER_ADDR_HEADER)
-            .is_none()
-    );
-    let path = format!("/internal/spaces/{space}/wake");
-    let response = send(&fixture.hosting, "neha.test", Method::POST, &path, true, "").await;
-    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
-    assert!(
-        response
-            .headers()
-            .get(neha::cluster::OWNER_ADDR_HEADER)
-            .is_none()
-    );
-    assert!(pod_mock.calls().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

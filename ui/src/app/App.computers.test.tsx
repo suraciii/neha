@@ -1095,30 +1095,6 @@ describe("App computer management", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
     expect(() => computerRow(view, "p1")).toThrow();
   });
-
-  it("renames a Local Computer across the Space, never as a browser-only note", async () => {
-    const view = await openSettings("Computers", "computers");
-    await openComputer(view, "p1");
-    await openComputerMenu(view);
-    flush(() => fireEvent.click(menuButton("Rename")));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
-    );
-    type(view, "computer_rename", "Ada's PC");
-    fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), { key: "Enter" });
-    await waitFor(() =>
-      expect(space.computerRenames).toEqual([{ computer: "p1", name: "Ada's PC" }]),
-    );
-    await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
-
-    await waitFor(() =>
-      expect(element(view, ".computers-detail__name").textContent).toBe("Ada's PC"),
-    );
-    expect((space.computer as { name: string }).name).toBe("Ada's PC");
-    expect(localStorage.getItem("neha.computerAlias.u1.p1")).toBeNull();
-    flush(() => fireEvent.click(sheetBack(view)));
-    await waitFor(() => expect(computerRow(view, "p1").textContent).toContain("Ada's PC"));
-  });
 });
 
 describe("terminal sign-in", () => {

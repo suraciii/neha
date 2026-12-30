@@ -19,6 +19,10 @@ fn production_runtime_timers_match_the_documented_budgets() {
         RuntimeTimers::PRODUCTION.password_hash_params,
         neha_host::password::PasswordHashParams::PRODUCTION
     );
+    #[cfg(any(test, feature = "test-support"))]
+    const {
+        assert!(!RuntimeTimers::PRODUCTION.fast_sqlite_for_test);
+    }
     {
         assert_eq!(
             RuntimeTimers::PRODUCTION.member_provision_wait,
@@ -43,7 +47,9 @@ fn production_runtime_timers_match_the_documented_budgets() {
 #[tokio::test]
 async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let mut hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -85,7 +91,9 @@ async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
 #[tokio::test]
 async fn the_control_plane_seam_reaches_the_running_runtime() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -138,7 +146,9 @@ async fn deployment_with_space_and_multi(
     multi_space: bool,
 ) -> (tempfile::TempDir, Arc<Hosting>, HostSpace) {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1030,7 +1040,9 @@ async fn a_stop_interleaved_with_the_expiry_watcher_enqueues_nothing() {
 #[tokio::test]
 async fn a_stop_refuses_a_late_default_space_activation() {
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1503,7 +1515,9 @@ async fn readiness_answers_503_while_draining_and_liveness_stays_ok() {
     use tower::ServiceExt as _;
 
     let directory = tempfile::tempdir().unwrap();
-    let store = HostStore::open(directory.path()).await.unwrap();
+    let store = HostStore::open_fast_for_test(directory.path())
+        .await
+        .unwrap();
     let hosting = Hosting::for_test(
         Config {
             root: directory.path().to_path_buf(),
@@ -1547,7 +1561,9 @@ async fn space_role_serves_pod_healthz_and_readyz_across_address_modes() {
     let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
     for multi_space in [false, true] {
         let directory = tempfile::tempdir().unwrap();
-        let store = HostStore::open(directory.path()).await.unwrap();
+        let store = HostStore::open_fast_for_test(directory.path())
+            .await
+            .unwrap();
         let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),
@@ -1824,7 +1840,9 @@ async fn dispatch_gates_internal_and_single_origin_metrics_by_placement() {
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let store = HostStore::open(directory.path()).await.unwrap();
+        let store = HostStore::open_fast_for_test(directory.path())
+            .await
+            .unwrap();
         let mut hosting = Hosting::for_test(
             Config {
                 root: directory.path().to_path_buf(),

@@ -16,7 +16,7 @@ const SELF = "test/test-architecture.test.js";
 // Permanent exceptions with explicit rationale:
 // - Preload scripts execute in Electron's isolated renderer preload context and
 //   run inside a sandboxed VM in tests to verify the contextBridge boundary.
-const PERMANENT_PRELOAD_VM_FILES = ["test/preload-channels.test.js", "test/preload.test.js"];
+const PERMANENT_PRELOAD_VM_FILES = ["test/preload.test.js"];
 // - `updater-nsis.test.js` imports third-party `electron-updater/out/NsisUpdater`,
 //   which calls `require("electron")` internally without a DI seam.
 const PERMANENT_MODULE_LOAD_FILES = ["test/updater-nsis.test.js"];

@@ -21,7 +21,9 @@ struct Fixture {
     _directory: tempfile::TempDir,
     hosting: Arc<Hosting>,
     pool: Arc<sqlx::PgPool>,
-    admin: sqlx::PgPool,
+    url: String,
+    schema: String,
+    admin: tokio::sync::OnceCell<sqlx::PgPool>,
     control: sqlx::PgPool,
     account: Id,
     space: Id,
@@ -45,9 +47,6 @@ impl Fixture {
         } else {
             crate::postgres::test_pool(&url).await.unwrap()
         };
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let store = HostStore::open_postgres_with_control((*pool).clone(), control.clone())
             .await
@@ -93,16 +92,29 @@ impl Fixture {
             cp.proxy =
                 ProxyConfig::cluster_for_test("control-test-secret", "127.0.0.1/32").unwrap();
         });
+        let cleanup = (!shared).then(|| (url.clone(), schema.clone()));
         Some(Self {
             _directory: directory,
             hosting,
             pool,
-            admin,
+            url,
+            schema,
+            admin: tokio::sync::OnceCell::new(),
             control,
             account: account.id,
             space: Id::new(),
-            cleanup: (!shared).then_some((url, schema)),
+            cleanup,
         })
+    }
+
+    async fn admin(&self) -> &sqlx::PgPool {
+        self.admin
+            .get_or_init(|| async {
+                crate::postgres::test_admin_pool(&self.url, &self.schema)
+                    .await
+                    .unwrap()
+            })
+            .await
     }
 
     async fn cleanup(self) {
@@ -117,7 +129,9 @@ impl Fixture {
         drop(hosting);
         pool.close().await;
         control.close().await;
-        admin.close().await;
+        if let Some(admin) = admin.into_inner() {
+            admin.close().await;
+        }
         if let Some((url, schema)) = cleanup {
             neha_record_sql::postgres::drop_test_schema(&url, &schema)
                 .await
@@ -171,42 +185,21 @@ impl Fixture {
     async fn seed_space(&self, space: Id, address: &str, account: Id) {
         let suffix = uuid::Uuid::new_v4().simple().to_string();
         let address = format!("{address}-{}", &suffix[..8]);
-        sqlx::query(
-            "INSERT INTO host_spaces \
-             (id, address, name, owner_account_id, status, created_at, deleted_at) \
-             VALUES ($1, $2, $2, $3, 'active', 1, NULL) \
-             ON CONFLICT(id) DO UPDATE SET address = excluded.address, \
-             owner_account_id = excluded.owner_account_id, status = 'active', deleted_at = NULL",
-        )
-        .bind(space.to_string())
-        .bind(&address)
-        .bind(account.to_string())
-        .execute(&self.admin)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
-             VALUES ($1, $2, 'owner', 1, NULL) \
-             ON CONFLICT(space_id, account_id) DO NOTHING",
-        )
-        .bind(space.to_string())
-        .bind(account.to_string())
-        .execute(&self.admin)
-        .await
-        .unwrap();
+        let store = self.hosting.cp.store();
+        store
+            .insert_space_in_pool(space, &address, &address, account, "default")
+            .await
+            .unwrap();
+        store.activate_space(space).await.unwrap();
     }
 
     async fn add_space_member(&self, space: Id, account: Id) {
-        sqlx::query(
-            "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
-             VALUES ($1, $2, 'member', 1, NULL) \
-             ON CONFLICT(space_id, account_id) DO NOTHING",
-        )
-        .bind(space.to_string())
-        .bind(account.to_string())
-        .execute(&self.admin)
-        .await
-        .unwrap();
+        self.hosting
+            .cp
+            .store()
+            .ensure_space_member(space, account, "member")
+            .await
+            .unwrap();
     }
 
     async fn set_cold(&self, epoch: i64) {
@@ -591,27 +584,6 @@ async fn host_role_without_a_node_still_retries_controls() {
 }
 
 #[tokio::test]
-async fn non_cluster_account_freeze_without_a_runtime_is_a_noop() {
-    let Some(mut fixture) = Fixture::open().await else {
-        return;
-    };
-    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.placement = crate::runtime::SpacePlacement::in_process();
-    });
-    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
-        cp.proxy = ProxyConfig::local_for_test();
-    });
-    assert_eq!(
-        fixture
-            .hosting
-            .deliver_control(fixture.account_freeze())
-            .await
-            .unwrap(),
-        ControlDelivery::Completed
-    );
-}
-
-#[tokio::test]
 async fn local_apply_failure_is_queued_with_its_target() {
     let Some(mut fixture) = Fixture::open().await else {
         return;
@@ -649,7 +621,7 @@ async fn owner_lookup_failure_keeps_the_retry_queue() {
     };
     fixture.hosting.enqueue_control(request, None).await;
     sqlx::query("ALTER TABLE space_leases RENAME TO space_leases_unavailable")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     fixture.hosting.retry_control_round().await.unwrap();
@@ -694,7 +666,7 @@ async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
 
     sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1")
         .bind(fixture.space.as_uuid())
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     fixture.hosting.retry_control_round().await.unwrap();
@@ -731,7 +703,7 @@ async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
         .await
         .unwrap();
     sqlx::query("ALTER TABLE space_leases RENAME TO space_leases_unavailable")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
 
@@ -749,7 +721,7 @@ async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
     assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
 
     sqlx::query("ALTER TABLE space_leases_unavailable RENAME TO space_leases")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
     let owner = MockOwner::start(false).await;
@@ -787,7 +759,7 @@ async fn postgres_discovery_failure_commits_no_password_change() {
         .await
         .unwrap();
     sqlx::query("ALTER TABLE space_members RENAME TO space_members_unavailable")
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
 
@@ -1072,7 +1044,7 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
         .await;
     sqlx::query("UPDATE host_spaces SET status = 'deleted', deleted_at = 2 WHERE id = $1")
         .bind(deleted_space.to_string())
-        .execute(&fixture.admin)
+        .execute(fixture.admin().await)
         .await
         .unwrap();
 

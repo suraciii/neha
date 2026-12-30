@@ -17,7 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse as _;
 use neha::id::Id;
 use neha_space::home::Home;
-use neha_space::{Running, ServerError, start_with_worker_config};
+use neha_space::{Running, ServerError};
 use neha_supervisor_client::test_support::FakeSupervisor;
 use serde_json::json;
 
@@ -55,14 +55,13 @@ pub(crate) async fn start(home: Home, port: u16) -> Result<Running, ServerError>
     const WAIT: Duration = Duration::from_secs(10);
     let deadline = Instant::now() + WAIT;
     loop {
-        match neha_space::start(home.clone(), port).await {
+        match neha_space::test_support::server::start_fast_for_test(home.clone(), port).await {
             Err(ServerError::HomeLock(neha_space::HomeLockError::Busy))
                 if Instant::now() < deadline =>
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Ok(running) => {
-                running.apply_fast_test_timings_for_test();
                 return Ok(running);
             }
             Err(error) => return Err(error),
@@ -79,14 +78,18 @@ pub(crate) async fn start_with_loopback_push(
     const WAIT: Duration = Duration::from_secs(10);
     let deadline = Instant::now() + WAIT;
     loop {
-        match neha_space::test_support::server::start_with_loopback_push(home.clone(), port).await {
+        match neha_space::test_support::server::start_fast_with_loopback_push_for_test(
+            home.clone(),
+            port,
+        )
+        .await
+        {
             Err(ServerError::HomeLock(neha_space::HomeLockError::Busy))
                 if Instant::now() < deadline =>
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Ok(running) => {
-                running.apply_fast_test_timings_for_test();
                 return Ok(running);
             }
             Err(error) => return Err(error),
@@ -298,7 +301,7 @@ pub(crate) async fn worker_running_with_supervisor(
     tokio::task::JoinHandle<()>,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let running = start_with_worker_config(
+    let running = neha_space::test_support::server::start_fast_with_worker_config_for_test(
         test_home(directory.path()),
         0,
         Some(

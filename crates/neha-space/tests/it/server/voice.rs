@@ -427,6 +427,7 @@ async fn deepgram_nova_session(mut socket: WebSocket, state: SttState) {
                             .into(),
                         ))
                         .await;
+                    let _ = socket.close().await;
                     break;
                 }
                 audio = true;
@@ -519,6 +520,7 @@ async fn deepgram_flux_session(mut socket: WebSocket, state: SttState) {
                                 .into(),
                             ))
                             .await;
+                        let _ = socket.close().await;
                         break;
                     }
                 }
@@ -5469,7 +5471,10 @@ async fn streaming_only_dictation_fails_immediately_when_live_session_drops() {
         .send(start_frame(provider, model, None, None, false))
         .await;
     expect_ready(&mut dictate, "nova-3", true).await;
-    dictate.send_pcm(&dictate_pcm(400)).await;
+    // Send a single 20 ms (640-byte) PCM frame: `fail_mid` drops the live
+    // session on the first audio frame, so sending a multi-frame burst would
+    // race the server's immediate error+close with trailing client writes.
+    dictate.send_pcm(&dictate_pcm(20)).await;
     // No Finish is sent: the disconnect during Recording itself reports the
     // recoverable error instead of letting the listener record for 130 s.
     let (code, message, recoverable) = expect_error(&mut dictate).await;
@@ -5512,7 +5517,9 @@ async fn streaming_only_dictation_reports_a_drop_after_early_finals_during_recor
         .send(start_frame(provider, model, None, None, false))
         .await;
     expect_ready(&mut dictate, "flux-general-en", true).await;
-    dictate.send_pcm(&dictate_pcm(400)).await;
+    // Send a single 20 ms (640-byte) PCM frame so no trailing binary frames
+    // race the server's immediate error+close after the early final + drop.
+    dictate.send_pcm(&dictate_pcm(20)).await;
     loop {
         match dictate.next().await.expect("the early segment preview") {
             VoiceDictateServerFrame::Partial { text } if text == "first part" => break,

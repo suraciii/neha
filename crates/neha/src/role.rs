@@ -107,6 +107,12 @@ mod tests {
 
     #[test]
     fn a_missing_role_reads_as_member() {
-        assert_eq!(Role::default(), Role::Member);
+        #[derive(serde::Deserialize)]
+        struct Record {
+            #[serde(default)]
+            role: Role,
+        }
+        let parsed: Record = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.role, Role::Member);
     }
 }
