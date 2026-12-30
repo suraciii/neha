@@ -5,8 +5,10 @@
 //
 // The real daemon needs a macOS/Windows DSH Computer Use helper for real app
 // previews, which Linux CI does not have; this fixture proves the production
-// components at desktop/phone widths, light/dark, en/zh, and the lightbox
-// interaction. Evidence goes to --evidence-dir (outside the repository).
+// components at five representative viewport/theme/locale combinations
+// (1440 light en, 1440 dark zh, 390 light en, 390 dark zh, 320 light en) and
+// the lightbox interaction. Evidence goes to --evidence-dir (outside the
+// repository).
 //
 // Usage: node scripts/e2e/computer-use-preview.mjs --evidence-dir /tmp/neha-cu-evidence
 import { execFileSync } from "node:child_process";
@@ -20,7 +22,9 @@ const repository = resolve(fileURLToPath(new URL(".", import.meta.url)), "../.."
 const args = process.argv.slice(2);
 const evidenceArg = args.indexOf("--evidence-dir");
 const evidence = resolve(
-  evidenceArg >= 0 && args[evidenceArg + 1] ? args[evidenceArg + 1] : "/tmp/neha-computer-use-evidence",
+  evidenceArg >= 0 && args[evidenceArg + 1]
+    ? args[evidenceArg + 1]
+    : "/tmp/neha-computer-use-evidence",
 );
 if (evidence.startsWith(repository)) {
   throw new Error("--evidence-dir must be outside the repository");
@@ -41,12 +45,21 @@ const dist = mkdtempSync(join(tmpdir(), "neha-computer-use-dist-"));
 let server;
 let browser;
 try {
-  execFileSync("pnpm", ["--dir", "ui", "exec", "vite", "build", "--config", "vite.browser.config.ts"], {
-    cwd: repository,
-    env: { ...process.env, NEHA_BROWSER_GATE_DIST: dist },
-    stdio: "pipe",
-  });
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".jpg": "image/jpeg" };
+  execFileSync(
+    "pnpm",
+    ["--dir", "ui", "exec", "vite", "build", "--config", "vite.browser.config.ts"],
+    {
+      cwd: repository,
+      env: { ...process.env, NEHA_BROWSER_GATE_DIST: dist },
+      stdio: "pipe",
+    },
+  );
+  const types = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".jpg": "image/jpeg",
+  };
   server = createServer((request, response) => {
     const clean = (request.url ?? "/").split("?")[0];
     const filePath = join(dist, clean === "/" ? "browser/computer-use.html" : clean);
@@ -82,21 +95,37 @@ try {
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error)));
     await page.route("**/api/runs/r1/window-previews/w1", (route) =>
-      route.fulfill({ status: 200, contentType: "image/jpeg", body: previewBody("NEHA_PREVIEW_IMAGE_W1") }),
+      route.fulfill({
+        status: 200,
+        contentType: "image/jpeg",
+        body: previewBody("NEHA_PREVIEW_IMAGE_W1"),
+      }),
     );
     await page.route("**/api/runs/r1/window-previews/w2", (route) =>
-      route.fulfill({ status: 200, contentType: "image/jpeg", body: previewBody("NEHA_PREVIEW_IMAGE_W2") }),
+      route.fulfill({
+        status: 200,
+        contentType: "image/jpeg",
+        body: previewBody("NEHA_PREVIEW_IMAGE_W2"),
+      }),
     );
-    await page.goto(`${base}/browser/computer-use.html?theme=${theme}&lang=${lang}`, { waitUntil: "networkidle" });
+    await page.goto(`${base}/browser/computer-use.html?theme=${theme}&lang=${lang}`, {
+      waitUntil: "networkidle",
+    });
     await page.waitForTimeout(600);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     );
     const previews = await page.locator('[data-case="previews"] img').count();
     const chips = await page.locator('[data-case="chip"] .activity__preview-chip').count();
-    const userActive = (await page.locator('[data-case="user-active"]').innerText()).replace(/\s+/g, " ").trim();
-    const local = (await page.locator('[data-case="control-local"]').innerText()).replace(/\s+/g, " ").trim();
-    const hosted = (await page.locator('[data-case="control-hosted"]').innerText()).replace(/\s+/g, " ").trim();
+    const userActive = (await page.locator('[data-case="user-active"]').innerText())
+      .replace(/\s+/g, " ")
+      .trim();
+    const local = (await page.locator('[data-case="control-local"]').innerText())
+      .replace(/\s+/g, " ")
+      .trim();
+    const hosted = (await page.locator('[data-case="control-hosted"]').innerText())
+      .replace(/\s+/g, " ")
+      .trim();
     const shot = join(evidence, `computer-use-${label}.png`);
     await page.screenshot({ path: shot, fullPage: true });
     results[label] = { overflow, previews, chips, errors, userActive, local, hosted, shot };
@@ -104,15 +133,29 @@ try {
   }
   // The lightbox opens from the first preview and Escape closes it.
   {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "en-US" });
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: "light",
+      locale: "en-US",
+    });
     const page = await context.newPage();
     await page.route("**/api/runs/r1/window-previews/w1", (route) =>
-      route.fulfill({ status: 200, contentType: "image/jpeg", body: previewBody("NEHA_PREVIEW_IMAGE_W1") }),
+      route.fulfill({
+        status: 200,
+        contentType: "image/jpeg",
+        body: previewBody("NEHA_PREVIEW_IMAGE_W1"),
+      }),
     );
     await page.route("**/api/runs/r1/window-previews/w2", (route) =>
-      route.fulfill({ status: 200, contentType: "image/jpeg", body: previewBody("NEHA_PREVIEW_IMAGE_W2") }),
+      route.fulfill({
+        status: 200,
+        contentType: "image/jpeg",
+        body: previewBody("NEHA_PREVIEW_IMAGE_W2"),
+      }),
     );
-    await page.goto(`${base}/browser/computer-use.html?theme=light&lang=en-US`, { waitUntil: "networkidle" });
+    await page.goto(`${base}/browser/computer-use.html?theme=light&lang=en-US`, {
+      waitUntil: "networkidle",
+    });
     await page.locator('[data-case="previews"] .activity__preview').first().click();
     await page.waitForTimeout(400);
     const opened = await page.locator('[role="dialog"]').count();
@@ -138,7 +181,10 @@ try {
           value.local.length > 0 &&
           value.hosted.length > 0,
       );
-  writeFileSync(join(evidence, "computer-use-visual.json"), `${JSON.stringify(results, null, 2)}\n`);
+  writeFileSync(
+    join(evidence, "computer-use-visual.json"),
+    `${JSON.stringify(results, null, 2)}\n`,
+  );
   process.stdout.write(`${JSON.stringify({ ok, evidence, results }, null, 2)}\n`);
   if (!ok) process.exitCode = 1;
 } finally {
