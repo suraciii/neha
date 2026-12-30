@@ -25,6 +25,12 @@
   .approval {
     min-width: 0;
     padding: var(--sp-4);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    overflow-wrap: anywhere;
+    container-type: inline-size;
+    container-name: card;
+    scroll-margin-block: 132px 24px;
   }
 
   /* The Bot's picture stands beside the question it asks. */
@@ -32,7 +38,8 @@
   .approval__head {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
+    gap: var(--gap-cluster);
+    min-width: 0;
   }
 
   .approval__head .bav {
@@ -46,6 +53,7 @@
 
   .approval__settings {
     flex: none;
+    margin-top: calc(-1 * var(--sp-1));
   }
 
   .approval__head h2 {
@@ -53,7 +61,7 @@
     font-size: var(--text-md);
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
-    line-height: 1.4;
+    line-height: 20px;
     /* A server names its own tool, and the name can be long: the heading wraps
      it inside the card instead of widening the page. */
     overflow-wrap: anywhere;
@@ -70,13 +78,13 @@
     margin: var(--gap-detail) 0 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
   .approval__quote .icon {
     flex: none;
-    margin-top: 2px;
+    margin-top: calc(var(--sp-1) / 2);
     color: var(--ink-4);
   }
 
@@ -86,15 +94,17 @@
   .approval__computer {
     display: inline-flex;
     align-items: center;
+    gap: var(--gap-detail);
     max-width: 100%;
-    margin: 6px 0 0;
-    padding: 2px 8px;
+    min-height: var(--h-badge);
+    margin: var(--gap-detail) 0 0;
+    padding: calc(var(--sp-1) / 2) var(--sp-2);
     border-radius: var(--r-pill);
     background: var(--sunken);
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-weight: 500;
-    line-height: 1.4;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
@@ -102,15 +112,17 @@
    in the Space's own words; this line says the tool is not a built-in one. */
 
   .approval__source {
-    margin: 4px 0 0;
+    margin: var(--gap-detail) 0 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    line-height: 20px;
   }
 
-  /* The action's quiet 1-line fact row plus foldable raw detail block. */
+  /* The expanded command toolbar and foldable raw detail block. Low-risk cards
+   show only the quiet disclosure until the reader asks for the command. */
 
   .approval__action {
-    margin-top: var(--gap-item);
+    margin-top: var(--sp-3);
     min-width: 0;
   }
 
@@ -118,20 +130,78 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--gap-cluster);
+    gap: var(--gap-detail);
     min-width: 0;
   }
 
   .approval__fact {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
     min-width: 0;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    font-weight: 500;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
   .approval__fact-cwd {
-    color: var(--ink-4);
+    color: var(--ink-3);
+  }
+
+  .approval__command-tools {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .approval__command-tools button,
+  .approval__toggle {
+    padding-inline: var(--sp-2);
+  }
+
+  .approval__command-tools .icon-btn {
+    padding: 0;
+  }
+
+  .approval__command-tools .approval__toggle {
+    position: relative;
+  }
+
+  .approval__command-tools .approval__toggle::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: -3px;
+    width: 1px;
+    height: 14px;
+    background: var(--line);
+    transform: translateY(-50%);
+  }
+
+  .approval__toggle {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 20px;
+  }
+
+  .approval__disclosure {
+    margin-top: var(--gap-detail);
+  }
+
+  .approval__disclosure .approval__toggle {
+    padding-inline: 0 var(--sp-2);
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .approval__disclosure + .approval__actions {
+    margin-top: var(--gap-detail);
   }
 
   .approval__details--collapsed {
@@ -139,21 +209,80 @@
   }
 
   .approval__summary {
-    margin: var(--gap-cluster) 0 0;
-    padding: var(--sp-2) var(--sp-3);
+    min-width: 0;
+    margin: var(--gap-detail) 0 0;
+    padding: var(--sp-3);
     border-radius: var(--r-md);
     background: var(--sunken);
     color: var(--ink-2);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    line-height: 1.55;
+    font-weight: 400;
+    line-height: 20px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+    font-variant-ligatures: none;
+  }
+
+  .approval__steps {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap-cluster);
+    margin: var(--gap-detail) 0 0;
+    padding: var(--sp-3);
+    padding-inline-start: var(--sp-2);
+    white-space: normal;
+    list-style: none;
+  }
+
+  .approval__step {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    column-gap: var(--sp-3);
+    align-items: start;
+    min-width: 0;
+  }
+
+  .approval__step::before {
+    content: attr(data-n);
+    color: var(--ink-3);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    font-size: var(--text-sm);
+    line-height: 20px;
+    user-select: none;
+  }
+
+  .approval__step code {
+    min-width: 0;
+    padding-inline-start: 2ch;
+    text-indent: -2ch;
+    font: inherit;
+    font-variant-ligatures: none;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
-  .approval__toggle {
-    flex: none;
+  .approval__step b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .approval__step--separator code,
+  .approval__operator {
+    color: var(--ink-3);
+  }
+
+  .approval__operator {
+    white-space: nowrap;
+  }
+
+  .approval__copy-error {
+    margin-top: var(--sp-2);
+    color: var(--ink-2);
     font-size: var(--text-sm);
+    line-height: 20px;
   }
 
   /* The directory the action lands in, spelled as the Space recorded it. */
@@ -162,43 +291,50 @@
     margin: var(--gap-detail) 0 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
-  /* The cautions the action carries, one chip each. */
+  /* The true risk facts the action carries, one warning strip each. */
 
   .approval__cautions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--gap-cluster);
-    margin: var(--gap-item) 0 0;
+    min-width: 0;
+    margin: var(--sp-3) 0 0;
     padding: 0;
     list-style: none;
   }
 
   .approval__caution {
     display: inline-flex;
-    align-items: center;
-    max-width: 100%;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
     padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--r-pill);
-    background: var(--attention-soft);
-    color: var(--attention);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
     font-size: var(--text-sm);
     font-weight: 500;
-    line-height: 1.35;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
+  .approval__caution .icon {
+    margin-top: calc(var(--sp-1) / 2);
+  }
+
   .approval__caution--danger {
+    border: 1px solid var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 72%, var(--danger-line));
     background: var(--danger-soft);
     color: var(--danger);
   }
 
-  .approval__caution--host {
-    background: var(--sunken);
-    color: var(--ink-2);
-    font-family: var(--font-mono);
+  .approval__caution--host code {
+    font: 500 var(--text-sm) / 20px var(--font-mono);
   }
 
   /* What an Always allow covers. The scope can be a long directory, so it wraps
@@ -211,23 +347,66 @@
     background: var(--sunken);
     color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
   .approval__reason {
-    margin: var(--gap-cluster) 0 0;
     min-width: 0;
+    margin: var(--gap-cluster) 0 0;
     color: var(--ink-2);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
-  /* Auto review had no usable model and fell back to human confirmation: a
-     quiet status line, not an error. */
-  .approval__unavailable {
+  .approval__action + .approval__cautions,
+  .approval__action + .approval__reason,
+  .approval__cautions + .approval__reason {
+    margin-top: var(--sp-3);
+  }
+
+  .approval__review-paused {
+    margin-top: var(--gap-cluster);
+  }
+
+  .approval__review-label {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 20px;
+  }
+
+  .approval__review-paused blockquote {
+    margin: var(--gap-detail) 0 0 var(--sp-5);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    text-wrap: balance;
+    unicode-bidi: isolate;
+    overflow-wrap: anywhere;
+  }
+
+  .approval__review-status {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: var(--sp-3) 0 0;
+    color: var(--warning);
+    font-size: var(--text-sm);
     font-weight: 500;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+  }
+
+  .approval__review-status .icon {
+    margin-top: calc(var(--sp-1) / 2);
   }
 
   .approval__actions {
@@ -235,8 +414,8 @@
     align-items: center;
     flex-wrap: wrap;
     gap: var(--gap-cluster);
-    margin-top: var(--gap-item);
-    padding-top: var(--gap-item);
+    margin-top: var(--sp-3);
+    padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
   }
 
@@ -248,9 +427,27 @@
     max-width: 100%;
     height: auto;
     min-height: var(--h-ctl-sm);
-    padding-block: var(--sp-1);
+    padding: 0 var(--sp-4);
+    border-radius: var(--r-md);
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .approval__deny {
+    border-color: var(--ink-4);
+    background: transparent;
+    color: var(--ink-2);
+  }
+
+  .approval__deny:hover:not(:disabled) {
+    border-color: var(--ink-3);
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .approval .btn:active:not(:disabled),
+  .approval .icon-btn:active:not(:disabled) {
+    transform: none;
   }
 
   /* The answer the User gave, in place of the actions. */
@@ -258,24 +455,19 @@
   .approval__outcome {
     display: flex;
     align-items: center;
-    gap: var(--gap-cluster);
+    gap: var(--gap-detail);
     min-width: 0;
-    margin: var(--gap-item) 0 0;
-    padding-top: var(--gap-item);
-    border-top: 1px solid var(--line);
-    color: var(--accent-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: var(--ink);
     font-size: var(--text-sm);
     font-weight: 500;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
-  .approval__outcome--denied {
-    color: var(--danger);
-  }
-
-  /* An offer that ended without an answer. It is quiet, not a failure: nothing
-   ran, and the reader takes no answer from here. */
-
+  .approval__outcome--denied,
   .approval__outcome--expired {
     color: var(--ink-3);
   }
@@ -286,10 +478,11 @@
   .approval__stack {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
-    padding-top: 10px;
+    flex-wrap: nowrap;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin-top: var(--sp-3);
+    padding-top: var(--sp-2);
     border-top: 1px solid var(--line-soft);
   }
 
@@ -298,12 +491,30 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .approval__stack .icon-btn {
+    border-color: var(--ink-4);
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .approval__stack .icon-btn:disabled {
+    border-color: transparent;
+    background: var(--sunken);
+    color: var(--ink-4);
+  }
+
+  .approval__stack-allow {
+    margin-left: var(--gap-detail);
+    padding-inline: var(--sp-3);
   }
 
   /* A settled approval collapses to one quiet row with on-demand details. */
 
   .approval--settled {
-    padding: var(--sp-3) var(--sp-4);
+    padding: var(--sp-2) var(--sp-4);
   }
 
   .approval__settled-row {
@@ -322,15 +533,13 @@
     min-width: 0;
   }
 
-  .approval--settled .approval__outcome {
-    margin: 0;
-    padding: 0;
-    border-top: 0;
+  .approval__settled-row .approval__outcome {
     flex: none;
+    white-space: nowrap;
   }
 
   .approval__settled-sep {
-    color: var(--ink-4);
+    color: var(--ink-3);
     font-size: var(--text-sm);
   }
 
@@ -338,20 +547,95 @@
     min-width: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.4;
+    line-height: 20px;
     overflow-wrap: anywhere;
   }
 
+  .approval__settled-row .approval__toggle {
+    padding-inline-end: var(--sp-1);
+  }
+
   .approval__settled-details {
-    margin-top: var(--gap-cluster);
-    padding-top: var(--gap-cluster);
-    border-top: 1px solid var(--line-soft);
+    margin-top: var(--sp-2);
+    padding-block: var(--sp-2);
+    border-top: 1px solid var(--line);
+  }
+
+  .approval__settled-details .approval__fact-row {
+    margin-bottom: var(--sp-2);
+  }
+
+  .approval__settled-details .approval__computer {
+    margin: 0;
+  }
+
+  .approval__settled-details .approval__summary {
+    margin-top: var(--sp-2);
+  }
+
+  @container card (width < 440px) {
+    .approval__fact .icon {
+      display: none;
+    }
+
+    .approval__command-tools {
+      gap: calc(var(--gap-detail) / 2);
+    }
+
+    .approval__command-tools button {
+      padding-inline: var(--sp-1);
+    }
+
+    .approval__summary.approval__steps {
+      padding-inline: var(--sp-2) var(--sp-3);
+    }
+
+    .approval__step {
+      column-gap: var(--gap-detail);
+    }
+
+    .approval__stack-allow {
+      padding-inline: var(--sp-2);
+    }
   }
 
   @media (max-width: 900px) {
     /* A waiting card's controls meet the touch floor on a phone. */
+    .approval {
+      border-radius: var(--r-card-phone);
+      padding: var(--sp-3);
+    }
+
+    .approval--settled {
+      padding: var(--sp-1) var(--sp-3);
+    }
+
+    .approval__settings {
+      margin-top: calc(-1 * (var(--sp-1) + var(--sp-1) / 2));
+    }
+
     .approval__stack .btn {
       min-height: var(--h-ctl-md);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .approval__review-status,
+    .approval__review-label,
+    .approval__caution,
+    .approval__summary {
+      border: 1px solid ButtonText !important;
+      box-shadow: none;
+    }
+
+    .approval__review-status,
+    .approval__review-label {
+      padding: var(--sp-1);
+      border-radius: var(--r-sm);
+    }
+
+    .approval__deny {
+      border: 1px solid ButtonText;
     }
   }
 
@@ -924,16 +1208,9 @@
     }
   }
 
-  /* Approval actions can carry long policy labels. Questions instead keep
-     one row of short actions below their full-width choices. */
+  /* Narrow cards keep the two decisions side by side; a long policy label
+     wraps inside its own button rather than turning every action into a bar. */
   @container (max-width: 440px) {
-    .approval:not(.question) .approval__actions {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .approval:not(.question) .approval__actions .btn {
-      width: 100%;
-    }
     .credential__row {
       flex-wrap: wrap;
     }

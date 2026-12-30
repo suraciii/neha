@@ -20,6 +20,7 @@ import {
   readApprovalExpandDetails,
   rememberApprovalExpandDetails,
   shouldShowDetailsByDefault,
+  splitShellCommandSteps,
   visibleApprovalCautions,
   visibleExternalHosts,
 } from "@/shared/lib/chat";
@@ -331,6 +332,107 @@ describe("approvals", () => {
     } as unknown as RecordEvent;
     delete (olderAudience.data as Record<string, unknown>).review_unavailable;
     expect(approvalAudience(olderAudience)).not.toHaveProperty("review_unavailable");
+  });
+
+  it("carries review_failed from a live event or audience projection", () => {
+    const event = {
+      seq: "12",
+      kind: "neha.approval.requested",
+      version: 2,
+      at: "2026-01-01T00:00:12.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        approval: "a12",
+        run: "r12",
+        bot: "b1",
+        chat: "h1",
+        action: "act12",
+        tool: "shell",
+        summary: "shell: ls",
+        reason: "rule",
+        review_failed: true,
+      },
+    } as unknown as RecordEvent;
+    expect(approvalRequested(event)).toMatchObject({ review_failed: true });
+    const older = {
+      ...event,
+      data: { ...(event.data as Record<string, unknown>) },
+    } as unknown as RecordEvent;
+    delete (older.data as Record<string, unknown>).review_failed;
+    expect(approvalRequested(older)).not.toHaveProperty("review_failed");
+
+    const audience = {
+      ...event,
+      data: {
+        approval: "a12",
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        summary: "shell: ls",
+        reason: "rule",
+        cautions: [],
+        waiting_on: "u1",
+        decided: null,
+        can_answer: true,
+        review_failed: true,
+      },
+    } as unknown as RecordEvent;
+    expect(approvalAudience(audience)).toMatchObject({ review_failed: true });
+    const olderAudience = {
+      ...audience,
+      data: { ...(audience.data as Record<string, unknown>) },
+    } as unknown as RecordEvent;
+    delete (olderAudience.data as Record<string, unknown>).review_failed;
+    expect(approvalAudience(olderAudience)).not.toHaveProperty("review_failed");
+  });
+
+  it("splits shell command display steps only at top-level boundaries", () => {
+    expect(splitShellCommandSteps("git status --short && git diff --stat")).toEqual([
+      "git status --short &&",
+      "git diff --stat",
+    ]);
+    expect(splitShellCommandSteps("gh pr view 1619; gh pr checks 1619")).toEqual([
+      "gh pr view 1619;",
+      "gh pr checks 1619",
+    ]);
+    expect(splitShellCommandSteps("git branch --show-current\ngit log --oneline -3")).toEqual([
+      "git branch --show-current",
+      "git log --oneline -3",
+    ]);
+    expect(
+      splitShellCommandSteps(
+        "cd repo && git status --short | head -20 && echo '--- PR ---' && gh pr view 1 2>&1 | head -40",
+      ),
+    ).toEqual([
+      "cd repo &&",
+      "git status --short | head -20 &&",
+      "echo '--- PR ---' &&",
+      "gh pr view 1 2>&1 | head -40",
+    ]);
+    // Redirections and quoted separators stay inside their step.
+    expect(splitShellCommandSteps("echo 'a && b' > out.txt && echo \"c; d\"")).toEqual([
+      "echo 'a && b' > out.txt &&",
+      'echo "c; d"',
+    ]);
+    expect(splitShellCommandSteps("echo 'a; b'")).toEqual(["echo 'a; b'"]);
+  });
+
+  it("falls back to the complete command when display splitting is uncertain", () => {
+    for (const command of [
+      "echo 'unterminated && ls",
+      'echo "unterminated; ls',
+      "cat <<EOF\nbody\nEOF",
+      "echo $(ls && pwd)",
+      "echo `ls && pwd`",
+      "(cd repo && make)",
+      "echo a\\;b && ls",
+      "echo a &",
+      "echo a &&",
+      "echo a # comment && ls",
+    ]) {
+      expect(splitShellCommandSteps(command), command).toEqual([command]);
+    }
   });
 
   it("finds the directory a path sits in", () => {

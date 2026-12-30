@@ -1338,6 +1338,7 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
             "reason": "rule",
             "ambiguous": true,
             "review_reason": "the rule asked",
+            "review_failed": true,
             "cwd": "/private",
             "cautions": [],
             "acting": fixture.member,
@@ -1354,6 +1355,7 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
     assert_eq!(member.data["arguments"]["command"], "printf private");
     assert_eq!(member.data["ambiguous"], json!(true));
     assert_eq!(member.data["review_reason"], json!("the rule asked"));
+    assert_eq!(member.data["review_failed"], json!(true));
     assert!(member.data.get("chat").is_none());
 
     let mut read_only = full_view(&fixture.state, fixture.admin, &requested);

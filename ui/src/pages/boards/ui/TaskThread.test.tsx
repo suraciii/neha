@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Commands, Computer, Message, TaskView } from "@/shared/api";
+import type { Account, Approval, Bot, Commands, Computer, Message, TaskView } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import TaskThread from "./TaskThread";
 
@@ -43,10 +43,21 @@ const messages = [
   message("m3", ""),
 ];
 
-function threadCommands(list: Message[] = messages): Commands {
-  const command = vi.fn(async (name: string) => {
+function threadCommands(
+  list: Message[] = messages,
+  approvals: Approval[] = [],
+  decideGate?: () => Promise<void>,
+): Commands {
+  const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
     if (name === "conversation_read") return { messages: list, has_more: false };
-    if (name === "approval_list" || name === "question_list") return [];
+    if (name === "approval_list") return approvals;
+    if (name === "question_list") return [];
+    if (name === "approval_decide") {
+      if (decideGate) await decideGate();
+      const card = approvals.find((known) => known.approval === args?.approval);
+      if (card) card.decided = args?.allow === true;
+      return {};
+    }
     return {};
   });
   return { command } as unknown as Commands;
@@ -115,10 +126,16 @@ interface ThreadOptions {
   computers?: Computer[];
   onOpenBotComputerSettings?: (botId: string) => void;
   onOpenComputers?: () => void;
+  approvals?: Approval[];
+  soloOwner?: boolean;
+  archived?: boolean;
+  canPost?: boolean;
+  decideGate?: () => Promise<void>;
 }
 
 function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
-  const commands = threadCommands(list);
+  const approvals = (options.approvals ?? []).map((card) => ({ ...card }));
+  const commands = threadCommands(list, approvals, options.decideGate);
   const command = commands.command as unknown as ReturnType<typeof vi.fn>;
   const view = render(() => (
     <TaskThread
@@ -137,9 +154,9 @@ function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
       events={() => 0}
       pageEvents={0}
       soloLocal
-      soloOwner
-      archived={false}
-      canPost
+      soloOwner={options.soloOwner ?? true}
+      archived={options.archived ?? false}
+      canPost={options.canPost ?? true}
       tasks={[]}
       titles={{}}
       tasksError={null}
@@ -154,7 +171,7 @@ function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
       onChanged={() => {}}
     />
   ));
-  return { view, commands, command };
+  return { view, commands, command, approvals };
 }
 
 // jsdom has no matchMedia; this stands in as a narrow phone viewport.
@@ -269,6 +286,174 @@ describe("TaskThread message copy", () => {
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("Review ready for launch (https://example.com/)."),
     );
+  });
+});
+
+function approvalFixture(id: string, overrides: Partial<Approval> = {}): Approval {
+  return {
+    approval: id,
+    run: "r1",
+    bot: "b1",
+    chat: "g1",
+    thread: "m1",
+    action: `action-${id}`,
+    step: 1,
+    tool: "shell",
+    arguments: { command: "git status", summary: "Check status" },
+    summary: "shell: git status",
+    reason: "rule",
+    rule: "r1",
+    path_style: "posix",
+    acting: "u1",
+    decided: null,
+    expires_at: null,
+    cautions: [],
+    seq: "1",
+    ...overrides,
+  };
+}
+
+function approvalDecisions(command: ReturnType<typeof vi.fn>): Array<Record<string, unknown>> {
+  return command.mock.calls
+    .filter(([name]) => name === "approval_decide")
+    .map(([, args]) => args as Record<string, unknown>);
+}
+
+describe("TaskThread approval stack", () => {
+  it("offers Allow all only on a solo unarchived Board whose whole stack is bulk-answerable", async () => {
+    const solo = renderThread(messages, {
+      approvals: [approvalFixture("a1"), approvalFixture("a2")],
+    });
+    await waitFor(() => expect(solo.view.getByRole("button", { name: "Allow all" })).toBeTruthy());
+    expect(solo.view.getByText("1 of 2")).toBeTruthy();
+    flush(() => fireEvent.click(solo.view.getByRole("button", { name: "Next approval" })));
+    expect(solo.view.getByText("2 of 2")).toBeTruthy();
+    solo.view.unmount();
+
+    const shared = renderThread(messages, {
+      approvals: [approvalFixture("a1"), approvalFixture("a2")],
+      soloOwner: false,
+    });
+    await waitFor(() =>
+      expect(shared.view.getByText("A rule you set asks before this action.")).toBeTruthy(),
+    );
+    expect(shared.view.queryByRole("button", { name: "Allow all" })).toBeNull();
+    shared.view.unmount();
+
+    const archived = renderThread(messages, {
+      approvals: [approvalFixture("a1"), approvalFixture("a2")],
+      archived: true,
+    });
+    await waitFor(() =>
+      expect(archived.view.getByText("A rule you set asks before this action.")).toBeTruthy(),
+    );
+    expect(archived.view.queryByRole("button", { name: "Allow all" })).toBeNull();
+    archived.view.unmount();
+
+    const draft = renderThread(messages, {
+      approvals: [
+        approvalFixture("a1"),
+        approvalFixture("draft", {
+          outgoing_draft: {
+            source: "email",
+            kind: "email",
+            values: { to: "ada@example.com", subject: "Update", body: "Hello" },
+            binding: {
+              flags: { to: "--to", subject: "--subject", body: "--body" },
+              keys: { to: "to", subject: "subject", body: "body" },
+            },
+          },
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(draft.view.getByText("A rule you set asks before this action.")).toBeTruthy(),
+    );
+    expect(draft.view.queryByRole("button", { name: "Allow all" })).toBeNull();
+    draft.view.unmount();
+
+    const dangerous = renderThread(messages, {
+      approvals: [
+        approvalFixture("a1"),
+        approvalFixture("rm", {
+          arguments: { command: "rm -rf build/cache", summary: "清理旧缓存" },
+          summary: "shell: rm -rf build/cache",
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(dangerous.view.getByText("A rule you set asks before this action.")).toBeTruthy(),
+    );
+    expect(dangerous.view.queryByRole("button", { name: "Allow all" })).toBeNull();
+  });
+
+  it("bulk-allows only waiting cards, skips an already denied card, and disables repeats while submitting", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let opened = false;
+    const run = renderThread(messages, {
+      approvals: [
+        approvalFixture("denied", { decided: false }),
+        approvalFixture("a1"),
+        approvalFixture("a2"),
+      ],
+      decideGate: () => {
+        if (opened) return Promise.resolve();
+        return gate;
+      },
+    });
+    await waitFor(() => expect(run.view.getByRole("button", { name: "Allow all" })).toBeTruthy());
+    const allowAll = run.view.getByRole("button", { name: "Allow all" }) as HTMLButtonElement;
+    flush(() => fireEvent.click(allowAll));
+    await waitFor(() => expect(approvalDecisions(run.command)).toHaveLength(1));
+    expect(approvalDecisions(run.command)[0]).toMatchObject({
+      approval: "a1",
+      allow: true,
+      lasting: false,
+    });
+    expect(
+      (run.view.getByRole("button", { name: "Allow all" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    flush(() => fireEvent.click(run.view.getByRole("button", { name: "Allow all" })));
+    expect(approvalDecisions(run.command)).toHaveLength(1);
+    opened = true;
+    release();
+    await waitFor(() => expect(approvalDecisions(run.command)).toHaveLength(2));
+    expect(approvalDecisions(run.command)[1]).toMatchObject({
+      approval: "a2",
+      allow: true,
+      lasting: false,
+    });
+    expect(approvalDecisions(run.command).some((call) => call.approval === "denied")).toBe(false);
+  });
+
+  it("keeps a denied card denied when the next cards in the stack are bulk-allowed", async () => {
+    const run = renderThread(messages, {
+      approvals: [approvalFixture("a1"), approvalFixture("a2"), approvalFixture("a3")],
+    });
+    await waitFor(() => expect(run.view.getByRole("button", { name: "Deny" })).toBeTruthy());
+    flush(() => fireEvent.click(run.view.getByRole("button", { name: "Deny" })));
+    await waitFor(() =>
+      expect(approvalDecisions(run.command)).toEqual([
+        expect.objectContaining({ approval: "a1", allow: false, lasting: false }),
+      ]),
+    );
+    await waitFor(() => expect(run.view.getByRole("button", { name: "Allow all" })).toBeTruthy());
+    await waitFor(() => expect(run.view.getByText("1 of 2")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        (run.view.getByRole("button", { name: "Allow all" }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    flush(() => fireEvent.click(run.view.getByRole("button", { name: "Allow all" })));
+    await waitFor(() => expect(approvalDecisions(run.command)).toHaveLength(3));
+    expect(approvalDecisions(run.command)).toEqual([
+      expect.objectContaining({ approval: "a1", allow: false, lasting: false }),
+      expect.objectContaining({ approval: "a2", allow: true, lasting: false }),
+      expect.objectContaining({ approval: "a3", allow: true, lasting: false }),
+    ]);
   });
 });
 

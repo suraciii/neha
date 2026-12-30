@@ -111,6 +111,7 @@ impl RunRecorder<'_, '_> {
             AutoReviewOutcome::Ask {
                 reason,
                 review_unavailable,
+                review_failed,
             } => Ok(Some(
                 self.write_review_card(
                     step,
@@ -120,6 +121,7 @@ impl RunRecorder<'_, '_> {
                     handoff,
                     reason.as_deref(),
                     review_unavailable,
+                    review_failed,
                 )
                 .await?,
             )),
@@ -169,6 +171,7 @@ impl RunRecorder<'_, '_> {
             AutoReviewOutcome::Ask {
                 reason,
                 review_unavailable,
+                review_failed,
             } => Ok(Some(
                 self.write_review_card(
                     step,
@@ -178,6 +181,7 @@ impl RunRecorder<'_, '_> {
                     handoff,
                     reason.as_deref(),
                     review_unavailable,
+                    review_failed,
                 )
                 .await?,
             )),
@@ -196,6 +200,7 @@ impl RunRecorder<'_, '_> {
         handoff: bool,
         reason: Option<&str>,
         review_unavailable: bool,
+        review_failed: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
         let (bot, computer, path_style) = {
             let state = self
@@ -220,6 +225,7 @@ impl RunRecorder<'_, '_> {
             path_style: Some(path_style),
             review_reason: reason.map(str::to_owned),
             review_unavailable,
+            review_failed,
             ..ApprovalCardDraft::new(
                 bot,
                 computer,

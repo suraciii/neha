@@ -1,7 +1,7 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Approval, RecordEvent } from "@/shared/api";
+import type { Approval } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { drain, element, openChat, record, renderApp, useView, type View } from "@/test/view";
@@ -657,6 +657,7 @@ describe("App with approvals", () => {
       // One card at a time, and the named one is the card on screen.
       await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
       const named = element<HTMLElement>(view, '[data-approval="a2"]');
+      flush(() => fireEvent.click(within(named).getByRole("button", { name: "View details" })));
       expect(named.querySelector(".approval__summary")?.textContent).toBe("notes.txt");
       // The page brings the named Card into view, not the earlier one.
       await waitFor(() => expect(scrolled).toContain("a2"));
@@ -881,9 +882,11 @@ describe("App with approvals", () => {
     // Answering the middle card leaves the reader on the card that followed
     // it, not back at the first one.
     press(view, "Allow once");
-    await waitFor(() =>
-      expect(element(view, '[data-approval="a3"] .approval__summary').textContent).toBe("three"),
-    );
+    await waitFor(() => expect(element(view, '[data-approval="a3"]')).toBeTruthy());
+    const third = element<HTMLElement>(view, '[data-approval="a3"]');
+    const reveal = within(third).queryByRole("button", { name: "View details" });
+    if (reveal) flush(() => fireEvent.click(reveal));
+    expect(third.querySelector("pre")?.textContent).toBe("three");
     expect(place(view)).toBe("2 of 2");
   });
 

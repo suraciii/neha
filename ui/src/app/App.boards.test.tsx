@@ -1739,8 +1739,9 @@ describe("a standalone Board", () => {
     ];
     const view = await openBoardTask();
     await waitFor(() =>
-      expect(document.querySelectorAll(".task-dialog__requests .approval")).toHaveLength(2),
+      expect(document.querySelectorAll(".task-dialog__requests .approval")).toHaveLength(1),
     );
+    expect(within(document.body).getByText("1 of 2")).toBeTruthy();
 
     flush(() => fireEvent.click(button(view, "Allow once")));
     await waitFor(() =>
@@ -1751,6 +1752,7 @@ describe("a standalone Board", () => {
         "Allowed once",
       ),
     );
+    await waitFor(() => expect(document.querySelector('[data-approval="a2"]')).toBeTruthy());
     expect(document.querySelectorAll(".task-dialog__requests .approval")).toHaveLength(2);
     await drain();
     flush(() => fireEvent.click(button(view, "Deny")));
@@ -1880,7 +1882,7 @@ describe("a standalone Board", () => {
     ];
     const view = await openBoardTask();
     await waitFor(() =>
-      expect(document.querySelectorAll(".task-dialog__requests .approval")).toHaveLength(2),
+      expect(document.querySelectorAll(".task-dialog__requests .approval")).toHaveLength(1),
     );
 
     // Another client answers both; the Space's waiting list no longer carries

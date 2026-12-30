@@ -228,6 +228,7 @@ impl RunRecorder<'_, '_> {
         }
         let mut review_reason = None;
         let mut review_unavailable = false;
+        let mut review_failed = false;
         let mut review_card = false;
         let would_ask = !allowed;
         // A tainted Run's first read from a new Server is review-only under Auto:
@@ -286,6 +287,7 @@ impl RunRecorder<'_, '_> {
                 AutoReviewOutcome::Ask {
                     reason,
                     review_unavailable: unavailable,
+                    review_failed: failed,
                 } => {
                     if review_only {
                         allowed = false;
@@ -293,6 +295,7 @@ impl RunRecorder<'_, '_> {
                     }
                     review_reason = reason;
                     review_unavailable = unavailable;
+                    review_failed = failed;
                 }
             }
         }
@@ -325,6 +328,7 @@ impl RunRecorder<'_, '_> {
                 lasting_scope,
                 review_reason,
                 review_unavailable,
+                review_failed,
                 outgoing_draft,
             },
             self.reasoning_redactor,
@@ -612,6 +616,7 @@ impl RunRecorder<'_, '_> {
         // Standard and runs the call, while a consequential card fails closed.
         let mut review_reason = None;
         let mut review_unavailable = false;
+        let mut review_failed = false;
         if reviewable {
             match run_auto_review(
                 &self.log,
@@ -700,9 +705,11 @@ impl RunRecorder<'_, '_> {
                 AutoReviewOutcome::Ask {
                     reason,
                     review_unavailable: unavailable,
+                    review_failed: failed,
                 } => {
                     review_reason = reason;
                     review_unavailable = unavailable;
+                    review_failed = failed;
                 }
             }
         }
@@ -725,6 +732,7 @@ impl RunRecorder<'_, '_> {
                 lasting_scope,
                 review_reason,
                 review_unavailable,
+                review_failed,
                 outgoing_draft: None,
             },
             self.reasoning_redactor,
@@ -773,6 +781,7 @@ struct McpApprovalCardParams<'a> {
     lasting_scope: Option<ApprovalScope>,
     review_reason: Option<String>,
     review_unavailable: bool,
+    review_failed: bool,
     outgoing_draft: Option<neha::record::OutgoingDraft>,
 }
 
@@ -796,6 +805,7 @@ async fn build_mcp_approval_draft(
         path_style: Some(neha::folder::PathStyle::Posix),
         review_reason: params.review_reason,
         review_unavailable: params.review_unavailable,
+        review_failed: params.review_failed,
         outgoing_draft: params.outgoing_draft,
         ..ApprovalCardDraft::new(
             params.bot,
@@ -1061,6 +1071,7 @@ mod mcp_outgoing_lookup_tests {
                 lasting_scope: None,
                 review_reason: None,
                 review_unavailable: false,
+                review_failed: false,
                 outgoing_draft: None,
             },
             Some(&redactor),
@@ -1087,6 +1098,7 @@ mod mcp_outgoing_lookup_tests {
                 lasting_scope: None,
                 review_reason: None,
                 review_unavailable: false,
+                review_failed: false,
                 outgoing_draft: None,
             },
             Some(&redactor),

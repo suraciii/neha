@@ -502,6 +502,13 @@ review_reason?: string,
  */
 review_unavailable?: boolean,
 /**
+ * Whether Auto review was selected but the reviewer did not finish
+ * (for example it timed out or errored), so the card asks the User.
+ *
+ * A record written before the marker existed reads as false.
+ */
+review_failed?: boolean,
+/**
  * The editable outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft, };

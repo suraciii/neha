@@ -418,6 +418,10 @@ pub struct ApprovalCardFull {
     /// the card fell back to the User's confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_unavailable: bool,
+    /// Whether Auto review was selected but the reviewer did not finish, so
+    /// the card asks the User.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_failed: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

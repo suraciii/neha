@@ -506,6 +506,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     review_reason: Option<String> = "Default::default",
     review_context: Option<ApprovalReviewContext> = "Default::default",
     review_unavailable: bool = "Default::default",
+    review_failed: bool = "Default::default",
     outgoing_draft: Option<neha::record::OutgoingDraft> = "Default::default",
     decided_outgoing_draft: Option<neha::record::OutgoingDraftValues> = "Default::default",
     expired: bool = "Default::default",

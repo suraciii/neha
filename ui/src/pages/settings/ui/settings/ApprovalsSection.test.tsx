@@ -180,10 +180,6 @@ function boxWithTitle(view: ReturnType<typeof renderSection>, title: string): HT
   return box;
 }
 
-function modeButton(view: ReturnType<typeof renderSection>, label: string) {
-  return view.getByRole("button", { name: `Approval mode: ${label}` });
-}
-
 function openDialog(): HTMLElement {
   return within(document.body).getByRole("alertdialog");
 }
@@ -205,7 +201,7 @@ async function pick(
 }
 
 async function chooseMode(view: ReturnType<typeof renderSection>, label: string) {
-  await pick(view, /^Approval mode: /, label);
+  flush(() => fireEvent.click(view.getByRole("radio", { name: label })));
 }
 
 beforeEach(() => {
@@ -229,29 +225,80 @@ describe("ApprovalsSection mode and payment", () => {
     expect(view.getByRole("heading", { name: "Approvals" })).toBeTruthy();
     expect(view.getByRole("heading", { name: "General" })).toBeTruthy();
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: /^Approval mode: / })));
-    await waitFor(() => expect(within(document.body).getAllByRole("menuitemradio").length).toBe(3));
-    const options = within(document.body).getAllByRole("menuitemradio") as HTMLElement[];
-    expect(options.map((option) => option.textContent?.trim())).toEqual([
-      "Standard",
-      "Auto review",
-      "Minimal prompts",
-    ]);
-    flush(() =>
-      fireEvent.click(within(document.body).getByRole("menuitemradio", { name: "Auto review" })),
-    );
+    const options = view.getAllByRole("radio") as HTMLInputElement[];
+    expect(options.map((option) => option.value)).toEqual(["standard", "auto", "never_ask"]);
+    expect(
+      ["Standard", "Auto review", "Minimal prompts"].map((name) =>
+        view.getByRole("radio", { name }).getAttribute("value"),
+      ),
+    ).toEqual(["standard", "auto", "never_ask"]);
+    expect(
+      view.getByText(
+        "Routine reads and sandbox work run directly; asks before sending, changing settings, or unapproved local actions.",
+      ),
+    ).toBeTruthy();
+    expect(
+      view.getByText(
+        "A model checks actions against your request—allowing routine ones and asking you when unsure.",
+      ),
+    ).toBeTruthy();
+    expect(
+      view.getByText(
+        "Skip routine prompts in your own chats and personal spaces; explicit rules and high-risk boundaries still ask.",
+      ),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("radio", { name: "Auto review" })));
     await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("auto"));
-    await waitFor(() => expect(modeButton(view, "Auto review")).toBeTruthy());
-    expect(view.getByText("Neha decides whether to confirm.")).toBeTruthy();
+    await waitFor(() =>
+      expect((view.getByRole("radio", { name: "Auto review" }) as HTMLInputElement).checked).toBe(
+        true,
+      ),
+    );
+    expect(
+      view.getByText(
+        "A model checks actions against your request—allowing routine ones and asking you when unsure.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the single bottom note and the review model fallback hint in plain language", () => {
+    flush(() => setLocale("zh-CN"));
+    const view = renderSection({
+      approvalMode: "auto",
+      autoReviewAvailable: true,
+      models: [model({ id: "m1", name: "GPT-5 mini", display_name: "GPT-5 mini" })],
+      providers: [provider()],
+      reviewModelEffective: { id: "m1", name: "GPT-5 mini", source: "space" },
+    });
+    expect(
+      (view.getAllByRole("radio") as HTMLInputElement[]).map((option) => option.value),
+    ).toEqual(["standard", "auto", "never_ask"]);
+    expect(view.getByText("标准")).toBeTruthy();
+    expect(view.getByText("自动审核")).toBeTruthy();
+    expect(view.getByText("减少询问")).toBeTruthy();
+    expect(
+      view.getByText(
+        "先由模型按你的要求把关：明确的常规操作自动放行，拿不准或风险较高的再交给你确认。",
+      ),
+    ).toBeTruthy();
+    expect(view.getByText("当前：GPT-5 mini · 空间默认")).toBeTruthy();
+    const fallbackHint = view.getByText("没有可用审核模型时，需要把关的操作会直接交给你确认。");
+    expect(fallbackHint.className).toBe("approvals-model__hint");
+    const note = view.getByText(
+      "无论选择哪种方式，付款、填写密码、发送草稿、修改重要权限、多人共享以及你设为「先询问」的操作，仍会先经你确认。",
+    );
+    expect(note.className).toContain("approvals-group__note");
+    expect(view.getAllByText(/无论选择哪种方式/)).toHaveLength(1);
+    expect(view.container.textContent).not.toContain("自动审批");
   });
 
   it("keeps the confirmed mode and explains a refused write", async () => {
     const onApprovalMode = vi.fn(async () => false);
     const view = renderSection({ approvalMode: "standard", onApprovalMode });
-    await pick(view, /^Approval mode: /, "Minimal prompts");
+    await chooseMode(view, "Minimal prompts");
     await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("never_ask"));
     await waitFor(() => expect(view.getByText("The approval mode was not saved.")).toBeTruthy());
-    expect(view.getByRole("button", { name: "Approval mode: Standard" })).toBeTruthy();
+    expect((view.getByRole("radio", { name: "Standard" }) as HTMLInputElement).checked).toBe(true);
   });
 
   it("asks before enabling follow-payment and only then disables the built-in exception", async () => {
@@ -314,11 +361,11 @@ describe("ApprovalsSection mode and payment", () => {
 describe("ApprovalsSection approval model", () => {
   it("shows the model only under Auto review", () => {
     const standard = renderSection({ approvalMode: "standard" });
-    expect(standard.queryByText("Approval model")).toBeNull();
+    expect(standard.queryByText("Review model")).toBeNull();
     standard.unmount();
 
     const auto = renderSection({ approvalMode: "auto", autoReviewAvailable: true });
-    expect(view_text(auto)).toContain("Approval model");
+    expect(view_text(auto)).toContain("Review model");
   });
 
   it("lets an Admin change the model after naming the Space-wide effect", async () => {
@@ -334,12 +381,12 @@ describe("ApprovalsSection approval model", () => {
       reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
       onReviewModel,
     });
-    expect(view.getByText("Currently using Atlas.")).toBeTruthy();
-    await pick(view, /^Approval model: /, "Mini");
+    expect(view.getByText("Current: Atlas · Default model")).toBeTruthy();
+    await pick(view, /^Review model: /, "Mini");
     expect(onReviewModel).not.toHaveBeenCalled();
     await waitFor(() => openDialog());
     expect(
-      within(openDialog()).getByRole("heading", { name: "Change the approval model?" }),
+      within(openDialog()).getByRole("heading", { name: "Change the review model?" }),
     ).toBeTruthy();
     expect(
       within(openDialog()).getByText("Everyone in this Space will use Mini for Auto review."),
@@ -356,14 +403,14 @@ describe("ApprovalsSection approval model", () => {
       reviewModelConfigured: "m1",
       reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
     });
-    expect(view.queryByRole("button", { name: /^Approval model: / })).toBeNull();
-    expect(view.getByText("Everyone in this Space shares it.")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /^Review model: / })).toBeNull();
+    expect(view_text(view)).toContain("Current: Atlas · Space default");
   });
 
   it.each<[ReviewModelSource, string]>([
     ["config", "Current: Atlas · Deployment config"],
     ["personal", "Current: Atlas · your personal model"],
-    ["default", "Currently using Atlas."],
+    ["default", "Current: Atlas · Default model"],
   ])("names the %s source", (source, line) => {
     const view = renderSection({
       account: member,
@@ -374,13 +421,13 @@ describe("ApprovalsSection approval model", () => {
     expect(view_text(view)).toContain(line);
   });
 
-  it("does not report an approval-model warning outside Auto review", () => {
+  it("does not report a review-model warning outside Auto review", () => {
     const view = renderSection({
       approvalMode: "standard",
       autoReviewAvailable: false,
       reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
     });
-    expect(view_text(view)).not.toContain("This approval model cannot be called right now");
+    expect(view_text(view)).not.toContain("This review model cannot be called right now");
   });
 
   it("does not show the no-model warning outside Auto review", () => {
@@ -389,7 +436,7 @@ describe("ApprovalsSection approval model", () => {
       autoReviewAvailable: false,
       reviewModelEffective: null,
     });
-    expect(view_text(view)).not.toContain("No usable approval model");
+    expect(view_text(view)).not.toContain("No usable review model");
   });
 
   it("warns only under Auto review when the effective model cannot be called", () => {
@@ -400,7 +447,7 @@ describe("ApprovalsSection approval model", () => {
     });
     expect(
       view.getByText(
-        "This approval model cannot be called right now: its Provider key or runtime is unavailable.",
+        "This review model cannot be called right now: its Provider key or runtime is unavailable.",
       ),
     ).toBeTruthy();
   });
@@ -931,9 +978,9 @@ describe("ApprovalsSection shell contract", () => {
     });
     expect(onDraftChange).toHaveBeenCalledWith({ dirty: false, saving: false });
 
-    await openMenu(view, /^Approval mode: /);
+    await openMenu(view, /^Payment confirmation: /);
     await waitFor(() => expect(onLayerChange).toHaveBeenLastCalledWith(true));
-    flush(() => fireEvent.click(view.getByRole("button", { name: /^Approval mode: / })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /^Payment confirmation: / })));
     await waitFor(() => expect(onLayerChange).toHaveBeenLastCalledWith(false));
 
     const ask = boxWithTitle(view, "Ask first");

@@ -37,7 +37,13 @@ import type {
 import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
-import { isAudienceApproval, messageFiles, normalizeOutgoingDraftValues } from "@/shared/lib/chat";
+import {
+  approvalIntent,
+  isAudienceApproval,
+  isHighRiskApproval,
+  messageFiles,
+  normalizeOutgoingDraftValues,
+} from "@/shared/lib/chat";
 import {
   botDisplayName,
   computerCanControl,
@@ -230,6 +236,8 @@ export default function TaskThread(props: TaskThreadProps) {
   const [runBot, setRunBot] = createSignal<string | null>(null);
   const [answeredCredentials, setAnsweredCredentials] = createSignal<string[]>([]);
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
+  const [bulkApproving, setBulkApproving] = createSignal(false);
+  const [waitingIndex, setWaitingIndex] = createSignal(0);
   const [busyQuestion, setBusyQuestion] = createSignal<string | null>(null);
   const [busyCredential, setBusyCredential] = createSignal<string | null>(null);
   const [busyTakeover, setBusyControlRequest] = createSignal(false);
@@ -722,6 +730,11 @@ export default function TaskThread(props: TaskThreadProps) {
       (approval) =>
         approval.decided !== true && approval.decided !== false && approval.expired !== true,
     );
+  const activeWaitingApproval = () => {
+    const list = waitingApprovals();
+    if (list.length === 0) return null;
+    return list[Math.min(waitingIndex(), list.length - 1)] ?? null;
+  };
   const answeredApprovals = () =>
     readableApprovals().filter(
       (approval) => approval.decided === true || approval.decided === false,
@@ -738,6 +751,30 @@ export default function TaskThread(props: TaskThreadProps) {
     ...expiredDraftApprovals(),
     ...answeredApprovals(),
   ];
+  const displayedApprovals = () => {
+    const active = activeWaitingApproval();
+    return [
+      ...(active === null ? [] : [active]),
+      ...expiredDraftApprovals(),
+      ...answeredApprovals(),
+    ];
+  };
+  const canBulkApproveCard = (card: Approval) =>
+    card.reason !== "cross_computer_pivot" &&
+    (card.outgoing_draft === undefined || card.outgoing_draft === null) &&
+    !isHighRiskApproval(card, approvalIntent(card));
+  const allowAllOffered = () =>
+    canPost() &&
+    soloOwner() &&
+    !archived() &&
+    waitingApprovals().length > 1 &&
+    waitingApprovals().every((card) => !isAudienceApproval(card) && canBulkApproveCard(card));
+  createEffect(
+    () => waitingApprovals().length,
+    (count) => {
+      setWaitingIndex((current) => (count === 0 ? 0 : Math.min(current, count - 1)));
+    },
+  );
   const waitingQuestions = () => {
     const ids = messageIds();
     return questions().filter(
@@ -877,6 +914,38 @@ export default function TaskThread(props: TaskThreadProps) {
       if (visit === visitGeneration) setCardError(commandError(reason));
     } finally {
       if (visit === visitGeneration) setBusyApproval(null);
+    }
+  }
+
+  // Answers every waiting Approval a solo, unarchived Board may bulk-answer,
+  // one at a time. A card already decided meanwhile (including one the User
+  // denied) is never answered again by the loop.
+  async function allowAllApprovals(): Promise<void> {
+    if (bulkApproving() || busyApproval() !== null) return;
+    const cards = waitingApprovals().filter(
+      (card): card is Approval => !isAudienceApproval(card) && canBulkApproveCard(card),
+    );
+    if (cards.length <= 1) return;
+    const visit = visitGeneration;
+    setBulkApproving(true);
+    setCardError(null);
+    try {
+      for (const card of cards) {
+        if (visit !== visitGeneration) return;
+        const current = approvals().find((known) => known.approval === card.approval);
+        if (
+          current === undefined ||
+          isAudienceApproval(current) ||
+          current.decided === true ||
+          current.decided === false ||
+          current.expired === true
+        ) {
+          continue;
+        }
+        await decideApproval(current, true, false);
+      }
+    } finally {
+      if (visit === visitGeneration) setBulkApproving(false);
     }
   }
 
@@ -1283,16 +1352,25 @@ export default function TaskThread(props: TaskThreadProps) {
                 </p>
               </Show>
               <div class="task-dialog__cards">
-                <For each={shownApprovals()}>
-                  {(approval) =>
-                    isAudienceApproval(approval) ? (
+                <For each={displayedApprovals()}>
+                  {(approval) => {
+                    const active = () => approval === activeWaitingApproval();
+                    const place = () => waitingApprovals().indexOf(approval);
+                    const total = () => waitingApprovals().length;
+                    const pending = () => busyApproval() !== null || bulkApproving();
+                    return isAudienceApproval(approval) ? (
                       <GroupApprovalCard
                         approval={approval}
                         botName={botName(approval.bot)}
                         botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
                         waitingName={userName(approval.waiting_on)}
+                        position={active() ? place() : undefined}
+                        total={active() ? total() : undefined}
+                        onNavigate={
+                          active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
+                        }
                         canAnswer={canPost() && approval.can_answer === true}
-                        pending={busyApproval() === approval.approval}
+                        pending={pending()}
                         draftEditable={draftEditable()}
                         onDecide={(card, allow, outgoingDraft) =>
                           void decideApproval(card, allow, false, outgoingDraft)
@@ -1303,14 +1381,20 @@ export default function TaskThread(props: TaskThreadProps) {
                         approval={approval}
                         botName={botName(approval.bot)}
                         botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
-                        pending={busyApproval() === approval.approval}
+                        pending={pending()}
                         group={!soloOwner()}
                         machineOwnerFirstUse={machineOwnerFirstUse(approval)}
-                        allowAllOffered={false}
+                        allowAllOffered={allowAllOffered()}
                         canLasting={soloOwner()}
                         readOnly={archived()}
                         draftEditable={draftEditable()}
                         computers={props.computers}
+                        stack={active() && total() > 1 ? waitingApprovals() : undefined}
+                        position={active() ? place() : undefined}
+                        onNavigate={
+                          active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
+                        }
+                        onAllowAll={allowAllOffered() ? () => void allowAllApprovals() : undefined}
                         onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                         homeComputer={
                           props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
@@ -1319,8 +1403,8 @@ export default function TaskThread(props: TaskThreadProps) {
                           void decideApproval(card, allow, lasting, outgoingDraft)
                         }
                       />
-                    )
-                  }
+                    );
+                  }}
                 </For>
                 <For each={waitingQuestions()}>
                   {(question) => (

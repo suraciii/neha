@@ -530,12 +530,22 @@ describe("i18n", () => {
       "desktop.remoteAccess.tokenSaveFailed",
     ]);
     for (const key of diskSpaceKeys) expect(english[key], key).toMatch(/disk space/i);
+    // The approval settings source uses the product-ratified Chinese wording
+    // 空间默认 so the model source no longer mixes English and Chinese.
+    const spaceWordKeys = new Set([
+      "settings.approvals.source.space",
+      "settings.approvals.neverAsk.hint",
+    ]);
+    expect(chinese["settings.approvals.source.space"]).toContain("空间");
+    expect(english["settings.approvals.source.space"]).toContain("Space");
     // The Group is 群组; 群聊 is only how a messaging channel names the outside
     // group chats it ignores.
     const outsideGroupChatKeys = new Set(["settings.channels.telegram.pair.instructions"]);
     for (const key of outsideGroupChatKeys) expect(english[key], key).toContain("Group chats");
     for (const [key, value] of Object.entries(chinese)) {
-      if (!diskSpaceKeys.has(key)) expect(value, key).not.toContain("空间");
+      if (!diskSpaceKeys.has(key) && !spaceWordKeys.has(key)) {
+        expect(value, key).not.toContain("空间");
+      }
       if (!outsideGroupChatKeys.has(key)) expect(value, key).not.toContain("群聊");
       // A Subagent is 子智能体, the Operator is 部署管理员, and the Board is 看板.
       expect(value, key).not.toMatch(/子任务|子代理|运维|候选名单/);
@@ -584,6 +594,63 @@ describe("i18n", () => {
         expect(value, key).not.toMatch(/neha deployment backup/i);
         expect(value, key).not.toMatch(/\bcookies?\b/i);
       }
+    }
+  });
+
+  it("names Auto review 自动审核 with the approved approval copy in both locales", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    for (const [key, value] of Object.entries(chinese)) {
+      expect(value, key).not.toContain("自动审批");
+      expect(value, key).not.toContain("审批模型");
+      expect(value, key).not.toMatch(/\bReview\b/);
+      if (
+        key.startsWith("settings.approvals.") ||
+        key.startsWith("chat.approval.") ||
+        key.startsWith("approval.")
+      ) {
+        expect(value, key).not.toMatch(/Space\s*模型/);
+        expect(value, key).not.toMatch(/[!！]/);
+      }
+    }
+    const copy: Record<string, [string, string]> = {
+      "settings.approvals.auto": ["自动审核", "Auto review"],
+      "settings.approvals.auto.hint": [
+        "先由模型按你的要求把关：明确的常规操作自动放行，拿不准或风险较高的再交给你确认。",
+        "A model checks actions against your request—allowing routine ones and asking you when unsure.",
+      ],
+      "settings.approvals.standard.hint": [
+        "日常阅读和沙盒操作直接运行；涉及发消息、改设置或未授权的本地电脑操作前先问你。",
+        "Routine reads and sandbox work run directly; asks before sending, changing settings, or unapproved local actions.",
+      ],
+      "settings.approvals.neverAsk.hint": [
+        "在你自己的聊天和个人空间里尽量不打扰，只保留高风险与明确设定的确认。",
+        "Skip routine prompts in your own chats and personal spaces; explicit rules and high-risk boundaries still ask.",
+      ],
+      "settings.approvals.model.title": ["审核模型", "Review model"],
+      "settings.approvals.auto.fallbackHint": [
+        "没有可用审核模型时，需要把关的操作会直接交给你确认。",
+        "When no review model is available, gated actions come straight to you.",
+      ],
+      "settings.approvals.alwaysAskNote": [
+        "无论选择哪种方式，付款、填写密码、发送草稿、修改重要权限、多人共享以及你设为「先询问」的操作，仍会先经你确认。",
+        'In every mode, payments, saved passwords, outgoing drafts, key permission changes, shared spaces, and your "Ask first" rules still ask.',
+      ],
+      "chat.approval.reviewPaused": ["自动审核未直接放行", "Auto review paused this action"],
+      "chat.approval.reviewFailed": [
+        "自动审核超时未完成，需要你确认这一步。",
+        "Auto review didn't finish in time, so this step needs your confirmation.",
+      ],
+      "chat.approval.reviewUnavailable": [
+        "尚未配置可用的审核模型，需要你确认这一步。",
+        "No review model is available, so this step needs your confirmation.",
+      ],
+      "approval.copyCommand": ["复制命令", "Copy command"],
+      "approval.commandCopied": ["已复制命令", "Command copied"],
+    };
+    for (const [key, [zh, en]] of Object.entries(copy)) {
+      expect(chinese[key], key).toBe(zh);
+      expect(english[key], key).toBe(en);
     }
   });
 

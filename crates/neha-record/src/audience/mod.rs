@@ -2373,6 +2373,10 @@ fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceM
                     .get("review_unavailable")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                "review_failed": data
+                    .get("review_failed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 "cautions": field("cautions"),
                 "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
                 "cwd": if hide_path { Value::Null } else { field("cwd") },
