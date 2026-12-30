@@ -10,23 +10,9 @@ import {
   untrack,
 } from "solid-js";
 import { runFailure } from "@/pages/chat/model/runs";
-import type {
-  Bot,
-  BotPicture,
-  Computer,
-  ComputerCapability,
-  Message,
-  Model,
-  ProviderScope,
-  QuotaStatusResult,
-  TaskView,
-  ThinkingLevel,
-  ThreadSummary,
-} from "@/shared/api";
-import { computerComputeSupported } from "@/shared/api";
-import { localSpacePage, spacePageBridge } from "@/shared/desktop";
+import type { BotPicture, Message, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { registerClientUpdateGuard, resetAndReloadApp } from "@/shared/lib/browser";
+import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { cardSummary, createFoldController } from "@/shared/lib/chat";
 import {
   type CodingEntry,
@@ -40,38 +26,15 @@ import {
   canPostBoard,
   canPostGroup,
   inferThreadTaskTitle,
-  noTaskFilter,
   planPlainGroupReady,
-  type TaskFilter,
   taskBotOwner,
   taskFilterActive,
   taskPermissions,
   taskRequestEntries,
 } from "@/shared/lib/domain";
-import {
-  failureLooksLikeOfflineComputer,
-  failureLooksLikeQueueExhausted,
-  messageFor,
-  offlineFailureBelongsToComputer,
-  quotaFailureOf,
-} from "@/shared/lib/errors";
+import { failureLooksLikeQueueExhausted, messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
-import {
-  createAudioPlaybackController,
-  createMediaQuery,
-  createWorkspacePaneWidth,
-} from "@/shared/lib/interaction";
-import {
-  type BotModelReadiness,
-  botModelReadiness,
-  botPersonalModelDisabled,
-  deploymentCreditGateOf,
-  isDeploymentModelBlocked,
-  isFreeDeploymentModel,
-  modelUsable,
-  resolvedBotModel,
-} from "@/shared/lib/models";
-import { formatCredits, formatCreditsRemaining, formatMicroUsd } from "@/shared/lib/usage";
+import { createAudioPlaybackController, createWorkspacePaneWidth } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -87,17 +50,12 @@ import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
 import { isRequestClosed } from "../model/credentials";
 import {
-  clearGroupViewRequest,
   type GroupMainView,
   type GroupView,
-  groupViewRequest,
-  readGroupViewPreference,
   showGroupViewSwitch,
   writeGroupViewPreference,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
-import { clearPageOpenRequest, PAGE_OPEN_REQUEST_TTL_MS, pageOpenRequest } from "../model/pageOpen";
-import { waitingByThread } from "../model/threadWaiting";
 import type { ModelPickerHandle } from "./BotModelPicker";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -112,7 +70,8 @@ import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
-import { templateSuggestionsFrom } from "./chat/suggestions";
+import { useChatModelQuota } from "./chat/useChatModelQuota";
+import { useChatOverlay } from "./chat/useChatOverlay";
 import {
   type ComposerContext,
   type ComposerContextAccepted,
@@ -124,6 +83,8 @@ import {
   type PendingAttachment,
   releasePendingAttachments,
 } from "./chat/useComposer";
+import { useGroupWorkspace } from "./chat/useGroupWorkspace";
+import { useLocalComputerBanner } from "./chat/useLocalComputerBanner";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import { createVermilionChatMotion } from "./chat/vermilionChatMotion";
 import { exportConversation } from "./exportConversation";
@@ -135,90 +96,6 @@ const GroupThreads = lazy(() => import("./GroupThreads"));
 const ThreadView = lazy(() => import("./ThreadView"));
 
 export type { ChatViewProps } from "./chat/props";
-
-type ChatReader = { kind: "page"; page: string; thread?: string };
-
-type ChatOverlay =
-  | ChatReader
-  | { kind: "members" }
-  | { kind: "thread"; thread: string }
-  | { kind: "group-action"; action: GroupAction }
-  | { kind: "canvas" };
-
-type TaskForm =
-  | { mode: "create" }
-  | { mode: "create-from-chat"; root: Message }
-  | { mode: "edit"; task: TaskView; thenSetReady?: boolean };
-
-function isReader(overlay: ChatOverlay | null): overlay is ChatReader {
-  return overlay?.kind === "page";
-}
-
-function recordedOverlay(conversationId: string): ChatOverlay | null {
-  const state = history.state as { chat?: unknown; nehaOverlay?: unknown } | null;
-  if (state?.chat !== conversationId) return null;
-  const value = state.nehaOverlay;
-  if (value === null || typeof value !== "object") return null;
-  const candidate = value as Record<string, unknown>;
-  const scope =
-    typeof candidate.thread === "string" && candidate.thread !== ""
-      ? { thread: candidate.thread }
-      : {};
-  if (candidate.kind === "page" && typeof candidate.page === "string" && candidate.page !== "") {
-    return { kind: "page", page: candidate.page, ...scope };
-  }
-  if (candidate.kind === "members") return { kind: "members" };
-  if (candidate.kind === "canvas") return { kind: "canvas" };
-  if (
-    candidate.kind === "thread" &&
-    typeof candidate.thread === "string" &&
-    candidate.thread !== ""
-  ) {
-    return { kind: "thread", thread: candidate.thread };
-  }
-  if (
-    candidate.kind === "group-action" &&
-    (candidate.action === "leave" ||
-      candidate.action === "delete" ||
-      candidate.action === "archive")
-  ) {
-    return { kind: "group-action", action: candidate.action };
-  }
-  return null;
-}
-
-function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boolean {
-  if (left === null || right === null) return left === right;
-  if (left.kind !== right.kind) return false;
-  if (left.kind === "page" && right.kind === "page") {
-    return left.page === right.page && left.thread === right.thread;
-  }
-  if (left.kind === "thread" && right.kind === "thread") return left.thread === right.thread;
-  if (left.kind === "group-action" && right.kind === "group-action") {
-    return left.action === right.action;
-  }
-  return true;
-}
-
-// The desktop shell's view of this machine's own Local Computer while it
-// starts or pairs. Normalized to the phase word the shell uses for a finished
-// connection, so an older shell's "online" reads the same as "connected".
-type LocalComputerLink = { phase: string; message: string | null };
-const LOCAL_CONNECTING_PHASES = new Set(["starting", "connecting", "pairing"]);
-const LOCAL_CONNECTED_PHASES = new Set(["connected", "online"]);
-
-// The viewport from which a Page opens beside the Chat rather than over it.
-// It is the shell's compact boundary: below it the roster takes a wider share
-// and the conversation has no room for a second pane.
-const PAGE_DOCK_MEDIA = "(min-width: 1080px)";
-
-function linkMessage(value: unknown): string | null {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
-}
-
-function linkPhase(value: unknown): string | null {
-  return typeof value === "string" && value !== "" ? value : null;
-}
 
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
 // the controllers below own the stream, composer, Group view, and shared status
@@ -419,156 +296,55 @@ export default function ChatView(props: ChatViewProps) {
   const workspacePane = createWorkspacePaneWidth({ containerWidth: chatWidth });
   // Each explicit "reply here" raises a request; reading never focuses the
   // composer and opening a Thread on a phone never summons the keyboard.
-  let threadFocusSerial = 0;
   const [threadFocusRequest, setThreadFocusRequest] = createSignal(0);
-  const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
-  const unreadThreadList = createMemo(() => Object.values(ports.session.unreadThreads() ?? {}));
-  const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
-    const ids = new Set<string>();
-    const runThreads = new Map<string, string>();
-    for (const run of ports.team.group()?.active_runs ?? []) {
-      if (run.thread_id) runThreads.set(run.run, run.thread_id);
-    }
-    for (const summary of summaries()) {
-      if (summary.status === "waiting") ids.add(summary.thread.id);
-    }
-    for (const approval of ports.session.groupApprovals() ?? []) {
-      if (approval.decided == null && approval.expired !== true) {
-        const thread =
-          ("thread" in approval && approval.thread) ||
-          ("run" in approval ? runThreads.get(approval.run) : undefined);
-        if (thread) ids.add(thread);
-      }
-    }
-    for (const request of ports.session.credentials() ?? []) {
-      if (!isRequestClosed(request)) {
-        const thread = request.thread || runThreads.get(request.run);
-        if (thread) ids.add(thread);
-      }
-    }
-    return ids;
-  });
-  // Waiting decisions from Questions, Approvals, and credential requests,
-  // computed once and shared by the Stream rows and the Threads workbench.
-  const threadWaitingByThread = createMemo(() =>
-    waitingByThread({
-      group: ports.team.group(),
-      accountId: ports.workspace.account().id,
-      messages: ports.session.messages(),
-      questions: ports.session.questions(),
-      groupApprovals: ports.session.groupApprovals(),
-      credentials: ports.session.credentials(),
-    }),
-  );
-  // Tracks which unread Thread roots currently rendered in the Group stream
-  // have scrolled outside the visible viewport. Roots absent from the loaded
-  // message page are always treated as off-screen.
-  const [observedOffscreenThreads, setObservedOffscreenThreads] = createSignal<ReadonlySet<string>>(
-    new Set<string>(),
-  );
-  createEffect(
-    () => ({
-      active:
-        ports.team.group() != null && groupView() === "stream" && ports.chrome.retiring() !== true,
-      unreadIds: unreadThreadList()
-        .map((entry) => entry.thread)
-        .sort()
-        .join(","),
-      messageCount: ports.session.messages().length,
-    }),
-    ({ active, unreadIds }) => {
-      if (!active || unreadIds === "" || typeof IntersectionObserver !== "function") {
-        setObservedOffscreenThreads(new Set<string>());
-        return;
-      }
-      const stream = chatSection?.querySelector<HTMLElement>(".chat__stream");
-      if (!stream) {
-        setObservedOffscreenThreads(new Set<string>());
-        return;
-      }
-      const wanted = new Set(unreadIds.split(","));
-      const elements = new Map<string, HTMLElement>();
-      for (const article of stream.querySelectorAll<HTMLElement>("article[data-message]")) {
-        const id = article.dataset.message;
-        if (id && wanted.has(id)) elements.set(id, article);
-      }
-      if (elements.size === 0) {
-        setObservedOffscreenThreads(new Set<string>());
-        return;
-      }
-      const observer = new IntersectionObserver(
-        (entries) => {
-          setObservedOffscreenThreads((current) => {
-            let next: Set<string> | null = null;
-            for (const entry of entries) {
-              const id = (entry.target as HTMLElement).dataset.message;
-              if (!id) continue;
-              const root = entry.rootBounds;
-              const measurable =
-                (root === null || (root.width > 0 && root.height > 0)) &&
-                (entry.boundingClientRect.width > 0 || entry.boundingClientRect.height > 0);
-              const offscreen = measurable && !entry.isIntersecting;
-              const has = (next ?? current).has(id);
-              if (has !== offscreen) {
-                if (next === null) next = new Set(current);
-                if (offscreen) next.add(id);
-                else next.delete(id);
-              }
-            }
-            return next ?? current;
-          });
-        },
-        { root: stream, threshold: 0 },
-      );
-      for (const element of elements.values()) observer.observe(element);
-      return () => {
-        observer.disconnect();
-        setObservedOffscreenThreads(new Set<string>());
-      };
+  const {
+    boardFilter,
+    boardFilterOpen,
+    boardFilterPanel,
+    boardFilterTrigger,
+    loadTasks,
+    loadThreads,
+    offscreenHasWaiting,
+    offscreenUnreadThreads,
+    restoreGroupError,
+    restoringGroup,
+    setBoardFilter,
+    setBoardFilterOpen,
+    setBoardFilterPanel,
+    setBoardFilterTrigger,
+    setRestoreGroupError,
+    setRestoringGroup,
+    setTaskForm,
+    setTasksError,
+    summaries,
+    taskForm,
+    tasks,
+    tasksError,
+    threadView,
+    threadWaitingByThread,
+    unreadThreadList,
+    waitingThreadIds,
+  } = useGroupWorkspace(ports, {
+    groupView,
+    setGroupView,
+    threadId,
+    setThreadId,
+    setOpenedThreadFromBoard,
+    setThreadWide,
+    setThreadFocusRequest,
+    setThreadLocateRequest: (value) => setThreadLocateRequest(value),
+    streamRoot: () => chatSection,
+    resetThreadUpload: () => {
+      threadUploadAbort.abort();
+      threadUploadAbort = new AbortController();
     },
-  );
-  const offscreenUnreadThreads = createMemo(() => {
-    if (!ports.team.group() || groupView() !== "stream") return [];
-    const list = unreadThreadList();
-    if (list.length === 0) return [];
-    const open = threadId();
-    const loadedRoots = new Set(ports.session.messages().map((message) => message.id));
-    const observed = observedOffscreenThreads();
-    return list.filter(
-      (entry) =>
-        entry.thread !== open && (!loadedRoots.has(entry.thread) || observed.has(entry.thread)),
-    );
+    openCanvas: () => openCanvas(),
+    closeThread: () => closeThread(),
+    hasRecordedOverlay: (conversationId) => recordedOverlay(conversationId) !== null,
+    restoreRecordedOverlay: (conversationId, retiring) =>
+      restoreRecordedOverlay(conversationId, retiring),
   });
-  const offscreenHasWaiting = createMemo(() =>
-    offscreenUnreadThreads().some((entry) => waitingThreadIds().has(entry.thread)),
-  );
-  // Whether the Threads the view holds came from a successful read. A refresh
-  // keeps the rows it shows; only this fact decides what an empty answer means.
-  const [summariesLoaded, setSummariesLoaded] = createSignal(false);
-  const [summariesLoading, setSummariesLoading] = createSignal(false);
-  const [summariesError, setSummariesError] = createSignal<string | null>(null);
-  const [tasks, setTasks] = createSignal<TaskView[]>([]);
-  const [tasksError, setTasksError] = createSignal<string | null>(null);
-  const [taskForm, setTaskForm] = createSignal<TaskForm | null>(null);
-  const [boardFilter, setBoardFilter] = createSignal<TaskFilter>(noTaskFilter());
-  const [boardFilterOpen, setBoardFilterOpen] = createSignal(false);
-  const [restoringGroup, setRestoringGroup] = createSignal(false);
-  const [restoreGroupError, setRestoreGroupError] = createSignal<string | null>(null);
-  let boardFilterTrigger: HTMLButtonElement | undefined;
-  let boardFilterPanel: HTMLDivElement | undefined;
-  let appliedSavedGroupViewFor: string | null = null;
-  const [localQuotaStatus, setLocalQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
-  const quotaStatus = (): QuotaStatusResult | null => {
-    const shared = ports.workspace.quotaStatus();
-    return shared !== undefined ? shared : localQuotaStatus();
-  };
-  const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
-  const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
-  let quotaGeneration = 0;
-  let summaryGeneration = 0;
-  // The Group the held Threads belong to, so another Group never inherits them.
-  const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
-  let taskGeneration = 0;
+
   const groupNotifications = createNotificationMuteToggle({
     muted: () => {
       const group = ports.team.group();
@@ -593,139 +369,43 @@ export default function ChatView(props: ChatViewProps) {
     },
   });
 
-  // The Page the viewer shows, and the control that opened it so closing the
-  // viewer gives the keyboard back. On a wide viewport the viewer is a pane
-  // beside the Chat, which stays usable; otherwise it is an overlay: the Chat
-  // stays mounted underneath with its draft and scroll.
-  const [openPage, setOpenPage] = createSignal<string | null>(null);
-  let pageTrigger: HTMLElement | null = null;
-  let threadTrigger: HTMLElement | null = null;
-  // A phone overlay is a history step of its own. Android's Back action asks
-  // the page to step history, so the sheet, Thread, or viewer closes before the
-  // Chat beneath it. Wide windows keep the same Escape behavior without a step.
-  const overlayClosers: (() => void)[] = [];
-  const overlayStack: ChatOverlay[] = [];
-  let overlayClosing = false;
-  let currentOverlay: ChatOverlay | null = null;
-  // Whether the open Page stands beside the Chat: the viewport is wide, and
-  // the workspace left for this Chat has room for two panes. A Thread or the
-  // Canvas dialog already takes that place, so a Page covers it instead.
-  const pageDockWide = createMediaQuery(PAGE_DOCK_MEDIA);
-  const groupPhone = createMediaQuery("(max-width: 900px)");
-  const pageDocked = () =>
-    openPage() !== null &&
-    pageDockWide() &&
-    !compactThread() &&
-    threadId() === null &&
-    !canvasOpen();
-
-  function showOverlay(overlay: ChatOverlay) {
-    currentOverlay = overlay;
-    overlayStack.push(overlay);
-    if (overlay.kind === "page") {
-      overlayClosers.push(closePageLayer);
-      setOpenPage(overlay.page);
-    } else if (overlay.kind === "members") {
-      overlayClosers.push(closeMembersLayer);
-      setMembersOpen(true);
-    } else if (overlay.kind === "thread") {
-      overlayClosers.push(closeThreadLayer);
-      setThreadId(overlay.thread);
-    } else if (overlay.kind === "canvas") {
-      overlayClosers.push(closeCanvasLayer);
-      setCanvasOpen(true);
-    } else {
-      overlayClosers.push(closeGroupActionLayer);
-      setGroupAction(overlay.action);
-    }
-  }
-
-  function openOverlay(overlay: ChatOverlay) {
-    // A reader opened from the Thread returns to that same Thread.
-    // The Canvas is a modal document over whichever conversation or panel is
-    // open, so it is the one layer that may stack on top of the current one.
-    if (
-      currentOverlay &&
-      !(isReader(overlay) && currentOverlay.kind === "thread") &&
-      overlay.kind !== "canvas"
-    ) {
-      // A Page beside the Chat leaves the Chat usable, so a sheet may open
-      // over it; a Thread takes the pane's place instead.
-      if (!(currentOverlay.kind === "page" && pageDocked())) return;
-      if (overlay.kind === "thread") replaceDockedPage();
-    }
-    if (compactThread()) {
-      history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
-    }
-    showOverlay(overlay);
-  }
-
-  // The docked Page layer leaves without giving the keyboard back: the Thread
-  // that takes its place is about to take the keyboard itself.
-  function replaceDockedPage() {
-    const at = overlayClosers.lastIndexOf(closePageLayer);
-    if (at !== -1) overlayClosers.splice(at, 1);
-    overlayStack.splice(overlayStack.length - 1, 1);
-    setOpenPage(null);
-    currentOverlay = overlayStack.at(-1) ?? null;
-  }
-
-  const closePageLayer = () => {
-    setOpenPage(null);
-    queueMicrotask(() => {
-      if (pageTrigger?.isConnected) pageTrigger.focus();
-    });
-  };
-  const closeMembersLayer = () => setMembersOpen(false);
-  const closeThreadLayer = () => {
-    setThreadId(null);
-    setOpenedThreadFromBoard(false);
-    setThreadWide(false);
-    setThreadFocusRequest(0);
-    queueMicrotask(() => {
-      if (threadTrigger?.isConnected) threadTrigger.focus();
-    });
-  };
-  const closeGroupActionLayer = () => setGroupAction(null);
-  const closeCanvasLayer = () => setCanvasOpen(false);
-
-  function visibleOverlay(): ChatOverlay | null {
-    if (canvasOpen()) return { kind: "canvas" };
-    const page = openPage();
-    if (page !== null) return { kind: "page", page };
-    const thread = threadId();
-    if (thread !== null) return { kind: "thread", thread };
-    if (membersOpen()) return { kind: "members" };
-    const action = groupAction();
-    if (action !== null) return { kind: "group-action", action };
-    return null;
-  }
-
-  function closeOverlay(close: () => void) {
-    if (overlayClosing) return;
-    const at = overlayClosers.lastIndexOf(close);
-    if (at === -1) {
-      close();
-      currentOverlay = visibleOverlay();
-      return;
-    }
-    const recorded = recordedOverlay(ports.session.conversationId());
-    if (
-      at === overlayStack.length - 1 &&
-      recorded !== null &&
-      sameOverlay(recorded, currentOverlay)
-    ) {
-      // popstate owns the close: removing the closer before stepping history
-      // would leave the overlay on screen with nothing left to close it.
-      overlayClosing = true;
-      history.back();
-      return;
-    }
-    overlayClosers.splice(at, 1);
-    overlayStack.splice(at, 1);
-    close();
-    currentOverlay = overlayStack.at(-1) ?? null;
-  }
+  const {
+    closeCanvas,
+    closeGroupAction,
+    closeMembers,
+    closePage,
+    closeThread,
+    groupPhone,
+    openCanvas,
+    openGroupAction,
+    openMembers,
+    openPage,
+    openThread,
+    pageDockWide,
+    pageDocked,
+    recordedOverlay,
+    restoreRecordedOverlay,
+    showPage,
+  } = useChatOverlay(ports, {
+    membersOpen,
+    setMembersOpen,
+    groupAction,
+    setGroupAction,
+    threadId,
+    setThreadId,
+    canvasOpen,
+    setCanvasOpen,
+    setOpenedThreadFromBoard,
+    setThreadWide,
+    setThreadFocusRequest,
+    compactThread,
+    loadThreads,
+    onCloseThread: () => setThreadLocateRequest(null),
+    onRetiring: () => {
+      threadUploadAbort.abort();
+      threadUploadAbort = new AbortController();
+    },
+  });
 
   // The pure projections (identity, status, composer, timeline) read a flat
   // source. The getters read the ports' accessors, so nothing is copied.
@@ -895,194 +575,6 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
-  async function loadThreads(group: string) {
-    const current = ++summaryGeneration;
-    if (group !== untrack(summariesGroup)) {
-      setSummariesGroup(group);
-      setSummaries([]);
-      setSummariesLoaded(false);
-      setSummariesError(null);
-    }
-    // Only a first read has nothing to draw while it waits; a refresh keeps
-    // the Threads the reader already sees.
-    if (!untrack(summariesLoaded)) setSummariesLoading(true);
-    setSummariesError(null);
-    try {
-      const answer = await ports.workspace.commands.command("group_threads_list", {
-        group,
-      });
-      if (current !== summaryGeneration) return;
-      const list = Array.isArray(answer) ? answer : [];
-      setSummaries(list);
-      ports.session.onGroupThreadsLoaded()?.(group, list);
-      setSummariesLoaded(true);
-      setSummariesLoading(false);
-    } catch (reason) {
-      if (current !== summaryGeneration) return;
-      setSummariesError(messageFor(reason));
-      setSummariesLoading(false);
-    }
-  }
-
-  // The Threads the open Group owns. A Group never shows another one's rows,
-  // even in the frame before its own read starts.
-  function threadView(): {
-    threads: ThreadSummary[];
-    loaded: boolean;
-    loading: boolean;
-    error: string | null;
-  } {
-    const group = ports.team.group()?.id ?? null;
-    if (group === null || summariesGroup() !== group) {
-      return { threads: [], loaded: false, loading: true, error: null };
-    }
-    return {
-      threads: summaries(),
-      loaded: summariesLoaded(),
-      loading: summariesLoading(),
-      error: summariesError(),
-    };
-  }
-
-  async function loadTasks(group: string) {
-    const current = ++taskGeneration;
-    setTasksError(null);
-    try {
-      const answer = await ports.workspace.commands.command("task_list", { group });
-      if (current !== taskGeneration) return;
-      const loaded = Array.isArray(answer) ? answer : [];
-      setTasks(loaded);
-      const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
-      if (!hasActiveTasks && untrack(groupView) === "board") {
-        setGroupView("stream");
-        writeGroupViewPreference(ports.workspace.account().id, group, "stream");
-      }
-      const savedView = readGroupViewPreference(ports.workspace.account().id, group);
-      if (
-        hasActiveTasks &&
-        appliedSavedGroupViewFor !== group &&
-        untrack(groupView) === "stream" &&
-        savedView === "board"
-      ) {
-        appliedSavedGroupViewFor = group;
-        setGroupView("board");
-      } else if (!hasActiveTasks && appliedSavedGroupViewFor !== group && savedView === "board") {
-        appliedSavedGroupViewFor = group;
-        writeGroupViewPreference(ports.workspace.account().id, group, "stream");
-      } else if (appliedSavedGroupViewFor !== group) {
-        appliedSavedGroupViewFor = group;
-      }
-    } catch (reason) {
-      if (current !== taskGeneration) return;
-      setTasksError(messageFor(reason));
-    }
-  }
-
-  // The Group the view's own controls were reset for. A refresh replaces the
-  // Group object without the reader leaving it, so an open Thread must survive
-  // the new object: only a different Group resets the view.
-  let groupIdentity: string | null | undefined;
-  createEffect(
-    () =>
-      [
-        ports.team.group()?.id,
-        ports.session.conversationId(),
-        ports.chrome.retiring() === true,
-        groupViewRequest(),
-        ports.workspace.account().id,
-      ] as const,
-    ([group, conversationId, retiring, asked, accountId]) => {
-      const known = groupIdentity;
-      groupIdentity = group;
-      const different = known !== group;
-      if (different) {
-        if (known !== undefined) {
-          threadUploadAbort.abort();
-          threadUploadAbort = new AbortController();
-        }
-        // A search result or another surface may have asked for a view by
-        // group and view directly. It wins over the stored preference and does
-        // not depend on that preference having reached localStorage.
-        const matching = asked !== null && group !== undefined && asked.group === group;
-        const requested = matching ? asked.view : "stream";
-        if (matching) clearGroupViewRequest();
-        // Canvas is a modal document now: a request opens it over the group
-        // without replacing the selected conversation view.
-        if (requested === "canvas") {
-          setGroupView("stream");
-          if (group !== undefined) untrack(openCanvas);
-        } else {
-          const saved =
-            !matching && group !== undefined ? readGroupViewPreference(accountId, group) : "stream";
-          const preferred: GroupMainView = matching
-            ? requested === "threads" || requested === "board"
-              ? requested
-              : "stream"
-            : saved === "threads"
-              ? "threads"
-              : "stream";
-          setGroupView(preferred);
-        }
-        appliedSavedGroupViewFor = matching ? (group ?? null) : null;
-        setBoardFilter(noTaskFilter());
-        setBoardFilterOpen(false);
-        setRestoreGroupError(null);
-        setOpenedThreadFromBoard(false);
-        setThreadWide(false);
-        setThreadFocusRequest(0);
-        setThreadLocateRequest(null);
-        // The Threads belong to the Group that left: a later answer about it
-        // cannot make this Group's list empty, and a return to the same Group
-        // starts from its own first read again.
-        summaryGeneration += 1;
-        setSummariesGroup(null);
-        setSummaries([]);
-        setSummariesLoaded(false);
-        setSummariesLoading(false);
-        setSummariesError(null);
-        setTasks([]);
-        setTaskForm(null);
-      }
-      // A deep link records the Thread it opens in history after the Group
-      // arrives, so every answer about the Group offers to restore it. A Group
-      // refreshed in place leaves an open Thread open.
-      const overlay = recordedOverlay(conversationId);
-      if (overlay) restoreRecordedOverlay(conversationId, retiring);
-      else if (different) setThreadId(null);
-    },
-  );
-  createEffect(
-    () =>
-      [
-        ports.team.group()?.id,
-        ports.chrome.retiring() === true,
-        ports.team.threadRequest(),
-        pageDocked(),
-        // Track blocking overlays so closing the top overlay re-runs this effect
-        // until the requested Thread can open.
-        openPage(),
-        threadId(),
-        membersOpen(),
-        groupAction(),
-        canvasOpen(),
-      ] as const,
-    ([groupId, retiring, request, dockedPage]) => {
-      if (retiring || !request || request.group !== groupId) return;
-      if (
-        currentOverlay !== null &&
-        currentOverlay.kind !== "thread" &&
-        !(currentOverlay.kind === "page" && dockedPage)
-      ) {
-        const closer = overlayClosers.at(-1);
-        if (closer !== undefined) {
-          untrack(() => closeOverlay(closer));
-          return;
-        }
-      }
-      ports.team.onClearThreadRequest?.();
-      untrack(() => openThread(request.thread));
-    },
-  );
   // Keep embedded 1:1 `task_ref` Cards in sync with live WebSocket Task events
   // without reloading the entire Chat (only runs when `task_ref` Cards exist).
   const chatTaskRefIds = createMemo(() => {
@@ -1175,74 +667,10 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
-  // A search result or another surface asks the open Group to show a view. The
-  // request lands here so the mounted Chat changes in place instead of waiting
-  // for the next mount to read the preference.
-  createEffect(
-    () => ({
-      asked: groupViewRequest(),
-      group: ports.team.group()?.id ?? null,
-      thread: untrack(() => threadId()),
-    }),
-    (asked) => {
-      if (asked.asked === null || asked.group === null || asked.asked.group !== asked.group) return;
-      clearGroupViewRequest();
-      if (asked.asked.view === "canvas") {
-        // Keep the conversation and Thread behind the Canvas, exactly as open.
-        untrack(openCanvas);
-        return;
-      }
-      if (asked.thread !== null) closeThread();
-      setGroupView(
-        asked.asked.view === "threads"
-          ? "threads"
-          : asked.asked.view === "board"
-            ? "board"
-            : "stream",
-      );
-    },
-  );
   // A search result or another surface asks for one Page of this conversation
   // to open in its viewer. The request lands here so an open Chat opens the
   // Page at once and a Chat that mounts for it opens it as it arrives. It is
   // consumed once: reopening the conversation never reopens the Page.
-  createEffect(
-    () =>
-      [
-        ports.session.conversationId(),
-        ports.chrome.retiring() === true,
-        pageOpenRequest(),
-        // The overlays decide what gives way; each is a signal, so a sheet
-        // that closes re-offers the request.
-        openPage(),
-        threadId(),
-        membersOpen(),
-        groupAction(),
-        canvasOpen(),
-      ] as const,
-    ([conversationId, retiring, asked]) => {
-      if (asked === null || asked.conversation !== conversationId || retiring) return;
-      if (Date.now() - asked.at > PAGE_OPEN_REQUEST_TTL_MS) {
-        clearPageOpenRequest();
-        return;
-      }
-      // A Page already open gives way to the asked one.
-      if (currentOverlay?.kind === "page") {
-        clearPageOpenRequest();
-        untrack(() => showPage(asked.page));
-        return;
-      }
-      // A sheet over the Chat closes first, the way its own Back would close
-      // it; a Thread stays beneath the viewer.
-      if (currentOverlay !== null && currentOverlay.kind !== "thread") {
-        const closer = overlayClosers.at(-1);
-        if (closer !== undefined) closeOverlay(closer);
-        return;
-      }
-      clearPageOpenRequest();
-      untrack(() => showPage(asked.page));
-    },
-  );
   createEffect(
     () =>
       [
@@ -1255,253 +683,6 @@ export default function ChatView(props: ChatViewProps) {
       void loadTasks(group);
     },
   );
-  createEffect(
-    () =>
-      ports.workspace.quotaStatus() !== undefined
-        ? null
-        : ports.chrome.retiring() === true || ports.session.status() === "working"
-          ? null
-          : `${ports.session.conversationId()}:${ports.session.status()}`,
-    (key, previous) => {
-      if (
-        key === null ||
-        key === previous ||
-        typeof ports.workspace.commands?.command !== "function"
-      ) {
-        return;
-      }
-      const generation = ++quotaGeneration;
-      void Promise.resolve(ports.workspace.commands.command("quota_status"))
-        .then((answer) => {
-          if (generation === quotaGeneration && answer && typeof answer === "object") {
-            setLocalQuotaStatus(answer);
-          }
-        })
-        .catch(() => {
-          // Older Spaces or offline states omit quota_status; keep chat uninterrupted.
-        });
-    },
-  );
-  createEffect(
-    () =>
-      ports.workspace.quotaStatus() === undefined || ports.chrome.retiring() === true
-        ? null
-        : ports.session.status(),
-    (next, previous) => {
-      if (previous === "working" && next !== null && next !== "working") {
-        void ports.workspace.onRefreshQuotaStatus?.();
-      }
-    },
-  );
-
-  // Whether this Chat's Hosted Computer bills its running time, or whether the
-  // Operator paused Hosted Compute. A billed Computer spends Deployment credit
-  // and its owner's Space quota no matter which Model the Bot runs.
-  createEffect(
-    () => {
-      if (ports.workspace.computerCapability() !== undefined) return false;
-      const computer = ports.session.computer();
-      return computer?.kind === "hosted" ? computer.id : null;
-    },
-    (id) => {
-      if (id === false) return;
-      if (id === null) {
-        setComputerCapability(null);
-        return;
-      }
-      let live = true;
-      void Promise.resolve(ports.workspace.commands.command("computer_capabilities"))
-        .then((answer) => {
-          if (live && answer && typeof answer === "object") setComputerCapability(answer);
-        })
-        .catch(() => {
-          // An older Space omits the Compute fields; the banner falls back to
-          // the deployment credit it can still read.
-        });
-      return () => {
-        live = false;
-      };
-    },
-  );
-  const resolvedComputerCapability = (): ComputerCapability | null => {
-    const shared = ports.workspace.computerCapability();
-    return shared !== undefined ? shared : computerCapability();
-  };
-  // A Hosted Computer runs on a Worker only when the Space supports Compute; a
-  // process-local Hosted Computer has no Worker for the pause to stop.
-  const hostedComputer = (): boolean =>
-    ports.session.computer()?.kind === "hosted" &&
-    computerComputeSupported(resolvedComputerCapability());
-  // Whether this Computer bills its running time: only a Worker-backed Hosted
-  // Computer at a rate above zero spends Deployment credit and the owner's
-  // quota. The Compute pause has its own banner gate, so a pause alone does not
-  // make it billed.
-  const billedComputer = (): boolean => {
-    const computer = ports.session.computer();
-    if (computer === null || computer.kind !== "hosted") return false;
-    const capability = resolvedComputerCapability();
-    return (
-      computerComputeSupported(capability) && (capability?.compute_rate_micro_usd_per_hour ?? 0) > 0
-    );
-  };
-  // Hosted Compute belongs to the Computer's owner, whatever Bot runs work
-  // there. A viewer of another User's billed Computer pays nothing for it, so
-  // the viewer's own monthly amount never stands in for the owner's limit.
-  const ownsBilledComputer = (): boolean =>
-    billedComputer() && ports.session.computer()?.owner === ports.workspace.account().id;
-  const viewerIsAdmin = (): boolean =>
-    ports.workspace.account().role === "owner" || ports.workspace.account().role === "admin";
-  // Compute has its own Deployment switch, independent of the Model pause. The
-  // quota read refreshes every round while the capability read can still hold
-  // the state from when the Computer was opened, so either may name the pause.
-  const computePaused = (): boolean => {
-    const current = quotaStatus() as
-      | (QuotaStatusResult & { hosted_compute_paused?: boolean })
-      | null;
-    return (
-      current?.hosted_compute_paused === true ||
-      resolvedComputerCapability()?.compute_paused === true
-    );
-  };
-
-  // The Space resolves the level a following Bot runs at. The composer's
-  // Model value names it, so the reader sees the level without opening the
-  // Bot panel. A failed read leaves the level out rather than guessing.
-  const [spaceDefault, setSpaceDefault] = createSignal<{
-    thinking: ThinkingLevel | null;
-    preference: ThinkingLevel | null;
-    allowPersonalProviders: boolean | null;
-  }>({ thinking: null, preference: null, allowPersonalProviders: null });
-  let thinkingRequest = 0;
-  createEffect(
-    () => ports.workspace.spaceSettings(),
-    (settings) => {
-      if (!settings) return;
-      setSpaceDefault({
-        thinking: settings.default_thinking ?? null,
-        preference: settings.default_thinking_preference ?? null,
-        allowPersonalProviders: settings.allow_personal_providers === true,
-      });
-    },
-  );
-  createEffect(
-    () => ports.workspace.models()?.find((model) => model.is_default)?.id ?? "",
-    (_defaultModelId, previousDefaultModelId) => {
-      // When the shell already read `space_settings` during workspace boot,
-      // adopt it on mount without issuing a duplicate RPC; only re-read when
-      // the default Model changes afterwards.
-      if (
-        previousDefaultModelId === undefined &&
-        untrack(() => ports.workspace.spaceSettings() != null)
-      ) {
-        return;
-      }
-      const request = ++thinkingRequest;
-      // A new default Model makes the previous answer stale before the read
-      // starts; leaving it in place would name the wrong level meanwhile.
-      setSpaceDefault((current) => ({
-        thinking: null,
-        preference: null,
-        allowPersonalProviders: current.allowPersonalProviders,
-      }));
-      if (typeof ports.workspace.commands?.command !== "function") return;
-      void Promise.resolve(ports.workspace.commands.command("space_settings"))
-        .then((answer) => {
-          if (request === thinkingRequest) {
-            setSpaceDefault({
-              thinking: answer?.default_thinking ?? null,
-              preference: answer?.default_thinking_preference ?? null,
-              allowPersonalProviders: answer?.allow_personal_providers === true,
-            });
-          }
-        })
-        .catch(() => {
-          if (request === thinkingRequest) {
-            setSpaceDefault({
-              thinking: null,
-              preference: null,
-              allowPersonalProviders: false,
-            });
-          }
-        });
-    },
-  );
-  onCleanup(() => {
-    thinkingRequest += 1;
-  });
-
-  // The shell's live Space policy answers first after a SpaceUpdated event;
-  // until it has one, this view's own policy read is the answer.
-  const allowPersonalProviders = (): boolean | null => {
-    const shared = ports.workspace.allowPersonalProviders();
-    return shared !== undefined ? shared : spaceDefault().allowPersonalProviders;
-  };
-  const personalModelsAllowed = (): boolean => allowPersonalProviders() !== false;
-  // The one reason worth naming for an unavailable Model: the Bot is pinned
-  // to a Personal Model the Space turned off, so the reader can switch instead
-  // of meeting a generic unavailable message.
-  const personalModelDisabled = (): boolean => {
-    const bot = ports.team.bot();
-    const models = ports.workspace.models();
-    return Boolean(bot && models && botPersonalModelDisabled(bot, models, personalModelsAllowed()));
-  };
-
-  const activeModel = createMemo(() => {
-    const bot = ports.team.bot();
-    const models = ports.workspace.models();
-    if (!bot || !models || models.length === 0) return undefined;
-    return resolvedBotModel(bot, models);
-  });
-
-  const activeModelScope = createMemo<ProviderScope | null>(() => {
-    const resolved = activeModel();
-    return resolved ? (resolved.scope ?? "space") : null;
-  });
-
-  // In a Group Chat `ports.bot` is null; inspect the Models resolved by the
-  // Group's Bot members (falling back to the Space default Model when the
-  // Group has no Bot members) so Free Deployment Models and BYOK Spaces do not
-  // trigger false Deployment credit or pause banners.
-  const groupModelState = createMemo(() => {
-    const group = ports.team.group();
-    const models = ports.workspace.models();
-    if (!group || !models) return null;
-    const botById = new Map((ports.team.bots() ?? []).map((bot) => [bot.id, bot]));
-    const memberBots = group.members
-      .filter((entry) => entry.member.kind === "bot")
-      .map((entry) => botById.get(entry.member.id))
-      .filter((bot): bot is Bot => bot !== undefined);
-    const spaceDefault = models.find(
-      (known) => known.is_default && (known.scope ?? "space") !== "personal",
-    );
-    const resolved: (Model | undefined)[] =
-      memberBots.length > 0
-        ? memberBots.map((bot) => resolvedBotModel(bot, models))
-        : [spaceDefault];
-    const deploymentModels = resolved.filter(
-      (model): model is Model => model !== undefined && (model.scope ?? "space") === "deployment",
-    );
-    const hasUnresolved = resolved.some((model) => model === undefined);
-    return {
-      deploymentModels,
-      hasUnresolved,
-      hasSpaceDefault: spaceDefault !== undefined,
-    };
-  });
-
-  const hasDeploymentModels = createMemo(() =>
-    (ports.workspace.models() ?? []).some((model) => (model.scope ?? "space") === "deployment"),
-  );
-
-  const deploymentCreditGate = createMemo(() =>
-    deploymentCreditGateOf(quotaStatus()?.deployment_credit),
-  );
-
-  const activeDeploymentModelBlocked = createMemo(() => {
-    const active = activeModel();
-    return active !== undefined && isDeploymentModelBlocked(active, deploymentCreditGate());
-  });
-
   // A Group reply named by a deep link belongs to its Thread. Open that Thread
   // to read it instead of appending the reply to the root stream.
   createEffect(
@@ -1618,352 +799,29 @@ export default function ChatView(props: ChatViewProps) {
     return sendFromGroup(args[0], args[1], args[2], args[3], args[5]);
   }
 
-  const modelReadiness = createMemo<BotModelReadiness>(() => {
-    const group = ports.team.group();
-    const bot = ports.team.bot();
-    if (group || !bot || unavailable()) return "ready";
-    // The Model list is still loading: the calm Chat stays and no onboarding
-    // card flashes. Only the send gate below treats the Bot as not ready.
-    const models = ports.workspace.models();
-    if (models === undefined) return "ready";
-    return botModelReadiness(
-      bot,
-      models,
-      ports.workspace.providers() ?? [],
-      personalModelsAllowed(),
-      deploymentCreditGate(),
-    );
+  const {
+    activeDeploymentModelBlocked,
+    allowPersonalProviders,
+    canSwitchModel,
+    emptyOnboarding,
+    firstRunWelcome,
+    hasDeploymentModels,
+    hasModelChoice,
+    justConnected,
+    modelBlockedPlaceholder,
+    modelReadiness,
+    modelsLoaded,
+    personalModelDisabled,
+    personalModelsAllowed,
+    privateOwnBot,
+    quotaStatus,
+    setDismissedQuotaKey,
+    spaceDefault,
+    visibleQuotaBanner,
+  } = useChatModelQuota(ports, {
+    hasContent: () => timeline.hasContent(),
+    focusComposer: () => composer.focus(),
   });
-  const modelsLoaded = createMemo(() => ports.workspace.models() !== undefined);
-
-  const privateOwnBot = () => {
-    const bot = ports.team.bot();
-    if (!bot || bot.owner !== ports.workspace.account().id || bot.access.kind !== "owner_only")
-      return false;
-    return !(ports.workspace.groups() ?? []).some((group) =>
-      group.members.some((member) => member.member.kind === "bot" && member.member.id === bot.id),
-    );
-  };
-
-  const canSwitchModel = createMemo(() => {
-    const bot = ports.team.bot();
-    const models = ports.workspace.models();
-    const providers = ports.workspace.providers() ?? [];
-    if (!bot || !models || bot.owner !== ports.workspace.account().id || !ports.session.onBotModel)
-      return false;
-    const allowPersonal = privateOwnBot() && personalModelsAllowed();
-    const gate = deploymentCreditGate();
-    return models.some(
-      (model) =>
-        model.tools &&
-        modelUsable(model, providers) &&
-        !isDeploymentModelBlocked(model, gate) &&
-        (model.scope !== "personal" || allowPersonal),
-    );
-  });
-
-  // The onboarding a loaded, empty one-to-one Chat shows in place of its
-  // ordinary empty state. A template Bot's own starter prompts need no Model,
-  // and a ready alternative Model leaves the composer's capsule as the one
-  // action.
-  const emptyOnboarding = createMemo(() => {
-    if (!ports.session.conversationLoaded() || ports.team.group() != null || unavailable()) {
-      return null;
-    }
-    const bot = ports.team.bot();
-    if (!bot) return null;
-    const readiness = modelReadiness();
-    if (readiness === "ready") return null;
-    if (readiness === "model_unavailable" && canSwitchModel()) return null;
-    if (ports.session.draft() === "" && templateSuggestionsFrom(bot.starter_prompts) !== null) {
-      return null;
-    }
-    return { bot, readiness };
-  });
-
-  const firstRunWelcome = () =>
-    !timeline.hasContent() && emptyOnboarding()?.readiness === "needs_setup";
-
-  const quotaBanner = createMemo<{
-    key: string;
-    tone?: "info" | "warning";
-    text: string;
-    actionKind?: "switch_model" | "connect_provider" | "connect_personal";
-    billingUrl?: string;
-    supportUrl?: string;
-    supportLabel?: string;
-  } | null>(() => {
-    if (
-      firstRunWelcome() ||
-      (!ports.session.conversationLoaded() && modelReadiness() === "needs_setup")
-    ) {
-      return null;
-    }
-    const current = quotaStatus();
-    if (!current) return null;
-    const scope = activeModelScope();
-    const active = activeModel();
-    const hasDeployment = hasDeploymentModels();
-    const groupModels = groupModelState();
-    const groupUnresolvedDeployment =
-      groupModels !== null &&
-      groupModels.hasUnresolved &&
-      !groupModels.hasSpaceDefault &&
-      hasDeployment;
-    const groupDeploymentRelevant =
-      groupModels !== null &&
-      (groupModels.deploymentModels.length > 0 || groupUnresolvedDeployment);
-    const activeIsFreeDeployment =
-      ports.team.group() != null
-        ? groupModels !== null &&
-          groupModels.deploymentModels.length > 0 &&
-          groupModels.deploymentModels.every(isFreeDeploymentModel) &&
-          !groupUnresolvedDeployment
-        : active !== undefined && isFreeDeploymentModel(active);
-    const hosted = hostedComputer();
-    const billed = billedComputer();
-    const owned = ownsBilledComputer();
-    const ownsHosted = hosted && ports.session.computer()?.owner === ports.workspace.account().id;
-    const billingUrl = ports.workspace.billingUrl() ?? undefined;
-    const creditActionKind = ():
-      | "switch_model"
-      | "connect_provider"
-      | "connect_personal"
-      | undefined => {
-      if (modelReadiness() === "ready") return undefined;
-      if (canSwitchModel()) return "switch_model";
-      if (viewerIsAdmin() && ports.actions.onOpenModelsSettings) return "connect_provider";
-      if (
-        !viewerIsAdmin() &&
-        privateOwnBot() &&
-        personalModelsAllowed() &&
-        ports.actions.onOpenPersonalModelsSettings
-      ) {
-        return "connect_personal";
-      }
-      return undefined;
-    };
-    // A paused Hosted Computer stops whatever Model the Bot runs, and the
-    // Deployment's Compute switch reaches free Workers too, so the pause shows
-    // without waiting for a rate.
-    if (hosted && computePaused()) {
-      const supportUrl = current.deployment_credit?.billing_support_url ?? undefined;
-      return {
-        key: "compute-paused",
-        text: t("chat.quotaBanner.computePaused"),
-        supportUrl,
-        supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
-      };
-    }
-    // Personal Models bypass Space monthly quotas and Deployment credits. A
-    // Hosted Computer still obeys Operator suspension and (when billed) its
-    // owner's Account credit or Space monthly limit.
-    if (scope === "personal" && !hosted) return null;
-    const credit = current.deployment_credit;
-    const deploymentScopeRelevant =
-      ports.team.group() != null
-        ? groupDeploymentRelevant
-        : scope === "deployment" || (scope === null && hasDeployment);
-    const creditRelevant =
-      credit !== undefined &&
-      (ports.team.group() != null
-        ? (billed && owned) || groupDeploymentRelevant
-        : (billed && owned) ||
-          scope === "deployment" ||
-          (scope === null &&
-            (hasDeployment ||
-              credit.granted_micro_usd > 0 ||
-              credit.global_paused ||
-              credit.suspended)));
-    if (credit?.suspended && (creditRelevant || ownsHosted)) {
-      const admin = viewerIsAdmin();
-      const personal =
-        personalModelsAllowed() && !canSwitchModel()
-          ? ` ${t("chat.quotaBanner.personalModelHint")}`
-          : "";
-      const supportUrl = credit.billing_support_url ?? undefined;
-      return {
-        key: "credit-suspended",
-        text:
-          t(
-            admin
-              ? "chat.quotaBanner.creditSuspendedAdmin"
-              : "chat.quotaBanner.creditSuspendedMember",
-          ) + personal,
-        actionKind: creditActionKind(),
-        billingUrl,
-        supportUrl,
-        supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
-      };
-    }
-    // `global_paused` stops managed Models only; Compute has its own switch
-    // and the banner above names it. Check before spentCredit and cover
-    // `scope === null && hasDeployment` because the server drops `is_default`
-    // while managed Models are paused.
-    if (credit?.global_paused && deploymentScopeRelevant) {
-      const admin = viewerIsAdmin();
-      const personal =
-        personalModelsAllowed() && !canSwitchModel()
-          ? ` ${t("chat.quotaBanner.personalModelHint")}`
-          : "";
-      const supportUrl = credit.billing_support_url ?? undefined;
-      return {
-        key: "credit-paused",
-        tone: "warning",
-        text:
-          t(admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember") +
-          personal,
-        actionKind: creditActionKind(),
-        billingUrl,
-        supportUrl,
-        supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
-      };
-    }
-    // A Free Deployment Model stays ready at zero credits when not paused or
-    // suspended. Only an owned billed Hosted Computer still needs credits;
-    // otherwise fall through so shared-Computer draining banners still render.
-    if (activeIsFreeDeployment && credit?.exhausted && billed && owned) {
-      return {
-        key: "compute-credit-exhausted",
-        text: t("chat.quotaBanner.computeExhausted"),
-        billingUrl,
-        supportUrl: credit.billing_support_url ?? undefined,
-      };
-    }
-    // `exhausted` also folds in a Model-only global pause. A paused balance is
-    // not a spent one, so name spent credit only when the balance is actually
-    // gone (or a Deployment Model remains paused).
-    const spentCredit =
-      credit !== undefined &&
-      credit.exhausted &&
-      (!credit.global_paused || credit.remaining_micro_usd === 0);
-    if (creditRelevant && spentCredit && !activeIsFreeDeployment) {
-      const admin = viewerIsAdmin();
-      const unfunded = credit.granted_micro_usd === 0;
-      const parts = [
-        t(
-          unfunded
-            ? admin
-              ? "chat.quotaBanner.creditUnfundedAdmin"
-              : "chat.quotaBanner.creditUnfundedMember"
-            : admin
-              ? "chat.quotaBanner.creditExhaustedAdmin"
-              : "chat.quotaBanner.creditExhaustedMember",
-        ),
-      ];
-      if (!unfunded && personalModelsAllowed() && !canSwitchModel()) {
-        parts.push(t("chat.quotaBanner.personalModelHint"));
-      }
-      if (billed && owned) parts.push(t("chat.quotaBanner.computeFilesKept"));
-      return {
-        key: unfunded ? "credit-unfunded" : "credit-exhausted",
-        text: parts.join(" "),
-        actionKind: creditActionKind(),
-        billingUrl,
-        supportUrl: credit.billing_support_url ?? undefined,
-      };
-    }
-    // The viewer's own Space quota governs Space-shared Model spend (and
-    // Hosted Compute on single-Space Hosted Deployments where no Deployment
-    // credit exists). Deployment Models and multi-Space Hosted Compute draw
-    // exclusively from Account Deployment credit and never from the Space
-    // monthly limit.
-    const memberRelevant = scope === "space" || (credit === undefined && owned);
-    const member = memberRelevant ? current.member : null;
-    if (member?.exhausted) {
-      const files =
-        credit === undefined && billed && owned ? ` ${t("chat.quotaBanner.computeFilesKept")}` : "";
-      return {
-        key: `member-exhausted:${member.month_key}`,
-        text:
-          t(
-            viewerIsAdmin()
-              ? "chat.quotaBanner.memberExhaustedAdmin"
-              : "chat.quotaBanner.memberExhausted",
-            {
-              spent: formatMicroUsd(member.spent_micro_usd),
-              limit: formatMicroUsd(member.limit_micro_usd ?? 0),
-            },
-          ) + files,
-      };
-    }
-    // A Hosted Computer this viewer does not own still stops on its owner's
-    // limit, Account credit, or Operator suspension. The banner stays generic
-    // and never discloses another User's amounts.
-    const computer = ports.session.computer();
-    if (hosted && !ownsHosted && computer?.draining_reason) {
-      const drain = quotaFailureOf(undefined, computer.draining_reason);
-      if (drain === "compute_owner_limit") {
-        return { key: "compute-owner-limit", text: t("chat.quotaBanner.computeOwnerLimit") };
-      }
-      if (drain === "compute_credit") {
-        return { key: "compute-owner-credit", text: t("chat.quotaBanner.computeOwnerCredit") };
-      }
-      if (drain === "compute_suspended") {
-        return {
-          key: "compute-owner-suspended",
-          text: t("chat.quotaBanner.computeOwnerSuspended"),
-        };
-      }
-      if (drain === "compute_unavailable") {
-        return { key: "compute-unavailable", text: t("chat.quotaBanner.computeUnavailable") };
-      }
-      if (drain === "compute_paused") {
-        return { key: "compute-paused", text: t("chat.quotaBanner.computePaused") };
-      }
-    }
-    if (creditRelevant && credit.low_credit && !(activeIsFreeDeployment && !(billed && owned))) {
-      return {
-        key: "credit-low",
-        text: t("chat.quotaBanner.creditLow", {
-          remaining: formatCreditsRemaining(credit.remaining_micro_usd),
-          granted: formatCredits(credit.granted_micro_usd),
-        }),
-        billingUrl,
-        supportUrl: credit.billing_support_url ?? undefined,
-      };
-    }
-    if (member?.low_quota) {
-      return {
-        key: `member-low:${member.month_key}`,
-        text: t(
-          viewerIsAdmin() ? "chat.quotaBanner.memberLowAdmin" : "chat.quotaBanner.memberLow",
-          {
-            spent: formatMicroUsd(member.spent_micro_usd),
-            limit: formatMicroUsd(member.limit_micro_usd ?? 0),
-            month: member.month_key,
-          },
-        ),
-      };
-    }
-    return null;
-  });
-
-  const visibleQuotaBanner = createMemo(() => {
-    const banner = quotaBanner();
-    return banner && dismissedQuotaKey() !== banner.key ? banner : null;
-  });
-
-  // A Model is unavailable but another one this reader can write is ready:
-  // the composer's capsule becomes the one action, and its send press opens
-  // the chooser. The readiness itself stays model_unavailable, and sending
-  // still travels through the blocked gate and the Space's own refusal.
-  const hasModelChoice = createMemo(
-    () => modelsLoaded() && modelReadiness() === "model_unavailable" && canSwitchModel(),
-  );
-
-  const modelBlockedPlaceholder = (): string | undefined => {
-    const readiness = modelReadiness();
-    const bot = ports.team.bot();
-    if (readiness === "ready" || !bot) return undefined;
-    if (hasModelChoice()) return undefined;
-    return t(
-      readiness === "needs_setup"
-        ? "chat.placeholder.needsModel"
-        : "chat.placeholder.modelUnavailable",
-      { name: bot.name },
-    );
-  };
 
   let chatSection: HTMLElement | undefined;
   onSettled(() => {
@@ -2081,154 +939,8 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
-  // Brief non-persisted ready confirmation when a Bot transitions from needing
-  // a Model to ready during the current visit, focusing the unlocked composer.
-  const [justConnected, setJustConnected] = createSignal(false);
-  let readinessConversation: string | null = null;
-  let lastReadiness: BotModelReadiness = "ready";
-  createEffect(
-    () => [ports.session.conversationId(), modelReadiness()] as const,
-    ([conversationId, current]) => {
-      if (readinessConversation !== conversationId) {
-        readinessConversation = conversationId;
-        lastReadiness = current;
-        setJustConnected(false);
-        return;
-      }
-      const becameReady = lastReadiness !== "ready" && current === "ready";
-      lastReadiness = current;
-      if (becameReady) {
-        setJustConnected(true);
-        queueMicrotask(() => {
-          if (!ports.chrome.retiring() && !document.querySelector('[role="dialog"], dialog')) {
-            composer.focus();
-          }
-        });
-      } else if (current !== "ready") {
-        setJustConnected(false);
-      }
-    },
-  );
-  let messagesWhenConnected = 0;
-  createEffect(
-    () => [justConnected(), ports.session.messages().length] as const,
-    ([connected, count]) => {
-      if (!connected) {
-        messagesWhenConnected = count;
-        return;
-      }
-      if (count > messagesWhenConnected) setJustConnected(false);
-    },
-  );
-
-  // A view the page is retiring takes its overlays with it, so a hidden Chat
-  // never keeps a viewer, Thread, or member sheet over the surface that replaced it.
-  createEffect(
-    () => (ports.chrome.retiring() ? ports.session.conversationId() : null),
-    (conversationId) => {
-      if (conversationId === null) return;
-      threadUploadAbort.abort();
-      threadUploadAbort = new AbortController();
-      for (const close of overlayClosers.splice(0)) close();
-      overlayStack.splice(0);
-      overlayClosing = false;
-      currentOverlay = null;
-      if (recordedOverlay(conversationId) !== null) {
-        history.replaceState({ ...(history.state ?? {}), nehaOverlay: null }, "");
-      }
-    },
-  );
-
   // A Page Card opens the Page's current version. The Card itself names only the
   // version its Message showed, and never asks for content.
-  function showPage(page: string) {
-    // Another Page chosen while a Page is open swaps it: one viewer, one
-    // layer, and the same way back (docked or over the Chat).
-    if (currentOverlay?.kind === "page") {
-      const next: ChatReader = {
-        kind: "page",
-        page,
-        ...(currentOverlay.thread ? { thread: currentOverlay.thread } : {}),
-      };
-      const at = overlayStack.length - 1;
-      if (overlayStack[at]?.kind === "page") overlayStack[at] = next;
-      else overlayStack.push(next);
-      currentOverlay = next;
-      setOpenPage(page);
-      if (compactThread() && recordedOverlay(ports.session.conversationId())?.kind === "page") {
-        history.replaceState({ ...(history.state ?? {}), nehaOverlay: next }, "");
-      }
-      return;
-    }
-    pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const thread = currentOverlay?.kind === "thread" ? currentOverlay.thread : null;
-    openOverlay({ kind: "page", page, ...(thread ? { thread } : {}) });
-  }
-
-  function closePage() {
-    closeOverlay(closePageLayer);
-  }
-
-  function openMembers() {
-    openOverlay({ kind: "members" });
-  }
-
-  function closeMembers() {
-    closeOverlay(closeMembersLayer);
-  }
-
-  function openThread(thread: string, focus = false, fromBoard = false) {
-    if (threadId() === thread) {
-      if (fromBoard) setOpenedThreadFromBoard(true);
-      if (focus) setThreadFocusRequest(++threadFocusSerial);
-      return;
-    }
-    // A Page beside the Chat gives way to the Thread; any other overlay keeps
-    // its place and refuses the Thread.
-    if (
-      currentOverlay !== null &&
-      currentOverlay.kind !== "thread" &&
-      !(currentOverlay.kind === "page" && pageDocked())
-    ) {
-      return;
-    }
-    setOpenedThreadFromBoard(fromBoard);
-    threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setThreadFocusRequest(focus ? ++threadFocusSerial : 0);
-    if (currentOverlay?.kind === "thread") {
-      currentOverlay = { kind: "thread", thread };
-      const at = overlayStack.length - 1;
-      if (at >= 0) overlayStack[at] = { kind: "thread", thread };
-      setThreadId(thread);
-      if (compactThread() && recordedOverlay(ports.session.conversationId())?.kind === "thread") {
-        history.replaceState(
-          { ...(history.state ?? {}), nehaOverlay: { kind: "thread", thread } },
-          "",
-        );
-      }
-      const group = ports.team.group();
-      if (group) void loadThreads(group.id);
-      return;
-    }
-    const group = ports.team.group();
-    if (group) void loadThreads(group.id);
-    openOverlay({ kind: "thread", thread });
-  }
-
-  function closeThread() {
-    setThreadLocateRequest(null);
-    closeOverlay(closeThreadLayer);
-  }
-
-  function openCanvas() {
-    if (!ports.team.group() || ports.chrome.retiring() || canvasOpen()) return;
-    openOverlay({ kind: "canvas" });
-  }
-
-  function closeCanvas() {
-    closeOverlay(closeCanvasLayer);
-  }
-
   function chooseGroupView(view: GroupView) {
     if (!ports.team.group()) return;
     if (view === "canvas") {
@@ -2286,14 +998,6 @@ export default function ChatView(props: ChatViewProps) {
           !known.archived &&
           canPostBoard(known, ports.workspace.account()),
       ));
-
-  function openGroupAction(action: GroupAction) {
-    openOverlay({ kind: "group-action", action });
-  }
-
-  function closeGroupAction() {
-    closeOverlay(closeGroupActionLayer);
-  }
 
   // One process list and one coding-conversation layer per Chat surface: the
   // header summary and menu, message entries, directory, and reader all read
@@ -2845,297 +1549,19 @@ export default function ChatView(props: ChatViewProps) {
     if (result.message !== "") openThread(result.message);
   }
 
-  function restoreRecordedOverlay(conversationId: string, retiring: boolean) {
-    const initial = retiring ? null : recordedOverlay(conversationId);
-    if (initial === null || currentOverlay !== null) return;
-    if (isReader(initial) && initial.thread) {
-      showOverlay({ kind: "thread", thread: initial.thread });
-    }
-    showOverlay(initial);
-  }
-
-  createEffect(
-    () => [ports.session.conversationId(), ports.chrome.retiring() === true] as const,
-    ([conversationId, retiring]) => restoreRecordedOverlay(conversationId, retiring),
-  );
-
-  // The window can become a narrow workspace (or the reverse) while a Thread
-  // or reader is open. Give already-open overlays their own Back steps when
-  // the workspace becomes compact, in stack order, so Web Back visits each
-  // surface before the Chat closes. An earlier overlay may already have its
-  // step from the phone; only the missing suffix is pushed.
-  createEffect(
-    () => compactThread(),
-    (compact, previous) => {
-      if (previous === undefined || !compact || overlayClosing || overlayStack.length === 0) {
-        return;
-      }
-      const recorded = recordedOverlay(ports.session.conversationId());
-      let recordedAt = -1;
-      if (recorded) {
-        for (let index = overlayStack.length - 1; index >= 0; index -= 1) {
-          if (sameOverlay(overlayStack[index] ?? null, recorded)) {
-            recordedAt = index;
-            break;
-          }
-        }
-      }
-      for (const overlay of overlayStack.slice(recordedAt + 1)) {
-        history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
-      }
-    },
-  );
-
-  onSettled(() => {
-    const onPopState = () => {
-      if (ports.chrome.retiring()) return;
-      overlayClosing = false;
-      const next = recordedOverlay(ports.session.conversationId());
-      if (sameOverlay(next, currentOverlay)) return;
-      const previous = currentOverlay;
-      // A Canvas may sit over any conversation view, Thread, or reader. Back
-      // closes only the Canvas and leaves the surface beneath it untouched;
-      // Forward opens it again without rebuilding that surface.
-      if (previous?.kind === "canvas") {
-        overlayClosers.pop()?.();
-        overlayStack.pop();
-        currentOverlay = next;
-        const beneath = overlayStack.at(-1) ?? null;
-        if (next !== null && (beneath === null || !sameOverlay(beneath, next))) {
-          showOverlay(next);
-        }
-        return;
-      }
-      if (next?.kind === "canvas") {
-        showOverlay(next);
-        return;
-      }
-      // Keep the Thread mounted beneath its reader on Back and Forward.
-      if (isReader(next) && previous?.kind === "thread") {
-        showOverlay(next);
-        return;
-      }
-      overlayClosers.pop()?.();
-      overlayStack.pop();
-      currentOverlay = next;
-      if (next?.kind === "thread" && isReader(previous)) return;
-      if (next !== null) showOverlay(next);
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  });
-
-  // This machine's Local Computer is the Local Space's execution environment.
-  // When it is offline, name the fact and offer the one repair the shell has;
-  // the machine card remains the primary surface when the panel is visible.
-  const [reconnectingLocal, setReconnectingLocal] = createSignal(false);
-  const [localLink, setLocalLink] = createSignal<LocalComputerLink | null>(null);
-  // Bumped by every shell event and read answer, so an older status read never
-  // overwrites a newer pairing state.
-  let localLinkReply = 0;
-  const localLinkBridge = () => (localSpacePage() ? spacePageBridge() : null);
-  const applyLocalLink = (phaseValue: unknown, messageValue: unknown) => {
-    const phase = linkPhase(phaseValue);
-    if (phase === null) return;
-    const normalized = LOCAL_CONNECTED_PHASES.has(phase) ? "connected" : phase;
-    setLocalLink({
-      phase: normalized,
-      message: normalized === "connected" ? null : linkMessage(messageValue),
-    });
-    if (normalized === "connected") {
-      const refresh = ports.workspace.onRefreshComputers;
-      if (refresh) void Promise.resolve(refresh()).catch(() => {});
-    }
-  };
-  const readLocalComputerStatus = (bridge = localLinkBridge()): void => {
-    const read = bridge?.localComputerStatus;
-    if (!read) return;
-    const version = ++localLinkReply;
-    void read()
-      .then((status) => {
-        if (version !== localLinkReply || !status || typeof status !== "object") return;
-        localLinkReply += 1;
-        if (status.online === true) applyLocalLink("connected", null);
-        else if (LOCAL_CONNECTED_PHASES.has(status.phase)) {
-          // The pairing record may hold a stale online phase while the daemon
-          // is gone; connectivity is the online flag, not the word.
-          applyLocalLink("offline", status.message);
-        } else applyLocalLink(status.phase ?? "offline", status.message);
-      })
-      .catch(() => {});
-  };
-  createEffect(
-    () => localLinkBridge(),
-    (bridge) => {
-      if (!bridge) {
-        localLinkReply += 1;
-        setLocalLink(null);
-        return;
-      }
-      const read = bridge.localComputerStatus;
-      const subscribe = bridge.onLocalComputerState;
-      if (!read && !subscribe) {
-        localLinkReply += 1;
-        setLocalLink(null);
-        return;
-      }
-      if (read) readLocalComputerStatus(bridge);
-      if (subscribe) {
-        const stop = subscribe((state) => {
-          if (!state || typeof state !== "object") return;
-          localLinkReply += 1;
-          applyLocalLink(state.phase, state.message);
-        });
-        return () => {
-          localLinkReply += 1;
-          stop?.();
-        };
-      }
-      return () => {
-        localLinkReply += 1;
-      };
-    },
-  );
-  // Once the server's refreshed Computer record says Online, forget the shell
-  // transition: a later drop must earn the reconnect surface again.
-  createEffect(
-    () => [localLink()?.phase, ports.session.computer()?.online === true] as const,
-    ([phase, online]) => {
-      if (online && phase === "connected") setLocalLink(null);
-    },
-  );
-  const isThisMachineComputer = (computer: Computer | null | undefined) => {
-    if (computer === null || computer === undefined || computer.kind !== "local") return false;
-    if (!localSpacePage()) return false;
-    const id = ports.session.localComputerId();
-    return (id !== null && id !== undefined && computer.id === id) || computer.space === true;
-  };
-  const localComputerOffline = createMemo(() => {
-    const computer = ports.session.computer();
-    return computer !== null && !computer.online && isThisMachineComputer(computer);
-  });
-  const localLinkConnected = () =>
-    localLink()?.phase === "connected" && localLink()?.message === null;
-  // A refusal that named this machine's Local Computer is stale once the
-  // shell reports it connected or the refreshed Computer list says it is
-  // online. Remember the dismissed sentence so a later drop does not revive
-  // the same old failure until a new error replaces it.
-  let dismissedOfflineError: string | null = null;
-  const offlineErrorIsStale = () => {
-    const error = ports.workspace.error();
-    if (!error || !failureLooksLikeOfflineComputer(error)) return false;
-    const computer = ports.session.computer();
-    if (!computer || !isThisMachineComputer(computer)) return false;
-    if (computer.name && !error.includes(computer.name)) return false;
-    return computer.online === true || localLinkConnected();
-  };
-  const shownError = () => {
-    const error = ports.workspace.error();
-    if (error === null || error === undefined) {
-      dismissedOfflineError = null;
-      return null;
-    }
-    if (offlineErrorIsStale()) {
-      dismissedOfflineError = error;
-      return null;
-    }
-    if (dismissedOfflineError === error) return null;
-    dismissedOfflineError = null;
-    return error;
-  };
-  // Only the composer-owned error is kept out of the Banner. A failed workspace
-  // read still shows its own retry Banner.
-  const bannerError = () => (composerOwnsError() ? null : shownError());
-  // When the Space reports a sync/subscription error or the conversation has
-  // not loaded, offer a lossless cache-clearing reload directly on the banner.
-  const [reloadingApp, setReloadingApp] = createSignal(false);
-  const [reloadAppFailed, setReloadAppFailed] = createSignal(false);
-  const canReloadFromBanner = () =>
-    !ports.workspace.readFailed() &&
-    bannerError() !== null &&
-    (!ports.session.conversationLoaded() || ports.workspace.syncError() === true);
-  createEffect(
-    () => [ports.session.conversationId(), ports.workspace.error(), canReloadFromBanner()] as const,
-    () => {
-      setReloadAppFailed(false);
-    },
-  );
-  async function reloadFromBanner(): Promise<void> {
-    if (reloadingApp()) return;
-    setReloadingApp(true);
-    setReloadAppFailed(false);
-    const started = await (ports.workspace.onReloadApp ?? resetAndReloadApp)();
-    if (!started) {
-      setReloadingApp(false);
-      setReloadAppFailed(true);
-    }
-  }
-  const canReconnectLocal = () =>
-    localSpacePage() && typeof spacePageBridge()?.retryLocalComputer === "function";
-  // Only a Chat failure that names this computer gets the reconnect surface;
-  // a Provider error while this computer happens to be offline keeps its own
-  // explanation, and an idle Chat stays quiet.
-  const thisComputerId = () =>
-    localComputerOffline() ? (ports.session.computer()?.id ?? null) : null;
-  const chatBlockedByThisComputer = createMemo(() => {
-    if (!localComputerOffline()) return false;
-    if (failureLooksLikeOfflineComputer(ports.workspace.error())) return true;
-    const activity = ports.session.activity();
-    return (
-      activity !== null &&
-      failureLooksLikeOfflineComputer(runFailure(activity)) &&
-      offlineFailureBelongsToComputer(activity, ports.session.computer()?.id, thisComputerId())
-    );
-  });
-  const showReconnectBanner = () => chatBlockedByThisComputer() && canReconnectLocal();
-  const localLinkConnecting = () => {
-    const link = localLink();
-    return link !== null && link.message === null && LOCAL_CONNECTING_PHASES.has(link.phase);
-  };
-  const offlineBannerText = () => {
-    const link = localLink();
-    return link?.message != null
-      ? `${t("chat.computerOffline")} ${link.message}`
-      : t("chat.computerOffline");
-  };
-  async function reconnectLocalComputer() {
-    const bridge = localLinkBridge();
-    const retry = bridge?.retryLocalComputer;
-    if (!retry || reconnectingLocal()) return;
-    setReconnectingLocal(true);
-    setLocalLink({ phase: "connecting", message: null });
-    const version = ++localLinkReply;
-    try {
-      const answer = await retry();
-      if (version !== localLinkReply) return;
-      if (answer?.cancelled) {
-        setLocalLink(null);
-      } else if (answer && answer.ok !== true) {
-        setLocalLink({ phase: "failed", message: linkMessage(answer.message) });
-      } else if (answer?.ok === true) {
-        if (typeof bridge?.onLocalComputerState === "function") {
-          // Keep the calm connecting state until the shell's terminal event.
-        } else if (typeof bridge?.localComputerStatus === "function") {
-          // An older shell reports no follow-up event; read its status once.
-          readLocalComputerStatus(bridge);
-        } else {
-          // The oldest shell has neither status read nor event; refresh the
-          // Computer list so the Space's own record answers.
-          setLocalLink(null);
-          const refresh = ports.workspace.onRefreshComputers;
-          if (refresh) void Promise.resolve(refresh()).catch(() => {});
-        }
-      }
-    } catch (reason) {
-      if (version !== localLinkReply) return;
-      setLocalLink({
-        phase: "failed",
-        message: linkMessage(reason instanceof Error ? reason.message : null),
-      });
-    } finally {
-      setReconnectingLocal(false);
-    }
-  }
+  const {
+    bannerError,
+    canReloadFromBanner,
+    localLinkConnected,
+    localLinkConnecting,
+    offlineBannerText,
+    reconnectLocalComputer,
+    reconnectingLocal,
+    reloadAppFailed,
+    reloadFromBanner,
+    reloadingApp,
+    showReconnectBanner,
+  } = useLocalComputerBanner(ports, composerOwnsError);
 
   // Report docking intent without gating on chatNarrow() so a competing shell
   // sidebar (Group Subagents) yields first and lets ResizeObserver measure the
@@ -3418,7 +1844,7 @@ export default function ChatView(props: ChatViewProps) {
                     <div class="chat__group-board-bar">
                       <Button
                         ref={(element) => {
-                          boardFilterTrigger = element;
+                          setBoardFilterTrigger(element);
                         }}
                         variant={
                           boardFilterOpen() || taskFilterActive(boardFilter()) ? "primary" : "quiet"
@@ -3452,10 +1878,10 @@ export default function ChatView(props: ChatViewProps) {
                       onOpenChange={setBoardFilterOpen}
                       onFilterChange={setBoardFilter}
                       onFilterCleared={() =>
-                        focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
+                        focusTaskFilterAfterClear(boardFilterPanel(), boardFilterTrigger())
                       }
                       panelRef={(element) => {
-                        boardFilterPanel = element;
+                        setBoardFilterPanel(element);
                       }}
                     />
                     <div class="chat__group-board-lanes">
@@ -3482,7 +1908,7 @@ export default function ChatView(props: ChatViewProps) {
                         }
                         onFilterChange={setBoardFilter}
                         onFilterCleared={() =>
-                          focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
+                          focusTaskFilterAfterClear(boardFilterPanel(), boardFilterTrigger())
                         }
                         onOpen={(task) => openThread(task.thread, false, true)}
                         account={ports.workspace.account()}
