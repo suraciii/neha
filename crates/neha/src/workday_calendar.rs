@@ -306,6 +306,15 @@ pub fn install_overrides(overrides: CalendarOverrides) -> bool {
     OVERRIDES.set(overrides).is_ok()
 }
 
+/// Returns whether one override table is already installed in this process.
+///
+/// The first install wins, so a Space open can skip re-reading and re-parsing
+/// the override file once the process has installed its table.
+#[must_use]
+pub fn overrides_installed() -> bool {
+    OVERRIDES.get().is_some()
+}
+
 fn active_overrides() -> Option<&'static CalendarOverrides> {
     OVERRIDES.get()
 }
@@ -424,7 +433,7 @@ fn valid_civil_date(year: u16, month: u8, day: u8) -> Option<jiff::civil::Date> 
 mod tests {
     use super::{
         BUILTIN_LAST_YEAR, CN_CALENDAR, CN_HOLIDAYS, CN_MAKEUP_WORKDAYS, CalendarOverrides,
-        install_overrides, is_workday, valid_civil_date,
+        install_overrides, is_workday, overrides_installed, valid_civil_date,
     };
 
     /// Builds an override JSON document whose `holidays` are `count`
@@ -727,7 +736,12 @@ mod tests {
         let overrides =
             CalendarOverrides::parse(r#"{"CN": {"2032": {"holidays": ["2032-02-02"]}}}"#)
                 .expect("a valid future-year override");
+        assert!(!overrides_installed(), "no override table is installed yet");
         assert!(install_overrides(overrides), "the first install is active");
+        assert!(
+            overrides_installed(),
+            "the installed override table is visible"
+        );
         assert_eq!(is_workday(CN_CALENDAR, 2032, 2, 2), (false, true));
         assert_eq!(is_workday(CN_CALENDAR, 2032, 2, 3), (true, true));
 

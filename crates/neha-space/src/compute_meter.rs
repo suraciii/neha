@@ -210,7 +210,7 @@ impl ComputeMeter {
         fixed_policy: ComputePolicy,
         settle_interval: Duration,
     ) -> Arc<Self> {
-        Self::with_clock(
+        Self::new_with_settle_interval_and_clock(
             store,
             state,
             space_id,
@@ -222,10 +222,13 @@ impl ComputeMeter {
         )
     }
 
-    /// Builds a meter on an explicit clock; tests advance it to keep elapsed
-    /// time deterministic.
+    /// Builds a meter with an explicit slice interval and clock.
+    ///
+    /// The Space passes its shared clock so presence and Compute metering
+    /// observe the same timeline; tests advance a `ManualClock` to keep
+    /// elapsed time deterministic.
     #[allow(clippy::too_many_arguments)]
-    fn with_clock(
+    pub fn new_with_settle_interval_and_clock(
         store: Arc<dyn neha_record_sql::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
@@ -1461,7 +1464,7 @@ mod tests {
         *delegated.debits.lock().unwrap() = Vec::new();
         delegated.debit_ok.store(false, Ordering::SeqCst);
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -1534,7 +1537,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -1571,7 +1574,7 @@ mod tests {
     async fn a_flush_keeps_a_session_that_connects_while_it_is_settling() {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -1723,7 +1726,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -1864,7 +1867,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -1925,7 +1928,7 @@ mod tests {
             policy_gate: Mutex::new(None),
         });
         let meter: Arc<dyn DelegatedModels> = free.clone();
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -1961,7 +1964,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -2033,7 +2036,7 @@ mod tests {
         let space_id = delegated.space_id;
         // The DelegatedModels stub would answer $0.06/hr; the Control Plane
         // row says $0.12/hr and must win for both kinds of Hosted deployment.
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -2070,7 +2073,7 @@ mod tests {
     async fn a_stale_channel_does_not_close_the_surviving_session() {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -2122,7 +2125,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         delegated.debit_ok.store(false, Ordering::SeqCst);
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -2216,7 +2219,7 @@ mod tests {
     async fn flush_all_settles_every_open_session_before_the_store_closes() {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -2375,7 +2378,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         delegated.fail_policy_calls.store(3, Ordering::SeqCst);
-        let meter = ComputeMeter::with_clock(
+        let meter = ComputeMeter::new_with_settle_interval_and_clock(
             store.backend(),
             state,
             Some(space_id),
@@ -2423,7 +2426,7 @@ mod tests {
         let (_dir2, store2, state2, delegated2, clock2) = fixture().await;
         let space_id2 = delegated2.space_id;
         delegated2.policy_ok.store(false, Ordering::SeqCst);
-        let meter2 = ComputeMeter::with_clock(
+        let meter2 = ComputeMeter::new_with_settle_interval_and_clock(
             store2.backend(),
             state2,
             Some(space_id2),

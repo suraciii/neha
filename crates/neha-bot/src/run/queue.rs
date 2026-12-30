@@ -1255,6 +1255,7 @@ impl RunQueue {
         })
         .await
         .is_ok()
+            || *self.active_work.lock().expect("drain accounting") == 0
     }
 
     /// Reseeds in-flight `FirstUseLocal` claims from SQL-loaded pending Approval
@@ -6724,6 +6725,31 @@ mod tests {
         queue.begin_drain();
         assert!(queue.draining());
         assert!(queue.wait_for_drain(Duration::from_millis(1)).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_that_reaches_idle_as_its_budget_expires_still_finishes() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let queue = Arc::new(super::RunQueue::new());
+        *queue.active_work.lock().expect("drain accounting") = 1;
+        queue.begin_drain();
+        let waiting = Arc::clone(&queue);
+        let waiter =
+            tokio::spawn(async move { waiting.wait_for_drain(Duration::from_millis(20)).await });
+        for _ in 0..2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiter.is_finished(), "the drain waits for the active Run");
+        // The last worker reaches zero in the window between the decrement and
+        // its wake-up, so the timeout expires with no notification.
+        *queue.active_work.lock().expect("drain accounting") = 0;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        assert!(
+            waiter.await.expect("the drain waiter does not panic"),
+            "an idle queue completes the drain even when the last worker did not notify"
+        );
     }
 
     #[tokio::test]

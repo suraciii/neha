@@ -698,6 +698,9 @@ fn validate_workspace_archive_start(
 /// fallback beyond it when the file is invalid; the operator fixes the file
 /// and restarts.
 fn apply_workday_calendar_overrides(configured: Option<&std::ffi::OsStr>) {
+    if neha::workday_calendar::overrides_installed() {
+        return;
+    }
     let Some(path) = configured.filter(|path| !path.is_empty()) else {
         return;
     };
@@ -1235,7 +1238,7 @@ impl SpaceServer {
             } else {
                 hosted_compute_fixed_policy()
             };
-            crate::compute_meter::ComputeMeter::new_with_settle_interval(
+            crate::compute_meter::ComputeMeter::new_with_settle_interval_and_clock(
                 store.record(),
                 state.clone(),
                 space_id.parse::<Id>().ok(),
@@ -1243,6 +1246,7 @@ impl SpaceServer {
                 hosted_compute.clone(),
                 fixed_policy,
                 compute_settle,
+                Arc::clone(&clock),
             )
             .with_subject_resolver(identity.subject_resolver())
             .with_worker_runtime(Arc::downgrade(worker))
