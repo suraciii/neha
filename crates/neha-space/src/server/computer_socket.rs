@@ -197,11 +197,11 @@ async fn serve_screen_line(
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
-                    let _ = control_tx.send(crate::screens::ScreenEvent::Stopped);
+                    let _ = control_tx.send(crate::screens::ScreenEvent::PictureClosed);
                     break;
                 }
                 Some(Err(_)) => {
-                    let _ = control_tx.send(crate::screens::ScreenEvent::Stopped);
+                    let _ = control_tx.send(crate::screens::ScreenEvent::PictureClosed);
                     break;
                 }
                 Some(Ok(_)) => {}
@@ -209,6 +209,7 @@ async fn serve_screen_line(
             bytes = from_viewer.recv() => match bytes {
                 Some(bytes) => {
                     if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                        let _ = control_tx.send(crate::screens::ScreenEvent::PictureClosed);
                         break;
                     }
                 }

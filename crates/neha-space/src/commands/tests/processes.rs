@@ -6101,3 +6101,219 @@ async fn in_process_hosted_backfill_reads_the_local_runtime_transcript() {
     assert_eq!(turn.replies, vec!["Hosted reply.".to_owned()]);
     assert_eq!(turn.label.as_deref(), Some("Hosted task"));
 }
+
+/// A transport failure (`None` from `read_slice`) aborts the remaining backfill
+/// chain so a disconnected or timed-out Computer does not pay N sequential
+/// timeouts, while per-row withheld launch rules (`Skipped`) and authoritative
+/// unreadable slices (`readable: false`) still allow subsequent turns to
+/// backfill.
+#[tokio::test(flavor = "multi_thread")]
+async fn backfill_aborts_remaining_chain_on_transport_failure_but_continues_on_unreadable_and_withheld()
+ {
+    let now_ms = Timestamp::now().as_microseconds() / 1_000;
+    let base = now_ms - 120_000;
+
+    // Chain case: withheld (bf-1) -> unreadable (bf-2) -> readable (bf-3) ->
+    // transport None (bf-4) -> never-asked (bf-5) -> populated target (bf-6).
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        for (index, session) in ["bf-1", "bf-2", "bf-3", "bf-4", "bf-5"]
+            .into_iter()
+            .enumerate()
+        {
+            let start = base + (index as i64) * 10_000;
+            let row = timed_turn(
+                &fixture,
+                session,
+                session,
+                start,
+                start + 5_000,
+                snapshot_with(None, &[], CodingTurnStatus::Completed),
+            );
+            insert_row(&fixture, row).await;
+            // Omit launch secrets for `bf-1` inside the retention window so it
+            // hits `BackfillInspect::Withheld` -> `BackfillOutcome::Skipped`.
+            if session != "bf-1" {
+                seal_launch(&fixture, session, &LaunchSecrets::default()).await;
+            }
+        }
+        let target = timed_turn(
+            &fixture,
+            "bf-6",
+            "Target",
+            base + 60_000,
+            base + 65_000,
+            snapshot_with(
+                Some("target prompt"),
+                &["target reply"],
+                CodingTurnStatus::Completed,
+            ),
+        );
+        insert_row(&fixture, target).await;
+        seal_launch(&fixture, "bf-6", &LaunchSecrets::default()).await;
+
+        let source = ScriptedSlices::new(
+            true,
+            vec![
+                (
+                    "bf-2",
+                    CodingTranscriptSlice {
+                        agent_session_id: "session-7".to_owned(),
+                        readable: false,
+                        ..CodingTranscriptSlice::default()
+                    },
+                ),
+                (
+                    "bf-3",
+                    CodingTranscriptSlice {
+                        agent_session_id: "session-7".to_owned(),
+                        readable: true,
+                        prompt: Some("recovered bf-3".to_owned()),
+                        replies: vec!["reply bf-3".to_owned()],
+                        status: Some(CodingTurnStatus::Completed),
+                        ..CodingTranscriptSlice::default()
+                    },
+                ),
+                // `bf-4` is intentionally absent so `read_slice` returns `None`
+                // (transport failure), which must stop before `bf-5`.
+                (
+                    "bf-5",
+                    CodingTranscriptSlice {
+                        agent_session_id: "session-7".to_owned(),
+                        readable: true,
+                        prompt: Some("must not be requested".to_owned()),
+                        replies: vec!["must not be requested".to_owned()],
+                        status: Some(CodingTurnStatus::Completed),
+                        ..CodingTranscriptSlice::default()
+                    },
+                ),
+            ],
+        );
+
+        let target_row = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "bf-6".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = inspect_conversation_with_source(&env, fixture.owner, &target_row, &source)
+            .await
+            .expect("inspect still returns the conversation after transport abort");
+        let snapshot: BackgroundProcessSnapshot = serde_json::from_value(outcome.result).unwrap();
+        let conversation = snapshot.conversation.expect("the conversation");
+
+        let requested: Vec<String> = source
+            .requests()
+            .into_iter()
+            .map(|(session, _, _)| session)
+            .collect();
+        assert_eq!(
+            requested,
+            vec!["bf-2".to_owned(), "bf-3".to_owned(), "bf-4".to_owned()],
+            "bf-1 was withheld without aborting, bf-2 unreadable continued, bf-3 succeeded, bf-4 transport failure aborted before bf-5"
+        );
+
+        let turn_by_id = |id: &str| {
+            conversation
+                .turns
+                .iter()
+                .find(|turn| turn.process_session_id == id)
+                .unwrap_or_else(|| panic!("missing turn {id}"))
+        };
+        assert_eq!(turn_by_id("bf-3").prompt.as_deref(), Some("recovered bf-3"));
+        assert_eq!(turn_by_id("bf-3").replies, vec!["reply bf-3".to_owned()]);
+        assert_eq!(turn_by_id("bf-5").prompt, None);
+
+        let stored_bf2 = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "bf-2".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let decoded_bf2: neha::coding_conversation::CodingConversationTurn =
+            serde_json::from_str(stored_bf2.conversation_snapshot.as_deref().unwrap()).unwrap();
+        assert!(
+            decoded_bf2.backfill_attempted,
+            "an authoritative unreadable slice still marks backfill_attempted"
+        );
+
+        let stored_bf5 = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "bf-5".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let decoded_bf5: neha::coding_conversation::CodingConversationTurn =
+            serde_json::from_str(stored_bf5.conversation_snapshot.as_deref().unwrap()).unwrap();
+        assert!(
+            !decoded_bf5.backfill_attempted,
+            "bf-5 stays eligible for backfill once the Computer recovers"
+        );
+    }
+
+    // Target transport failure case: when the target itself fails to read from
+    // the source, no history turns are requested.
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        for (index, session) in ["t-old", "t-target"].into_iter().enumerate() {
+            let start = base + (index as i64) * 10_000;
+            let row = timed_turn(
+                &fixture,
+                session,
+                session,
+                start,
+                start + 5_000,
+                snapshot_with(None, &[], CodingTurnStatus::Completed),
+            );
+            insert_row(&fixture, row).await;
+            seal_launch(&fixture, session, &LaunchSecrets::default()).await;
+        }
+        let source = ScriptedSlices::new(
+            true,
+            vec![(
+                "t-old",
+                CodingTranscriptSlice {
+                    agent_session_id: "session-7".to_owned(),
+                    readable: true,
+                    prompt: Some("must not be requested".to_owned()),
+                    ..CodingTranscriptSlice::default()
+                },
+            )],
+        );
+        let target_row = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "t-target".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = inspect_conversation_with_source(&env, fixture.owner, &target_row, &source)
+            .await
+            .expect("inspect still returns stored snapshot on target transport failure");
+        let requested: Vec<String> = source
+            .requests()
+            .into_iter()
+            .map(|(session, _, _)| session)
+            .collect();
+        assert_eq!(
+            requested,
+            vec!["t-target".to_owned()],
+            "a transport failure on the target aborts before querying history turns"
+        );
+    }
+}
