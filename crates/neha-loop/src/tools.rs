@@ -126,8 +126,8 @@ pub use subagent::{
     MAX_SUBAGENT_PROMPT_BYTES, MAX_SUBAGENT_TITLE_BYTES, SubagentCall, subagent_specs,
 };
 pub use task::{
-    MAX_TASK_PLAN_TASKS, PlannedTask, TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_PLAN, TASK_RELEASE,
-    TASK_SET_STATE, TaskCall,
+    MAX_TASK_PLAN_TASKS, PlannedTask, TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL,
+    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TaskCall,
 };
 pub use vault::{
     CREDENTIAL_NAMES, ListedCredential, VaultCall, granted_output, list_output, request_output,
@@ -172,8 +172,9 @@ use self::subagent::{
     SubagentListArguments, SubagentSendArguments, SubagentSpawnArguments, SubagentStopArguments,
 };
 use self::task::{
-    TaskArguments, TaskAttachArguments, TaskCreateArguments, TaskListArguments, TaskPlanArguments,
-    TaskSetStateArguments, check_draft_or_ready, normalize_task_title, task_specs,
+    TaskArguments, TaskAttachArguments, TaskCompleteArguments, TaskCreateArguments,
+    TaskListArguments, TaskPlanArguments, TaskSetStateArguments, check_draft_or_ready,
+    check_settable_state, normalize_task_reason, normalize_task_title, task_specs,
 };
 use self::vault::vault_specs;
 
@@ -203,7 +204,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 99] = [
+pub const NAMES: [&str; 100] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -215,6 +216,7 @@ pub const NAMES: [&str; 99] = [
     TASK_CREATE,
     TASK_ATTACH,
     TASK_SET_STATE,
+    TASK_COMPLETE,
     TASK_PLAN,
     TASK_LIST,
     TASK_RELEASE,
@@ -316,6 +318,7 @@ pub fn is_task(name: &str) -> bool {
             | TASK_LIST
             | TASK_RELEASE
             | TASK_FAIL
+            | TASK_COMPLETE
     )
 }
 
@@ -352,7 +355,14 @@ pub fn is_builtin(name: &str) -> bool {
 pub fn takes_summary(tool: &str) -> bool {
     matches!(
         tool,
-        SHELL | SCREEN_ACT | RUN_SKILL_SCRIPT | APP_WINDOWS | APP_OBSERVE | APP_ACT | BROWSER_ACT
+        SHELL
+            | SCREEN_ACT
+            | RUN_SKILL_SCRIPT
+            | TASK_COMPLETE
+            | APP_WINDOWS
+            | APP_OBSERVE
+            | APP_ACT
+            | BROWSER_ACT
     )
 }
 
@@ -1593,13 +1603,30 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_SET_STATE => {
             let arguments: TaskSetStateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            let state = check_draft_or_ready(arguments.state)?;
+            let state = check_settable_state(arguments.state)?;
+            if state == neha::record::TaskState::Blocked && arguments.reason.is_none() {
+                return Err("task_set_state with state=\"blocked\" needs a reason".to_owned());
+            }
+            if arguments.reason.is_some() && state != neha::record::TaskState::Blocked {
+                return Err("task_set_state reason is only valid with state=\"blocked\"".to_owned());
+            }
             let title = normalize_task_title(arguments.title)?;
+            let reason = normalize_task_reason(arguments.reason)?;
             Ok(Call::Space(SpaceCall::Task(TaskCall::SetState {
                 task: arguments.task,
                 state,
                 title,
                 assignee: arguments.assignee,
+                reason,
+            })))
+        }
+        TASK_COMPLETE => {
+            let arguments: TaskCompleteArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let summary = normalize_task_reason(arguments.summary)?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Complete {
+                task: arguments.task,
+                summary,
             })))
         }
         TASK_PLAN => {

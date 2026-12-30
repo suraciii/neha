@@ -389,7 +389,7 @@ async fn refuse_unreadable_claim(context: &RunsEnv<'_>, run: Id) -> Result<(), A
         .task_for_active_run(run)
         .await
         .map_err(store_error)?
-        .filter(|task| neha_record::state::task_chain::is_bound(task.state));
+        .filter(neha_record::state::task_chain::is_bound_task);
     match task {
         Some(task) => crate::commands::resolve_claim(context.core.store, context.core.state, &task)
             .await
@@ -444,6 +444,7 @@ async fn settle_bound_task(
             bot: None,
             by: view.owner,
             reason: Some("the Task's remaining work was stopped".to_owned()),
+            source: Some(neha::record::TaskTransitionSource::User),
         })
         .map_err(crate::commands::json_error)?,
     )];

@@ -343,6 +343,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         neha_loop::tools::TaskCall::Create { .. }
                         | neha_loop::tools::TaskCall::Attach { .. }
                         | neha_loop::tools::TaskCall::SetState { .. }
+                        | neha_loop::tools::TaskCall::Complete { .. }
                         | neha_loop::tools::TaskCall::Plan { .. } => {
                             let Some(plane) = self.plane else {
                                 return Ok(ActionResult::failed(
@@ -394,9 +395,16 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     state,
                                     title,
                                     assignee,
+                                    reason,
                                 } => {
                                     crate::commands::set_state_from_bot(
-                                        write, run, log.chat, task, state, title, assignee,
+                                        write, run, log.chat, task, state, title, assignee, reason,
+                                    )
+                                    .await
+                                }
+                                neha_loop::tools::TaskCall::Complete { task, summary } => {
+                                    crate::commands::complete_from_bot(
+                                        write, run, log.chat, task, summary,
                                     )
                                     .await
                                 }

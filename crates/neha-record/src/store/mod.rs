@@ -870,6 +870,13 @@ pub trait RecordBackend:
         Box::pin(async { Ok(true) })
     }
 
+    /// Whether every reader understands schema 81 Task status honesty writes
+    /// (`min_reader_version >= 81`): `TaskStateChanged.source`,
+    /// `TaskState::InProgress`, and an unbound `Blocked`.
+    fn task_status_honesty_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn put_secret(
         &self,
         name: String,

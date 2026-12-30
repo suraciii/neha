@@ -10,7 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
-    V79_SCHEMA, V80_SCHEMA,
+    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -391,6 +391,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V78_SCHEMA)
         .chain(V79_SCHEMA)
         .chain(V80_SCHEMA)
+        .chain(V81_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -2846,7 +2847,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [78_i64, 79_i64] {
+    for release in [79_i64, 80_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2964,6 +2965,11 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         if release < neha::schema::SPACE_LIMITS_SCHEMA_VERSION {
             statements
                 .push("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json".to_owned());
+        }
+        if release < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            statements.push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_reason".to_owned());
+            statements
+                .push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_history_json".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

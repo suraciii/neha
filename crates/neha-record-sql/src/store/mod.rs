@@ -341,6 +341,27 @@ pub(crate) async fn space_limits_writable(
     }
 }
 
+/// Returns whether schema 81 Task status honesty writes may be recorded now.
+///
+/// SQLite migrates synchronously on open, so it always may. PostgreSQL runs a
+/// rolling upgrade: a Schema-81 Pod may serve a database whose
+/// `min_reader_version` is still 80 until `migrate-schema --contract` advances
+/// it. `TaskStateChanged` rejects unknown fields and `TaskState` is a closed
+/// enum, so `source`, `TaskState::InProgress`, and an unbound `Blocked` wait
+/// until every N-1 reader is gone.
+pub(crate) async fn task_status_honesty_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION)
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,

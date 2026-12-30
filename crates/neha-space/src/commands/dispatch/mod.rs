@@ -173,6 +173,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::TaskShow { .. }
             | CommandCall::TaskCancel { .. }
             | CommandCall::TaskReopen { .. }
+            | CommandCall::TaskComplete { .. }
             | CommandCall::BoardCreate { .. }
             | CommandCall::BoardGrantSet { .. }
             | CommandCall::BoardGrantRevoke { .. }
@@ -741,6 +742,7 @@ mod tests {
         ("subagent_show", "runs"),
         ("subagent_stop", "runs"),
         ("task_cancel", "board"),
+        ("task_complete", "board"),
         ("task_create", "board"),
         ("task_list", "board"),
         ("task_promote", "board"),

@@ -175,7 +175,7 @@ pub(super) async fn read_waiting_dependents(
     exec.fetch_all(q)
         .await?
         .iter()
-        .map(|row| TaskRow::from_db_row(row)?.into_view())
+        .map(|row| TaskRow::from_db_row(row)?.into_view_with_history())
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)
 }

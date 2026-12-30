@@ -441,7 +441,7 @@ pub async fn read_projection_snapshot_with_batch(
             let row = exec.fetch_optional(q).await?;
             let view = row
                 .as_ref()
-                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .map(|row| TaskRow::from_db_row(row)?.into_view_with_history())
                 .transpose()?;
             Ok(ReadResponse::Task(Box::new(view)))
         }

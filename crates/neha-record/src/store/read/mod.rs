@@ -652,4 +652,16 @@ impl ReadResponse {
             (memory, Memory, Option<crate::state::MemoryView>, "Memory"),
             (vault_request, VaultRequest, Option<crate::state::VaultRequestView>, "Vault request"),
     }
+
+    /// Returns the listed Tasks with their state timelines stripped.
+    ///
+    /// Only `task_show` carries the timeline; list reads keep the payload
+    /// flat.
+    pub fn tasks_without_history(self) -> Result<Vec<TaskView>, StoreError> {
+        let mut tasks = self.tasks()?;
+        for task in &mut tasks {
+            task.state_history = None;
+        }
+        Ok(tasks)
+    }
 }

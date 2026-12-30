@@ -2641,6 +2641,7 @@ fn every_task_state_names_its_wire_value() {
         TaskState::Waiting,
         TaskState::Ready,
         TaskState::Claimed,
+        TaskState::InProgress,
         TaskState::Blocked,
         TaskState::Completed,
         TaskState::Failed,
@@ -2651,6 +2652,60 @@ fn every_task_state_names_its_wire_value() {
             serde_json::json!(state.as_str())
         );
     }
+}
+
+#[test]
+fn task_state_changed_source_is_optional_and_serialized_when_present() {
+    let task = Id::new();
+    let by = Id::new();
+    let historical: super::TaskStateChanged = serde_json::from_value(serde_json::json!({
+        "task": task,
+        "state": "in_progress",
+        "by": by,
+    }))
+    .expect("a schema 80 TaskStateChanged without source decodes");
+    assert_eq!(historical.state, TaskState::InProgress);
+    assert_eq!(historical.source, None);
+    assert_eq!(
+        serde_json::to_value(&historical).unwrap().get("source"),
+        None,
+        "an absent source is skipped"
+    );
+    let attributed = super::TaskStateChanged {
+        task,
+        state: TaskState::Blocked,
+        run: None,
+        bot: None,
+        by,
+        reason: Some("waiting on owner".to_owned()),
+        source: Some(super::TaskTransitionSource::Runtime),
+    };
+    attributed.validate().unwrap();
+    let encoded = serde_json::to_value(&attributed).unwrap();
+    assert_eq!(encoded["source"], "runtime");
+    // An unknown source string is rejected.
+    assert!(
+        serde_json::from_value::<super::TaskStateChanged>(serde_json::json!({
+            "task": task,
+            "state": "blocked",
+            "by": by,
+            "source": "unknown",
+        }))
+        .is_err()
+    );
+    assert!(
+        super::TaskStateChanged {
+            task,
+            state: TaskState::Blocked,
+            run: None,
+            bot: None,
+            by,
+            reason: Some("line1\nline2".to_owned()),
+            source: None,
+        }
+        .validate()
+        .is_err()
+    );
 }
 
 #[test]

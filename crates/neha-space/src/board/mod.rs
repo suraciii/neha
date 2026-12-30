@@ -13,20 +13,20 @@ mod reactor;
 use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::TaskState;
 
 use neha_record::state::{BoardView, State, StateAccess as _};
 use neha_record_sql::store::{AppendRequest, ProjectedStore, StoreError};
 
 pub(crate) use continuation::{
-    Batch, Step, drafts as continuation_drafts, is_bound, snapshot, steps as continuation_steps,
+    Batch, Step, drafts as continuation_drafts, snapshot, steps as continuation_steps,
 };
 #[cfg(test)]
 pub(crate) use continuation::{Snapshot, stays_blocked};
+pub(crate) use neha_record::state::task_chain::is_bound_task;
 pub(crate) use reactor::commit_reactor;
 #[cfg(test)]
 pub(crate) use reactor::derive_task_transitions;
-pub(crate) use reactor::{cascade_drafts, cascade_drafts_except};
+pub(crate) use reactor::{cascade_drafts, cascade_drafts_except, ready_dependents};
 
 /// Re-evaluates any bound Board Tasks in `(chat, thread)` outside a Run event
 /// batch (for example when a `notify_on_exit` background process is removed by
@@ -47,11 +47,9 @@ pub(crate) async fn settle_thread_tasks(
         return Ok(false);
     }
     let tasks = store.reader().tasks_for_threads(&[(chat, thread)]).await?;
-    let mut completed_any = false;
     let mut transitioned = HashSet::new();
-    let mut completed = HashSet::new();
     for task in tasks {
-        if !is_bound(task.state) || transitioned.contains(&task.task) {
+        if !is_bound_task(&task) || transitioned.contains(&task.task) {
             continue;
         }
         let snap = snapshot(
@@ -67,31 +65,7 @@ pub(crate) async fn settle_thread_tasks(
             continue;
         }
         transitioned.insert(task.task);
-        let mut drafts = continuation_drafts(&task, &steps)?;
-        if steps.iter().any(|step| {
-            matches!(
-                step,
-                Step::Settle {
-                    state: TaskState::Completed,
-                    ..
-                }
-            )
-        }) {
-            completed_any = true;
-            completed.insert(task.task);
-            if let Some(bot) = task.claimed_by {
-                drafts.extend(
-                    reactor::ready_dependents(
-                        store.backend(),
-                        &task,
-                        bot,
-                        &mut transitioned,
-                        &completed,
-                    )
-                    .await?,
-                );
-            }
-        }
+        let mut drafts = continuation_drafts(&task, &steps, snap.honest_writable)?;
         if steps.iter().any(|step| matches!(step, Step::Settle { .. })) {
             let shared = store.shared_state();
             let ending_ids: Vec<Id> = {
@@ -122,7 +96,7 @@ pub(crate) async fn settle_thread_tasks(
             ))
             .await?;
     }
-    Ok(completed_any)
+    Ok(false)
 }
 
 /// Returns whether `account` may read `board`.

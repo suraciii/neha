@@ -353,6 +353,15 @@ impl FileRow {
 
 impl TaskRow {
     pub fn into_view(self) -> Result<TaskView, StoreError> {
+        self.into_view_inner(false)
+    }
+
+    /// Decodes a Task row with its bounded state timeline hydrated.
+    pub fn into_view_with_history(self) -> Result<TaskView, StoreError> {
+        self.into_view_inner(true)
+    }
+
+    fn into_view_inner(self, with_history: bool) -> Result<TaskView, StoreError> {
         Ok(TaskView {
             task: id(self.task_id)?,
             group: id(self.group_id)?,
@@ -370,6 +379,15 @@ impl TaskRow {
             claimed_by: optional_id(self.claimed_by_id)?,
             created: timestamp(self.created)?,
             changed_seq: seq(self.changed_seq)?,
+            state_reason: self.state_reason,
+            state_history: if with_history {
+                match self.state_history_json {
+                    Some(raw) => Some(json(&raw)?),
+                    None => None,
+                }
+            } else {
+                None
+            },
         })
     }
 }
@@ -869,6 +887,8 @@ mod tests {
             title: None,
             external_taint,
             origin_message_id: Some(origin.to_string()),
+            state_reason: None,
+            state_history_json: None,
         };
         for (taint, expected) in [(None, None), (Some(0), Some(false)), (Some(1), Some(true))] {
             let task = row(taint).into_view().expect("a valid task row");

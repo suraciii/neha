@@ -5229,4 +5229,180 @@ mod postgres_tests {
             .await
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn pg_task_status_honesty_gate_blocks_schema_81_events_until_contract() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        let (owner, group, root, task) = (Id::new(), Id::new(), Id::new(), Id::new());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "task-seed".to_owned(),
+                vec![
+                    joined(owner, "Ada"),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Team"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            projected.task_status_honesty_writable().await.unwrap(),
+            "a fresh schema 81 space allows honest lifecycle writes"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 80")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '80' WHERE key = 'min_reader_version'")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            !projected.task_status_honesty_writable().await.unwrap(),
+            "min_reader_version < 81 must refuse schema 81 Task writes"
+        );
+        // A schema-80-safe transition succeeds with `source` omitted.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "claim".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner),
+                    json!({
+                        "task": task,
+                        "state": "claimed",
+                        "run": Id::new(),
+                        "bot": Id::new(),
+                        "by": owner,
+                        "source": "user",
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+        let events = projected
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events;
+        let claimed = events
+            .iter()
+            .find(|event| event.kind == EventKind::TaskStateChanged)
+            .expect("the claimed event");
+        assert!(
+            claimed.data.get("source").is_none(),
+            "the N-1 window must omit TaskStateChanged.source"
+        );
+        // InProgress is refused while schema 80 readers still exist.
+        let refused = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "in-progress".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(Id::new()),
+                        json!({
+                            "task": task,
+                            "state": "in_progress",
+                            "by": owner,
+                            "source": "runtime",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .expect_err("schema 80 readers cannot decode in_progress");
+        assert!(
+            matches!(refused, StoreError::UpgradeRequired { .. }),
+            "{refused:?}"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 81")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '81' WHERE key = 'min_reader_version'")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(projected.task_status_honesty_writable().await.unwrap());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "in-progress-after-contract".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(Id::new()),
+                        json!({
+                            "task": task,
+                            "state": "in_progress",
+                            "by": owner,
+                            "source": "runtime",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        let view = projected
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task");
+        assert_eq!(view.state, neha::record::TaskState::InProgress);
+        assert_eq!(
+            view.state_history.as_ref().unwrap().last().unwrap().source,
+            neha::record::TaskTransitionSource::Runtime
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
 }

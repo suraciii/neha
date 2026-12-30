@@ -1405,6 +1405,7 @@ const core = {
   "task.state.blocked": "Blocked",
   "task.state.canceled": "Canceled",
   "task.state.claimed": "Claimed",
+  "task.state.in_progress": "In progress",
   "task.state.completed": "Completed",
   "task.state.draft": "Draft",
   "task.state.failed": "Failed",

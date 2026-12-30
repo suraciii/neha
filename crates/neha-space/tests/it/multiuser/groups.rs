@@ -1921,6 +1921,14 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
 
     fixture.provider.release(0);
     group_run(&mut fixture.owner, first_run, "succeeded").await;
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskComplete {
+            task: first_task,
+            summary: None,
+        },
+    )
+    .await;
     let second_run = {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
@@ -1964,7 +1972,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         .iter()
         .find(|task| task["task"] == json!(second_task))
         .unwrap();
-    assert_eq!(second["state"], "completed");
+    assert_eq!(second["state"], "in_progress");
     let third = command(
         &mut fixture.owner,
         CommandCall::TaskCreate {

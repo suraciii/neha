@@ -438,7 +438,7 @@ impl<'a> RunLog<'a> {
         // its start is a missing row rather than a lane this Run may open.
         if task
             .as_ref()
-            .is_some_and(|task| neha_record::state::task_chain::is_bound(task.state))
+            .is_some_and(neha_record::state::task_chain::is_bound_task)
             && chain.as_ref().is_none_or(|chain| !chain.is_complete())
         {
             return Ok(false);

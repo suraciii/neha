@@ -238,7 +238,7 @@ impl StoreReader {
                 limit: None,
             })
             .await?
-            .tasks()
+            .tasks_without_history()
     }
 
     /// Reads a keyset-bounded page of Tasks for the named Groups.
@@ -256,7 +256,7 @@ impl StoreReader {
                 limit,
             })
             .await?
-            .tasks()
+            .tasks_without_history()
     }
 
     /// Reads Pages by ID in a single batched query, sorted newest updated first.

@@ -420,7 +420,26 @@ async fn assert_event_fact_shapes(connection: &mut SqliteConnection) {
 
 /// Removes the additive schema 78 object so a fresh database simulates a
 /// schema 77 source before a migration test.
+/// Removes the additive schema 81 objects so a fresh database simulates a
+/// schema 80 source before a migration test.
+async fn drop_schema_81_objects(connection: &mut SqliteConnection) {
+    let columns = table_columns(connection, "tasks").await;
+    for column in ["state_reason", "state_history_json"] {
+        if columns.iter().any(|(name, ..)| name == column) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE tasks DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+    }
+}
+
+/// Removes the additive schema 78 object so a fresh database simulates a
+/// schema 77 source before a migration test.
 async fn drop_schema_78_objects(connection: &mut SqliteConnection) {
+    drop_schema_81_objects(connection).await;
     sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
         .execute(&mut *connection)
         .await
@@ -430,6 +449,7 @@ async fn drop_schema_78_objects(connection: &mut SqliteConnection) {
 /// Removes the additive schema 79 object so a fresh database simulates a
 /// schema 78 source before a migration test.
 async fn drop_schema_79_objects(connection: &mut SqliteConnection) {
+    drop_schema_81_objects(connection).await;
     sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id")
         .execute(&mut *connection)
         .await
@@ -439,6 +459,7 @@ async fn drop_schema_79_objects(connection: &mut SqliteConnection) {
 /// Removes the additive schema 80 object so a fresh database simulates a
 /// schema 79 source before a migration test.
 async fn drop_schema_80_objects(connection: &mut SqliteConnection) {
+    drop_schema_81_objects(connection).await;
     sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
         .execute(&mut *connection)
         .await
@@ -448,6 +469,7 @@ async fn drop_schema_80_objects(connection: &mut SqliteConnection) {
 /// Removes the additive schema 77 objects so a fresh database simulates a
 /// schema 76 source before a migration test.
 async fn drop_schema_77_objects(connection: &mut SqliteConnection) {
+    drop_schema_81_objects(connection).await;
     for statement in [
         "DROP TABLE run_steers",
         "ALTER TABLE tasks DROP COLUMN external_taint",
@@ -2037,6 +2059,7 @@ async fn a_schema_79_sqlite_source_reads_hot_settings_without_limits_json() {
         .fetch_one(&mut connection)
         .await
         .unwrap();
+    drop_schema_81_objects(&mut connection).await;
     sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
         .execute(&mut connection)
         .await
@@ -3474,6 +3497,10 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         }
         if release < neha::schema::SPACE_LIMITS_SCHEMA_VERSION {
             statements.push("ALTER TABLE space_settings DROP COLUMN limits_json".to_owned());
+        }
+        if release < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            statements.push("ALTER TABLE tasks DROP COLUMN state_reason".to_owned());
+            statements.push("ALTER TABLE tasks DROP COLUMN state_history_json".to_owned());
         }
         if release < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
             statements.push("ALTER TABLE commands DROP COLUMN actor_id".to_owned());

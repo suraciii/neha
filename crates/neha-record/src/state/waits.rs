@@ -14,7 +14,7 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{
     Author, ControlAnswer, Event, EventDraft, EventKind, RunOrigin, RunResumeReason, RunStatus,
-    RunWaitReason,
+    RunWaitReason, TaskState,
 };
 use neha::time::Timestamp;
 
@@ -1256,7 +1256,16 @@ impl WaitExpiryPolicy {
         match run.origin {
             RunOrigin::BoardTask => Self::NoExpiry,
             RunOrigin::Automation => Self::Unattended,
-            RunOrigin::ProcessEvent => Self::Unattended,
+            RunOrigin::ProcessEvent => {
+                if board_task_thread_with_task(state, run, task, chain)
+                    || (task.is_some_and(|task| task.state == TaskState::InProgress)
+                        && run.origin_attended)
+                {
+                    Self::NoExpiry
+                } else {
+                    Self::Unattended
+                }
+            }
             RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
                 if board_task_thread_with_task(state, run, task, chain) {
                     Self::NoExpiry
@@ -1309,7 +1318,7 @@ fn board_task_thread_with_task(
     let Some(task) = task else {
         return false;
     };
-    if !super::task_chain::is_bound(task.state) {
+    if !super::task_chain::is_bound_task(task) {
         return false;
     }
     let hot;
@@ -2223,6 +2232,8 @@ mod tests {
             claimed_by: Some(bot),
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         };
         state.cold_mut().insert_task(task.task, task.clone());
         let mut claim_run = |origin: RunOrigin, subagent: bool| {
@@ -2257,6 +2268,62 @@ mod tests {
             WaitExpiryPolicy::for_run(&state, &ordinary, None),
             WaitExpiryPolicy::Unattended
         );
+        // A `notify_on_exit` ProcessEvent wake linked to the live claim never
+        // expires while the Task is bound (T1).
+        let mut process_wake = make(RunOrigin::ProcessEvent, user_msg);
+        process_wake.bot = bot;
+        process_wake.acting = user;
+        process_wake.seq = Seq::from_i64(3).unwrap();
+        process_wake.subagent_parent = Some(binding_id);
+        let process_wake_id = process_wake.id;
+        state.runs.insert(process_wake_id, process_wake.clone());
+        task.active_run = Some(process_wake_id);
+        state.cold_mut().insert_task(task.task, task.clone());
+        assert_eq!(
+            WaitExpiryPolicy::for_run_with_task(&state, &process_wake, Some(&task), None),
+            WaitExpiryPolicy::NoExpiry,
+            "a ProcessEvent wake inside a bound Task claim must not expire"
+        );
+        task.active_run = Some(binding_id);
+        state.cold_mut().insert_task(task.task, task.clone());
+
+        // An attended ProcessEvent wake in an InProgress Task never expires (T2).
+        let mut in_progress = task.clone();
+        in_progress.state = neha::record::TaskState::InProgress;
+        in_progress.active_run = None;
+        in_progress.claimed_by = None;
+        state.cold_mut().insert_task(task.task, in_progress.clone());
+        let mut attended_wake = make(RunOrigin::ProcessEvent, user_msg);
+        attended_wake.bot = bot;
+        attended_wake.acting = user;
+        attended_wake.origin_attended = true;
+        state.runs.insert(attended_wake.id, attended_wake.clone());
+        assert_eq!(
+            WaitExpiryPolicy::for_run_with_task(&state, &attended_wake, Some(&in_progress), None),
+            WaitExpiryPolicy::NoExpiry,
+            "an attended ProcessEvent wake in an InProgress Task must not expire"
+        );
+        // Automation/Watcher ProcessEvent wakes stay unattended (T2 control).
+        let mut automation_wake = make(RunOrigin::ProcessEvent, bot_msg);
+        automation_wake.bot = bot;
+        automation_wake.acting = user;
+        automation_wake.origin_attended = false;
+        state
+            .runs
+            .insert(automation_wake.id, automation_wake.clone());
+        assert_eq!(
+            WaitExpiryPolicy::for_run_with_task(&state, &automation_wake, Some(&in_progress), None),
+            WaitExpiryPolicy::Unattended,
+            "an unattended ProcessEvent wake keeps its 30-minute expiry"
+        );
+        // A ProcessEvent wake outside any Task keeps the unattended expiry.
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &attended_wake, None),
+            WaitExpiryPolicy::Unattended,
+            "an attended ProcessEvent wake outside a Task stays unattended"
+        );
+        state.cold_mut().insert_task(task.task, task.clone());
+
         // Once the Task is done, the same Thread is an ordinary unattended one.
         task.state = neha::record::TaskState::Completed;
         state.cold_mut().insert_task(task.task, task.clone());

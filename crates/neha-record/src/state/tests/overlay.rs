@@ -770,6 +770,8 @@ fn cold_read_set_gates_page_acls_tasks_terminal_runs_and_historical_questions() 
         claimed_by: Some(bot),
         created: Timestamp::UNIX_EPOCH,
         changed_seq: Seq::from_i64(8).unwrap(),
+        state_reason: None,
+        state_history: None,
     };
     let page = Id::new();
     let acl = PageAcl {
@@ -1063,6 +1065,8 @@ fn representative_success_prefixes_match_including_cascades() {
             claimed_by: Some(bot),
             created: Timestamp::from_microseconds(0).unwrap(),
             changed_seq: Seq::from_i64(0).unwrap(),
+            state_reason: None,
+            state_history: None,
         },
     );
     let question = Id::new();
@@ -2436,6 +2440,8 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
                 claimed_by: Some(bot),
                 created: Timestamp::from_microseconds(0).unwrap(),
                 changed_seq: Seq::from_i64(0).unwrap(),
+                state_reason: None,
+                state_history: None,
             },
         );
     }

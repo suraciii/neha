@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 80;
+pub const SCHEMA_VERSION: i64 = 81;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -191,6 +191,17 @@ pub const WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION: i64 = 79;
 /// Authority event as `UpgradeRequired`.
 pub const SPACE_LIMITS_SCHEMA_VERSION: i64 = 80;
 
+/// Space schema version that added `TaskState::InProgress`,
+/// `TaskStateChanged.source`, and the nullable `tasks.state_reason` and
+/// `tasks.state_history_json` columns.
+///
+/// The two columns are additive and nullable, so a schema 80 reader keeps its
+/// explicit column lists during a mixed-version rollout. `TaskStateChanged`
+/// carries `#[serde(deny_unknown_fields)]` and `TaskState` is a closed enum, so
+/// writers keep `source` omitted and refuse `InProgress` and unbound `Blocked`
+/// until `min_reader_version` reaches this version.
+pub const TASK_STATUS_HONESTY_SCHEMA_VERSION: i64 = 81;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -210,6 +221,7 @@ const _: () = assert!(EVENT_FACTS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMMAND_ACTOR_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(SPACE_LIMITS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(TASK_STATUS_HONESTY_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

@@ -3119,6 +3119,7 @@ impl BoardTaskCounts {
             TaskState::Waiting => self.waiting += 1,
             TaskState::Ready => self.ready += 1,
             TaskState::Claimed => self.claimed += 1,
+            TaskState::InProgress => self.claimed += 1,
             TaskState::Blocked => self.blocked += 1,
             TaskState::Completed => self.completed += 1,
             TaskState::Failed => self.failed += 1,
@@ -4382,6 +4383,8 @@ mod tests {
             claimed_by: None,
             created: neha::time::Timestamp::UNIX_EPOCH,
             changed_seq: neha::seq::Seq::from_i64(1).unwrap(),
+            state_reason: None,
+            state_history: None,
         };
         let untitled = TaskView {
             task: task_without_title,

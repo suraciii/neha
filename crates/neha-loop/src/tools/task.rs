@@ -2,7 +2,10 @@
 //! with, their strict schemas, and the calls they parse into.
 
 use neha::id::Id;
-use neha::record::{MAX_TASK_TITLE_CHARS, TaskState, validate_task_title};
+use neha::record::{
+    MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS, TaskState, validate_task_reason,
+    validate_task_title,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -12,8 +15,10 @@ use neha::tool::TASK_LIST;
 pub const TASK_CREATE: &str = "task_create";
 /// The Board tool that attaches a Task in place to the current Group Thread.
 pub const TASK_ATTACH: &str = "task_attach";
-/// The Board tool that moves a Task between Draft (Backlog) and Ready.
+/// The Board tool that moves a Task between states.
 pub const TASK_SET_STATE: &str = "task_set_state";
+/// The Board tool that explicitly marks a Task completed.
+pub const TASK_COMPLETE: &str = "task_complete";
 /// The Board tool that creates several dependent Tasks at once.
 pub const TASK_PLAN: &str = "task_plan";
 /// The Board tool that returns its Task to ready.
@@ -49,6 +54,45 @@ pub(super) fn task_backlog_state_schema() -> serde_json::Value {
         "enum": ["draft", "ready"],
         "description": "Use \"draft\" while shaping/aligning in Backlog (never auto-claimed or auto-completed); use \"ready\" to release for autonomous execution."
     })
+}
+
+/// The optional `state` property of `task_set_state`.
+pub(super) fn task_set_state_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "enum": ["draft", "ready", "in_progress", "blocked"],
+        "description": "Use \"draft\" to park in Backlog, \"ready\" to release for execution, \"in_progress\" to return a completed Task to active work (or mark between-Runs work), or \"blocked\" with a reason when waiting on a person's decision."
+    })
+}
+
+/// The optional `reason` property of `task_set_state` and `task_complete`.
+fn task_reason_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_TASK_REASON_CHARS,
+        "description": "One-line reason or completion summary (1-160 chars, no control characters)."
+    })
+}
+
+/// Validates and trims an optional Task reason or completion summary.
+pub(super) fn normalize_task_reason(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim().to_owned();
+    validate_task_reason(Some(&trimmed)).map_err(|error| error.to_string())?;
+    Ok(Some(trimmed))
+}
+
+/// Ensures an explicit target state is one of the settable states.
+pub(super) fn check_settable_state(state: TaskState) -> Result<TaskState, String> {
+    match state {
+        TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked => {
+            Ok(state)
+        }
+        _ => Err("state must be \"draft\", \"ready\", \"in_progress\", or \"blocked\"".to_owned()),
+    }
 }
 
 /// Validates and trims an optional Task title.
@@ -117,8 +161,9 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_SET_STATE.to_owned(),
-            description: "Move a Task between \"draft\" (Backlog alignment) and \"ready\" \
-                          (autonomous execution), optionally refining its title or assignee. When \
+            description: "Move a Task between \"draft\" (Backlog), \"ready\" (execution), \
+                          \"in_progress\" (between Runs / reopen), and \"blocked\" (waiting on a \
+                          person; needs reason), optionally refining title or assignee. When \
                           setting this Thread's Task to \"ready\" for yourself, confirm briefly \
                           and end your turn."
                 .to_owned(),
@@ -126,11 +171,29 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
-                    "state": task_backlog_state_schema(),
+                    "state": task_set_state_schema(),
                     "title": task_title_schema(),
-                    "assignee": task_assignee_schema()
+                    "assignee": task_assignee_schema(),
+                    "reason": task_reason_schema()
                 },
                 "required": ["task", "state"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_COMPLETE.to_owned(),
+            description: "Explicitly mark a Task completed once its deliverables are verified. \
+                          Rejected while any Subagent, undelivered result, unanswered wait, or \
+                          running notify_on_exit background process remains. Ending a Run does \
+                          NOT complete a Task."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "summary": task_reason_schema()
+                },
+                "required": ["task"],
                 "additionalProperties": false
             }),
         },
@@ -252,16 +315,25 @@ pub enum TaskCall {
         /// The Bot that works it, defaulting to the calling Bot.
         assignee: Option<Id>,
     },
-    /// Moves a Task between `draft` and `ready` (optionally refining its title or assignee).
+    /// Moves a Task among the settable states (optionally refining its title or assignee).
     SetState {
         /// The Task to update.
         task: Id,
-        /// Target state (`draft` or `ready`).
+        /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
         state: TaskState,
         /// Optional updated title.
         title: Option<String>,
         /// Optional Bot assignee to set before changing state.
         assignee: Option<Id>,
+        /// Why the Task enters `blocked`.
+        reason: Option<String>,
+    },
+    /// Explicitly completes a Task.
+    Complete {
+        /// The Task to complete.
+        task: Id,
+        /// Optional short completion summary.
+        summary: Option<String>,
     },
     /// Creates several dependent Tasks in the current Group or Board at once.
     Plan {
@@ -337,6 +409,17 @@ pub(super) struct TaskSetStateArguments {
     pub(super) title: Option<String>,
     #[serde(default)]
     pub(super) assignee: Option<Id>,
+    #[serde(default)]
+    pub(super) reason: Option<String>,
+}
+
+/// Parses the arguments of a `task_complete` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskCompleteArguments {
+    pub(super) task: Id,
+    #[serde(default)]
+    pub(super) summary: Option<String>,
 }
 
 /// One Task of a `task_plan` call, as the Model wrote it.

@@ -2171,7 +2171,7 @@ pub fn may_consume_with_chain(run: &RunView, task: &TaskView, chain: &TaskChain)
         // the delivery Run queued for it read their results, while the claim's
         // own Run keeps no right. An unreadable claim proves no right either.
         Relation::Foreign => {
-            !task_chain::is_bound(task.state) && run.origin != neha::record::RunOrigin::BoardTask
+            !task_chain::is_bound_task(task) && run.origin != neha::record::RunOrigin::BoardTask
         }
         Relation::Unknown => false,
     }
@@ -3526,6 +3526,8 @@ mod cold_state_tests {
             claimed_by: None,
             created: Timestamp::UNIX_EPOCH,
             changed_seq: seq,
+            state_reason: None,
+            state_history: None,
         };
         let delta = ColdDelta {
             pages: MapDelta {

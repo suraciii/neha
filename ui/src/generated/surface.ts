@@ -1423,13 +1423,17 @@ needs?: Array<string> | null, } } | { "name": "task_set_state", "args": {
  */
 task: string,
 /**
- * Target state (`draft` or `ready`).
+ * Target state (`draft`, `ready`, `in_progress`, or `blocked`).
  */
 state: TaskState,
 /**
  * Optional updated title applied alongside the transition.
  */
-title?: string, } } | { "name": "task_list", "args": {
+title?: string,
+/**
+ * Why the Task enters `blocked` (1 to 160 characters, no control characters).
+ */
+reason?: string, } } | { "name": "task_list", "args": {
 /**
  * A threaded container, when listing its own Tasks.
  */
@@ -1457,7 +1461,15 @@ task: string, } } | { "name": "task_reopen", "args": {
 /**
  * The Task.
  */
-task: string, } } | { "name": "board_create", "args": {
+task: string, } } | { "name": "task_complete", "args": {
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * An optional short completion summary (1 to 160 characters).
+ */
+summary?: string, } } | { "name": "board_create", "args": {
 /**
  * Its name.
  */

@@ -3588,6 +3588,70 @@ fn a_bot_shell_pulls_its_board_tasks_and_thread() {
 }
 
 #[test]
+fn task_complete_and_extended_set_state_parse() {
+    let task = Id::new();
+    let Top::Task {
+        command:
+            super::board::TaskCommand::Complete {
+                task: completed,
+                summary,
+            },
+    } = parse(&[
+        "task",
+        "complete",
+        &task.to_string(),
+        "--summary",
+        "delivered",
+    ])
+    else {
+        panic!("expected task complete");
+    };
+    assert_eq!(completed, task);
+    assert_eq!(summary.as_deref(), Some("delivered"));
+
+    let task_text = task.to_string();
+    for (wire, expected) in [
+        ("draft", neha::record::TaskState::Draft),
+        ("ready", neha::record::TaskState::Ready),
+        ("in_progress", neha::record::TaskState::InProgress),
+        ("blocked", neha::record::TaskState::Blocked),
+    ] {
+        let args = if wire == "blocked" {
+            vec![
+                "task",
+                "set-state",
+                task_text.as_str(),
+                wire,
+                "--reason",
+                "waiting on owner",
+            ]
+        } else {
+            vec!["task", "set-state", task_text.as_str(), wire]
+        };
+        let Top::Task {
+            command:
+                super::board::TaskCommand::SetState {
+                    task: changed,
+                    state,
+                    reason,
+                    ..
+                },
+        } = parse(&args)
+        else {
+            panic!("expected task set-state");
+        };
+        assert_eq!(changed, task);
+        assert_eq!(state, wire);
+        if wire == "blocked" {
+            assert_eq!(reason.as_deref(), Some("waiting on owner"));
+        } else {
+            assert!(reason.is_none());
+        }
+        let _ = expected;
+    }
+}
+
+#[test]
 fn a_bot_shell_reads_threads_before_a_cursor() {
     use neha::seq::Seq;
 
@@ -4798,6 +4862,7 @@ fn cli_exposes_every_user_facing_command_call() {
             TaskShow { .. },
             TaskCancel { .. },
             TaskReopen { .. },
+            TaskComplete { .. },
             BoardCreate { .. },
             BoardGrantSet { .. },
             BoardGrantRevoke { .. },

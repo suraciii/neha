@@ -8,7 +8,8 @@ use neha::id::Id;
 use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
     BoardGrantSet, BoardUpdated, EventDraft, EventKind, FileDeleted, GroupMemberRef,
-    GroupPrincipal, GroupRole, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
+    GroupPrincipal, GroupRole, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource,
+    TaskUpdated,
 };
 use neha_space_api::responses::{BoardResult, TaskCreateResult, TaskStateResult, TaskUpdateResult};
 use serde_json::{Value, json};
@@ -38,8 +39,8 @@ pub(crate) use self::boards::{
 };
 pub(super) use self::boards::{board_list, board_show};
 pub(crate) use self::bot_ops::{
-    attach_from_bot, create_from_bot, list_from_bot, plan_from_bot, set_state_from_bot,
-    settle_from_bot,
+    attach_from_bot, complete_from_bot, create_from_bot, list_from_bot, plan_from_bot,
+    set_state_from_bot, settle_from_bot,
 };
 pub(crate) use self::delivery::{
     DeliveryDecision, claim_cascade_drafts, delivery_decision_locked,
@@ -53,7 +54,8 @@ pub(crate) use self::schedule::{
 };
 pub(crate) use self::tasks::{TaskCreateOptions, task_create, task_create_from_bot};
 pub(super) use self::tasks::{
-    task_cancel, task_list, task_promote, task_reopen, task_set_state, task_show, task_update,
+    task_cancel, task_complete, task_list, task_promote, task_reopen, task_set_state, task_show,
+    task_update,
 };
 
 // The parts the submodules share with each other.

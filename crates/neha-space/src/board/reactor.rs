@@ -25,11 +25,12 @@ use std::collections::{HashMap, HashSet};
 use neha::id::Id;
 use neha::record::{
     Author, ControlAnswer, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TaskState,
-    TaskStateChanged,
+    TaskStateChanged, TaskTransitionSource,
 };
 use serde_json::Value;
 
 use super::continuation::{self, Batch, QueuedRun, Step};
+use neha_record::state::task_chain;
 use neha_record::state::{SharedState, State, StateAccess, TaskChain, TaskView};
 use neha_record_sql::store::{CommitReactor, StoreError};
 
@@ -58,22 +59,80 @@ pub(crate) async fn derive_task_transitions(
     state: &SharedState,
     drafts: Vec<EventDraft>,
 ) -> Result<Vec<EventDraft>, StoreError> {
-    if !drafts.iter().any(may_affect_task) {
-        return Ok(drafts);
-    }
-    let batch = collect_batch(store, &drafts).await?;
     let mut transitioned: HashSet<Id> = drafts
         .iter()
         .filter(|draft| draft.kind == EventKind::TaskStateChanged)
         .filter_map(|draft| parse_id(&draft.data, "task"))
         .collect();
-    let mut completed: HashSet<Id> = HashSet::new();
+    let mut reply_drafts = Vec::new();
+    for draft in &drafts {
+        if draft.kind != EventKind::MessageAdded {
+            continue;
+        }
+        let Author::User(user) = draft.author else {
+            continue;
+        };
+        let Some(chat) = parse_id(&draft.data, "chat") else {
+            continue;
+        };
+        let thread = if let Some(parent) = parse_id(&draft.data, "reply_to") {
+            let Some(parent) = store.reader().message_by_id(parent).await? else {
+                continue;
+            };
+            parent.thread_id.unwrap_or(parent.id)
+        } else if let Some(run) = parse_id(&draft.data, "run") {
+            let state = state
+                .read()
+                .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&run) else {
+                continue;
+            };
+            run.thread_id.unwrap_or(run.message)
+        } else {
+            // A top-level Message opens a new Thread that has no Task yet.
+            continue;
+        };
+        let Some(task) = store.reader().task_for_thread(chat, thread).await? else {
+            continue;
+        };
+        if task.state != TaskState::Blocked
+            || task.active_run.is_some()
+            || transitioned.contains(&task.task)
+        {
+            continue;
+        }
+        if !store.task_status_honesty_writable().await? {
+            continue;
+        }
+        transitioned.insert(task.task);
+        let data = serde_json::to_value(TaskStateChanged {
+            task: task.task,
+            state: TaskState::InProgress,
+            run: None,
+            bot: None,
+            by: user,
+            reason: None,
+            source: Some(TaskTransitionSource::User),
+        })
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        reply_drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(user),
+            data,
+        ));
+    }
+    if !drafts.iter().any(may_affect_task) {
+        let mut out = drafts;
+        out.extend(reply_drafts);
+        return Ok(out);
+    }
+    let batch = collect_batch(store, &drafts).await?;
 
     // What every Task this batch leaves without a working bound Run does next.
     let mut leading = Vec::new();
     let mut trailing = Vec::new();
     for task in affected_tasks(store, state, &batch).await? {
-        if transitioned.contains(&task.task) || !continuation::is_bound(task.state) {
+        if transitioned.contains(&task.task) || !task_chain::is_bound_task(&task) {
             continue;
         }
         let snapshot = continuation::snapshot(store, state, &task, &batch, &HashMap::new()).await?;
@@ -85,22 +144,15 @@ pub(crate) async fn derive_task_transitions(
                     .bound()
                     .is_some_and(|binding| batch.answered.contains(&binding))
             {
-                trailing.push(continuation::hold_draft(&task, &snapshot.chain)?);
+                trailing.push(continuation::hold_draft(
+                    &task,
+                    &snapshot.chain,
+                    snapshot.honest_writable,
+                )?);
             }
             continue;
         }
         transitioned.insert(task.task);
-        if steps.iter().any(|step| {
-            matches!(
-                step,
-                Step::Settle {
-                    state: TaskState::Completed,
-                    ..
-                }
-            )
-        }) {
-            completed.insert(task.task);
-        }
         leading.extend(
             step_drafts(
                 store,
@@ -109,14 +161,14 @@ pub(crate) async fn derive_task_transitions(
                 &snapshot.chain,
                 &batch,
                 &steps,
-                &mut transitioned,
-                &completed,
+                snapshot.honest_writable,
             )
             .await?,
         );
     }
 
     leading.extend(drafts);
+    leading.extend(reply_drafts);
     leading.extend(trailing);
     Ok(leading)
 }
@@ -417,22 +469,9 @@ async fn step_drafts(
     chain: &TaskChain,
     batch: &Batch,
     steps: &[Step],
-    transitioned: &mut HashSet<Id>,
-    completed: &HashSet<Id>,
+    writable: bool,
 ) -> Result<Vec<EventDraft>, StoreError> {
-    let mut drafts = continuation::drafts(task, steps)?;
-    if steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::Settle {
-                state: TaskState::Completed,
-                ..
-            }
-        )
-    }) && let Some(bot) = task.claimed_by
-    {
-        drafts.extend(ready_dependents(store, task, bot, transitioned, completed).await?);
-    }
+    let mut drafts = continuation::drafts(task, steps, writable)?;
     let settling = steps.iter().any(|step| matches!(step, Step::Settle { .. }));
     if settling {
         // A settled claim leaves no participant working: the binding, every
@@ -525,12 +564,13 @@ fn cascade_except(
 }
 
 /// Builds the `ready` transitions a completed Task unlocks.
-pub(super) async fn ready_dependents(
+pub(crate) async fn ready_dependents(
     store: &dyn neha_record_sql::store::RecordBackend,
     task: &TaskView,
-    bot: Id,
+    author: Author,
     transitioned: &mut HashSet<Id>,
     completed: &HashSet<Id>,
+    source: Option<TaskTransitionSource>,
 ) -> Result<Vec<EventDraft>, StoreError> {
     let reader = store.reader();
     let candidates = reader.waiting_dependents(task.group, task.task).await?;
@@ -573,11 +613,14 @@ pub(super) async fn ready_dependents(
             bot: None,
             by: owner,
             reason: None,
+            source,
         })
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        drafts.push(
-            EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(owner),
-        );
+        let draft = EventDraft::new(EventKind::TaskStateChanged, author, data);
+        drafts.push(match author {
+            Author::Bot(_) => draft.acting(owner),
+            Author::User(_) => draft,
+        });
     }
     Ok(drafts)
 }

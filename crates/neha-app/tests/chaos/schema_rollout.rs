@@ -4,7 +4,8 @@ use neha::schema::{
     BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
     EVENT_FACTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
     MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SPACE_LIMITS_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    SPACE_LIMITS_SCHEMA_VERSION, TASK_STATUS_HONESTY_SCHEMA_VERSION,
+    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
     WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
@@ -243,6 +244,14 @@ impl Rollout {
         }
         if space_version < SPACE_LIMITS_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json")
+                .execute(&admin)
+                .await?;
+        }
+        if space_version < TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE tasks DROP COLUMN IF EXISTS state_reason")
+                .execute(&admin)
+                .await?;
+            sqlx::query("ALTER TABLE tasks DROP COLUMN IF EXISTS state_history_json")
                 .execute(&admin)
                 .await?;
         }
@@ -650,6 +659,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v80_schema_present(&mut connection).await?)
     }
 
+    async fn v81_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v81_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -845,8 +859,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the N-1 binary carries the schema 79 Workspace archive multipart upload column"
     );
     assert!(
-        !rollout.v80_objects_present().await?,
-        "the old binary predates the schema 80 space limits column"
+        rollout.v80_objects_present().await?,
+        "the N-1 binary carries the schema 80 space limits column"
+    );
+    assert!(
+        !rollout.v81_objects_present().await?,
+        "the old binary predates the schema 81 Task state columns"
     );
     let old_host = rollout.old_host;
     assert_eq!(
@@ -976,6 +994,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must install the schema 80 space limits column"
     );
     assert!(
+        rollout.v81_objects_present().await?,
+        "expand must install the schema 81 Task state columns"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "expand must install the Host 20 Account-credit objects"
     );
@@ -1100,9 +1122,9 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .execute(&rollout.admin)
     .await?;
     // The oldest online fixture carries the schema 77 event-fact
-    // columns/run_steers table and the schema 78 command actor column but
-    // predates the schema 79 Workspace archive multipart upload column and the
-    // schema 80 space limits column.
+    // columns/run_steers table, the schema 78 command actor column, and the
+    // schema 79 Workspace archive multipart upload column, but predates the
+    // schema 80 space limits column and the schema 81 Task state columns.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
@@ -1172,15 +1194,18 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture carries the schema 78 command actor column"
     );
     assert!(
-        !rollout.v79_objects_present().await?,
-        "the oldest supported fixture predates the schema 79 Workspace archive multipart upload column"
+        rollout.v79_objects_present().await?,
+        "the oldest supported fixture carries the schema 79 Workspace archive multipart upload column"
     );
     assert!(
         !rollout.v80_objects_present().await?,
         "the oldest supported fixture predates the schema 80 space limits column"
     );
-    // The pinned binary carries the schema 79 Workspace archive multipart
-    // upload column.
+    assert!(
+        !rollout.v81_objects_present().await?,
+        "the oldest supported fixture predates the schema 81 Task state columns"
+    );
+    // The pinned binary carries the schema 80 space limits column.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
@@ -1269,6 +1294,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v80_objects_present().await?,
         "expand must install the schema 80 space limits column on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v81_objects_present().await?,
+        "expand must install the schema 81 Task state columns on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1461,6 +1490,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
         "contract must keep the schema 80 space limits column"
     );
     assert!(
+        rollout.v81_objects_present().await?,
+        "contract must keep the schema 81 Task state columns"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
     );
@@ -1549,8 +1582,8 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded previous release carries schema 79 but lacks the schema 80
-    // space limits column.
+    // The unexpanded previous release carries schema 80 but lacks the schema 81
+    // Task state columns.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

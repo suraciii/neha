@@ -1680,7 +1680,7 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("completed") {
+            if shown["state"] == json!("in_progress") {
                 return;
             }
             tokio::task::yield_now().await;

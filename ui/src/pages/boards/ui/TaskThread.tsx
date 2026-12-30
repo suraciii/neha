@@ -1109,6 +1109,7 @@ export default function TaskThread(props: TaskThreadProps) {
       case "waiting":
         return "clock";
       case "claimed":
+      case "in_progress":
         return "play";
       case "blocked":
       case "failed":

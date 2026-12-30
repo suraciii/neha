@@ -31,7 +31,7 @@ fn corrupt(reason: impl Into<String>) -> StoreError {
 /// event metrics (`observe_recorded_events`).
 pub(crate) async fn append_in_tx(
     exec: &mut DbExec<'_>,
-    request: AppendRequest,
+    mut request: AppendRequest,
     planner: Option<AppendPlanner>,
 ) -> Result<PlannedAppend, StoreError> {
     // On PostgreSQL, lock `space_cursors FOR UPDATE` before reading `commands`
@@ -74,6 +74,30 @@ pub(crate) async fn append_in_tx(
         });
     }
 
+    let min_reader_version = crate::projection::writer::read_min_reader_version(exec).await?;
+    if exec.dialect() == crate::db::Dialect::Postgres
+        && min_reader_version.unwrap_or(0) < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION
+    {
+        for draft in &mut request.events {
+            if draft.kind == neha::record::EventKind::TaskStateChanged {
+                let data = &mut draft.data;
+                let state = data.get("state").and_then(|value| value.as_str());
+                let unbound_blocked =
+                    state == Some("blocked") && data.get("run").is_none_or(|value| value.is_null());
+                if state == Some("in_progress") || unbound_blocked {
+                    return Err(StoreError::UpgradeRequired {
+                        kind: "neha.task.state_changed".to_owned(),
+                    });
+                }
+                // Schema 80 readers use `#[serde(deny_unknown_fields)]` on
+                // `TaskStateChanged`: omit `source` until every reader is 81.
+                if let Some(object) = data.as_object_mut() {
+                    object.remove("source");
+                }
+            }
+        }
+    }
+
     let expected_seq = match pg_last_seq {
         Some(seq) => seq,
         None => auxiliary::read_last_seq(exec).await?,
@@ -101,7 +125,6 @@ pub(crate) async fn append_in_tx(
 
     auxiliary::write_last_seq(exec, last_seq).await?;
 
-    let min_reader_version = crate::projection::writer::read_min_reader_version(exec).await?;
     let stored_result = request
         .result
         .as_ref()

@@ -1084,6 +1084,41 @@ pub struct TaskView {
     pub created: Timestamp,
     /// The record position that last changed it.
     pub changed_seq: Seq,
+    /// Why the Task is in its current state, when the transition gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state_reason: Option<String>,
+    /// The Task's bounded state-change timeline, hydrated by `task_show` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state_history: Option<Vec<TaskStateTransition>>,
+}
+
+/// One entry in a Task's state-change timeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub struct TaskStateTransition {
+    /// The record position of the transition.
+    pub seq: Seq,
+    /// When the Space recorded it.
+    pub at: Timestamp,
+    /// The state before the transition, absent for creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<neha::record::TaskState>,
+    /// The state after the transition.
+    pub to: neha::record::TaskState,
+    /// Who initiated it.
+    pub source: neha::record::TaskTransitionSource,
+    /// The Bot or User that acted, when the record names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub actor: Option<Id>,
+    /// Why it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
 }
 
 /// One Board's projected state.

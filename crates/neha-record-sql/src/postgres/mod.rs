@@ -32,7 +32,7 @@ pub use schema::{
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
     v75_schema_present, v76_schema_present, v77_schema_present, v78_schema_present,
-    v79_schema_present, v80_schema_present,
+    v79_schema_present, v80_schema_present, v81_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -255,10 +255,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v78_schema_present(&mut connection).await?
             || !schema::v79_schema_present(&mut connection).await?
             || !schema::v80_schema_present(&mut connection).await?
+            || !schema::v81_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, schema 78 command actor column, schema 79 Workspace archive multipart upload column, schema 80 space limits column, or valid clean indexes; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, schema 78 command actor column, schema 79 Workspace archive multipart upload column, schema 80 space limits column, schema 81 task state columns, or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

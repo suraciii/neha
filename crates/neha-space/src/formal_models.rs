@@ -1608,6 +1608,7 @@ const MAX_MODEL_DELIVERIES: u8 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ModelTaskState {
     Claimed,
+    InProgress,
     Blocked,
     Completed,
     Failed,
@@ -1619,6 +1620,7 @@ impl ModelTaskState {
     fn to_real(self) -> TaskState {
         match self {
             Self::Claimed => TaskState::Claimed,
+            Self::InProgress => TaskState::InProgress,
             Self::Blocked => TaskState::Blocked,
             Self::Completed => TaskState::Completed,
             Self::Failed => TaskState::Failed,
@@ -1630,6 +1632,7 @@ impl ModelTaskState {
     fn from_real(state: TaskState) -> Self {
         match state {
             TaskState::Claimed => Self::Claimed,
+            TaskState::InProgress => Self::InProgress,
             TaskState::Blocked => Self::Blocked,
             TaskState::Completed => Self::Completed,
             TaskState::Failed => Self::Failed,
@@ -1679,6 +1682,8 @@ enum ChildSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct BoardModelState {
     task: ModelTaskState,
+    unbound_blocked: bool,
+    expired_wait: bool,
     bound: Option<ModelRunStatus>,
     bound_human_wait: bool,
     children: [ChildSlot; 2],
@@ -1703,12 +1708,18 @@ enum BoardAction {
     ProcessWakeQueuesRun,
     ClaimWalkTemporarilyUnresolved,
     ClaimWalkRecovers,
+    BoundExpiresWait,
+    UnboundBlocks,
+    ExplicitTaskComplete,
     ExplicitTaskCancel,
 }
 
 #[derive(Default)]
 struct BoardCoverage {
     completed: usize,
+    in_progress: usize,
+    unbound_blocked: usize,
+    expired_blocks: usize,
     failed: usize,
     reopened_ready: usize,
     canceled: usize,
@@ -1829,10 +1840,12 @@ impl BoardHarness {
             tags: Vec::new(),
             needs: Vec::new(),
             state: model.task.to_real(),
-            active_run: model.task.is_bound().then_some(current_binding),
-            claimed_by: model.task.is_bound().then_some(self.bot),
+            active_run: model.bound_active().then_some(current_binding),
+            claimed_by: model.bound_active().then_some(self.bot),
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         };
         let chain = state.task_chain(&task);
         assert!(
@@ -1856,6 +1869,8 @@ impl BoardHarness {
                 process_wake,
                 budget_exhausted: budget_exhausted.then_some(u32::from(MAX_MODEL_DELIVERIES)),
                 resolved: model.resolved,
+                expired_wait: model.expired_wait,
+                honest_writable: true,
             },
         )
     }
@@ -1870,7 +1885,7 @@ impl BoardHarness {
         budget_exhausted: bool,
         coverage: &mut BoardCoverage,
     ) -> Result<BoardModelState, String> {
-        if !state.task.is_bound() {
+        if !state.bound_active() {
             return Ok(state);
         }
         let (real_state, snapshot) = self.build_snapshot(
@@ -1909,16 +1924,19 @@ impl BoardHarness {
             ));
         }
 
-        // Invariant: `Blocked -> Completed` MUST pass through `Step::Claim` first.
-        if state.task == ModelTaskState::Blocked
-            && steps.first()
-                == Some(&Step::Settle {
+        // Invariant: continuation NEVER settles Completed; only explicit
+        // completion reaches it.
+        if steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::Settle {
                     state: TaskState::Completed,
-                    reason: None,
-                })
-        {
+                    ..
+                }
+            )
+        }) {
             return Err(format!(
-                "continuation::steps settled Blocked directly to Completed without Step::Claim: {steps:?}"
+                "continuation::steps must never settle Completed: {steps:?}"
             ));
         }
 
@@ -1959,16 +1977,17 @@ impl BoardHarness {
                     reason,
                 } => {
                     let target_model = ModelTaskState::from_real(target);
-                    // Safety invariant: NEVER complete while active children, undelivered
-                    // results, or human waits remain!
-                    if target_model == ModelTaskState::Completed
+                    if target_model == ModelTaskState::Completed {
+                        return Err("continuation::steps emitted Completed".to_owned());
+                    }
+                    if target_model == ModelTaskState::InProgress
                         && (snapshot.active_children > 0
                             || snapshot.undelivered > 0
                             || snapshot.waiting
                             || snapshot.bound != Some(RunStatus::Succeeded))
                     {
                         return Err(format!(
-                            "premature Completed settlement: active_children={} undelivered={} \
+                            "premature InProgress settlement: active_children={} undelivered={} \
                              waiting={} bound={:?}",
                             snapshot.active_children,
                             snapshot.undelivered,
@@ -1976,8 +1995,22 @@ impl BoardHarness {
                             snapshot.bound
                         ));
                     }
+                    if target_model == ModelTaskState::Blocked
+                        && !snapshot.expired_wait
+                        && !matches!(
+                            snapshot.bound,
+                            Some(RunStatus::Failed | RunStatus::Cancelled) | None
+                        )
+                    {
+                        return Err(format!(
+                            "unexpected Blocked settlement: expired_wait={} bound={:?}",
+                            snapshot.expired_wait, snapshot.bound
+                        ));
+                    }
                     state.task = target_model;
+                    state.unbound_blocked = target_model == ModelTaskState::Blocked;
                     state.bound_human_wait = false;
+                    state.bound = None;
                     // Reactor settlement cascade uses REAL `TaskChain::ending_runs(&real_state)`.
                     let ended: HashSet<Id> = snapshot
                         .chain
@@ -1992,7 +2025,16 @@ impl BoardHarness {
                         }
                     }
                     match target_model {
-                        ModelTaskState::Completed => coverage.completed += 1,
+                        ModelTaskState::InProgress => {
+                            coverage.in_progress += 1;
+                        }
+                        ModelTaskState::Blocked => {
+                            if snapshot.expired_wait {
+                                coverage.expired_blocks += 1;
+                            } else {
+                                coverage.unbound_blocked += 1;
+                            }
+                        }
                         ModelTaskState::Failed => {
                             coverage.failed += 1;
                             if reason.is_some() {
@@ -2001,8 +2043,8 @@ impl BoardHarness {
                         }
                         ModelTaskState::Ready => coverage.reopened_ready += 1,
                         ModelTaskState::Canceled => coverage.canceled += 1,
-                        ModelTaskState::Claimed | ModelTaskState::Blocked => {
-                            return Err(format!("Settle emitted bound state {target_model:?}"));
+                        ModelTaskState::Claimed | ModelTaskState::Completed => {
+                            return Err(format!("Settle emitted state {target_model:?}"));
                         }
                     }
                 }
@@ -2019,12 +2061,18 @@ impl BoardModelState {
     fn initial() -> Self {
         Self {
             task: ModelTaskState::Claimed,
+            unbound_blocked: false,
+            expired_wait: false,
             bound: Some(ModelRunStatus::Queued),
             bound_human_wait: false,
             children: [ChildSlot::Absent, ChildSlot::Absent],
             deliveries_used: 0,
             resolved: true,
         }
+    }
+
+    fn bound_active(&self) -> bool {
+        self.task.is_bound() && !self.unbound_blocked
     }
 
     fn active_children(&self) -> usize {
@@ -2050,7 +2098,7 @@ impl BoardModelState {
     }
 
     fn check_invariants(&self) -> Result<(), String> {
-        if !self.task.is_bound() && self.active_children() > 0 {
+        if !self.bound_active() && self.active_children() > 0 {
             return Err(format!(
                 "settled Task {:?} left {} orphan active child(ren): {:?}",
                 self.task,
@@ -2061,14 +2109,13 @@ impl BoardModelState {
         if self.task == ModelTaskState::Completed
             && (self.active_children() > 0
                 || self.undelivered_children() > 0
-                || self.any_human_wait()
-                || self.bound != Some(ModelRunStatus::Succeeded))
+                || self.any_human_wait())
         {
             return Err(format!(
                 "Completed Task violated settlement preconditions: {self:?}"
             ));
         }
-        if self.task.is_bound() && self.resolved {
+        if self.bound_active() && self.resolved {
             if self.any_human_wait() && self.task != ModelTaskState::Blocked {
                 return Err(format!(
                     "bound resolved Task with active human wait is not Blocked: {self:?}"
@@ -2089,7 +2136,41 @@ impl BoardModelState {
         coverage: &mut BoardCoverage,
     ) -> Result<Vec<(BoardAction, Self)>, String> {
         let mut nexts = Vec::new();
-        if !self.task.is_bound() {
+        if !self.bound_active() {
+            // Unbound states (in_progress or an unbound blocked Task) can be
+            // explicitly completed, blocked again, or canceled, but never
+            // settle through continuation.
+            if !matches!(
+                self.task,
+                ModelTaskState::Completed | ModelTaskState::Canceled
+            ) && self.active_children() == 0
+                && self.undelivered_children() == 0
+                && !self.any_human_wait()
+            {
+                let mut s = *self;
+                s.task = ModelTaskState::Completed;
+                s.unbound_blocked = false;
+                s.expired_wait = false;
+                s.check_invariants()?;
+                coverage.completed += 1;
+                nexts.push((BoardAction::ExplicitTaskComplete, s));
+                if !matches!(self.task, ModelTaskState::Blocked) {
+                    let mut s = *self;
+                    s.task = ModelTaskState::Blocked;
+                    s.unbound_blocked = true;
+                    s.check_invariants()?;
+                    coverage.unbound_blocked += 1;
+                    nexts.push((BoardAction::UnboundBlocks, s));
+                }
+            }
+            {
+                let mut s = *self;
+                s.task = ModelTaskState::Canceled;
+                s.unbound_blocked = false;
+                s.check_invariants()?;
+                coverage.canceled += 1;
+                nexts.push((BoardAction::ExplicitTaskCancel, s));
+            }
             return Ok(nexts);
         }
 
@@ -2230,10 +2311,38 @@ impl BoardModelState {
             nexts.push((BoardAction::ClaimWalkRecovers, s));
         }
 
+        // 5b. A binding Run that hits an expired confirmation settles to an
+        //     unbound Blocked Task instead of Completed.
+        if self.bound == Some(ModelRunStatus::Running) {
+            let mut s = *self;
+            s.bound = Some(ModelRunStatus::Succeeded);
+            s.bound_human_wait = false;
+            s.expired_wait = true;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
+            nexts.push((BoardAction::BoundExpiresWait, s));
+        }
+
+        // 5c. Explicit `task_complete` from a Bot or User when no active work
+        //     remains completes the Task and unbinds it.
+        if self.active_children() == 0 && self.undelivered_children() == 0 && !self.any_human_wait()
+        {
+            let mut s = *self;
+            s.task = ModelTaskState::Completed;
+            s.unbound_blocked = false;
+            s.expired_wait = false;
+            s.bound = None;
+            s.bound_human_wait = false;
+            s.check_invariants()?;
+            coverage.completed += 1;
+            nexts.push((BoardAction::ExplicitTaskComplete, s));
+        }
+
         // 6. Explicit `task.cancel` (writer owns transition + active-child cascade).
         {
             let mut s = *self;
             s.task = ModelTaskState::Canceled;
+            s.unbound_blocked = false;
+            s.bound = None;
             s.bound_human_wait = false;
             for slot in &mut s.children {
                 if matches!(slot, ChildSlot::Active { .. }) {
@@ -2321,7 +2430,10 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
     for &state in &visited {
         if matches!(
             state.task,
-            ModelTaskState::Completed | ModelTaskState::Failed | ModelTaskState::Ready
+            ModelTaskState::Completed
+                | ModelTaskState::Failed
+                | ModelTaskState::Ready
+                | ModelTaskState::InProgress
         ) {
             can_settle.insert(state);
             rev_queue.push_back(state);
@@ -2337,7 +2449,7 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
         }
     }
     for &state in &visited {
-        if state.task.is_bound() && !can_settle.contains(&state) {
+        if state.bound_active() && !can_settle.contains(&state) {
             panic!(
                 "Board liveness violated (stuck bound Task cannot naturally settle): {state:?}\n\
                  trace:\n{}",
@@ -2348,10 +2460,14 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
 
     // Non-vacuity guards: prove every settlement branch was exercised.
     println!(
-        "board_bfs: visited={} completed={} failed={} ready={} canceled={} \
-         blocked_on_child={} deliveries={} budget_failures={} unresolved_holds={}",
+        "board_bfs: visited={} completed={} in_progress={} unbound_blocked={} expired_blocks={} \
+         failed={} ready={} canceled={} blocked_on_child={} deliveries={} budget_failures={} \
+         unresolved_holds={}",
         visited.len(),
         coverage.completed,
+        coverage.in_progress,
+        coverage.unbound_blocked,
+        coverage.expired_blocks,
         coverage.failed,
         coverage.reopened_ready,
         coverage.canceled,
@@ -2365,7 +2481,26 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
         "expected rich board settlement state space, visited only {}",
         visited.len()
     );
-    assert!(coverage.completed > 0, "model must reach Completed");
+    assert!(
+        coverage.completed > 0,
+        "model must reach Completed via explicit completion"
+    );
+    assert!(
+        coverage.in_progress > 0,
+        "model must reach InProgress when a Run ends without completion"
+    );
+    assert!(
+        coverage.unbound_blocked > 0,
+        "model must exercise an unbound Blocked Task"
+    );
+    assert!(
+        coverage.expired_blocks > 0,
+        "model must settle an expired confirmation to Blocked"
+    );
+    assert!(
+        coverage.in_progress > 0 && coverage.expired_blocks > 0,
+        "model must cover the honest lifecycle"
+    );
     assert!(coverage.failed > 0, "model must reach Failed");
     assert!(coverage.reopened_ready > 0, "model must reach Ready");
     assert!(coverage.canceled > 0, "model must reach Canceled");

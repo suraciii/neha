@@ -672,19 +672,20 @@ mod tests {
     use neha_record_sql::schema::{SCHEMA_VERSION, V52_TABLES};
     use sqlx::{Connection as _, SqliteConnection};
 
-    /// Rewinds a fresh current SQLite database to an authentic schema 78
-    /// source by removing the additive schema 79 and 80 objects (the
+    /// Rewinds a fresh current SQLite database to an authentic schema 79
+    /// source by removing the additive schema 80 and 81 objects (the
     /// supported source floor is the previous-but-one schema; older ones are
     /// refused).
-    const REWIND_TO_SCHEMA_78: [&str; 4] = [
-        "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
+    const REWIND_TO_SCHEMA_78: [&str; 5] = [
         "ALTER TABLE space_settings DROP COLUMN limits_json",
-        "PRAGMA user_version = 78",
-        "UPDATE meta SET value = '78' WHERE key = 'min_reader_version'",
+        "ALTER TABLE tasks DROP COLUMN state_reason",
+        "ALTER TABLE tasks DROP COLUMN state_history_json",
+        "PRAGMA user_version = 79",
+        "UPDATE meta SET value = '79' WHERE key = 'min_reader_version'",
     ];
 
     fn assert_v78_source(source: &SpaceSource) {
-        assert_eq!(source.schema_version(), 78);
+        assert_eq!(source.schema_version(), 79);
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());
         assert!(source.can_copy_v65());
@@ -708,12 +709,18 @@ mod tests {
             assert!(columns[table].contains(column), "missing {table}.{column}");
         }
         assert!(columns["commands"].contains("actor_id"));
-        assert!(!columns["computer_workspace_archives"].contains("multipart_upload_id"));
+        assert!(columns["computer_workspace_archives"].contains("multipart_upload_id"));
         assert!(
             columns
                 .get("space_settings")
                 .is_none_or(|cols| !cols.contains("limits_json")),
-            "schema 78 space_settings carries no limits_json column"
+            "schema 79 space_settings carries no limits_json column"
+        );
+        assert!(
+            columns.get("tasks").is_none_or(
+                |cols| !cols.contains("state_reason") && !cols.contains("state_history_json")
+            ),
+            "schema 79 tasks carry no schema 81 state columns"
         );
     }
 
@@ -842,7 +849,7 @@ mod tests {
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 78 source loads");
+            .expect("a certified N-2 schema 79 source loads");
         assert_v78_source(&source);
 
         // Removing a required projection must still fail closed.
@@ -858,7 +865,7 @@ mod tests {
         let error = load_space_source(dir.path(), None)
             .await
             .err()
-            .expect("a schema 78 source missing page_public_links must be refused");
+            .expect("a schema 79 source missing page_public_links must be refused");
         let message = error.to_string();
         assert!(
             message.contains("page_public_links") && message.contains("previous release"),
@@ -899,6 +906,8 @@ mod tests {
             .unwrap();
         for sql in [
             "ALTER TABLE space_settings DROP COLUMN limits_json",
+            "ALTER TABLE tasks DROP COLUMN state_reason",
+            "ALTER TABLE tasks DROP COLUMN state_history_json",
             "PRAGMA user_version = 79",
             "UPDATE meta SET value = '79' WHERE key = 'min_reader_version'",
         ] {

@@ -2692,6 +2692,8 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
             claimed_by: None,
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         },
     );
     (state, owner, bot, board, run, root)
@@ -2766,6 +2768,8 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
             claimed_by: None,
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         },
     );
     (state, owner, bot, group, run, root, task)

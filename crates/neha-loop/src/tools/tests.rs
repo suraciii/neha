@@ -29,15 +29,15 @@ use super::{
     READ_HISTORY, RECORD_NAMES, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT,
     ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
     SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
-    TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TASK_SET_STATE,
-    TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs,
-    control_request_spec, granted_output, is_automation, is_bot_template, is_builtin,
-    is_call_mcp_tool, is_computer, is_control_request, is_credential, is_load_tools, is_memory,
-    is_plan, is_present_action, is_present_card, is_present_widget, is_question, is_screen,
-    is_self_container, is_skill_save, is_space_management, is_web, list_output, load_tools_spec,
-    multi_computer_specs, observes_screen, observes_screen_result, parse, parse_skill_save,
-    plan_output, present_action_spec, request_output, screen_specs, self_container_specs,
-    skill_save_spec, space_management_specs, specs, vault,
+    TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE,
+    TASK_SET_STATE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
+    bot_template_specs, control_request_spec, granted_output, is_automation, is_bot_template,
+    is_builtin, is_call_mcp_tool, is_computer, is_control_request, is_credential, is_load_tools,
+    is_memory, is_plan, is_present_action, is_present_card, is_present_widget, is_question,
+    is_screen, is_self_container, is_skill_save, is_space_management, is_web, list_output,
+    load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
+    parse_skill_save, plan_output, present_action_spec, request_output, screen_specs,
+    self_container_specs, skill_save_spec, space_management_specs, specs, vault,
 };
 
 #[test]
@@ -145,6 +145,7 @@ fn only_computer_tools_take_a_lasting_rule() {
                     | TASK_CREATE
                     | TASK_ATTACH
                     | TASK_SET_STATE
+                    | TASK_COMPLETE
                     | TASK_PLAN
                     | TASK_LIST
                     | TASK_RELEASE
@@ -1070,7 +1071,7 @@ fn skill_save_parses_into_its_space_call() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 38);
+    assert_eq!(specs().len(), 39);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
@@ -1109,7 +1110,7 @@ fn every_tool_has_a_strict_schema() {
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 38);
+        assert_eq!(declared.len(), 39);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -1675,7 +1676,11 @@ fn only_broad_tools_advertise_an_optional_summary() {
             assert_eq!(summary["minLength"], 1, "{}", spec.name);
             assert_eq!(
                 summary["maxLength"],
-                super::MAX_SUMMARY_CHARS,
+                if spec.name == TASK_COMPLETE {
+                    neha::record::MAX_TASK_REASON_CHARS
+                } else {
+                    super::MAX_SUMMARY_CHARS
+                },
                 "{}",
                 spec.name
             );
@@ -1912,6 +1917,7 @@ fn takes_summary_marks_only_the_broad_builtin_tools() {
         SHELL,
         SCREEN_ACT,
         RUN_SKILL_SCRIPT,
+        TASK_COMPLETE,
         APP_WINDOWS,
         APP_OBSERVE,
         APP_ACT,
@@ -2230,7 +2236,7 @@ fn task_list_parses_no_argument_or_one_group() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        99,
+        100,
         "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
          present_action, present_card, present_widget, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \

@@ -120,6 +120,8 @@ fn main() {
         neha::record::TaskUpdated,
         neha::record::TaskStateChanged,
         neha::record::TaskState,
+        neha::record::TaskTransitionSource,
+        neha_space_api::state::TaskStateTransition,
         neha::record::BoardCreated,
         neha::record::BoardUpdated,
         neha::record::BoardArchived,

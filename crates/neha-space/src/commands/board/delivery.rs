@@ -184,7 +184,7 @@ pub(crate) async fn delivery_decision_locked(
     // Thread is ordinary again: a Child an ordinary Run spawned reads like any
     // Chat or Group result, while a Child of the ended claim neither wakes nor
     // becomes a new delivery.
-    if !crate::board::is_bound(task.state) {
+    if !crate::board::is_bound_task(&task) {
         let parent = child_parent(plane, child).await?;
         let parent_is_claim = parent
             .as_ref()
@@ -312,7 +312,7 @@ pub(crate) async fn delivery_decision_locked(
     if spent {
         snapshot.budget_exhausted = Some(limit);
         let steps = crate::board::continuation_steps(&snapshot);
-        let mut drafts = crate::board::continuation_drafts(&task, &steps)
+        let mut drafts = crate::board::continuation_drafts(&task, &steps, snapshot.honest_writable)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         if drafts.is_empty() {
             return Ok(DeliveryDecision::Wait);
@@ -493,7 +493,7 @@ pub(crate) async fn verify_run_origin_message(
             };
             match task {
                 Some(task)
-                    if neha_record::state::task_chain::is_bound(task.state)
+                    if neha_record::state::task_chain::is_bound_task(&task)
                         && task.group == check.chat
                         && task.thread == check.thread =>
                 {
@@ -674,6 +674,8 @@ mod tests {
             active_run: Some(active_run),
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::from_i64(1).unwrap(),
+            state_reason: None,
+            state_history: None,
         }
     }
 
