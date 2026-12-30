@@ -206,7 +206,7 @@ pub(crate) async fn pulling_worker_supervisor() -> PullingSupervisor {
                 match served.load(Ordering::SeqCst) {
                     0 => (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        [(header::RETRY_AFTER, "2")],
+                        [(header::RETRY_AFTER, "0.05")],
                         Json(json!({
                             "error": "the Worker image is being pulled; retry in a moment",
                             "code": "image_pulling",

@@ -339,19 +339,25 @@ async fn handle_socket(
         }
     }
 
-    if send_raw(&mut socket, hello_frame).await.is_err() {
-        return;
-    }
+    // Register fanout and subscribe to live broadcast channels BEFORE sending
+    // the Hello frame: as soon as the client receives Hello it may trigger or
+    // expect ComputerChanged, BackgroundProcessesChanged, ReadStateChanged, or
+    // session fanout events. If `send_raw` fails, `connection_guard` unregisters
+    // fanout on drop.
     server.fanout.register(connection, account.id, session.id);
     connection_guard.registered_fanout = true;
-
-    let (mut sink, mut stream) = socket.split();
     let mut computer_changes = server.links.changes();
     let wants_computer_changes = capabilities.contains(COMPUTER_CHANGES_CAPABILITY);
     let mut background_changes = server.links.background_changes();
     let wants_background_changes = capabilities.contains(BACKGROUND_PROCESSES_CAPABILITY);
     let mut read_state_changes = server.presence.read_state_changes();
     let wants_read_state_changes = capabilities.contains(READ_STATE_CAPABILITY);
+
+    if send_raw(&mut socket, hello_frame).await.is_err() {
+        return;
+    }
+
+    let (mut sink, mut stream) = socket.split();
     let (out, mut pending) = mpsc::channel::<OutboundFrame>(128);
     let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {

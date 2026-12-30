@@ -10,6 +10,8 @@ import {
   clippedText,
   formatApprovalCwd,
   hasReadableApprovalFact,
+  httpFillHost,
+  isVaultFillApproval,
   oneLine,
   outgoingDraftSourceLabel,
   rawApprovalDetail,
@@ -155,6 +157,12 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const sharesData = () => visibleCautions().includes("shares_data");
   const otherCautions = () => visibleCautions().filter((caution) => caution !== "shares_data");
   const externalHostPrefix = () => t("approval.externalHost", { host: "" }).trim();
+  const httpFillWarning = () => {
+    const origin = props.approval.http_fill_origin;
+    return isVaultFillApproval(props.approval) && origin
+      ? t("chat.approval.httpFillWarning", { host: httpFillHost(origin) })
+      : null;
+  };
 
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
@@ -177,7 +185,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     Boolean(props.approval.subagent_title) ||
     otherCautions().length > 0 ||
     sharesData() ||
-    externalHosts().length > 0;
+    externalHosts().length > 0 ||
+    httpFillWarning() !== null;
 
   const total = () => props.total ?? 0;
   const place = () => (props.position ?? 0) + 1;
@@ -251,8 +260,23 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   );
 
   const cautionsList = () => (
-    <Show when={otherCautions().length > 0 || sharesData() || externalHosts().length > 0}>
+    <Show
+      when={
+        otherCautions().length > 0 ||
+        sharesData() ||
+        externalHosts().length > 0 ||
+        httpFillWarning() !== null
+      }
+    >
       <ul class="approval__cautions">
+        <Show when={httpFillWarning()}>
+          {(warning) => (
+            <li class="approval__caution approval__caution--danger">
+              <Icon name="shield" size="sm" />
+              <span>{warning()}</span>
+            </li>
+          )}
+        </Show>
         <For each={otherCautions()}>
           {(caution) => (
             <li class="approval__caution approval__caution--danger">

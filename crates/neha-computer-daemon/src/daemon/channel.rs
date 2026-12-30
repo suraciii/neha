@@ -8854,6 +8854,8 @@ mod working_dir_tests {
             action: neha::computer::BrowserAction::FillSecret {
                 target: "@e1".to_owned(),
                 text: "vault-secret".into(),
+                allow_http: false,
+                expected_origin: None,
             },
         };
         super::zeroize_screen_secret(&mut command);

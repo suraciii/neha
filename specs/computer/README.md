@@ -21,7 +21,7 @@ A Bot acts on a Hosted Computer, a Local Computer the User controls, or a reacha
 - **Grants stay in solo containers**: A Computer Grant reaches another owned Local or SSH Computer in solo containers and trusted origins, including owner-watched Subagents; revoking it stops its background processes.
 - **Background processes are terminals**: A Bot MAY leave a process past its Run, from a delivery, or on a granted Local Computer. It holds a Board Task until settled; SSH keeps none.
 - **Screen inside Chat**: Watching builds trust; taking control lets a User handle login prompts, dialogs, or browsers in Chat. Solo Groups and Boards share it with their owner.
-- **Semantic work on a Hosted browser**: A Hosted browser uses an inherited DevTools pipe with no TCP port. A Bot navigates, reads a bounded snapshot, and acts; Vault secrets fill only after origin check and never reach Model or record.
+- **Semantic work on a Hosted browser**: Uses an inherited DevTools pipe with no TCP port; non-card HTTP secret fills need one-time Approval. Secrets fill only after origin check, never reaching Model or record.
 - **Backward-compatible version window**: A Space keeps nearby Local Computer Neha versions working, gating each feature by its supporting version; protocol versions never reach the User.
 - **Update-only maintenance channel**: An older Local Computer MAY keep a maintenance connection only to update and reconnect. Hosted Workers stay the Supervisor's to rebuild; an out-of-window side says which needs updating.
 - **Honest update states and paths**: Owners see whether a Local Computer is online, update-blocked, newer than its Space, or offline. Only a blocking update asks for attention; each machine names its update path and why.

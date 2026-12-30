@@ -1945,7 +1945,10 @@ async fn a_move_while_the_old_computer_sleeps_ends_the_watch_and_sends_nothing()
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let phase = tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+        .await
+        .expect("the viewer reports waking while the Computer is offline");
+    assert_eq!(phase, "waking");
 
     let target = command(
         &mut socket,
@@ -1993,17 +1996,17 @@ async fn a_move_while_the_old_computer_sleeps_ends_the_watch_and_sends_nothing()
     // Bot's screen.
     let mut online = connect_worker(&running, &tokens, computer).await;
     let mut asked = false;
-    for _ in 0..10 {
-        match tokio::time::timeout(std::time::Duration::from_millis(150), online.next()).await {
+    let quiet_deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+    loop {
+        match tokio::time::timeout_at(quiet_deadline, online.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => {
                 if let Ok(HostFrame::ScreenOpen { .. }) = serde_json::from_str(text.as_str()) {
                     asked = true;
                     break;
                 }
             }
-            Ok(None) | Ok(Some(Err(_))) => break,
-            Ok(Some(Ok(Message::Close(_)))) => break,
-            _ => {}
+            Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) | Err(_) => break,
+            Ok(Some(Ok(_))) => {}
         }
     }
     assert!(!asked, "a moved Bot is never asked for on the old Computer");

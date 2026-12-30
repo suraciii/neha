@@ -5,12 +5,6 @@
 use super::state::SttStream;
 use super::*;
 
-/// How long a continuous speech may wait for its Final after the Provider's
-/// `SpeechStopped` before the utterance is released. A voice-activity start
-/// with no transcript (noise or a failed item) must not hold the utterance,
-/// its quota, or the barge-in path indefinitely.
-const STT_SPEECH_STOP_TAIL: Duration = Duration::from_millis(1500);
-
 /// How often an open continuous transcription stream re-checks quota and
 /// renews its hold. The Provider bills the streamed audio by the minute.
 const STT_STREAM_RENEW_INTERVAL: Duration = Duration::from_secs(60);
@@ -995,7 +989,8 @@ impl Conversation {
     /// must not hold it (and its quota) indefinitely.
     fn on_continuous_speech_stopped(&mut self) {
         if self.utterance.recording {
-            self.utterance.tail_deadline = Some(Instant::now() + STT_SPEECH_STOP_TAIL);
+            self.utterance.tail_deadline =
+                Some(Instant::now() + self.server.voice_timings.stt_speech_stop_tail());
         }
     }
 

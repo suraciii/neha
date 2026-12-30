@@ -1765,6 +1765,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     review_reason: review_reason.clone(),
                     review_unavailable,
                     review_failed,
+                    http_fill_origin: card.http_fill_origin.clone(),
                     outgoing_draft: card.outgoing_draft.clone(),
                     ..ApprovalCardDraft::new(
                         card.bot,
@@ -2071,6 +2072,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     }),
                     computer: Some(source),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 },
             );
         }
@@ -2114,6 +2116,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     }),
                     computer: None,
                     effective_arguments: None,
+                    approved_http_origin: None,
                 },
             );
         }
@@ -2142,6 +2145,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     mcp,
                     computer: computer.or(dispatched_computer),
                     effective_arguments: None,
+                    approved_http_origin: None,
                 },
             );
         };
@@ -2163,6 +2167,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 mcp: None,
                 computer: dispatched_computer,
                 effective_arguments: None,
+                approved_http_origin: None,
             },
         )
     }

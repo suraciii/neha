@@ -1301,6 +1301,14 @@ pub struct ApprovalRequested {
     /// A record written before the marker existed reads as false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_failed: bool,
+    /// The exact `http://` page origin pinned by a one-time approval for a
+    /// non-card Vault fill on an unencrypted page.
+    ///
+    /// Dispatch passes it as the browser action's `expected_origin`; every
+    /// other card, and a record written before the field existed, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub http_fill_origin: Option<String>,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1427,6 +1435,10 @@ pub(crate) struct ApprovalRequestedWire {
     /// Whether Auto review was selected but the reviewer did not finish.
     #[serde(default)]
     pub review_failed: bool,
+    /// The exact `http://` page origin pinned by a one-time approval for a
+    /// non-card Vault fill on an unencrypted page.
+    #[serde(default)]
+    pub http_fill_origin: Option<String>,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgoing_draft: Option<OutgoingDraft>,
@@ -1517,6 +1529,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             review_reason: wire.review_reason,
             review_unavailable: wire.review_unavailable,
             review_failed: wire.review_failed,
+            http_fill_origin: wire.http_fill_origin,
             outgoing_draft: wire.outgoing_draft,
         })
     }

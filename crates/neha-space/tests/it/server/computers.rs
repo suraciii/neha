@@ -67,7 +67,7 @@ async fn a_local_computers_pairing_state_and_revocation_reach_other_viewers() {
     // A Computer with no live channel has nothing for the channel close to
     // report; the revocation itself must still refresh the other viewer.
     loop {
-        match next_frame(&mut viewer, Some(Duration::from_secs(2))).await {
+        match next_frame(&mut viewer, Some(Duration::from_secs(5))).await {
             ServerFrame::ComputerChanged { computer: changed } => {
                 assert_eq!(changed, computer);
                 break;

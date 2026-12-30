@@ -6563,6 +6563,20 @@ async fn streaming_only_dictation_fails_fast_on_connect_error_and_multi_segment_
     for _ in 0..15 {
         multi.send_pcm(&dictate_pcm(1_000)).await;
     }
+    // Wait until the early-final segment has been recorded by the dictation
+    // handler before sending Finish; otherwise Finish can race ahead of the
+    // upstream early final and treat "first part" as the closing Final.
+    loop {
+        match multi
+            .next()
+            .await
+            .expect("early final preview before Finish")
+        {
+            VoiceDictateServerFrame::Partial { text } if text == "first part" => break,
+            VoiceDictateServerFrame::Partial { .. } => continue,
+            other => panic!("expected early-final preview before Finish, got {other:?}"),
+        }
+    }
     multi.send(VoiceDictateClientFrame::Finish).await;
     let text = loop {
         match multi.next().await.expect("expected Final frame") {
