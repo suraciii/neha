@@ -564,6 +564,10 @@ struct ConversationParts {
     tts: Option<TtsPlan>,
     locale: Locale,
     mode: &'static str,
+    /// The internal screen-control session a native Talker handed over when it
+    /// switched to Cascade, kept until the screen is released or the whole
+    /// conversation closes.
+    voice_screen_session: Option<String>,
     slot: SessionSlot,
     out: mpsc::Sender<Message>,
     events: mpsc::UnboundedSender<LoopEvent>,
@@ -588,6 +592,7 @@ fn new_conversation(parts: ConversationParts) -> Conversation {
         tts,
         locale,
         mode,
+        voice_screen_session,
         slot,
         out,
         events,
@@ -621,6 +626,7 @@ fn new_conversation(parts: ConversationParts) -> Conversation {
         tts,
         locale,
         mode,
+        voice_screen_session,
         _registration: registration,
         _slot: slot,
         out,
@@ -880,6 +886,7 @@ async fn serve(setup: SessionSetup) {
     let mut cascade_slot = Some(slot);
     let mut switch_reason: Option<String> = None;
     let mut switch_client_info: Option<(bool, bool)> = None;
+    let mut switch_screen_session: Option<String> = None;
     if let Some(handoff) = native {
         let frame = text_frame(VoiceServerFrame::Ready {
             stt: None,
@@ -923,10 +930,12 @@ async fn serve(setup: SessionSetup) {
                         slot,
                         aec_active,
                         allow_mp3,
+                        voice_screen_session,
                     } => {
                         cascade_slot = slot;
                         switch_reason = Some(reason);
                         switch_client_info = Some((aec_active, allow_mp3));
+                        switch_screen_session = voice_screen_session;
                     }
                 }
             }
@@ -960,6 +969,7 @@ async fn serve(setup: SessionSetup) {
             tts,
             locale,
             mode,
+            voice_screen_session: switch_screen_session.take(),
             slot,
             out: out.clone(),
             events: events.clone(),
@@ -1167,6 +1177,7 @@ async fn serve(setup: SessionSetup) {
                 .await;
             }
         }
+        conversation.close_voice_screen_control().await;
         tracing::info!(
             target: "neha::voice",
             event = "voice.session.close",
@@ -1212,6 +1223,10 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
     let mut working = Box::pin(tokio::time::sleep(far_ahead));
     let mut finalize = Box::pin(tokio::time::sleep(far_ahead));
     let (mut working_armed, mut finalize_armed) = (false, false);
+    // The continuous transcription stream's own deadlines: a speech-stop tail
+    // window and its periodic quota renewal.
+    let mut stt_timer = Box::pin(tokio::time::sleep(far_ahead));
+    let mut stt_deadline: Option<Instant> = None;
     #[cfg(any(test, feature = "test-support"))]
     let mut held_record_events: VecDeque<Arc<Event>> = VecDeque::new();
     #[cfg(any(test, feature = "test-support"))]
@@ -1255,6 +1270,15 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
             FINAL_WAIT,
             far_ahead,
         );
+        let deadline = conversation.stt_timer_deadline();
+        if deadline != stt_deadline {
+            stt_timer.as_mut().reset(
+                deadline
+                    .map(tokio::time::Instant::from_std)
+                    .unwrap_or_else(|| tokio::time::Instant::now() + far_ahead),
+            );
+            stt_deadline = deadline;
+        }
         tokio::select! {
             biased;
             _ = stopping.recv() => break,
@@ -1334,10 +1358,18 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
             () = &mut finalize, if conversation.finalizing => {
                 conversation.on_finalize_deadline().await;
             }
+            () = &mut stt_timer, if stt_deadline.is_some() => {
+                // Force the next loop turn to re-arm the sleep from the
+                // deadline the handler leaves behind, so a completed timer
+                // can never fire again without a fresh deadline.
+                stt_deadline = None;
+                conversation.on_stt_timer().await;
+            }
             #[cfg(any(test, feature = "test-support"))]
             () = &mut hold_released, if !held_record_events.is_empty() => {}
         }
     }
+    conversation.on_stt_closed().await;
 }
 
 /// Keeps one loop timer in step with the wait it measures.

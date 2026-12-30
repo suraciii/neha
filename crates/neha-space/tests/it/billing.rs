@@ -2663,6 +2663,9 @@ mod proptests {
             output_audio_tokens: 100_000,
             cached_input_tokens: 250_000,
             image_input_tokens: 0,
+            cached_text_input_tokens: 250_000,
+            cached_audio_input_tokens: 0,
+            cached_image_input_tokens: 0,
         };
         let meter = RunUsageMeter::realtime(
             store.backend(),

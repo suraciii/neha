@@ -1830,6 +1830,7 @@ pub(crate) async fn end_lost_input<S: ScreenHost + ?Sized>(
 pub(crate) fn control_change_draft(change: &crate::screens::ControlChange) -> EventDraft {
     control_draft(
         change.session(),
+        change.computer(),
         change.bot(),
         change.controller(),
         change.action(),
@@ -1838,7 +1839,13 @@ pub(crate) fn control_change_draft(change: &crate::screens::ControlChange) -> Ev
 
 /// The record event a Bot's move writes for the control its old screen lost.
 pub(crate) fn control_moved_draft(control: &crate::screens::EndedControl, bot: Id) -> EventDraft {
-    control_draft(&control.session, bot, control.controller, "moved")
+    control_draft(
+        &control.session,
+        control.computer,
+        bot,
+        control.controller,
+        "moved",
+    )
 }
 
 /// The record event a Bot's deletion writes for the control its screen lost.
@@ -1846,16 +1853,23 @@ pub(crate) fn control_released_draft(
     control: &crate::screens::EndedControl,
     bot: Id,
 ) -> EventDraft {
-    control_draft(&control.session, bot, control.controller, "released")
+    control_draft(
+        &control.session,
+        control.computer,
+        bot,
+        control.controller,
+        "released",
+    )
 }
 
 /// The record event one control change writes, under its action's name.
-fn control_draft(session: &str, bot: Id, controller: Id, action: &str) -> EventDraft {
+fn control_draft(session: &str, computer: Id, bot: Id, controller: Id, action: &str) -> EventDraft {
     EventDraft::new(
         EventKind::ScreenControl,
         Author::User(controller),
         serde_json::json!({
             "session": session,
+            "computer": computer,
             "bot": bot,
             "controller": controller,
             "action": action,

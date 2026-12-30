@@ -49,6 +49,10 @@ pub(crate) struct SentenceSplitter {
     /// A punctuation mark ended the buffer; the next character decides
     /// whether the sentence is complete.
     pending_break: bool,
+    /// An ASCII period ended the buffer; only whitespace or a line end after
+    /// it makes it a sentence break, keeping `v3.5` and filenames in one
+    /// sentence.
+    pending_dot: bool,
     /// The pending break sits at or past the minimum length.
     armed: bool,
     /// The pending break was a line break, which never joins a sentence.
@@ -62,6 +66,7 @@ impl Default for SentenceSplitter {
         Self {
             buffer: String::new(),
             pending_break: false,
+            pending_dot: false,
             armed: false,
             pending_space: false,
             first: true,
@@ -79,41 +84,70 @@ impl SentenceSplitter {
     pub(crate) fn push(&mut self, delta: &str) -> Vec<String> {
         let mut sentences = Vec::new();
         for character in delta.chars() {
-            match character {
-                '\r' => {}
-                '\n' => {
+            if character == '\r' {
+                continue;
+            }
+            if character == '\n' {
+                self.pending_dot = false;
+                self.pending_break = true;
+                self.pending_space = true;
+                self.arm(MIN_SENTENCE_CHARS);
+                continue;
+            }
+            if character == '.' {
+                self.buffer.push('.');
+                self.pending_dot = true;
+                continue;
+            }
+            if self.pending_dot {
+                self.pending_dot = false;
+                if character.is_whitespace() {
                     self.pending_break = true;
-                    self.pending_space = true;
+                    self.arm(MIN_SENTENCE_CHARS);
+                } else if is_closer(character) {
+                    // A closing quote or bracket after the period belongs to
+                    // the sentence; the next non-closer character decides.
+                    self.buffer.push(character);
+                    self.pending_dot = true;
+                    continue;
+                } else if character.is_ascii_uppercase() || !character.is_ascii() {
+                    // A new sentence may start right at a streamed chunk
+                    // boundary without a space: `speak.Another`. A lowercase
+                    // letter or digit keeps the dot in the token instead, so
+                    // `README.md` and `v3.5` stay whole.
+                    self.pending_break = true;
                     self.arm(MIN_SENTENCE_CHARS);
                 }
-                character if is_breaker(character) => {
-                    self.buffer.push(character);
-                    self.pending_break = true;
-                    if is_sentence_ender(character) {
-                        self.arm(MIN_SENTENCE_CHARS);
-                    } else {
-                        self.arm(MIN_CLAUSE_CHARS);
-                    }
+                // Any other character makes the period part of the token:
+                // `v3.5`, `README.md`, or a decimal stays together.
+            }
+            if is_closer(character) {
+                self.buffer.push(character);
+                continue;
+            }
+            if is_breaker(character) {
+                self.buffer.push(character);
+                self.pending_break = true;
+                if is_sentence_ender(character) {
+                    self.arm(MIN_SENTENCE_CHARS);
+                } else {
+                    self.arm(MIN_CLAUSE_CHARS);
                 }
-                character if is_closer(character) => {
-                    self.buffer.push(character);
+                continue;
+            }
+            if self.pending_break {
+                if self.armed {
+                    sentences.extend(self.take_sentence());
+                } else if self.pending_space {
+                    self.buffer.push(' ');
                 }
-                character => {
-                    if self.pending_break {
-                        if self.armed {
-                            sentences.extend(self.take_sentence());
-                        } else if self.pending_space {
-                            self.buffer.push(' ');
-                        }
-                        self.pending_break = false;
-                        self.armed = false;
-                        self.pending_space = false;
-                    }
-                    self.buffer.push(character);
-                    if self.buffer.chars().count() > MAX_SENTENCE_CHARS {
-                        sentences.extend(self.cut());
-                    }
-                }
+                self.pending_break = false;
+                self.armed = false;
+                self.pending_space = false;
+            }
+            self.buffer.push(character);
+            if self.buffer.chars().count() > MAX_SENTENCE_CHARS {
+                sentences.extend(self.cut());
             }
         }
         sentences
@@ -148,6 +182,7 @@ impl SentenceSplitter {
     fn clear(&mut self) {
         self.buffer.clear();
         self.pending_break = false;
+        self.pending_dot = false;
         self.armed = false;
         self.pending_space = false;
     }
@@ -187,6 +222,7 @@ impl SentenceSplitter {
             .map_or(self.buffer.len(), |(offset, _)| cut + offset);
         self.buffer.drain(..rest_start);
         self.pending_break = false;
+        self.pending_dot = false;
         self.armed = false;
         self.pending_space = false;
         if sentence.is_empty() {
@@ -346,5 +382,38 @@ mod tests {
         assert_eq!(splitter.finish().as_deref(), Some("尾巴"));
         splitter.reset();
         assert_eq!(splitter.finish(), None);
+    }
+
+    #[test]
+    fn periods_break_only_before_whitespace_or_a_line_end() {
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("The model is v3.5 now. Visit README.md for details."),
+            vec!["The model is v3.5 now.".to_owned()],
+            "v3.5 and README.md keep their dots inside the sentence"
+        );
+        assert_eq!(
+            splitter.finish().as_deref(),
+            Some("Visit README.md for details.")
+        );
+
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("Version v3.5.\nNext line."),
+            vec!["Version v3.5.".to_owned()],
+            "a line-end period still ends the sentence"
+        );
+        assert_eq!(splitter.finish().as_deref(), Some("Next line."));
+
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("Open file.txt and version 3.14 quickly."),
+            Vec::<String>::new(),
+            "a filename and a decimal do not end the sentence"
+        );
+        assert_eq!(
+            splitter.finish().as_deref(),
+            Some("Open file.txt and version 3.14 quickly.")
+        );
     }
 }

@@ -318,6 +318,94 @@ async fn bot_update_refuses_a_disabled_provider_or_model() {
     );
 }
 
+#[tokio::test]
+async fn bot_create_and_update_refuse_a_voice_only_model() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let provider = Id::new();
+    let chat = Id::new();
+    let voice = Id::new();
+    space
+        .record(
+            Id::new(),
+            "voice-only-bot-model",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ProviderAdded,
+                    Author::User(owner),
+                    json!({
+                        "provider": provider,
+                        "protocol": "chat_completions",
+                        "base_url": "http://127.0.0.1:9/v1",
+                        "models": [
+                            {
+                                "id": chat,
+                                "name": "chat",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "tools": true,
+                                "thinking_levels": [],
+                            },
+                            {
+                                "id": voice,
+                                "name": "gpt-realtime",
+                                "context_limit": 1000,
+                                "max_output": 100,
+                                "reads_images": false,
+                                "thinks": false,
+                                "tools": true,
+                                "thinking_levels": [],
+                            },
+                        ],
+                        "default_model": chat,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let account = Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    // A realtime Model is projected without tools and cannot be selected.
+    let created = create_bot(&space, &account, Some(chat), "create:chat")
+        .await
+        .unwrap();
+    let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+    for (model, fingerprint) in [(voice, "create:voice"), (voice, "update:voice")] {
+        let result = if fingerprint.starts_with("create") {
+            create_bot(&space, &account, Some(model), fingerprint).await
+        } else {
+            bot_update(
+                &space.context().bots_env(),
+                &account,
+                Id::new(),
+                fingerprint.to_owned(),
+                model_update(bot, model),
+            )
+            .await
+        };
+        let error = result
+            .err()
+            .expect("a voice-only Model cannot be a Bot Model");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("cannot call tools"),
+            "a voice-only Model cannot call tools: {error}"
+        );
+    }
+}
+
 /// A Space where one owner has two Bots, so it has a Primary Bot and
 /// another.
 async fn space_with_two_owned_bots() -> (DisabledSelections, Id, Id) {

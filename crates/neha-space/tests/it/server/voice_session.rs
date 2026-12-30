@@ -83,6 +83,9 @@ struct RealtimeScript {
     /// When set, the session is driven by cumulative appended audio bytes
     /// instead of a commit; each step sends its frames without a commit.
     vad: Option<VadScript>,
+    /// Finalized segments the Provider emits on the first append before the
+    /// client commits (a streaming turn that ends early).
+    early_finals: Vec<String>,
 }
 
 /// One step of a VAD-scripted realtime session.
@@ -190,6 +193,9 @@ struct DialogScript {
     delay_created: bool,
     /// Answer `session.update` but never send `session.updated`.
     delay_updated: bool,
+    /// Hold late transcripts across appends until the next turn's speech
+    /// marker arrives (rapid-turn ordering with a playback report between).
+    defer_late_transcripts: bool,
     turns: Vec<DialogTurn>,
     /// Responses popped one per `response.create` the adapter sends.
     responses: VecDeque<DialogResponse>,
@@ -333,6 +339,8 @@ impl FakeUpstream {
             .route("/v1/tts/bytes", post(tts_handler))
             .route("/v1/chat/completions", post(chat_handler))
             .route("/v1/realtime", get(realtime_handler))
+            .route("/v1/listen", get(deepgram_nova_handler))
+            .route("/v2/listen", get(deepgram_flux_handler))
             .route("/api-ws/v1/realtime", get(qwen_realtime_handler))
             .route("/api-ws/v1/inference", get(cosyvoice_handler))
             .with_state(Arc::clone(&state));
@@ -504,8 +512,19 @@ impl FakeUpstream {
         self.state.realtime.lock().unwrap().vad = None;
     }
 
+    fn set_realtime_early_finals(&self, finals: &[&str]) {
+        self.state.realtime.lock().unwrap().early_finals =
+            finals.iter().map(|text| (*text).to_owned()).collect();
+    }
+
     /// Scripts the native realtime dialog: the user turns triggered by input
     /// audio, and the responses popped for each `response.create`.
+    /// Defers late transcripts until the next turn's speech marker, even
+    /// across separate audio appends.
+    fn defer_late_transcripts(&self) {
+        self.state.dialog.lock().unwrap().defer_late_transcripts = true;
+    }
+
     fn script_dialog(&self, turns: Vec<DialogTurn>, responses: Vec<DialogResponse>) {
         let mut dialog = self.state.dialog.lock().unwrap();
         dialog.turns = turns;
@@ -1064,6 +1083,254 @@ async fn qwen_realtime_handler(
     ws.on_upgrade(move |socket| dialog_session(socket, state, DialogDialect::Qwen))
 }
 
+/// Deepgram Nova's `/v1/listen`: manual mode emits one Results final after
+/// the client's Finalize, then closes on CloseStream.
+async fn deepgram_nova_handler(
+    RawQuery(query): RawQuery,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        != Some("Token sk-voice-test")
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if query
+        .as_deref()
+        .is_some_and(|query| query.contains("vad_events=true"))
+    {
+        return ws.on_upgrade(deepgram_nova_vad_session);
+    }
+    ws.on_upgrade(deepgram_nova_session)
+}
+
+/// Nova's server-VAD mode: one finalized speech turn arrives after the first
+/// audio bytes, with no client commit.
+async fn deepgram_nova_vad_session(mut socket: WebSocket) {
+    let mut audio = false;
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            WsMessage::Binary(bytes) if !bytes.is_empty() && !audio => {
+                audio = true;
+                for frame in [
+                    json!({"type": "SpeechStarted"}),
+                    json!({
+                        "type": "Results",
+                        "channel": {"alternatives": [{"transcript": "deepgram nova vad"}]},
+                        "is_final": false,
+                        "speech_final": false,
+                    }),
+                    json!({
+                        "type": "Results",
+                        "channel": {"alternatives": [{"transcript": "deepgram nova vad words"}]},
+                        "is_final": true,
+                        "speech_final": true,
+                    }),
+                ] {
+                    let _ = socket.send(WsMessage::Text(frame.to_string().into())).await;
+                }
+            }
+            WsMessage::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                if frame["type"] == json!("CloseStream") {
+                    break;
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn deepgram_nova_session(mut socket: WebSocket) {
+    let mut audio = false;
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            WsMessage::Binary(bytes) if !bytes.is_empty() => {
+                if !audio {
+                    audio = true;
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "Results",
+                                "channel": {"alternatives": [{"transcript": "deepgram nova"}]},
+                                "is_final": false,
+                                "speech_final": false,
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                }
+            }
+            WsMessage::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                match frame["type"].as_str() {
+                    Some("Finalize") => {
+                        let transcript = if audio {
+                            "deepgram nova session words"
+                        } else {
+                            ""
+                        };
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "Results",
+                                    "channel": {"alternatives": [{"transcript": transcript}]},
+                                    "is_final": true,
+                                    "speech_final": true,
+                                    "from_finalize": true,
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                    }
+                    Some("CloseStream") => break,
+                    _ => {}
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+/// Deepgram Flux's `/v2/listen`: Connected first, then one TurnInfo
+/// EndOfTurn after the client's ForceEndTurn.
+async fn deepgram_flux_handler(
+    RawQuery(query): RawQuery,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        != Some("Token sk-voice-test")
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if query
+        .as_deref()
+        .is_some_and(|query| query.contains("eot_threshold=0.7"))
+    {
+        return ws.on_upgrade(deepgram_flux_vad_session);
+    }
+    ws.on_upgrade(deepgram_flux_session)
+}
+
+/// Flux's built-in turn detection: StartOfTurn, a partial Update and only an
+/// EndOfTurn final arrive from the first audio bytes.
+async fn deepgram_flux_vad_session(mut socket: WebSocket) {
+    let _ = socket
+        .send(WsMessage::Text(
+            json!({"type": "Connected"}).to_string().into(),
+        ))
+        .await;
+    let mut audio = false;
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            WsMessage::Binary(bytes) if !bytes.is_empty() && !audio => {
+                audio = true;
+                for frame in [
+                    json!({"type": "TurnInfo", "event": "StartOfTurn", "turn_index": 0}),
+                    json!({
+                        "type": "TurnInfo",
+                        "event": "Update",
+                        "transcript": "deepgram flux vad",
+                        "turn_index": 0,
+                    }),
+                    json!({
+                        "type": "TurnInfo",
+                        "event": "EndOfTurn",
+                        "transcript": "deepgram flux vad words",
+                        "turn_index": 0,
+                        "trigger": "model",
+                    }),
+                ] {
+                    let _ = socket.send(WsMessage::Text(frame.to_string().into())).await;
+                }
+            }
+            WsMessage::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                if frame["type"] == json!("CloseStream") {
+                    break;
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn deepgram_flux_session(mut socket: WebSocket) {
+    let _ = socket
+        .send(WsMessage::Text(
+            json!({"type": "Connected"}).to_string().into(),
+        ))
+        .await;
+    let mut audio = false;
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            WsMessage::Binary(bytes) if !bytes.is_empty() => {
+                if !audio {
+                    audio = true;
+                    for event in [
+                        json!({"type": "TurnInfo", "event": "StartOfTurn", "turn_index": 0}),
+                        json!({
+                            "type": "TurnInfo",
+                            "event": "Update",
+                            "transcript": "deepgram flux",
+                            "turn_index": 0,
+                        }),
+                    ] {
+                        let _ = socket.send(WsMessage::Text(event.to_string().into())).await;
+                    }
+                }
+            }
+            WsMessage::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                match frame["type"].as_str() {
+                    Some("ForceEndTurn") => {
+                        let transcript = if audio {
+                            "deepgram flux session words"
+                        } else {
+                            ""
+                        };
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "TurnInfo",
+                                    "event": "EndOfTurn",
+                                    "transcript": transcript,
+                                    "turn_index": 0,
+                                    "trigger": "manual",
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                    }
+                    Some("CloseStream") => break,
+                    _ => {}
+                }
+            }
+            WsMessage::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
 /// One OpenAI Realtime Transcription session: the first append earns a
 /// partial, every commit a final transcript.
 async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
@@ -1121,6 +1388,7 @@ async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
             }
             continue;
         }
+        let mut early = Vec::new();
         let reply = match frame["type"].as_str().unwrap_or_default() {
             "transcription_session.update" => {
                 state.realtime_updates.lock().unwrap().push(frame.clone());
@@ -1146,6 +1414,12 @@ async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
                     let _ = socket.send(WsMessage::Text(error.to_string().into())).await;
                     break;
                 }
+                for segment in &script.early_finals {
+                    early.push(json!({
+                        "type": "conversation.item.input_audio_transcription.completed",
+                        "transcript": segment,
+                    }));
+                }
                 json!({
                     "type": "conversation.item.input_audio_transcription.delta",
                     "delta": script.partial,
@@ -1165,6 +1439,9 @@ async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
             _ => continue,
         };
         let _ = socket.send(WsMessage::Text(reply.to_string().into())).await;
+        for frame in early {
+            let _ = socket.send(WsMessage::Text(frame.to_string().into())).await;
+        }
     }
     state
         .realtime
@@ -1472,13 +1749,14 @@ async fn send_dialog_response_body(
 /// scripted input turns as appended audio crosses their thresholds, and
 /// answers every `response.create` with the next scripted response.
 async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: DialogDialect) {
-    let (turns, mut responses, delay_created, delay_updated) = {
+    let (turns, mut responses, delay_created, delay_updated, defer_late) = {
         let dialog = state.dialog.lock().unwrap();
         (
             dialog.turns.clone(),
             dialog.responses.clone(),
             dialog.delay_created,
             dialog.delay_updated,
+            dialog.defer_late_transcripts,
         )
     };
     if !delay_created {
@@ -1499,6 +1777,9 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: Di
     let mut input_bytes = 0usize;
     let mut response_index = 0usize;
     let mut pending: Option<PendingDialogFinish> = None;
+    // Late transcripts of earlier turns, held so the next turn's speech marker
+    // can arrive first (the rapid-speech ordering the Talker must survive).
+    let mut deferred_transcripts: Vec<(String, String)> = Vec::new();
     loop {
         let release = pending.as_ref().map(|finish| Arc::clone(&finish.release));
         let skip_text = tokio::select! {
@@ -1611,17 +1892,34 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: Di
                 while next_turn < turns.len() && turns[next_turn].at_bytes <= input_bytes {
                     let turn = turns[next_turn].clone();
                     next_turn += 1;
+                    let item_id = format!("in_{next_turn}");
                     send_dialog_frame(
                         &mut socket,
-                        json!({"type": "input_audio_buffer.speech_started"}),
+                        json!({
+                            "type": "input_audio_buffer.speech_started",
+                            "item_id": item_id,
+                        }),
                     )
                     .await;
+                    // A new utterance's speech marker arrives before the
+                    // previous turn's delayed transcript finishes.
+                    for (deferred_item, deferred_text) in deferred_transcripts.drain(..) {
+                        send_dialog_frame(
+                            &mut socket,
+                            json!({
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "item_id": deferred_item,
+                                "transcript": deferred_text,
+                            }),
+                        )
+                        .await;
+                    }
                     if !turn.late_transcript {
                         send_dialog_frame(
                             &mut socket,
                             json!({
                                 "type": "conversation.item.input_audio_transcription.completed",
-                                "item_id": format!("in_{next_turn}"),
+                                "item_id": item_id,
                                 "transcript": turn.transcript,
                             }),
                         )
@@ -1646,12 +1944,17 @@ async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: Di
                         .await;
                     }
                     if turn.late_transcript {
+                        deferred_transcripts.push((item_id, turn.transcript));
+                    }
+                }
+                if !defer_late {
+                    for (deferred_item, deferred_text) in deferred_transcripts.drain(..) {
                         send_dialog_frame(
                             &mut socket,
                             json!({
                                 "type": "conversation.item.input_audio_transcription.completed",
-                                "item_id": format!("in_{next_turn}"),
-                                "transcript": turn.transcript,
+                                "item_id": deferred_item,
+                                "transcript": deferred_text,
                             }),
                         )
                         .await;
@@ -2160,6 +2463,41 @@ async fn native_local_fixture(
         false,
     )
     .await;
+    (local, upstream)
+}
+
+/// Connects a fake Local daemon that can view and control its screen, like
+/// the desktop app does; the shared fixture's Hello reports neither ability.
+async fn native_local_daemon(running: &Running, token: &str, computer: Id) -> Socket {
+    let mut device = raw_computer(running, token).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+        "supports_app_control": false,
+        "permissions": [],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    device
+}
+
+/// A native-voice Local Bot whose daemon can view and control its screen.
+async fn native_screen_local_fixture(
+    running: &Running,
+    script: Vec<ScriptedReply>,
+) -> (LocalBot, FakeUpstream) {
+    let (mut local, upstream) = native_local_fixture(running, script).await;
+    local.device.close(None).await.ok();
+    local.device = native_local_daemon(running, &local.machine, local.computer).await;
+    wait_online(&mut local.socket, local.computer).await;
     (local, upstream)
 }
 
@@ -3755,7 +4093,11 @@ async fn a_continuous_session_failure_announces_local_vad_and_falls_back_to_the_
         .iter()
         .filter(|row| row.call_kind == UsageCallKind::Transcribe)
         .collect();
-    assert_eq!(transcribe.len(), 1, "{rows:?}");
+    assert_eq!(
+        transcribe.len(),
+        2,
+        "the failed live stream and its recording fallback are both billed: {rows:?}"
+    );
     let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
     assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
     assert_eq!(texts_of(&messages)[0], "hello from the recording");
@@ -3799,6 +4141,262 @@ async fn a_continuous_handshake_failure_announces_local_vad_and_serves_manual_fa
         .filter(|row| row.call_kind == UsageCallKind::Transcribe)
         .collect();
     assert_eq!(transcribe.len(), 1, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() {
+    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture.upstream.set_reply(&[
+        "This is the first sentence, and it is long enough. A second sentence follows.",
+        " ",
+    ]);
+    let (_arrived, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (_speech_arrived, release_speech) = fixture.upstream.hold_speech_after_first_chunk();
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("hello")),
+        (
+            openai_bytes(300),
+            vad_finished("hello from the streaming words"),
+        ),
+        (
+            openai_bytes(620),
+            vec![json!({"type": "input_audio_buffer.speech_started"})],
+        ),
+        (
+            openai_bytes(700),
+            vec![json!({"type": "input_audio_buffer.speech_stopped"})],
+        ),
+        (
+            openai_bytes(820),
+            vec![json!({"type": "input_audio_buffer.speech_started"})],
+        ),
+        (
+            openai_bytes(920),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "please also check the logs",
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+    voice
+        .send(json!({ "type": "client_info", "aec_active": true }))
+        .await;
+
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the streaming words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+
+    // A voice-activity start that stops without a Final must not hold the
+    // utterance open forever.
+    voice.send_pcm(pcm(20)).await;
+    voice.send_pcm(pcm(80)).await;
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+
+    // The next speech starts a real utterance while the Bot still speaks, so
+    // it barges in instead of being queued behind the phantom utterance.
+    voice.send_pcm(pcm(240)).await;
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(
+        state["state"],
+        json!("listening"),
+        "the speech barges in: {seen:?}"
+    );
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("please also check the logs"));
+
+    release_speech.notify_one();
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio follows the barge-in: {after:?}"
+    );
+    release_reply.notify_one();
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_speech_start() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A reply after the continuation."]);
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("first partial")),
+        (
+            openai_bytes(100),
+            vec![json!({"type": "input_audio_buffer.speech_stopped"})],
+        ),
+        (
+            openai_bytes(300),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "continued words",
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(120)).await;
+    let (partial, _) = voice.until("partial_transcript").await;
+    assert_eq!(partial["text"], json!("first partial"));
+    // Let the speech-stop tail window expire before the Provider finalizes.
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+
+    // The voice resumes and the Provider finalizes the turn without sending
+    // another speech_started.
+    voice.send_pcm(pcm(240)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("continued words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("A reply after the continuation."));
+    voice.until("done").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(
+        user_messages(&messages)[0]["text"],
+        json!("continued words"),
+        "the continuation becomes an ordinary Message: {messages:?}"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_continuous_session_bills_its_streamed_audio() {
+    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    // Only silence streams: no speech start and no Final ever arrives.
+    voice.send_pcm(pcm(600)).await;
+    wait_until(|| fixture.upstream.realtime_appends() >= 1).await;
+    assert!(
+        ledger_rows(&fixture.running, fixture.owner)
+            .await
+            .is_empty(),
+        "nothing is billed while the stream is still open"
+    );
+    voice.close().await;
+
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(
+        transcribe.len(),
+        1,
+        "closing the stream bills its actually sent audio: {rows:?}"
+    );
+    assert_eq!(transcribe[0].model_name, "gpt-4o-transcribe");
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_to_talk_accumulates_early_finals_and_commits_the_tail() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A push to talk reply is spoken."]);
+    {
+        let mut realtime = fixture.upstream.state.realtime.lock().unwrap();
+        realtime.partial = "early partial".to_owned();
+        realtime.final_text = "tail words".to_owned();
+    }
+    fixture
+        .upstream
+        .set_realtime_early_finals(&["first segment"]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice
+        .send(json!({"type": "start", "mode": "push_to_talk"}))
+        .await;
+    voice.send_pcm(pcm(200)).await;
+    let (partial, _) = voice.until("partial_transcript").await;
+    assert_eq!(partial["text"], json!("early partial"));
+    let (preview, _) = voice.until("partial_transcript").await;
+    assert_eq!(
+        preview["text"],
+        json!("first segment"),
+        "the early Final is previewed before the release"
+    );
+    voice.send(json!({"type": "stop"})).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(
+        transcript["text"],
+        json!("first segment tail words"),
+        "the release commits the tail and merges the earlier segment"
+    );
+    voice.until("speaking").await;
+    voice.until("done").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(
+        user_messages(&messages)[0]["text"],
+        json!("first segment tail words")
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_to_talk_keeps_a_sentence_that_repeats_the_bots_speech() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let reply = "The weather is sunny today.";
+    fixture.upstream.set_reply(&[reply]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    let (speaking, _) = voice.until("speaking").await;
+    let spoken = speaking["text"].as_str().unwrap().to_owned();
+    assert_eq!(spoken, reply);
+    voice.until("done").await;
+
+    // Repeating the Bot's sentence while holding push-to-talk is deliberate
+    // speech, not playback echo.
+    fixture.upstream.set_transcript(&spoken);
+    voice
+        .send(json!({"type": "start", "mode": "push_to_talk"}))
+        .await;
+    voice.send_pcm(pcm(600)).await;
+    voice.send(json!({"type": "stop"})).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(
+        transcript["text"],
+        json!(spoken),
+        "push-to-talk skips playback-echo filtering"
+    );
+    voice.until("done").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
 
     voice.close().await;
     shutdown(fixture).await;
@@ -7767,8 +8365,9 @@ async fn native_billing_records_one_speech_row_per_response_without_a_run() {
     assert_eq!(row.usage.output, 60);
     assert_eq!(row.usage.reasoning, 0);
     assert_eq!(
-        row.cost_micro_usd, 6_604,
-        "audio, text and cached rates price the response: {row:?}"
+        row.cost_micro_usd, 6_636,
+        "audio, text and cached rates price the response; a total-only cached \
+count is allocated to non-image text first, never to audio/image: {row:?}"
     );
     assert_eq!(row.pricing_status, neha::usage::PricingStatus::Priced);
 
@@ -8356,7 +8955,7 @@ async fn native_exit_on_audio_end_bills_fallback_on_close_and_settled_usage_on_m
         "mode switch on AudioEnd must settle Provider usage once: {speech:?}"
     );
     assert_eq!(
-        speech[0].cost_micro_usd, 6_604,
+        speech[0].cost_micro_usd, 6_636,
         "settled Provider usage takes precedence over fallback: {:?}",
         speech[0]
     );
@@ -9763,8 +10362,11 @@ async fn native_qwen_injected_context_response_refuses_tool_calls_without_follow
     assert_eq!(outputs[0]["call_id"], json!("call_injected"), "{outputs:?}");
     let output: Value =
         serde_json::from_str(outputs[0]["output"].as_str().unwrap()).expect("tool output JSON");
-    assert_eq!(output["status"], json!("error"), "{output}");
-    assert_eq!(output["code"], json!("tools_disabled"), "{output}");
+    assert_eq!(
+        output,
+        json!({"status": "rejected", "reason": "tools_disabled_for_context_announcement"}),
+        "{output}"
+    );
 
     // Ensure the Talker stays healthy and did not request a follow-up response.
     voice.send(json!({"type": "ping"})).await;
@@ -9899,4 +10501,715 @@ async fn native_switch_to_cascade_hydrates_screen_control_and_isolates_foreign_d
     member_socket.close(None).await.ok();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
     drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_rapid_speech_pairs_two_turns_strictly_by_item_id() {
+    let mut fixture = native_fixture().await;
+    let running = &fixture.running;
+    let chat = fixture.chat;
+    // Turn 1's response finishes and its delayed transcript (`in_1`) arrives
+    // only after Turn 2's speech marker (`in_2`) has already started a fresh
+    // turn. Each turn must keep its own transcript and output item.
+    fixture.upstream.script_dialog(
+        vec![
+            dialog_turn_late_transcript(
+                100,
+                "first request",
+                Some(dialog_message("out_1", "First answer.", 60)),
+            ),
+            dialog_turn(
+                12_000,
+                "second request",
+                Some(dialog_message("out_2", "Second answer.", 60)),
+            ),
+        ],
+        Vec::new(),
+    );
+    fixture.upstream.defer_late_transcripts();
+    let (mut voice, _) = open_native_voice(running, &fixture.token, chat).await;
+
+    // Turn 1 finishes and its delayed transcript is still held while the
+    // browser plays its answer to completion.
+    voice.send_pcm(pcm(200)).await;
+    voice.until("done").await;
+    voice
+        .send(json!({"type": "playback", "seq": 1, "played_ms": 60}))
+        .await;
+
+    // Turn 2's speech marker arrives first; only then does Turn 1's delayed
+    // transcript arrive, followed by Turn 2's transcript and answer.
+    voice.send_pcm(pcm(200)).await;
+    let (first, _) = voice.until("final_transcript").await;
+    assert_eq!(first["text"], json!("first request"), "{first}");
+    let (second, _) = voice.until("final_transcript").await;
+    assert_eq!(second["text"], json!("second request"), "{second}");
+    voice.until("done").await;
+
+    let deadline = wait_deadline();
+    loop {
+        let messages = chat_messages(&mut fixture.socket, chat).await;
+        if texts_of(&messages).len() == 4 {
+            assert_eq!(
+                texts_of(&messages),
+                vec![
+                    "first request",
+                    "First answer.",
+                    "second request",
+                    "Second answer."
+                ],
+                "rapid turns must record in utterance order, each user with its own answer: {messages:?}"
+            );
+            assert!(
+                messages.iter().all(|message| message["run"].is_null()),
+                "rapid small talk writes no Run: {messages:?}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both rapid turns must be recorded: {messages:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+/// One Space with a paired fake worker (Screen available) and every Provider
+/// at the fake upstream, with one native realtime dialog Model available.
+struct WorkerVoiceFixture {
+    _directory: tempfile::TempDir,
+    running: Running,
+    socket: Socket,
+    token: String,
+    upstream: FakeUpstream,
+    chat: Id,
+    device: Socket,
+    supervisor_task: tokio::task::JoinHandle<()>,
+}
+
+async fn worker_voice_fixture(qwen: bool) -> WorkerVoiceFixture {
+    let (directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    set_voice_live_talker(&mut socket, Some(true)).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("unused");
+    let (_bot, chat, device) = worker_bot(
+        &mut socket,
+        &running,
+        &tokens,
+        upstream.base_url.clone(),
+        false,
+    )
+    .await;
+    if qwen {
+        add_speech_models_priced(
+            &mut socket,
+            &upstream.base_url,
+            &["qwen3.5-omni-flash-realtime"],
+            qwen_realtime_pricing(),
+            false,
+        )
+        .await;
+    } else {
+        add_speech_models_priced(
+            &mut socket,
+            &upstream.base_url,
+            &["gpt-realtime"],
+            realtime_pricing(),
+            false,
+        )
+        .await;
+    }
+    WorkerVoiceFixture {
+        _directory: directory,
+        running,
+        socket,
+        token,
+        upstream,
+        chat,
+        device,
+        supervisor_task,
+    }
+}
+
+async fn shutdown_worker_voice(fixture: WorkerVoiceFixture) {
+    let WorkerVoiceFixture {
+        mut device,
+        mut socket,
+        supervisor_task,
+        running,
+        ..
+    } = fixture;
+    device.close(None).await.ok();
+    socket.close(None).await.ok();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+/// Runs one native screen-control turn, starts an external Run whose reply is
+/// held, then releases the Run so its `RunFinished` conclusion is injected
+/// after the pause acknowledgement has settled while the listener still holds
+/// the screen.
+async fn native_injected_run_finished(
+    socket: &mut Socket,
+    voice: &mut Voice,
+    chat: Id,
+    chat_arrived: Arc<Notify>,
+    chat_release: Arc<Notify>,
+) {
+    let _ = send_chat_message(socket, chat, "do work").await;
+    let run = run_of_message(socket, chat).await;
+    tokio::time::timeout(Duration::from_secs(10), chat_arrived.notified())
+        .await
+        .expect("the Run reached its held reply");
+    voice.send_pcm(pcm(200)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("take over the screen"));
+    let mut control_frames = Vec::new();
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("the pause answer starts");
+        if frame.kind() == "screen_control" {
+            control_frames.push(frame.text().clone());
+            if frame.text()["controlled"] == json!(true)
+                && frame.text()["open_screen"] == json!(true)
+            {
+                break;
+            }
+        }
+    }
+    assert_eq!(control_frames.len(), 1, "{control_frames:?}");
+
+    // Wait for the pause tool's spoken acknowledgement to finish and settle
+    // before releasing the Run, so its conclusion is injected into an idle
+    // dialog rather than coalesced with the tool follow-up.
+    let (audio_end, _) = voice.until("audio_end").await;
+    assert_eq!(audio_end["seq"], json!(1));
+    let (state, _) = voice.until("state").await;
+    assert!(
+        matches!(state["state"].as_str(), Some("thinking" | "listening")),
+        "{state}"
+    );
+    chat_release.notify_one();
+    let shown = wait_run(socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_injected_context_announcement_rejects_screen_resume() {
+    let mut fixture = worker_voice_fixture(false).await;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["Run finished."]);
+    let (chat_arrived, chat_release) = fixture.upstream.hold_reply_after(0);
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "take over the screen",
+            Some(dialog_tool(
+                "tool_pause",
+                "call_pause",
+                "pause_or_stop_work",
+                json!({"action": "pause_screen"}),
+            )),
+        )],
+        vec![
+            dialog_message("out_ack", "You have control now.", 60),
+            dialog_tool(
+                "tool_injected",
+                "call_injected",
+                "pause_or_stop_work",
+                json!({"action": "resume_screen"}),
+            ),
+        ],
+    );
+    let (mut voice, _) = open_native_voice(&fixture.running, &fixture.token, chat).await;
+    native_injected_run_finished(
+        &mut fixture.socket,
+        &mut voice,
+        chat,
+        chat_arrived,
+        chat_release,
+    )
+    .await;
+
+    // The injected conclusion tried `resume_screen`; it was refused without
+    // releasing the listener's control or emitting a released frame.
+    wait_until(|| fixture.upstream.dialog_tool_outputs().len() >= 2).await;
+    let outputs = fixture.upstream.dialog_tool_outputs();
+    assert_eq!(outputs.len(), 2, "{outputs:?}");
+    let rejected: Value =
+        serde_json::from_str(outputs[1]["output"].as_str().expect("the tool output")).unwrap();
+    assert_eq!(
+        rejected,
+        json!({"status": "rejected", "reason": "tools_disabled_for_context_announcement"}),
+        "{rejected}"
+    );
+    assert_no_frame(&mut voice, "screen_control").await;
+
+    // Releasing the screen ourselves still works: the session stayed alive.
+    voice.send(json!({"type": "release_screen_control"})).await;
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("the release answer");
+        if frame.kind() == "screen_control" {
+            assert_eq!(
+                frame.text()["controlled"],
+                json!(false),
+                "{:?}",
+                frame.text()
+            );
+            break;
+        }
+    }
+
+    let deadline = wait_deadline();
+    loop {
+        let messages = chat_messages(&mut fixture.socket, chat).await;
+        if texts_of(&messages).len() == 4 {
+            assert_eq!(
+                texts_of(&messages),
+                vec![
+                    "do work",
+                    "take over the screen",
+                    "You have control now.",
+                    "Run finished."
+                ],
+                "the rejected tool writes no Message: {messages:?}"
+            );
+            assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
+            assert_eq!(user_messages(&messages)[0]["text"], json!("do work"));
+            assert_eq!(
+                user_messages(&messages)[1]["text"],
+                json!("take over the screen")
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pause, acknowledgement and Run messages must record: {messages:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    voice.close().await;
+    shutdown_worker_voice(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_qwen_injected_context_announcement_rejects_delegation() {
+    let mut fixture = worker_voice_fixture(true).await;
+    let chat = fixture.chat;
+    fixture.upstream.set_reply(&["Run finished."]);
+    let (chat_arrived, chat_release) = fixture.upstream.hold_reply_after(0);
+    fixture.upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "take over the screen",
+            Some(dialog_tool(
+                "tool_pause",
+                "call_pause",
+                "pause_or_stop_work",
+                json!({"action": "pause_screen"}),
+            )),
+        )],
+        vec![
+            dialog_message("out_ack", "You have control now.", 60),
+            dialog_tool_call("tool_injected", "call_injected", "check the tests"),
+        ],
+    );
+    let (mut voice, _) = open_native_qwen_voice(&fixture.running, &fixture.token, chat).await;
+    native_injected_run_finished(
+        &mut fixture.socket,
+        &mut voice,
+        chat,
+        chat_arrived,
+        chat_release,
+    )
+    .await;
+
+    wait_until(|| fixture.upstream.dialog_tool_outputs().len() >= 2).await;
+    let outputs = fixture.upstream.dialog_tool_outputs();
+    assert_eq!(outputs.len(), 2, "{outputs:?}");
+    let rejected: Value =
+        serde_json::from_str(outputs[1]["output"].as_str().expect("the tool output")).unwrap();
+    assert_eq!(
+        rejected,
+        json!({"status": "rejected", "reason": "tools_disabled_for_context_announcement"}),
+        "{rejected}"
+    );
+    assert_no_frame(&mut voice, "screen_control").await;
+
+    // The listener still holds the screen: their own release succeeds.
+    voice.send(json!({"type": "release_screen_control"})).await;
+    let deadline = wait_deadline();
+    loop {
+        let frame = tokio::time::timeout_at(deadline, voice.next())
+            .await
+            .expect("the release answer");
+        if frame.kind() == "screen_control" {
+            assert_eq!(
+                frame.text()["controlled"],
+                json!(false),
+                "{:?}",
+                frame.text()
+            );
+            break;
+        }
+    }
+
+    let deadline = wait_deadline();
+    loop {
+        let messages = chat_messages(&mut fixture.socket, chat).await;
+        if texts_of(&messages).len() == 4 {
+            assert_eq!(
+                texts_of(&messages),
+                vec![
+                    "do work",
+                    "take over the screen",
+                    "You have control now.",
+                    "Run finished."
+                ],
+                "the rejected delegation writes no Message or Run: {messages:?}"
+            );
+            assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pause, acknowledgement and Run messages must record: {messages:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Only the external Run's two Messages exist; a delegation from the
+    // injected response would have written a third User Message and Run.
+    let messages = chat_messages(&mut fixture.socket, chat).await;
+    let runs: std::collections::BTreeSet<String> = messages
+        .iter()
+        .filter_map(|message| message["run"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(runs.len(), 1, "only the external Run exists: {messages:?}");
+
+    voice.close().await;
+    shutdown_worker_voice(fixture).await;
+}
+
+/// Opens one local native conversation that pauses the screen through its
+/// `pause_or_stop_work` tool, returning the control frames it announced.
+async fn native_paused_screen(
+    running: &Running,
+    local: &mut LocalBot,
+    upstream: &FakeUpstream,
+) -> (Voice, Id) {
+    upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "take over the screen",
+            Some(dialog_tool(
+                "tool_pause",
+                "call_pause",
+                "pause_or_stop_work",
+                json!({"action": "pause_screen"}),
+            )),
+        )],
+        vec![dialog_message("out_ack", "You have control now.", 40)],
+    );
+    let owner = neha_space::test_support::server::authenticated(running, &local.token)
+        .await
+        .account
+        .id;
+    let (mut voice, _) = open_native_voice(running, &local.token, local.chat).await;
+    voice.send_pcm(pcm(200)).await;
+    let (control, _) = voice.until("screen_control").await;
+    assert_eq!(control["controlled"], json!(true), "{control}");
+    assert_eq!(control["open_screen"], json!(true), "{control}");
+    voice.until("done").await;
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .holds(local.computer, local.bot, owner),
+        "the pause tool holds the live control"
+    );
+    (voice, owner)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_pause_screen_survives_flag_off_switch_to_cascade_and_releases() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = native_screen_local_fixture(&running, vec![text("unused")]).await;
+    let (mut voice, owner) = native_paused_screen(&running, &mut local, &upstream).await;
+
+    set_voice_live_talker(&mut local.socket, Some(false)).await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    let (control, _) = voice.until("screen_control").await;
+    assert_eq!(control["controlled"], json!(true), "{control}");
+    assert_eq!(control["open_screen"], json!(false), "{control}");
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .holds(local.computer, local.bot, owner),
+        "the engine switch keeps the paused control"
+    );
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .grace_deadline(local.computer, local.bot)
+            .is_none(),
+        "the engine switch must not close the voice control session into grace"
+    );
+
+    voice.send(json!({"type": "release_screen_control"})).await;
+    let (released, _) = voice.until("screen_control").await;
+    assert_eq!(released["controlled"], json!(false), "{released}");
+    assert!(
+        !running
+            .test_fields()
+            .screens
+            .holds(local.computer, local.bot, owner),
+        "the Cascade release gives the screen back"
+    );
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_pause_screen_survives_push_to_talk_switch_and_closes_with_the_session() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = native_screen_local_fixture(&running, vec![text("unused")]).await;
+    let (mut voice, owner) = native_paused_screen(&running, &mut local, &upstream).await;
+
+    voice
+        .send(json!({"type": "mode", "mode": "push_to_talk"}))
+        .await;
+    let (changed, _) = voice.until("engine_changed").await;
+    assert_eq!(changed["engine"], json!("cascade"), "{changed}");
+    let (control, _) = voice.until("screen_control").await;
+    assert_eq!(control["controlled"], json!(true), "{control}");
+    assert_eq!(control["open_screen"], json!(false), "{control}");
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .grace_deadline(local.computer, local.bot)
+            .is_none(),
+        "a push-to-talk switch keeps the voice control session live"
+    );
+
+    // Only closing the whole voice conversation ends the internal session:
+    // control then waits out its reconnect grace.
+    voice.close().await;
+    wait_until(|| {
+        running
+            .test_fields()
+            .screens
+            .grace_deadline(local.computer, local.bot)
+            .is_some()
+    })
+    .await;
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .holds(local.computer, local.bot, owner),
+        "the closed session leaves the screen in its reconnect grace"
+    );
+
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_local_takeover_by_another_bot_reaches_the_listening_voice_and_releases() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = native_screen_local_fixture(&running, vec![text("unused")]).await;
+    let owner = neha_space::test_support::server::authenticated(&running, &local.token)
+        .await
+        .account
+        .id;
+    let created = command(
+        &mut local.socket,
+        Id::new(),
+        add_bot("Second", Some(local.computer)),
+    )
+    .await;
+    let bot_b: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat_b: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    upstream.script_dialog(
+        vec![dialog_turn(
+            100,
+            "take over the screen",
+            Some(dialog_tool(
+                "tool_pause",
+                "call_pause",
+                "pause_or_stop_work",
+                json!({"action": "pause_screen"}),
+            )),
+        )],
+        vec![dialog_message("out_ack", "You have control now.", 40)],
+    );
+
+    // Bot A listens on Cascade; Bot B pauses the shared Local Computer through
+    // its own native conversation.
+    let (mut voice_a, _) = open_voice(&running, &local.token, local.chat).await;
+    let (mut voice_b, _) = open_native_voice(&running, &local.token, chat_b).await;
+    voice_b.send_pcm(pcm(200)).await;
+    let (control_b, _) = voice_b.until("screen_control").await;
+    assert_eq!(control_b["controlled"], json!(true), "{control_b}");
+    assert_eq!(control_b["open_screen"], json!(true), "{control_b}");
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .holds(local.computer, bot_b, owner),
+        "Bot B holds the shared Local Computer's screen"
+    );
+
+    // Bot A sees the same account control on its Home Computer.
+    let (control_a, _) = voice_a.until("screen_control").await;
+    assert_eq!(control_a["controlled"], json!(true), "{control_a}");
+    assert_eq!(control_a["open_screen"], json!(false), "{control_a}");
+
+    // Bot A's voice release gives back the control Bot B took over.
+    voice_a
+        .send(json!({"type": "release_screen_control"}))
+        .await;
+    let (released_a, _) = voice_a.until("screen_control").await;
+    assert_eq!(released_a["controlled"], json!(false), "{released_a}");
+    wait_until(|| {
+        !running
+            .test_fields()
+            .screens
+            .holds(local.computer, bot_b, owner)
+    })
+    .await;
+    assert!(
+        !running
+            .test_fields()
+            .screens
+            .controlled(local.computer, bot_b),
+        "the shared Computer's control is released"
+    );
+
+    voice_a.close().await;
+    voice_b.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deepgram_streaming_stt_serves_a_session_without_http() {
+    // Both streaming-only Deepgram dialects work through the session path
+    // like OpenAI/Qwen: no WAV transcription is posted, and the config lists
+    // them for dictation. Each dialect needs its own fake upstream URL, so
+    // run them one after another with the matching STT Model selected.
+    for (model, transcript, mode) in [
+        ("nova-3", "deepgram nova session words", "push_to_talk"),
+        (
+            "flux-general-en",
+            "deepgram flux session words",
+            "push_to_talk",
+        ),
+    ] {
+        let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+        add_speech_models_priced(
+            &mut fixture.socket,
+            &fixture.upstream.base_url,
+            &[model],
+            speech_pricing(),
+            false,
+        )
+        .await;
+        fixture
+            .upstream
+            .set_reply(&["A Deepgram reply that is spoken."]);
+        let config = voice_config(&fixture.running, &fixture.token).await;
+        let (stt_provider, stt_model) = option_ids(&config["models"], model);
+        let query = format!(
+            "chat={}&stt_provider={stt_provider}&stt_model={stt_model}&mode={mode}",
+            fixture.chat
+        );
+        let (mut voice, ready) = open_voice_query(&fixture.running, &fixture.token, &query).await;
+        assert_eq!(ready["stt"], json!(model));
+        assert_eq!(ready["streaming_stt"], json!(true), "{ready}");
+        assert_eq!(ready["mode"], json!("push_to_talk"), "{ready}");
+
+        voice
+            .send(json!({ "type": "start", "mode": "push_to_talk" }))
+            .await;
+        voice.send_pcm(pcm(20)).await;
+        let (partial, _) = voice.until("partial_transcript").await;
+        assert!(
+            partial["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("deepgram")
+        );
+        voice.send_pcm(pcm(580)).await;
+        voice.send(json!({ "type": "stop" })).await;
+        let (transcript_frame, _) = voice.until("final_transcript").await;
+        assert_eq!(transcript_frame["text"], json!(transcript), "{model}");
+        voice.until("done").await;
+        assert_eq!(
+            fixture.upstream.stt_requests(),
+            0,
+            "{model} never posts WAV to the HTTP transcription endpoint"
+        );
+        voice.close().await;
+        shutdown(fixture).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deepgram_streaming_stt_uses_server_vad_in_hands_free_session() {
+    // Hands-free opens a persistent session with server VAD (the adapter's
+    // query carries the VAD settings); no client start/stop/commit is sent.
+    for (model, transcript) in [
+        ("nova-3", "deepgram nova vad words"),
+        ("flux-general-en", "deepgram flux vad words"),
+    ] {
+        let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+        add_speech_models_priced(
+            &mut fixture.socket,
+            &fixture.upstream.base_url,
+            &[model],
+            speech_pricing(),
+            false,
+        )
+        .await;
+        fixture
+            .upstream
+            .set_reply(&["A Deepgram hands-free reply."]);
+        let config = voice_config(&fixture.running, &fixture.token).await;
+        let (stt_provider, stt_model) = option_ids(&config["models"], model);
+        let query = format!(
+            "chat={}&stt_provider={stt_provider}&stt_model={stt_model}&mode=hands_free",
+            fixture.chat
+        );
+        let (mut voice, ready) = open_voice_query(&fixture.running, &fixture.token, &query).await;
+        assert_eq!(ready["stt"], json!(model));
+        assert_eq!(ready["streaming_stt"], json!(true), "{ready}");
+        assert_eq!(ready["server_vad"], json!(true), "{ready}");
+
+        // Raw PCM without a client start enters the continuous session.
+        voice.send_pcm(pcm(600)).await;
+        let (transcript_frame, _) = voice.until("final_transcript").await;
+        assert_eq!(transcript_frame["text"], json!(transcript), "{model}");
+        voice.until("done").await;
+        assert_eq!(fixture.upstream.stt_requests(), 0, "{model}");
+        voice.close().await;
+        shutdown(fixture).await;
+    }
 }

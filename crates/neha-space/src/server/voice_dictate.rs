@@ -164,6 +164,11 @@ struct Dictation {
     /// Non-silent PCM received before the live session opened; forwarded
     /// once it opens, matching the post-handshake silent-frame filtering.
     pending_stt_audio: Vec<u8>,
+    /// Finalized transcript segments that arrived while Recording (a streaming
+    /// Provider may finish one turn early, e.g. Deepgram Flux >30 s or
+    /// ForceEndTurn ending an already-ended turn). Finish merges them with
+    /// the closing segment so earlier words are never lost.
+    committed_segments: Vec<String>,
     meter: Option<RunUsageMeter>,
     reservation: Option<ReservationGuard>,
     stt_session: Option<RealtimeSttSession>,
@@ -235,6 +240,7 @@ impl Dictation {
             prompt: None,
             pcm: Vec::new(),
             pending_stt_audio: Vec::new(),
+            committed_segments: Vec::new(),
             meter: None,
             reservation: None,
             stt_session: None,
@@ -331,6 +337,16 @@ impl Dictation {
                         return;
                     }
                     Phase::FinalizingStreaming => {
+                        if !self.committed_segments.is_empty() {
+                            tracing::info!(
+                                target: "neha::voice",
+                                event = "voice.dictate.stt_fallback",
+                                "a committed realtime dictation timed out; returning its finalized segments"
+                            );
+                            self.drop_realtime();
+                            self.finish_streaming_final(String::new(), None).await;
+                            return;
+                        }
                         tracing::info!(
                             target: "neha::voice",
                             event = "voice.dictate.stt_fallback",
@@ -487,6 +503,7 @@ impl Dictation {
         self.prompt = prompt;
         self.meter = Some(meter);
         self.reservation = reservation;
+        self.committed_segments.clear();
         self.phase = Phase::Recording;
         self.deadline = Some(Instant::now() + MAX_RECORDING_WALL_TIME);
         self.generation = self.generation.wrapping_add(1);
@@ -528,6 +545,11 @@ impl Dictation {
     async fn handle_finish(&mut self) -> bool {
         self.finish_requested = true;
         if self.pcm.is_empty() || !self.pcm.iter().any(|byte| *byte != 0) {
+            if !self.committed_segments.is_empty() {
+                self.drop_realtime();
+                self.finish_streaming_final(String::new(), None).await;
+                return true;
+            }
             self.drop_realtime();
             self.reservation = None;
             self.meter = None;
@@ -549,6 +571,18 @@ impl Dictation {
             return false;
         }
         self.drop_realtime();
+        if self.http_target.is_some() {
+            // The HTTP endpoint transcribes the whole recording, so its text
+            // already covers any segment the live session finalized early.
+            self.committed_segments.clear();
+            return self.start_http_finalize().await;
+        }
+        if !self.committed_segments.is_empty() {
+            // The live session already ended after finalizing earlier words;
+            // return them instead of a second transcription or an error.
+            self.finish_streaming_final(String::new(), None).await;
+            return true;
+        }
         self.start_http_finalize().await
     }
 
@@ -649,19 +683,35 @@ impl Dictation {
                     | SttEvent::ItemFailed => false,
                     SttEvent::Partial(text) => {
                         if self.phase == Phase::Recording {
+                            let text = join_dictation_segments(
+                                &self.committed_segments,
+                                Some(text.as_str()),
+                            );
                             let _ = self
                                 .send_frame(VoiceDictateServerFrame::Partial { text })
                                 .await;
                         }
                         false
                     }
-                    SttEvent::Final { text, duration_ms } => {
-                        if self.phase != Phase::FinalizingStreaming {
-                            return false;
+                    SttEvent::Final { text, duration_ms } => match self.phase {
+                        Phase::Recording => {
+                            let trimmed = text.trim();
+                            if trimmed.is_empty() {
+                                return false;
+                            }
+                            self.committed_segments.push(trimmed.to_owned());
+                            let preview = join_dictation_segments(&self.committed_segments, None);
+                            let _ = self
+                                .send_frame(VoiceDictateServerFrame::Partial { text: preview })
+                                .await;
+                            false
                         }
-                        self.finish_streaming_final(text, duration_ms).await;
-                        true
-                    }
+                        Phase::FinalizingStreaming => {
+                            self.finish_streaming_final(text, duration_ms).await;
+                            true
+                        }
+                        Phase::AwaitingStart | Phase::FinalizingHttp => false,
+                    },
                     SttEvent::Error(error) => {
                         tracing::warn!(
                             target: "neha::voice",
@@ -718,9 +768,38 @@ impl Dictation {
 
     async fn handle_realtime_failure(&mut self) -> bool {
         let was_finalizing = self.phase == Phase::FinalizingStreaming;
+        let was_recording = self.phase == Phase::Recording;
         self.drop_realtime();
         if was_finalizing {
+            if !self.committed_segments.is_empty() && self.http_target.is_none() {
+                // The live turn already gave finalized words; a failed
+                // closing commit (e.g. Flux FORCE_END_TURN_NO_ACTIVE_TURN)
+                // must return them rather than fall back or fail.
+                self.finish_streaming_final(String::new(), None).await;
+                return true;
+            }
+            if self.http_target.is_some() {
+                // The HTTP endpoint transcribes the whole recording, so its
+                // text already covers any segment finalized early.
+                self.committed_segments.clear();
+            }
             self.start_http_finalize().await
+        } else if was_recording && self.http_target.is_none() {
+            if !self.committed_segments.is_empty() {
+                // The live session already finalized words and there is no
+                // recording endpoint to serve the rest; return them instead
+                // of failing the whole dictation.
+                self.finish_streaming_final(String::new(), None).await;
+                return true;
+            }
+            // A live-only Model has no recording endpoint to fall back to;
+            // tell the listener now instead of recording 130 s for nothing.
+            self.send_error_with_fallback(
+                ApiError::unavailable("the speech-to-text Provider did not answer; try again"),
+                true,
+            )
+            .await;
+            true
         } else {
             false
         }
@@ -747,12 +826,12 @@ impl Dictation {
         };
         let reservation = self.reservation.take();
         let measured_ms = (self.pcm.len() / PCM16_BYTES_PER_MS) as u64;
-        let billed_ms = duration_ms.unwrap_or(measured_ms);
+        let billed_ms = duration_ms.filter(|ms| *ms > 0).unwrap_or(measured_ms);
         meter
             .record_transcription_attempt(0, Usage::default(), billed_ms, None)
             .await;
         drop(reservation);
-        let raw_text = text.trim().to_owned();
+        let raw_text = join_dictation_segments(&self.committed_segments, Some(text.as_str()));
         if raw_text.is_empty() {
             self.in_flight = None;
             let _ = self.send_frame(VoiceDictateServerFrame::Empty).await;
@@ -995,9 +1074,43 @@ fn encode_wav(pcm: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Joins finalized dictation segments into one transcript.
+///
+/// Latin words need a space between them; CJK segments concatenate without
+/// one. Provider boundary whitespace is trimmed.
+fn join_dictation_segments(committed: &[String], last: Option<&str>) -> String {
+    let mut out = String::new();
+    for part in committed.iter().map(String::as_str).chain(last) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let (Some(previous), Some(next)) = (out.chars().last(), part.chars().next())
+            && needs_dictation_space(previous, next)
+        {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Whether two transcript boundary characters need a separating space.
+fn needs_dictation_space(previous: char, next: char) -> bool {
+    !(is_cjk(previous) && is_cjk(next)) && !previous.is_whitespace() && !next.is_whitespace()
+}
+
+/// Whether a character belongs to a script written without word spaces.
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::encode_wav;
+    use super::{encode_wav, join_dictation_segments};
 
     #[test]
     fn wav_header_describes_16khz_mono_pcm() {
@@ -1011,5 +1124,24 @@ mod tests {
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
         assert_eq!(&wav[44..], &pcm);
+    }
+
+    #[test]
+    fn finalized_segments_join_with_language_aware_spacing() {
+        let committed = vec!["first part".to_owned(), " second part ".to_owned()];
+        assert_eq!(
+            join_dictation_segments(&committed, Some("tail")),
+            "first part second part tail"
+        );
+        assert_eq!(
+            join_dictation_segments(&committed, Some("  ")),
+            "first part second part"
+        );
+        assert_eq!(join_dictation_segments(&[], Some("only")), "only");
+        let chinese = vec!["你好".to_owned(), "世界".to_owned()];
+        assert_eq!(
+            join_dictation_segments(&chinese, Some("再见")),
+            "你好世界再见"
+        );
     }
 }

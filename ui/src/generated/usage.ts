@@ -525,7 +525,8 @@ input_audio_tokens: number,
  *
  * Like text and audio input, these are included in total
  * [`Self::input_tokens`]; cached image tokens are included in
- * [`Self::cached_input_tokens`].
+ * [`Self::cached_input_tokens`] and
+ * [`Self::cached_image_input_tokens`].
  */
 image_input_tokens: number,
 /**
@@ -537,9 +538,31 @@ output_text_tokens: number,
  */
 output_audio_tokens: number,
 /**
- * Cached input tokens.
+ * Total cached input tokens.
+ *
+ * A Provider may report only this total or also break it down into
+ * [`Self::cached_text_input_tokens`],
+ * [`Self::cached_audio_input_tokens`], and
+ * [`Self::cached_image_input_tokens`]. Pricing never attributes an
+ * audio or total-only cached count to fresh image tokens.
  */
-cached_input_tokens: number, };
+cached_input_tokens: number,
+/**
+ * Cached input text tokens, when the Provider reports the breakdown.
+ */
+cached_text_input_tokens: number,
+/**
+ * Cached input audio tokens, when the Provider reports the breakdown.
+ *
+ * Audio has no separate cached rate here, so these tokens still bill at
+ * the audio input rate; the count is retained for modality-isolated
+ * accounting.
+ */
+cached_audio_input_tokens: number,
+/**
+ * Cached input image tokens, when the Provider reports the breakdown.
+ */
+cached_image_input_tokens: number, };
 
 /**
  * The parameters of `space_quota_default_set`.

@@ -2,7 +2,21 @@
 //! the utterance lifecycle from `start` to its committed text, barge-in,
 //! and the Message the transcript becomes.
 
+use super::state::SttStream;
 use super::*;
+
+/// How long a continuous speech may wait for its Final after the Provider's
+/// `SpeechStopped` before the utterance is released. A voice-activity start
+/// with no transcript (noise or a failed item) must not hold the utterance,
+/// its quota, or the barge-in path indefinitely.
+const STT_SPEECH_STOP_TAIL: Duration = Duration::from_millis(1500);
+
+/// How often an open continuous transcription stream re-checks quota and
+/// renews its hold. The Provider bills the streamed audio by the minute.
+const STT_STREAM_RENEW_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Audio queued a stream quota hold covers until its next renewal.
+const STT_STREAM_LOOKAHEAD_MS: u64 = 60_000;
 
 /// The speech-to-text Model a conversation transcribes with.
 pub(super) struct SttPlan {
@@ -101,7 +115,7 @@ impl Conversation {
                 };
                 self.force_state(state, None).await;
             }
-            VoiceClientFrame::Mode { mode } => self.on_mode(mode),
+            VoiceClientFrame::Mode { mode } => self.on_mode(mode).await,
             VoiceClientFrame::ClientInfo {
                 aec_active,
                 audio_formats,
@@ -152,9 +166,7 @@ impl Conversation {
                     // speech start that overlaps this utterance.
                     self.push_stt_prebuffer(bytes);
                 }
-                if let Some(session) = &self.stt_session {
-                    session.send_pcm16(bytes);
-                }
+                self.send_stt_audio(bytes);
             }
             return;
         }
@@ -181,8 +193,15 @@ impl Conversation {
             return;
         }
         self.push_stt_prebuffer(bytes);
-        if let Some(session) = &self.stt_session {
-            session.send_pcm16(bytes);
+        if self.stt_session.is_some() {
+            if self.utterance.continuation_open {
+                // The tail window released this utterance but its late Final
+                // may still dispatch it; keep the resumed audio measured.
+                if self.utterance.pcm.len() + bytes.len() <= MAX_UTTERANCE_BYTES {
+                    self.utterance.pcm.extend_from_slice(bytes);
+                }
+            }
+            self.send_stt_audio(bytes);
         } else if self.stt_open_task.is_none() && self.can_enter_continuous() {
             if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
                 self.leave_continuous_for_failure().await;
@@ -194,6 +213,21 @@ impl Conversation {
             if !self.start_streaming_stt(turn_detection) {
                 self.stt_continuous = false;
                 self.stt_prebuffer.clear();
+            }
+        }
+    }
+
+    /// Sends audio to the open transcription session, counting what a
+    /// continuous stream sent for its ledger settlement.
+    fn send_stt_audio(&mut self, bytes: &[u8]) {
+        if let Some(session) = &self.stt_session {
+            session.send_pcm16(bytes);
+            if self.stt_continuous {
+                self.utterance.stream.audio_bytes = self
+                    .utterance
+                    .stream
+                    .audio_bytes
+                    .saturating_add(bytes.len() as u64);
             }
         }
     }
@@ -232,7 +266,7 @@ impl Conversation {
     /// Starts one utterance: fresh audio, and a realtime transcription
     /// session when the Model offers one.
     async fn on_start(&mut self, mode: Option<String>) {
-        self.on_mode(mode);
+        self.on_mode(mode).await;
         if self.stt_continuous {
             // The Space drives the utterances in continuous hands-free mode;
             // a stray start neither opens a second dialogue nor replaces the
@@ -271,7 +305,7 @@ impl Conversation {
     }
 
     /// Remembers the mode the client asked for.
-    fn on_mode(&mut self, mode: Option<String>) {
+    async fn on_mode(&mut self, mode: Option<String>) {
         match mode.as_deref() {
             Some("hands_free") => self.mode = "hands_free",
             Some("push_to_talk") => {
@@ -280,7 +314,7 @@ impl Conversation {
                     // Push-to-talk returns to the explicit start/stop path.
                     // The plan keeps its VAD setting so hands-free audio can
                     // lazily enter continuous streaming again later.
-                    self.close_continuous_session();
+                    self.close_continuous_session().await;
                 }
             }
             _ => {}
@@ -299,16 +333,33 @@ impl Conversation {
             return;
         }
         self.utterance.recording = false;
-        if self.utterance.final_text.is_some() {
-            self.finish_streaming(false).await;
-        } else if self.utterance.pcm.len() < MIN_UTTERANCE_BYTES {
+        let session_open = self
+            .stt_session
+            .as_ref()
+            .is_some_and(|session| !session.is_closed());
+        if session_open {
+            // Nothing worth a Provider's while: no Message, no ledger row.
+            if self.utterance.pcm.len() < MIN_UTTERANCE_BYTES
+                && !self.utterance.has_final_segments()
+                && self.utterance.final_text.is_none()
+            {
+                self.cancel_utterance();
+                self.acknowledge_empty_transcript().await;
+                self.settle_listening().await;
+                return;
+            }
+            // Commit for the closing segment even when an earlier segment
+            // already arrived: the words spoken after it are still pending.
+            if let Some(session) = &self.stt_session {
+                session.commit();
+            }
+            self.finalizing = true;
+        } else if self.utterance.pcm.len() < MIN_UTTERANCE_BYTES && !self.utterance_has_final_text()
+        {
             // Nothing worth a Provider's while: no Message, no ledger row.
             self.cancel_utterance();
             self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
-        } else if let Some(session) = &self.stt_session {
-            session.commit();
-            self.finalizing = true;
         } else if self.stt_open_task.is_some() {
             // The live handshake has not answered by the end of the
             // utterance: cancel it and take the recording-endpoint fallback
@@ -319,6 +370,11 @@ impl Conversation {
             } else {
                 self.fail_transcription().await;
             }
+        } else if self.utterance_has_final_text() && !self.stt_fallback {
+            // The live session ended before the release and no recording
+            // endpoint can serve this Model; deliver the words that were
+            // already finalized instead of dropping them.
+            self.finish_streaming(false).await;
         } else {
             self.start_recording_transcription().await;
         }
@@ -410,7 +466,8 @@ impl Conversation {
     /// Closes the persistent continuous session and releases its current
     /// utterance. The plan's resolved turn detection stays, so hands-free
     /// audio may open a fresh continuous session later.
-    fn close_continuous_session(&mut self) {
+    async fn close_continuous_session(&mut self) {
+        self.settle_continuous_stream().await;
         self.stt_continuous = false;
         self.stt_prebuffer.clear();
         self.stt_pending_speech = false;
@@ -419,6 +476,144 @@ impl Conversation {
         if let Some(session) = self.stt_session.take() {
             session.finish();
         }
+    }
+
+    /// Starts the ledger and quota hold of one persistent continuous stream.
+    ///
+    /// The hold covers a lookahead of streamed audio and is renewed
+    /// periodically; stream audio between utterances is billed by the
+    /// Provider, so it cannot go unmetered.
+    async fn begin_continuous_stream_accounting(&mut self) -> Result<(), String> {
+        let Some(meter) = self.transcription_meter() else {
+            self.utterance.stream = SttStream::default();
+            return Ok(());
+        };
+        let estimate = CallEstimate {
+            audio_milliseconds: STT_STREAM_LOOKAHEAD_MS,
+            ..CallEstimate::default()
+        };
+        let reservation = meter.begin_attempt(estimate).await?;
+        self.utterance.stream = SttStream {
+            audio_bytes: 0,
+            billed_ms: 0,
+            reservation,
+            renew_at: Some(Instant::now() + STT_STREAM_RENEW_INTERVAL),
+        };
+        Ok(())
+    }
+
+    /// Writes the sent audio no ledger row covers to the ledger and releases
+    /// the stream's quota hold.
+    async fn settle_continuous_stream(&mut self) {
+        let unbilled = self.utterance.stream.unbilled_ms();
+        let reservation = self.utterance.stream.reservation.take();
+        let meter = self.transcription_meter();
+        self.utterance.stream.audio_bytes = 0;
+        self.utterance.stream.billed_ms = 0;
+        self.utterance.stream.renew_at = None;
+        if unbilled > 0
+            && let Some(meter) = meter
+        {
+            tracing::info!(
+                target: "neha::voice",
+                event = "voice.session.transcribe",
+                streaming = true,
+                duration_ms = unbilled,
+                chat_id = %self.chat,
+                "the continuous transcription stream closed with unbilled audio"
+            );
+            meter
+                .record_transcription_attempt(0, Usage::default(), unbilled, None)
+                .await;
+        }
+        drop(reservation);
+    }
+
+    /// Renews the open continuous stream's quota hold, or leaves continuous
+    /// streaming when the quota no longer admits it.
+    async fn renew_continuous_stream(&mut self) {
+        let estimate = CallEstimate {
+            audio_milliseconds: self
+                .utterance
+                .stream
+                .sent_ms()
+                .saturating_add(STT_STREAM_LOOKAHEAD_MS),
+            ..CallEstimate::default()
+        };
+        let Some(meter) = self.transcription_meter() else {
+            self.utterance.stream.renew_at = Some(Instant::now() + STT_STREAM_RENEW_INTERVAL);
+            return;
+        };
+        let mut reservation = self.utterance.stream.reservation.take();
+        let outcome = match reservation.as_mut() {
+            Some(guard) => meter.renew_attempt(guard, estimate).await,
+            None => meter
+                .begin_attempt(estimate)
+                .await
+                .map(|fresh| reservation = fresh),
+        };
+        self.utterance.stream.reservation = reservation;
+        match outcome {
+            Ok(()) => {
+                self.utterance.stream.renew_at = Some(Instant::now() + STT_STREAM_RENEW_INTERVAL);
+            }
+            Err(detail) => {
+                tracing::warn!(
+                    target: "neha::voice",
+                    event = "voice.session.stt_renew_failed",
+                    error_kind = "quota",
+                    chat_id = %self.chat,
+                    "a continuous transcription stream could not renew its quota"
+                );
+                self.utterance_error("quota", &detail).await;
+                self.leave_continuous_for_failure().await;
+                self.cancel_utterance();
+                self.settle_listening().await;
+            }
+        }
+    }
+
+    /// The next instant at which the continuous stream needs housekeeping:
+    /// a speech-stop tail deadline or a periodic quota renewal.
+    pub(super) fn stt_timer_deadline(&self) -> Option<Instant> {
+        let tail = self.utterance.tail_deadline;
+        let renew = self
+            .stt_continuous
+            .then_some(self.utterance.stream.renew_at)
+            .flatten();
+        match (tail, renew) {
+            (Some(tail), Some(renew)) => Some(tail.min(renew)),
+            (tail, renew) => tail.or(renew),
+        }
+    }
+
+    /// Runs due continuous-stream housekeeping from the socket loop.
+    pub(super) async fn on_stt_timer(&mut self) {
+        if self.expire_continuous_tail() {
+            self.start_pending_continuous_speech().await;
+        }
+        if self.stt_continuous
+            && self
+                .utterance
+                .stream
+                .renew_at
+                .is_some_and(|at| Instant::now() >= at)
+        {
+            self.renew_continuous_stream().await;
+        }
+    }
+
+    /// Settles a continuous stream when the voice socket closes.
+    pub(super) async fn on_stt_closed(&mut self) {
+        self.utterance.tail_deadline = None;
+        self.utterance.continuation_open = false;
+        if self.utterance.stream.renew_at.is_some()
+            || self.utterance.stream.reservation.is_some()
+            || self.utterance.stream.audio_bytes > 0
+        {
+            self.settle_continuous_stream().await;
+        }
+        self.stt_session = None;
     }
 
     /// Aborts in-flight transcription work (a WAV request or a live
@@ -572,11 +767,33 @@ impl Conversation {
         if self.stt_continuous {
             match result {
                 Ok(session) => {
+                    // The entry preflight hold is replaced by the stream's
+                    // own lookahead hold, which the periodic renewal keeps.
+                    self.utterance.reservation = None;
+                    if let Err(detail) = self.begin_continuous_stream_accounting().await {
+                        tracing::warn!(
+                            target: "neha::voice",
+                            event = "voice.session.transcribe",
+                            ok = false,
+                            error_kind = "quota",
+                            chat_id = %self.chat,
+                            "a continuous transcription stream was refused by quota"
+                        );
+                        self.utterance_error("quota", &detail).await;
+                        self.leave_continuous_for_failure().await;
+                        self.settle_listening().await;
+                        return;
+                    }
                     // Audio kept while the handshake was in flight is the
                     // session's opening audio; the rolling window stays so a
                     // speech start can claim the audio before it too.
                     if !self.stt_prebuffer.is_empty() {
                         session.send_pcm16(&self.stt_prebuffer);
+                        self.utterance.stream.audio_bytes = self
+                            .utterance
+                            .stream
+                            .audio_bytes
+                            .saturating_add(self.stt_prebuffer.len() as u64);
                     }
                     self.accept_streaming_session(session, generation);
                 }
@@ -669,16 +886,35 @@ impl Conversation {
             SttEvent::Partial(text) => {
                 // A partial that already reads like the Bot's own speech is
                 // not shown; the final is checked again before it is sent.
-                if !self.echo_guard.is_echo(&text, Instant::now()) {
+                if !self.echo_filtering_applies() || !self.echo_guard.is_echo(&text, Instant::now())
+                {
                     self.send(text_frame(VoiceServerFrame::PartialTranscript { text }))
                         .await;
                 }
             }
             SttEvent::Final { text, duration_ms } => {
-                self.utterance.final_ms = duration_ms;
-                self.utterance.final_text = Some(text);
                 if self.finalizing {
+                    self.utterance.final_ms = duration_ms;
+                    self.utterance.final_text = Some(text);
                     self.finish_streaming(false).await;
+                } else if self.utterance.recording {
+                    // A streaming Provider may finish one turn before the
+                    // listener releases push-to-talk. Remember the segment
+                    // and preview it; Stop commits the tail and the final is
+                    // their join.
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
+                    let preview = self.utterance.push_final_segment(trimmed);
+                    if !self.echo_filtering_applies()
+                        || !self.echo_guard.is_echo(&preview, Instant::now())
+                    {
+                        self.send(text_frame(VoiceServerFrame::PartialTranscript {
+                            text: preview,
+                        }))
+                        .await;
+                    }
                 }
             }
             SttEvent::Error(error) => {
@@ -697,7 +933,11 @@ impl Conversation {
                     if self.finalizing {
                         self.start_recording_transcription().await;
                     }
-                } else {
+                } else if self.finalizing && self.utterance_has_final_text() {
+                    // No recording fallback: deliver the segments the Provider
+                    // already finalized instead of failing the utterance.
+                    self.finish_streaming(false).await;
+                } else if !self.utterance_has_final_text() {
                     self.fail_transcription().await;
                 }
             }
@@ -710,11 +950,25 @@ impl Conversation {
                     if self.finalizing {
                         self.start_recording_transcription().await;
                     }
-                } else {
+                } else if self.finalizing && self.utterance_has_final_text() {
+                    self.finish_streaming(false).await;
+                } else if !self.utterance_has_final_text() {
                     self.fail_transcription().await;
                 }
             }
         }
+    }
+
+    /// Whether this utterance already holds finalized text (early segments or
+    /// a closing final) that can be delivered without the live session.
+    fn utterance_has_final_text(&self) -> bool {
+        self.utterance.has_final_segments() || self.utterance.final_text.is_some()
+    }
+
+    /// Whether playback-echo filtering applies in the current mode and wait
+    /// state: push-to-talk and a sole Question answer are never dropped.
+    fn echo_filtering_applies(&self) -> bool {
+        super::state::echo_filtering_applies(self.mode, self.waiting.only_question())
     }
 
     /// Handles one event of the persistent continuous session.
@@ -722,29 +976,21 @@ impl Conversation {
         match event {
             SttEvent::Ready => {}
             SttEvent::SpeechStarted => self.on_continuous_speech_started().await,
-            SttEvent::SpeechStopped => {
-                // A speech stop does not release the utterance: its final or
-                // item failure does, and the next speech may already follow.
-            }
+            SttEvent::SpeechStopped => self.on_continuous_speech_stopped(),
             SttEvent::Partial(text) => {
                 // Transcript previews belong to the utterance the Provider
                 // heard; audio the Space ignored (a wait, echo without AEC)
                 // shows nothing.
-                if self.utterance.recording && !self.echo_guard.is_echo(&text, Instant::now()) {
+                if self.utterance.recording
+                    && (!self.echo_filtering_applies()
+                        || !self.echo_guard.is_echo(&text, Instant::now()))
+                {
                     self.send(text_frame(VoiceServerFrame::PartialTranscript { text }))
                         .await;
                 }
             }
             SttEvent::Final { text, duration_ms } => {
-                // A final with no recording utterance (an ignored speech
-                // start, or a duplicate) must not be billed or dispatched.
-                if !self.utterance.recording {
-                    return;
-                }
-                self.utterance.final_ms = duration_ms;
-                self.utterance.final_text = Some(text);
-                self.finish_streaming(true).await;
-                self.start_pending_continuous_speech().await;
+                self.on_continuous_final(text, duration_ms).await;
             }
             SttEvent::ItemFailed => self.on_continuous_item_failed().await,
             SttEvent::Error(error) => self.on_continuous_failure(Some(error)).await,
@@ -752,9 +998,73 @@ impl Conversation {
         }
     }
 
+    /// A speech stop arms the short tail window: its Final or ItemFailed
+    /// should release the utterance, but a Provider that produces neither
+    /// must not hold it (and its quota) indefinitely.
+    fn on_continuous_speech_stopped(&mut self) {
+        if self.utterance.recording {
+            self.utterance.tail_deadline = Some(Instant::now() + STT_SPEECH_STOP_TAIL);
+        }
+    }
+
+    /// A continuous Final dispatches the current utterance, or a late valid
+    /// Final for a short-pause continuation whose utterance the tail window
+    /// already released. An ignored speech start's Final is still dropped.
+    async fn on_continuous_final(&mut self, text: String, duration_ms: Option<u64>) {
+        if !self.utterance.recording {
+            if !self.utterance.continuation_open {
+                return;
+            }
+            self.utterance.continuation_open = false;
+            self.utterance.tail_deadline = None;
+            if text.trim().is_empty() {
+                self.utterance.reset();
+                self.acknowledge_empty_transcript().await;
+                self.settle_listening().await;
+                return;
+            }
+            self.utterance.final_ms = duration_ms;
+            self.utterance.final_text = Some(text);
+            self.finish_streaming(true).await;
+            self.start_pending_continuous_speech().await;
+            return;
+        }
+        self.utterance.tail_deadline = None;
+        self.utterance.final_ms = duration_ms;
+        self.utterance.final_text = Some(text);
+        self.finish_streaming(true).await;
+        self.start_pending_continuous_speech().await;
+    }
+
+    /// Releases a continuous utterance whose speech stopped and whose tail
+    /// window expired without a Final. A late valid Final may still dispatch
+    /// it as a short-pause continuation.
+    fn expire_continuous_tail(&mut self) -> bool {
+        let Some(deadline) = self.utterance.tail_deadline else {
+            return false;
+        };
+        if !self.utterance.recording || Instant::now() < deadline {
+            return false;
+        }
+        self.utterance.tail_deadline = None;
+        self.utterance.recording = false;
+        self.utterance.reservation = None;
+        self.utterance.continuation_open = true;
+        tracing::debug!(
+            target: "neha::voice",
+            event = "voice.session.stt_tail",
+            chat_id = %self.chat,
+            "a continuous speech stopped without a final; released its utterance"
+        );
+        true
+    }
+
     /// A Provider speech start opens one continuous utterance, or marks a
     /// speech that began while the current utterance still recorded.
     async fn on_continuous_speech_started(&mut self) {
+        if self.expire_continuous_tail() {
+            self.start_pending_continuous_speech().await;
+        }
         if self.utterance.recording {
             self.stt_pending_speech = true;
             return;
@@ -762,6 +1072,7 @@ impl Conversation {
         // A screen-owned wait cannot be answered by voice; a Question can.
         if self.has_blocking_wait() {
             self.stt_pending_speech = false;
+            self.utterance.continuation_open = false;
             return;
         }
         let was_speaking = self.state == Some("speaking");
@@ -769,6 +1080,7 @@ impl Conversation {
             // Without echo cancellation the client pauses PCM while the Bot
             // speaks; speech heard anyway is the Bot's own voice.
             self.stt_pending_speech = false;
+            self.utterance.continuation_open = false;
             return;
         }
         if was_speaking {
@@ -786,11 +1098,8 @@ impl Conversation {
     async fn open_continuous_utterance(&mut self) {
         self.stt_pending_speech = false;
         self.reset_utterance_state();
-        if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
-            self.leave_continuous_for_failure().await;
-            self.settle_listening().await;
-            return;
-        }
+        // The persistent stream's own hold covers this utterance; periodic
+        // renewal keeps the quota checked while the stream stays open.
         self.utterance.recording = true;
         self.utterance.pcm = std::mem::take(&mut self.stt_prebuffer);
         self.utterance.pcm.truncate(MAX_UTTERANCE_BYTES);
@@ -832,6 +1141,11 @@ impl Conversation {
             self.reset_utterance_state();
             self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
+        } else if self.utterance.continuation_open {
+            self.utterance.continuation_open = false;
+            self.utterance.reset();
+            self.acknowledge_empty_transcript().await;
+            self.settle_listening().await;
         }
         self.start_pending_continuous_speech().await;
     }
@@ -850,9 +1164,12 @@ impl Conversation {
     /// return to its local VAD before any error, and keeps the current
     /// utterance's audio and reservation for the caller to salvage or release.
     async fn leave_continuous_for_failure(&mut self) {
+        self.settle_continuous_stream().await;
         self.stt_continuous = false;
         self.stt_prebuffer.clear();
         self.stt_pending_speech = false;
+        self.utterance.tail_deadline = None;
+        self.utterance.continuation_open = false;
         if let Some(plan) = self.stt.as_mut() {
             plan.turn_detection = None;
         }
@@ -923,18 +1240,39 @@ impl Conversation {
         if !keep_session && let Some(session) = self.stt_session.take() {
             session.finish();
         }
-        let Some(text) = self.utterance.final_text.take() else {
+        let last = self.utterance.final_text.take();
+        let had_segments = self.utterance.has_final_segments();
+        if last.is_none() && !had_segments {
             return;
+        }
+        let text = self.utterance.text_with(last.as_deref());
+        let measured_ms = self.utterance.milliseconds();
+        let reported_ms = self.utterance.final_ms.take();
+        let milliseconds = if had_segments {
+            // Early segments were billed by no earlier row; the utterance's
+            // own measured audio covers them and the closing segment.
+            measured_ms
+        } else {
+            reported_ms
+                .map(|milliseconds| {
+                    if keep_session && measured_ms > 0 {
+                        // A stale Provider offset must not bill silence the
+                        // utterance itself never held.
+                        milliseconds.min(measured_ms)
+                    } else {
+                        milliseconds
+                    }
+                })
+                .unwrap_or(measured_ms)
         };
-        let milliseconds = self
-            .utterance
-            .final_ms
-            .take()
-            .unwrap_or_else(|| self.utterance.milliseconds());
         if let Some(meter) = self.transcription_meter() {
             meter
                 .record_transcription_attempt(0, Usage::default(), milliseconds, None)
                 .await;
+        }
+        if keep_session {
+            self.utterance.stream.billed_ms =
+                self.utterance.stream.billed_ms.saturating_add(milliseconds);
         }
         self.utterance.reservation = None;
         let text = text.trim().to_owned();
@@ -1103,6 +1441,10 @@ impl Conversation {
         self.finalizing = false;
         if self.enable_http_fallback() {
             self.start_recording_transcription().await;
+        } else if self.utterance_has_final_text() {
+            // The live session already finalized earlier segments; return
+            // them rather than losing them when the tail final is late.
+            self.finish_streaming(false).await;
         } else {
             self.fail_transcription().await;
         }
@@ -1111,7 +1453,7 @@ impl Conversation {
     /// Sends the final transcript and hands the words to the Bot: a voice
     /// answer to a waiting Question, or an ordinary Message.
     async fn complete_utterance(&mut self, text: &str) {
-        if self.echo_guard.is_echo(text, Instant::now()) {
+        if self.echo_filtering_applies() && self.echo_guard.is_echo(text, Instant::now()) {
             // The Bot's own speech came back through the microphone: drop it
             // before it can become a Message or start a Run. The heard text
             // itself is never logged.

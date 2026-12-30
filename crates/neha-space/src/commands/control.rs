@@ -742,12 +742,15 @@ pub(crate) async fn pause_screen(
 
 /// Gives back the screen a voice conversation paused, or the UI's control.
 ///
-/// The account must actually hold the screen: no live or reconnect-grace
-/// control returns `NotControlling` and never reaches the release path that
-/// withdraws an accepted-but-unclaimed Control request. The release records
-/// the `ScreenControl released` event and the `RunResumed` events of Runs
-/// waiting for control in one append, then applies the live release and tells
-/// the Computer, exactly as the viewer release does. No Approval, Vault, or
+/// The account must actually hold a control on the Bot's Computer: on a
+/// shared Local Computer that may be the control another Bot of the same
+/// account took over, so "I'm done" in one Bot's voice conversation releases
+/// the desktop the account holds there. No live or reconnect-grace control
+/// returns `NotControlling` and never reaches the release path that withdraws
+/// an accepted-but-unclaimed Control request. The release records the
+/// `ScreenControl released` event and the `RunResumed` events of Runs waiting
+/// for control in one append, then applies the live release and tells the
+/// Computer, exactly as the viewer release does. No Approval, Vault, or
 /// Control request wait is touched.
 pub(crate) async fn resume_screen(
     context: &WorkspaceEnv<'_>,
@@ -1107,6 +1110,118 @@ mod tests {
         (space, owner, computer, bot, chat, link, incoming)
     }
 
+    /// Opens a shared Local Computer with two Bots of the same owner.
+    async fn shared_screen_space() -> (
+        TestSpace,
+        Account,
+        Id,
+        Id,
+        Id,
+        Id,
+        Id,
+        Arc<crate::computer_link::ComputerLink>,
+        mpsc::Receiver<HostFrame>,
+    ) {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let computer = Id::new();
+        let (bot_a, bot_b) = (Id::new(), Id::new());
+        let (chat_a, chat_b) = (Id::new(), Id::new());
+        space
+            .record(
+                Id::new(),
+                "shared-pause-resume-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer, "owner": owner.id, "kind": "local",
+                            "workspace": "/tmp/workspace", "name": "Home",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot_a, "owner": owner.id, "name": "Scout",
+                            "computer": computer, "chat": chat_a,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat_a, "owner": owner.id, "bot": bot_a}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot_b, "owner": owner.id, "name": "Scribe",
+                            "computer": computer, "chat": chat_b,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat_b, "owner": owner.id, "bot": bot_b}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let (frames, incoming) = mpsc::channel(8);
+        let link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                available: Some(true),
+                local_viewing: true,
+                local_control: true,
+                ..ScreenDeclaration::default()
+            },
+            neha::computer::CHANNEL_VERSION,
+            None,
+        );
+        (
+            space, owner, computer, bot_a, bot_b, chat_a, chat_b, link, incoming,
+        )
+    }
+
+    /// Records one accepted-but-unclaimed takeover request on a Run.
+    fn wait_run_for_control_request(
+        space: &TestSpace,
+        _owner: Id,
+        _bot: Id,
+        computer: Id,
+        run: Id,
+    ) -> Id {
+        let request = Id::new();
+        {
+            let mut state = space.state.write().unwrap();
+            let view = state.runs.get_mut(&run).unwrap();
+            view.status = RunStatus::Waiting;
+            view.computer = Some(computer);
+            view.waiting = Some(RunWaitView {
+                reason: RunWaitReason::ControlRequest,
+                text: Some("Sign in, then tell me.".to_owned()),
+                answer: Some(ControlAnswer::TakeControl),
+                request: Some(request),
+                computer: Some(computer),
+            });
+        }
+        request
+    }
+
     async fn events(space: &TestSpace) -> Vec<neha::record::Event> {
         space
             .plane
@@ -1276,6 +1391,145 @@ mod tests {
             pause_screen(&context.workspace_env(), owner.id, bot).await,
             ScreenPauseOutcome::ScreenUnavailable
         );
+    }
+
+    #[tokio::test]
+    async fn shared_local_takeover_by_another_bot_is_released_through_either_voice() {
+        let (space, owner, computer, bot_a, bot_b, chat_a, chat_b, _link, _incoming) =
+            shared_screen_space().await;
+        let context = space.context();
+        let screens = &space.plane.screens;
+        // Bot A's voice paused the shared desktop first.
+        let ScreenPauseOutcome::Paused { session: a_session } =
+            pause_screen(&context.workspace_env(), owner.id, bot_a).await
+        else {
+            panic!("the shared Local screen pauses");
+        };
+        assert!(screens.holds(computer, bot_a, owner.id));
+        // Bot B takes the same desktop over: the account's control moves to B.
+        let viewer_b = screens.open_scoped(computer, bot_b, owner.id, true);
+        assert!(screens.claim(&viewer_b.session).is_ok());
+        assert!(!screens.holds(computer, bot_a, owner.id));
+        assert!(screens.holds(computer, bot_b, owner.id));
+        // Bot A's voice still sees the account's desktop as controlled, so
+        // "I'm done" in A's conversation is not a silent no-op.
+        let snapshot = screen_control_snapshot(&context.workspace_env(), owner.id, bot_a).unwrap();
+        assert!(snapshot.controlled);
+        assert_eq!(snapshot.computer, Some(computer));
+
+        let run_a = space.queue_run_for_test(bot_a, chat_a, owner.id);
+        wait_run_for_control(&space, owner.id, bot_a, computer, run_a).await;
+        let run_b = space.queue_run_for_test(bot_b, chat_b, owner.id);
+        wait_run_for_control(&space, owner.id, bot_b, computer, run_b).await;
+        let before = events(&space).await.len();
+        assert_eq!(
+            resume_screen(
+                &context.workspace_env(),
+                context.run_wake(),
+                owner.id,
+                bot_a
+            )
+            .await,
+            ScreenResumeOutcome::Resumed
+        );
+        assert!(!screens.holds(computer, bot_a, owner.id));
+        assert!(!screens.controls_computer(computer, owner.id));
+        assert!(!screens.holds(computer, bot_b, owner.id));
+        assert!(!screens.controlled(computer, bot_a));
+        // The release names the Bot that actually held the control and
+        // resumes every shared screen's waiting Run, including A's.
+        let recorded = events(&space).await;
+        let released = &recorded[before..];
+        assert!(released.iter().any(|event| {
+            event.kind == EventKind::ScreenControl
+                && event.data["action"] == json!("released")
+                && event.data["bot"] == json!(bot_b)
+        }));
+        for run in [run_a, run_b] {
+            assert!(
+                released.iter().any(|event| {
+                    event.kind == EventKind::RunResumed
+                        && event.data["run"] == json!(run)
+                        && event.data["reason"] == json!("control")
+                }),
+                "the shared screen release resumes Run {run}"
+            );
+        }
+        // The internal pause session is no longer the control holder and the
+        // control-only session has been reclaimed with its lease.
+        assert!(!screens.is_control_only_for(&a_session, owner.id));
+        assert!(!screens.controlled(computer, bot_b));
+        // A second "I'm done" has nothing to release and records nothing.
+        let before = recorded.len();
+        assert_eq!(
+            resume_screen(
+                &context.workspace_env(),
+                context.run_wake(),
+                owner.id,
+                bot_a
+            )
+            .await,
+            ScreenResumeOutcome::NotControlling
+        );
+        assert_eq!(events(&space).await.len(), before);
+    }
+
+    #[tokio::test]
+    async fn shared_local_other_account_control_and_unclaimed_request_are_left_alone() {
+        let (space, owner, computer, bot_a, bot_b, _chat_a, _chat_b, _link, _incoming) =
+            shared_screen_space().await;
+        let context = space.context();
+        let screens = &space.plane.screens;
+        // Another account holds the shared desktop through Bot B.
+        let other = account(false);
+        let viewer_b = screens.open_scoped(computer, bot_b, other.id, true);
+        assert!(screens.claim(&viewer_b.session).is_ok());
+        assert!(screens.holds(computer, bot_b, other.id));
+        // Bot A's owner sees no control of their own and cannot release it.
+        let snapshot = screen_control_snapshot(&context.workspace_env(), owner.id, bot_a).unwrap();
+        assert!(!snapshot.controlled);
+        let before = events(&space).await.len();
+        assert_eq!(
+            resume_screen(
+                &context.workspace_env(),
+                context.run_wake(),
+                owner.id,
+                bot_a
+            )
+            .await,
+            ScreenResumeOutcome::NotControlling
+        );
+        assert_eq!(events(&space).await.len(), before);
+        assert!(screens.holds(computer, bot_b, other.id));
+        assert_eq!(
+            pause_screen(&context.workspace_env(), owner.id, bot_a).await,
+            ScreenPauseOutcome::ScreenUnavailable
+        );
+
+        // An accepted-but-unclaimed Control request on Bot A is not a live
+        // control: neither Bot A's nor Bot B's voice withdraws it.
+        let (space, owner, computer, bot_a, bot_b, chat_a, _chat_b, _link, _incoming) =
+            shared_screen_space().await;
+        let context = space.context();
+        let run = space.queue_run_for_test(bot_a, chat_a, owner.id);
+        let request = wait_run_for_control_request(&space, owner.id, bot_a, computer, run);
+        let before = events(&space).await.len();
+        for bot in [bot_a, bot_b] {
+            assert_eq!(
+                resume_screen(&context.workspace_env(), context.run_wake(), owner.id, bot).await,
+                ScreenResumeOutcome::NotControlling
+            );
+        }
+        assert_eq!(events(&space).await.len(), before);
+        let waiting = space.state.read().unwrap().runs[&run]
+            .waiting
+            .clone()
+            .expect("the request is still waiting");
+        assert_eq!(waiting.reason, RunWaitReason::ControlRequest);
+        assert_eq!(waiting.request, Some(request));
+        assert_eq!(waiting.answer, Some(ControlAnswer::TakeControl));
+        assert!(!space.plane.screens.holds(computer, bot_a, owner.id));
+        assert!(!space.plane.screens.controls_computer(computer, owner.id));
     }
 
     #[tokio::test]

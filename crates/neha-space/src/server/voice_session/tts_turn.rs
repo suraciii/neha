@@ -971,21 +971,14 @@ impl Turn {
             );
         }
         for entry in leftovers {
-            if entry.dropped {
-                self.billings.remove(&entry.seq);
-                continue;
-            }
-            if let Some(billing) = self.billings.get_mut(&entry.seq)
-                && !billing.recorded
-            {
-                billing.record().await;
-                if !self.epoch_current() {
-                    self.stop = true;
-                    return;
-                }
-            }
+            // A leftover sentence never reached a Provider sentence boundary.
+            // If it produced audio, the first audio chunk already recorded
+            // its billing; a leftover with no audio produced nothing to bill,
+            // so it is released without recording a row.
             self.billings.remove(&entry.seq);
-            self.emit_done(entry.seq, Ok(())).await;
+            if !entry.dropped {
+                self.emit_done(entry.seq, Ok(())).await;
+            }
         }
         self.map.reset_task();
         self.state = TaskState::Idle;
@@ -1207,7 +1200,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merged_and_finished_sentences_record_billing_for_every_non_dropped_seq() {
+    async fn merged_and_finished_sentences_bill_audio_and_not_empty_leftovers() {
         use std::sync::Arc;
 
         use neha::id::Id;
@@ -1281,8 +1274,8 @@ mod tests {
         })
         .await;
 
-        // Task finish with an unmapped non-dropped sentence and a dropped one:
-        // only the non-dropped leftover is billed.
+        // Task finish with an unmapped sentence and a dropped one: neither
+        // produced audio, so neither is billed.
         for (seq, text) in [(3, "Leftover."), (4, "Dropped leftover.")] {
             let billing = turn.admit(seq, text).await.expect("admitted");
             turn.billings.insert(seq, billing);
@@ -1302,7 +1295,7 @@ mod tests {
             .filter(|row| row.call_kind == UsageCallKind::Speech)
             .map(|row| row.cost_micro_usd)
             .collect();
-        assert_eq!(speech_costs, vec![10, 11, 9]);
+        assert_eq!(speech_costs, vec![10, 11]);
 
         drop(epoch_tx);
         while audio_rx.try_recv().is_ok() {}
