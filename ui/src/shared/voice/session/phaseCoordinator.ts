@@ -16,15 +16,8 @@ import type {
   VoiceSessionState,
   VoiceSessionWait,
 } from "../voiceSession";
-import type { PlaybackPipeline } from "./playbackPipeline";
-import {
-  asEngine,
-  asMode,
-  asState,
-  asWaitKind,
-  failureFromServerCode,
-  numberValue,
-} from "./protocol";
+import { numberValue, type PlaybackPipeline } from "./playbackPipeline";
+import { asEngine, asMode, asState, asWaitKind, failureFromServerCode } from "./protocol";
 import type { UtteranceGate } from "./utteranceGate";
 
 // The server answers a closed utterance with a final transcript, an empty

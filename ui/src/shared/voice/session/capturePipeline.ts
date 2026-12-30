@@ -1,7 +1,7 @@
 // Browser microphone capture for one voice conversation: AudioContext
 // creation, the capture worklet, microphone hot-switch and unplug fallback,
-// and the local loopback echo reference. The session facade owns the socket
-// and protocol; this module only owns the microphone-side audio graph.
+// and the local loopback echo reference. The lifecycle and protocol own the
+// socket; this module only owns the microphone-side audio graph.
 
 import type { VoiceClientFrame } from "@/generated/voice";
 import { setVoiceMicDeviceId, voiceMicDeviceId } from "@/shared/dictation";

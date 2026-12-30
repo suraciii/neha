@@ -14,10 +14,6 @@ import type {
 
 export const VOICE_SESSION_PROTOCOL = 2;
 
-export function numberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
-}
-
 export function asMode(value: unknown): VoiceSessionMode | null {
   return value === "hands_free" || value === "push_to_talk" ? value : null;
 }
