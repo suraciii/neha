@@ -482,13 +482,13 @@ final class BuiltInPushManager {
             HttpResult statusResp;
             if (direct) {
                 try {
-                    UnifiedPushManager.HttpResult response = directTransport.get("/api/push");
+                    UnifiedPushManager.HttpResult response = directTransport.get(Endpoints.Space.PUSH);
                     statusResp = new HttpResult(response.status, response.body);
                 } catch (IOException | RuntimeException failed) {
                     statusResp = new HttpResult(-1, null);
                 }
             } else {
-                statusResp = httpGet(normalized + "/api/push", normalized, cookies);
+                statusResp = httpGet(normalized + Endpoints.Space.PUSH, normalized, cookies);
             }
             if (statusResp.status == 401 || statusResp.status == 403) {
                 fail(
@@ -654,7 +654,7 @@ final class BuiltInPushManager {
                 try {
                     subscribedStatus = directTransport.json(
                         "POST",
-                        "/api/push/subscriptions",
+                        Endpoints.Space.PUSH_SUBSCRIPTIONS,
                         subscribeBody
                     );
                 } catch (IOException | RuntimeException failed) {
@@ -663,7 +663,7 @@ final class BuiltInPushManager {
             } else {
                 subscribedStatus = httpJson(
                     "POST",
-                    normalized + "/api/push/subscriptions",
+                    normalized + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                     normalized,
                     cookies,
                     subscribeBody
@@ -721,7 +721,7 @@ final class BuiltInPushManager {
                     try {
                         directTransport.json(
                             "DELETE",
-                            "/api/push/subscriptions",
+                            Endpoints.Space.PUSH_SUBSCRIPTIONS,
                             unsubscribeBody
                         );
                     } catch (IOException | RuntimeException ignored) {
@@ -730,7 +730,7 @@ final class BuiltInPushManager {
                 } else {
                     httpJson(
                         "DELETE",
-                        normalized + "/api/push/subscriptions",
+                        normalized + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                         normalized,
                         cookies,
                         unsubscribeBody
@@ -825,7 +825,7 @@ final class BuiltInPushManager {
             String body = PushPayload.buildUnsubscribeBody(record.pushUrl);
             if (directTransport != null) {
                 try {
-                    directTransport.json("DELETE", "/api/push/subscriptions", body);
+                    directTransport.json("DELETE", Endpoints.Space.PUSH_SUBSCRIPTIONS, body);
                 } catch (IOException | RuntimeException ignored) {
                     // The temporary bridge may be gone; the Space drops a 404/410 endpoint.
                 }
@@ -834,7 +834,7 @@ final class BuiltInPushManager {
                 if (cookies != null) {
                     httpJson(
                         "DELETE",
-                        record.origin + "/api/push/subscriptions",
+                        record.origin + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                         record.origin,
                         cookies,
                         body
@@ -961,7 +961,7 @@ final class BuiltInPushManager {
                                 try {
                                     responseStatus = directTransport.json(
                                         "POST",
-                                        "/api/push/subscriptions",
+                                        Endpoints.Space.PUSH_SUBSCRIPTIONS,
                                         subscribeBody
                                     );
                                 } catch (IOException | RuntimeException failed) {
@@ -970,7 +970,7 @@ final class BuiltInPushManager {
                             } else {
                                 responseStatus = httpJson(
                                     "POST",
-                                    normalized + "/api/push/subscriptions",
+                                    normalized + Endpoints.Space.PUSH_SUBSCRIPTIONS,
                                     normalized,
                                     cookies,
                                     subscribeBody

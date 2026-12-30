@@ -15,6 +15,7 @@
 // Space.
 
 const { messages: desktopMessages } = require("./i18n");
+const { hostEndpoints } = require("./generated/endpoints");
 
 // The server mints 32 random bytes as base64url: exactly 43 characters.
 const CODE = /^[A-Za-z0-9_-]{43}$/;
@@ -278,7 +279,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     try {
       if (!(await confirmLink("invitation", link.origin))) return;
       const response = await session.defaultSession.fetch(
-        `${link.origin}/api/host/space-invitations/desktop-redeem`,
+        `${link.origin}${hostEndpoints.spaceInvitationsDesktopRedeem}`,
         {
           method: "POST",
           redirect: "error",

@@ -94,7 +94,7 @@ final class AuthWebViewClient extends WebViewClient {
 
     private static boolean isSignIn(Uri url) {
         String path = url.getPath();
-        return path != null && path.startsWith("/api/mcp/signin/");
+        return path != null && path.startsWith(Endpoints.Space.MCP_SIGNIN + "/");
     }
 
     private static boolean isBind(Uri url) {

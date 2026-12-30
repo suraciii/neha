@@ -1215,7 +1215,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                     byte[] body = DeepLink.buildRedeemRequestBody(link.code())
                         .getBytes(StandardCharsets.UTF_8);
                     conn = (HttpURLConnection) new URL(
-                        link.origin() + "/api/host/space-invitations/desktop-redeem"
+                        link.origin() + Endpoints.Host.SPACE_INVITATIONS_DESKTOP_REDEEM
                     ).openConnection();
                     conn.setRequestMethod("POST");
                     conn.setInstanceFollowRedirects(false);

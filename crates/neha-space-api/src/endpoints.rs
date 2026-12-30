@@ -47,6 +47,7 @@ macro_rules! with_space_endpoints {
             LOGOUT => "/api/logout";
             LOGOUT_SPACE => "/api/logout/space";
             MCP_CARD_SANDBOX => "/api/mcp/card/sandbox";
+            MCP_SIGNIN => "/api/mcp/signin";
             MCP_SIGNIN_BIND => "/api/mcp/signin/bind";
             MCP_SIGNIN_BY_KEY_CALLBACK, mcp_signin_by_key_callback(key) => "/api/mcp/signin/{key}/callback";
             ME => "/api/me";

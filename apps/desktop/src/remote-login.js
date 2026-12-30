@@ -10,6 +10,8 @@
 // One request can carry a Space invitation, so a single approval both joins
 // the Space and signs this computer in.
 
+const { hostEndpoints } = require("./generated/endpoints");
+
 const POLL_FLOOR_MS = 500;
 const CONFIG_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 8_000;
@@ -70,7 +72,7 @@ module.exports = function createRemoteLogin({
     try {
       const answer = await jsonRequest(
         origin,
-        "/api/host/config",
+        hostEndpoints.config,
         {},
         AbortSignal.timeout(CONFIG_TIMEOUT_MS),
       );
@@ -113,7 +115,7 @@ module.exports = function createRemoteLogin({
     try {
       const answer = await jsonRequest(
         root,
-        "/api/host/space-invitations/lookup",
+        hostEndpoints.spaceInvitationsLookup,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -194,7 +196,7 @@ module.exports = function createRemoteLogin({
     try {
       const answer = await jsonRequest(
         prepared.root,
-        "/api/host/connect/start",
+        hostEndpoints.connectStart,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -248,7 +250,7 @@ module.exports = function createRemoteLogin({
       try {
         const answer = await jsonRequest(
           state.root,
-          `/api/host/connect/${encodeURIComponent(state.device)}/poll`,
+          hostEndpoints.connectByDevicePoll(state.device),
           { method: "POST" },
           AbortSignal.any([state.abort.signal, AbortSignal.timeout(pollTimeoutMs)]),
         );

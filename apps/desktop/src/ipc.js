@@ -6,6 +6,7 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { validLocale } = require("./i18n");
+const { spaceEndpoints } = require("./generated/endpoints");
 const {
   MAX_LIVE_NOTIFICATIONS,
   allowNotification,
@@ -890,7 +891,13 @@ function createIpc({ ctx, electron, lib }) {
    * @param {string} fileId
    */
   async function downloadSpaceFile(event, key, fileId) {
-    return downloadSpaceResource(event, key, `/api/files/${fileId}`, "*/*", DOWNLOAD_TIMEOUT_MS);
+    return downloadSpaceResource(
+      event,
+      key,
+      spaceEndpoints.filesById(fileId),
+      "*/*",
+      DOWNLOAD_TIMEOUT_MS,
+    );
   }
 
   /**
@@ -904,7 +911,7 @@ function createIpc({ ctx, electron, lib }) {
     return downloadSpaceResource(
       event,
       key,
-      "/api/space/export",
+      spaceEndpoints.spaceExport,
       "application/gzip",
       SPACE_EXPORT_TIMEOUT_MS,
     );
@@ -920,7 +927,7 @@ function createIpc({ ctx, electron, lib }) {
     return downloadSpaceResource(
       event,
       key,
-      `/api/chats/${chatId}/export`,
+      spaceEndpoints.chatsByChatExport(chatId),
       "text/markdown, text/plain, */*",
       DOWNLOAD_TIMEOUT_MS,
     );

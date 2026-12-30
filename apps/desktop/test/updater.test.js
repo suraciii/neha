@@ -1451,7 +1451,9 @@ test("a Space-triggered update reads the Space's proxy feed with its ticket and 
   assert.deepEqual(fake.calls, ["check", "download"]);
   assert.equal(feeds.length, 2);
   assert.equal(feeds[0].provider, "generic");
-  assert.equal(feeds[0].url, "https://space.example/api/computer/update/desktop");
+  // electron-updater treats the feed URL as a base directory; the trailing
+  // slash is the endpoint builder's `{filename}` boundary.
+  assert.equal(feeds[0].url, "https://space.example/api/computer/update/desktop/");
   assert.equal(feeds[0].requestHeaders.authorization, "Bearer ticket-1");
   assert.equal(feeds[1].provider, "github", "the packaged app's own feed goes back");
   assert.equal(fake.api.requestHeaders, null);
@@ -1554,7 +1556,7 @@ test("a Space-triggered update reads the Space's proxy feed with its ticket and 
     expected_sha256: loopbackDigest,
   });
   assert.equal(local.ok, true);
-  assert.equal(loopbackFeeds[0].url, "http://127.0.0.1:7337/api/computer/update/desktop");
+  assert.equal(loopbackFeeds[0].url, "http://127.0.0.1:7337/api/computer/update/desktop/");
 });
 
 test("a Space package with the wrong digest never becomes Ready or reaches quitAndInstall", async (t) => {

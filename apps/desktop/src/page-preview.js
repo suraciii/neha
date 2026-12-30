@@ -9,6 +9,8 @@
 // never gets Node or a preload bridge, and is always destroyed before a poll
 // continues.
 
+const { spaceEndpoints } = require("./generated/endpoints");
+
 /** The in-memory Electron partition the preview renderer runs in. */
 const PARTITION = "neha-page-preview";
 /** The private in-memory scheme that carries one Page document. */
@@ -398,7 +400,7 @@ function createPagePreviewPoller(options = {}) {
       throw new Error("the Page preview content is outside the Local Space");
     }
     if (
-      target.pathname !== `/api/pages/${item.page}/content` ||
+      target.pathname !== spaceEndpoints.pagesByPageContent(item.page) ||
       target.searchParams.get("v") !== String(item.version)
     ) {
       throw new Error("the Page preview content does not match its Page version");
@@ -501,7 +503,7 @@ function createPagePreviewPoller(options = {}) {
   /** Returns one rendered PNG to the Space for the pending Page version. */
   /** @param {PendingPage} item @param {Buffer} png @param {AbortSignal} signal */
   async function uploadPreview(item, png, signal) {
-    const url = `${originUrl}/api/page-previews/${encodeURIComponent(item.page)}?version=${encodeURIComponent(String(item.version))}`;
+    const url = `${originUrl}${spaceEndpoints.pagePreviewsByPage(item.page)}?version=${encodeURIComponent(String(item.version))}`;
     const response = await fetch(url, {
       method: "POST",
       headers: { "content-type": "image/png" },
@@ -542,7 +544,7 @@ function createPagePreviewPoller(options = {}) {
       let body;
       try {
         const response = await fetch(
-          `${originUrl}/api/page-previews/pending?wait_ms=${POLL_WAIT_MS}`,
+          `${originUrl}${spaceEndpoints.pagePreviewsPending}?wait_ms=${POLL_WAIT_MS}`,
           {
             method: "GET",
             headers: { accept: "application/json" },

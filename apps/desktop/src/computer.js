@@ -10,6 +10,7 @@ const { ensureDshCua, MANIFEST: DSH_CUA_MANIFEST, supportsDshCua } = require("./
 const { MANIFEST: OFFICE_ENGINE_MANIFEST } = require("./office-engine");
 const { messages: desktopMessages } = require("./i18n");
 const { redactText: defaultRedactText } = require("./logs");
+const { spaceEndpoints } = require("./generated/endpoints");
 
 /** @typedef {{ key: string, home: string, configFile: string, workspace: string, daemon: any, pairing: any, watcher: any, retrying: boolean, credentialRejected: boolean, lastFailure: string | null, connect: any, pairingRequest: any, driverState: string | undefined, phase: string, status: string, activity: { until: number, timer?: any } | undefined, activeActions: number, pendingRestart: boolean, idleRestartTimer: any, restartTimer: any, restartAttempt: number, generation: number, restartRequested: boolean, [key: string]: any }} ComputerController */
 /** @typedef {{ name: string, value: string, secure?: boolean, [key: string]: any }} Cookie */
@@ -1068,7 +1069,7 @@ function createComputer({ ctx, electron, lib }) {
     // Host. Send its token the way the CLI does, so no redirect can strip it.
     const response = await sendSpaceRequest(origin, {
       method: "POST",
-      path: "/api/computer/ticket",
+      path: spaceEndpoints.computerTicket,
       headers: { authorization: `Bearer ${cookie.value}` },
       body: "",
       signal,

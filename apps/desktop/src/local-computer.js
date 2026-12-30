@@ -4,6 +4,7 @@ const path = require("node:path");
 const { createHash, randomBytes } = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 const { cliInvocation } = require("./cli-process");
+const { spaceEndpoints } = require("./generated/endpoints");
 
 const PAIRINGS_VERSION = 2;
 const PAIRING_COMMAND_TIMEOUT_MS = 15_000;
@@ -640,12 +641,12 @@ async function pairingResponse(response, spaceUrl) {
 
 /**
  * @param {string} spaceUrl
- * @param {string} [suffix]
+ * @param {string} path
  */
-function pairingUrl(spaceUrl, suffix = "") {
+function pairingUrl(spaceUrl, path) {
   if (spaceKey(spaceUrl) === null) throw new Error("the Space URL is not usable");
   const base = String(spaceUrl).replace(/\/+$/, "");
-  return new URL(`${base}/api/computers/pair${suffix}`).href;
+  return new URL(`${base}${path}`).href;
 }
 
 /**
@@ -662,7 +663,7 @@ async function startRemotePairing(
   spaceUrl,
   { machine, workspace, token, pollSecret, fetchImpl = fetch, signal },
 ) {
-  const started = await fetchImpl(pairingUrl(spaceUrl), {
+  const started = await fetchImpl(pairingUrl(spaceUrl, spaceEndpoints.computersPair), {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({ machine, workspace, token, poll_secret: pollSecret }),
@@ -702,13 +703,16 @@ async function startRemotePairing(
  * @param {{ fetchImpl?: typeof fetch }} [options]
  */
 async function pollRemotePairing(spaceUrl, device, pollSecret, { fetchImpl = fetch } = {}) {
-  const response = await fetchImpl(pairingUrl(spaceUrl, `/${device}`), {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({ secret: pollSecret }),
-    redirect: "error",
-    signal: AbortSignal.timeout(30_000),
-  });
+  const response = await fetchImpl(
+    pairingUrl(spaceUrl, spaceEndpoints.computersPairByDevice(device)),
+    {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ secret: pollSecret }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    },
+  );
   if (response.status === 404) return { state: "gone" };
   const body = await pairingResponse(response, spaceUrl);
   if (body?.state === "pending") return { state: "pending" };

@@ -6,6 +6,7 @@
 // desktop-link.js.
 
 const { messages: desktopMessages } = require("./i18n");
+const { hostEndpoints } = require("./generated/endpoints");
 
 /**
  * @param {import("./shell-context").ShellDeps} deps
@@ -186,7 +187,7 @@ module.exports = function createDeepLink({ ctx, electron, lib }) {
       // Node's resolver and fetch cannot do on every platform.
       return await sendSpaceRequest(origin, {
         method: "POST",
-        path: "/api/host/session/browser-handoff",
+        path: hostEndpoints.sessionBrowserHandoff,
         headers: {
           accept: "application/json",
           "content-type": "application/json",
