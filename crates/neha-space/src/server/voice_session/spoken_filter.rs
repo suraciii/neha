@@ -1033,4 +1033,31 @@ mod tests {
         assert_eq!(filter.push("Closed."), "");
         assert_eq!(filter.finish(), "Closed.");
     }
+
+    #[test]
+    fn replay_probe_routes_replayed_chars_through_normal_filtering() {
+        // A line starting like a delimiter probe (`--- `) that turns out not to
+        // be a table delimiter must still filter nested pipe/fence syntax when
+        // replayed.
+        let reply = "--- | bad\nVisible.\n";
+        let whole = feed_whole(reply);
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), reply),
+            whole,
+            "replaying a failed delimiter probe matches whole-input filtering"
+        );
+        assert!(!whole.contains('|'), "pipe must be filtered: {whole:?}");
+
+        let fenced = "```a|b```\nVisible.\n";
+        let whole_fenced = feed_whole(fenced);
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), fenced),
+            whole_fenced,
+            "replaying an inline triple-backtick probe matches whole-input filtering"
+        );
+        assert!(
+            !whole_fenced.contains('|'),
+            "pipe inside replayed inline backticks must be filtered: {whole_fenced:?}"
+        );
+    }
 }

@@ -194,13 +194,6 @@ impl Conversation {
         }
         self.push_stt_prebuffer(bytes);
         if self.stt_session.is_some() {
-            if self.utterance.continuation_open {
-                // The tail window released this utterance but its late Final
-                // may still dispatch it; keep the resumed audio measured.
-                if self.utterance.pcm.len() + bytes.len() <= MAX_UTTERANCE_BYTES {
-                    self.utterance.pcm.extend_from_slice(bytes);
-                }
-            }
             self.send_stt_audio(bytes);
         } else if self.stt_open_task.is_none() && self.can_enter_continuous() {
             if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
@@ -1014,6 +1007,14 @@ impl Conversation {
             if !self.utterance.continuation_open {
                 return;
             }
+            // Never bypass a screen-owned wait or non-AEC echo guard via a
+            // continuation Final that arrived without a preceding SpeechStarted.
+            if self.has_blocking_wait()
+                || (self.state == Some("speaking") && !self.echo_guard.aec_active())
+            {
+                self.utterance.continuation_open = false;
+                return;
+            }
             self.utterance.continuation_open = false;
             self.utterance.tail_deadline = None;
             if text.trim().is_empty() {
@@ -1022,9 +1023,16 @@ impl Conversation {
                 self.settle_listening().await;
                 return;
             }
+            if self.state == Some("speaking") {
+                self.on_barge_in();
+                self.settle_listening().await;
+            }
             self.utterance.final_ms = duration_ms;
             self.utterance.final_text = Some(text);
             self.finish_streaming(true).await;
+            if !self.has_blocking_wait() {
+                self.utterance.continuation_open = true;
+            }
             self.start_pending_continuous_speech().await;
             return;
         }
@@ -1032,6 +1040,12 @@ impl Conversation {
         self.utterance.final_ms = duration_ms;
         self.utterance.final_text = Some(text);
         self.finish_streaming(true).await;
+        // A Provider such as Deepgram Nova can emit a follow-up `speech_final`
+        // after a short pause without a second `SpeechStarted`; keep the
+        // continuation window open while listening (never across blocking waits).
+        if !self.has_blocking_wait() {
+            self.utterance.continuation_open = true;
+        }
         self.start_pending_continuous_speech().await;
     }
 
@@ -1064,22 +1078,29 @@ impl Conversation {
         if self.expire_continuous_tail() {
             self.start_pending_continuous_speech().await;
         }
-        if self.utterance.recording {
-            self.stt_pending_speech = true;
-            return;
-        }
-        // A screen-owned wait cannot be answered by voice; a Question can.
-        if self.has_blocking_wait() {
-            self.stt_pending_speech = false;
-            self.utterance.continuation_open = false;
-            return;
-        }
         let was_speaking = self.state == Some("speaking");
-        if was_speaking && !self.echo_guard.aec_active() {
-            // Without echo cancellation the client pauses PCM while the Bot
-            // speaks; speech heard anyway is the Bot's own voice.
+        // Check screen-owned waits and non-AEC echo guards BEFORE releasing a
+        // tail window so an ignored echo/wait SpeechStarted never kills a
+        // legitimate in-flight Final.
+        if self.has_blocking_wait() || (was_speaking && !self.echo_guard.aec_active()) {
             self.stt_pending_speech = false;
-            self.utterance.continuation_open = false;
+            if !self.utterance.recording {
+                self.utterance.continuation_open = false;
+            }
+            return;
+        }
+        if self.utterance.recording {
+            // If the Bot is speaking with AEC and a prior speech already stopped
+            // (waiting in its phantom tail window), barge in immediately without
+            // waiting 1.5 s; `on_barge_in()` cancels the stale utterance, so
+            // open the fresh utterance right away.
+            if was_speaking && self.utterance.tail_deadline.is_some() {
+                self.on_barge_in();
+                self.settle_listening().await;
+                self.open_continuous_utterance().await;
+                return;
+            }
+            self.stt_pending_speech = true;
             return;
         }
         if was_speaking {
