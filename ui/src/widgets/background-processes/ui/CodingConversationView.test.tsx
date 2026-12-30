@@ -1303,6 +1303,28 @@ describe("CodingConversationView honest states", () => {
     }
   });
 
+  it("keeps the working rung when unstructured output already has transcript progress", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        activeRunning({
+          live_status: "working",
+          unstructured_output: true,
+          replies: ["Streamed reply."],
+          started_at: atOffset(-120_000),
+          last_activity_at: atOffset(-5_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(stream.textContent).toContain("Working… · 2 min · active just now");
+      expect(stream.textContent).not.toContain("live chat unavailable");
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ticks the local clock without replacing the status node or stealing focus", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     try {
@@ -3173,6 +3195,37 @@ describe("CodingConversationView reduced motion", () => {
     expect(h.view.baseElement.textContent).toContain(
       "正在运行 · 已运行 1 分钟 · 刚刚有进展（暂无法实时展示对话）",
     );
+    h.view.unmount();
+  });
+
+  it("drops the Chinese parentheses when unstructured output has no trusted recency", async () => {
+    setLocale("zh-CN");
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    const h = setup(() =>
+      runningSnapshot({
+        conversation: conversation({
+          status: "running",
+          turns: [
+            turn({
+              status: "running",
+              started_at: startedAt,
+              prompt: undefined,
+              prompt_source: "spec.md",
+              replies: [],
+              live_status: "working",
+              unstructured_output: true,
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitFor(() => {
+      expect(h.view.baseElement.textContent).toContain("通过文件传入指令（spec.md）");
+    });
+    expect(h.view.baseElement.textContent).toContain(
+      "正在运行 · 已运行 1 分钟 · 暂无法实时展示对话",
+    );
+    expect(h.view.baseElement.textContent).not.toContain("· （暂无法实时展示对话）");
     h.view.unmount();
   });
 });

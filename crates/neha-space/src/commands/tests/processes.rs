@@ -2471,6 +2471,17 @@ fn snapshot_with(prompt: Option<&str>, replies: &[&str], status: CodingTurnStatu
     serde_json::to_string(&turn).unwrap()
 }
 
+/// A stored snapshot with an explicit status and error.
+fn snapshot_with_state(status: CodingTurnStatus, error: Option<&str>) -> String {
+    let turn = neha::coding_conversation::CodingConversationTurn {
+        agent_session_id: Some("session-7".to_owned()),
+        status,
+        error: error.map(str::to_owned),
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    };
+    serde_json::to_string(&turn).unwrap()
+}
+
 /// Builds one ended Coding Agent row with an explicit label, time span, and
 /// stored snapshot.
 fn timed_turn(
@@ -5105,12 +5116,13 @@ async fn backfill_fails_closed_without_rules_and_skips_unavailable_sources() {
     let fixture = Fixture::open().await;
     let context = fixture.space.context();
     let env = context.computers_env();
+    let now_ms = Timestamp::now().as_microseconds() / 1_000;
     let mut no_rules = timed_turn(
         &fixture,
         "bf-no-rules",
         "No rules",
-        10_000,
-        20_000,
+        now_ms - 60_000,
+        now_ms - 30_000,
         snapshot_with(
             Some("$(cat $WS/task.txt)"),
             &[],
@@ -5218,6 +5230,618 @@ async fn backfill_fails_closed_without_rules_and_skips_unavailable_sources() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.conversation_snapshot, original_unavailable);
+}
+
+/// Builds the expired, launch-rule-less row and scripted source used by the
+/// Vault fail-closed regression test.
+async fn expired_backfill_fixture(
+    fixture: &Fixture,
+    env: &ComputersEnv<'_>,
+    base: i64,
+    secret: &str,
+) {
+    let prompt = format!("stored {secret}");
+    let reply = format!("reply {secret}");
+    let mut row = timed_turn(
+        fixture,
+        "bf-expired",
+        "Expired task",
+        base,
+        base + 57_000,
+        snapshot_with(
+            Some(&prompt),
+            &[reply.as_str()],
+            CodingTurnStatus::Completed,
+        ),
+    );
+    row.command_summary = "claude -p --output-format stream-json 'expired task'".to_owned();
+    insert_row(fixture, row).await;
+    let source = ScriptedSlices::new(
+        true,
+        vec![(
+            "bf-expired",
+            CodingTranscriptSlice {
+                agent_session_id: "bf-expired".to_owned(),
+                readable: true,
+                prompt: Some("must never be read".to_owned()),
+                ..CodingTranscriptSlice::default()
+            },
+        )],
+    );
+    let row = fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .background_process(fixture.computer, "bf-expired".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let original = row.conversation_snapshot.clone();
+    let refused = inspect_conversation_with_source(env, fixture.owner, &row, &source)
+        .await
+        .err()
+        .expect("an unreadable Vault key withholds the snapshot");
+    assert_eq!(refused.code(), neha::error::ErrorCode::RedactionUnavailable);
+    assert!(
+        source.requests().is_empty(),
+        "no Computer request before Vault keys are verified"
+    );
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .background_process(fixture.computer, "bf-expired".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.conversation_snapshot, original);
+}
+
+/// A process ended past the output-retention window has no sealed launch rules
+/// left, but its backfill still scrubs every current and historical Vault value
+/// before persisting the recovered turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn expired_backfill_scrubs_current_and_historical_vault_values() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let env = context.computers_env();
+    let base = 1_700_000_000_000_i64;
+    let current_secret = "current-vault-secret-9911";
+    let historical_secret = "historical-vault-secret-7722";
+    let current_entry = Id::new();
+    let current_sealed = Id::new();
+    let current_ciphertext = fixture
+        .space
+        .plane
+        .secrets
+        .seal_vault_value(current_entry, fixture.owner, current_sealed, current_secret)
+        .unwrap();
+    let historical_entry = Id::new();
+    let historical_sealed = Id::new();
+    let historical_ciphertext = fixture
+        .space
+        .plane
+        .secrets
+        .seal_vault_value(
+            historical_entry,
+            fixture.owner,
+            historical_sealed,
+            historical_secret,
+        )
+        .unwrap();
+    fixture
+        .space
+        .record_with_vault(
+            Id::new(),
+            "vault-backfill-expired",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(fixture.owner),
+                    json!({
+                        "entry": current_entry,
+                        "owner": fixture.owner,
+                        "kind": "secret",
+                        "name": "current-key",
+                        "label": "Current key",
+                        "hint": "Usable by the row's Bot now.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": current_sealed,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(fixture.owner),
+                    json!({
+                        "entry": historical_entry,
+                        "owner": fixture.owner,
+                        "kind": "secret",
+                        "name": "historical-key",
+                        "label": "Historical key",
+                        "hint": "Exposed on this Computer before.",
+                        "bots": {"chosen": []},
+                        "request": null,
+                        "replaced": null,
+                        "sealed": historical_sealed,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(fixture.bot_owner),
+                    json!({
+                        "entry": historical_entry,
+                        "bot": fixture.bot_owner,
+                        "computer": fixture.computer,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+            vec![
+                neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry: current_entry,
+                    owner: fixture.owner,
+                    sealed: current_sealed,
+                    ciphertext: current_ciphertext,
+                },
+                neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry: historical_entry,
+                    owner: fixture.owner,
+                    sealed: historical_sealed,
+                    ciphertext: historical_ciphertext,
+                },
+            ],
+        )
+        .await;
+    let mut row = timed_turn(
+        &fixture,
+        "bf-expired",
+        "Expired task",
+        base,
+        base + 57_000,
+        snapshot_with(None, &[], CodingTurnStatus::Completed),
+    );
+    row.command_summary = "claude -p --output-format stream-json 'expired task'".to_owned();
+    insert_row(&fixture, row).await;
+    // No seal_launch: the Space swept this session's launch rules long ago.
+    let source = ScriptedSlices::new(
+        true,
+        vec![(
+            "bf-expired",
+            CodingTranscriptSlice {
+                agent_session_id: "bf-expired".to_owned(),
+                readable: true,
+                prompt: Some(format!(
+                    "expired prompt with {current_secret} and {historical_secret}"
+                )),
+                replies: vec![format!(
+                    "expired reply with {current_secret} and {historical_secret}"
+                )],
+                entered_session: true,
+                no_turn_recorded: false,
+                status: Some(CodingTurnStatus::Completed),
+                error: None,
+                truncated: false,
+            },
+        )],
+    );
+    let row = fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .background_process(fixture.computer, "bf-expired".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = inspect_conversation_with_source(&env, fixture.owner, &row, &source)
+        .await
+        .expect("an expired row with readable Vault keys backfills");
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(outcome.result).unwrap();
+    let conversation = snapshot.conversation.clone().expect("the conversation");
+    let turn = &conversation.turns[0];
+    assert_eq!(
+        turn.prompt.as_deref(),
+        Some("expired prompt with [redacted] and [redacted]")
+    );
+    assert_eq!(
+        turn.replies,
+        vec!["expired reply with [redacted] and [redacted]".to_owned()]
+    );
+    let rendered = serde_json::to_string(&snapshot).unwrap();
+    assert!(!rendered.contains(current_secret), "{rendered}");
+    assert!(!rendered.contains(historical_secret), "{rendered}");
+    assert_eq!(source.requests().len(), 1);
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .background_process(fixture.computer, "bf-expired".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let stored_snapshot = stored.conversation_snapshot.expect("a persisted snapshot");
+    assert!(
+        !stored_snapshot.contains(current_secret),
+        "{stored_snapshot}"
+    );
+    assert!(
+        !stored_snapshot.contains(historical_secret),
+        "{stored_snapshot}"
+    );
+    let decoded: neha::coding_conversation::CodingConversationTurn =
+        serde_json::from_str(&stored_snapshot).unwrap();
+    assert!(decoded.backfill_attempted);
+}
+
+/// A backfill past the launch-rule retention window still fails closed and
+/// never asks the Computer when a current or historical Vault key cannot be
+/// read.
+#[tokio::test(flavor = "multi_thread")]
+async fn expired_backfill_fails_closed_on_unreadable_vault_keys() {
+    let base = 1_700_000_000_000_i64;
+    let secret = "unreadable-vault-secret-5533";
+
+    // A current key whose sealed bytes cannot be opened.
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        let entry = Id::new();
+        let sealed = Id::new();
+        fixture
+            .space
+            .record_with_vault(
+                Id::new(),
+                "vault-backfill-unreadable-current",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(fixture.owner),
+                        json!({
+                            "entry": entry,
+                            "owner": fixture.owner,
+                            "kind": "secret",
+                            "name": "damaged-current-key",
+                            "label": "Damaged current key",
+                            "hint": "Its sealed bytes cannot be opened.",
+                            "bots": "all",
+                            "request": null,
+                            "replaced": null,
+                            "sealed": sealed,
+                        }),
+                    )
+                    .acting(fixture.owner),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry,
+                    owner: fixture.owner,
+                    sealed,
+                    ciphertext: b"not a sealed value".to_vec(),
+                }],
+            )
+            .await;
+        expired_backfill_fixture(&fixture, &env, base, secret).await;
+    }
+
+    // A historical key exposed on this Computer, no longer usable by the row's
+    // Bot, whose sealed bytes cannot be opened.
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        let entry = Id::new();
+        let sealed = Id::new();
+        fixture
+            .space
+            .record_with_vault(
+                Id::new(),
+                "vault-backfill-unreadable-historical",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(fixture.owner),
+                        json!({
+                            "entry": entry,
+                            "owner": fixture.owner,
+                            "kind": "secret",
+                            "name": "damaged-historical-key",
+                            "label": "Damaged historical key",
+                            "hint": "Its sealed bytes cannot be opened.",
+                            "bots": {"chosen": []},
+                            "request": null,
+                            "replaced": null,
+                            "sealed": sealed,
+                        }),
+                    )
+                    .acting(fixture.owner),
+                    EventDraft::new(
+                        EventKind::VaultUsed,
+                        Author::Bot(fixture.bot_owner),
+                        json!({
+                            "entry": entry,
+                            "bot": fixture.bot_owner,
+                            "computer": fixture.computer,
+                        }),
+                    )
+                    .acting(fixture.owner),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry,
+                    owner: fixture.owner,
+                    sealed,
+                    ciphertext: b"not a sealed value".to_vec(),
+                }],
+            )
+            .await;
+        expired_backfill_fixture(&fixture, &env, base, secret).await;
+    }
+}
+
+/// A backfill passes through a failed slice status and error only over a
+/// completed turn without an error; a stop or an existing error wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn backfill_passes_through_failed_status_only_over_completed_without_error() {
+    let base = 1_700_000_000_000_i64;
+    let cases = [
+        (
+            CodingTurnStatus::Completed,
+            None,
+            CodingTurnStatus::Failed,
+            Some("the agent refused"),
+        ),
+        (
+            CodingTurnStatus::Stopped,
+            None,
+            CodingTurnStatus::Stopped,
+            None,
+        ),
+        (
+            CodingTurnStatus::Completed,
+            Some("existing error"),
+            CodingTurnStatus::Completed,
+            Some("existing error"),
+        ),
+    ];
+    for (index, (stored_status, stored_error, expected_status, expected_error)) in
+        cases.into_iter().enumerate()
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        let session = format!("bf-failed-{index}");
+        let mut row = timed_turn(
+            &fixture,
+            &session,
+            "Failed task",
+            base,
+            base + 57_000,
+            snapshot_with_state(stored_status, stored_error),
+        );
+        row.command_summary = "claude -p --output-format stream-json 'failed task'".to_owned();
+        insert_row(&fixture, row).await;
+        seal_launch(&fixture, &session, &LaunchSecrets::default()).await;
+        let source = ScriptedSlices::new(
+            true,
+            vec![(
+                session.as_str(),
+                CodingTranscriptSlice {
+                    agent_session_id: session.clone(),
+                    readable: true,
+                    prompt: Some("failed task".to_owned()),
+                    replies: vec!["partial reply".to_owned()],
+                    status: Some(CodingTurnStatus::Failed),
+                    error: Some("the agent refused".to_owned()),
+                    ..CodingTranscriptSlice::default()
+                },
+            )],
+        );
+        let row = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, session.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = inspect_conversation_with_source(&env, fixture.owner, &row, &source)
+            .await
+            .unwrap();
+        let snapshot: BackgroundProcessSnapshot = serde_json::from_value(outcome.result).unwrap();
+        let conversation = snapshot.conversation.expect("the conversation");
+        let turn = &conversation.turns[0];
+        assert_eq!(turn.status, expected_status, "wire case {index}");
+        assert_eq!(turn.error.as_deref(), expected_error, "wire case {index}");
+        let stored = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, session)
+            .await
+            .unwrap()
+            .unwrap();
+        let decoded: neha::coding_conversation::CodingConversationTurn =
+            serde_json::from_str(stored.conversation_snapshot.as_deref().unwrap()).unwrap();
+        assert_eq!(decoded.status, expected_status, "stored case {index}");
+        assert_eq!(
+            decoded.error.as_deref(),
+            expected_error,
+            "stored case {index}"
+        );
+    }
+}
+
+/// Adjacent turn windows split at the midpoint of their gap instead of
+/// overlapping, and an abnormal unexited previous row never collapses the
+/// window to a point.
+#[tokio::test(flavor = "multi_thread")]
+async fn backfill_windows_split_adjacent_turns_and_ignore_an_unexited_previous() {
+    let base = 1_700_000_000_000_i64;
+    let ts = |millis: i64| {
+        Timestamp::from_microseconds(millis.saturating_mul(1_000)).expect("a valid timestamp")
+    };
+
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        insert_row(
+            &fixture,
+            timed_turn(
+                &fixture,
+                "win-prev",
+                "Previous",
+                base,
+                base + 10_000,
+                snapshot_with(None, &[], CodingTurnStatus::Completed),
+            ),
+        )
+        .await;
+        insert_row(
+            &fixture,
+            timed_turn(
+                &fixture,
+                "win-next",
+                "Next",
+                base + 11_000,
+                base + 20_000,
+                snapshot_with(None, &[], CodingTurnStatus::Completed),
+            ),
+        )
+        .await;
+        seal_launch(&fixture, "win-prev", &LaunchSecrets::default()).await;
+        seal_launch(&fixture, "win-next", &LaunchSecrets::default()).await;
+        let source = ScriptedSlices::new(
+            true,
+            vec![
+                (
+                    "win-prev",
+                    CodingTranscriptSlice {
+                        agent_session_id: "win-prev".to_owned(),
+                        readable: true,
+                        prompt: Some("previous prompt".to_owned()),
+                        replies: vec!["previous reply".to_owned()],
+                        status: Some(CodingTurnStatus::Completed),
+                        ..CodingTranscriptSlice::default()
+                    },
+                ),
+                (
+                    "win-next",
+                    CodingTranscriptSlice {
+                        agent_session_id: "win-next".to_owned(),
+                        readable: true,
+                        prompt: Some("next prompt".to_owned()),
+                        replies: vec!["next reply".to_owned()],
+                        status: Some(CodingTurnStatus::Completed),
+                        ..CodingTranscriptSlice::default()
+                    },
+                ),
+            ],
+        );
+        let row = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "win-next".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = inspect_conversation_with_source(&env, fixture.owner, &row, &source)
+            .await
+            .unwrap();
+        let _: BackgroundProcessSnapshot = serde_json::from_value(outcome.result).unwrap();
+        let requests: HashMap<String, (Timestamp, Timestamp)> = source
+            .requests()
+            .into_iter()
+            .map(|(session, start, end)| (session, (start, end)))
+            .collect();
+        assert_eq!(
+            requests["win-prev"],
+            (ts(base - 5_000), ts(base + 10_500)),
+            "the previous turn ends at the midpoint"
+        );
+        assert_eq!(
+            requests["win-next"],
+            (ts(base + 10_500), ts(base + 30_000)),
+            "the next turn starts at the midpoint with no overlap"
+        );
+    }
+
+    {
+        let fixture = Fixture::open().await;
+        let context = fixture.space.context();
+        let env = context.computers_env();
+        let mut abnormal = coding_value(
+            &fixture,
+            "win-abnormal",
+            BackgroundProcessStatus::Running,
+            Some("session-7"),
+        );
+        abnormal.created_at = base;
+        abnormal.updated_at = base + 40_000;
+        abnormal.exited_at = None;
+        abnormal.conversation_snapshot = None;
+        insert_row(&fixture, abnormal).await;
+        insert_row(
+            &fixture,
+            timed_turn(
+                &fixture,
+                "win-target",
+                "Target",
+                base + 11_000,
+                base + 20_000,
+                snapshot_with(None, &[], CodingTurnStatus::Completed),
+            ),
+        )
+        .await;
+        seal_launch(&fixture, "win-target", &LaunchSecrets::default()).await;
+        let source = ScriptedSlices::new(
+            true,
+            vec![(
+                "win-target",
+                CodingTranscriptSlice {
+                    agent_session_id: "win-target".to_owned(),
+                    readable: true,
+                    prompt: Some("target prompt".to_owned()),
+                    replies: vec!["target reply".to_owned()],
+                    status: Some(CodingTurnStatus::Completed),
+                    ..CodingTranscriptSlice::default()
+                },
+            )],
+        );
+        let row = fixture
+            .space
+            .plane
+            .store
+            .processes()
+            .background_process(fixture.computer, "win-target".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = inspect_conversation_with_source(&env, fixture.owner, &row, &source)
+            .await
+            .unwrap();
+        let _: BackgroundProcessSnapshot = serde_json::from_value(outcome.result).unwrap();
+        let requests = source.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            (requests[0].1, requests[0].2),
+            (ts(base + 6_000), ts(base + 30_000)),
+            "an unexited previous row does not narrow the window"
+        );
+    }
 }
 
 /// A remote Computer that declares `coding_transcript` is asked through the

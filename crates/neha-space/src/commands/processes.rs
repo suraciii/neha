@@ -927,12 +927,16 @@ fn backfill_window(
     let ended = row.exited_at.unwrap_or(row.updated_at).max(row.created_at);
     let mut start = row.created_at.saturating_sub(BACKFILL_WINDOW_BEFORE_MS);
     let mut end = ended.saturating_add(BACKFILL_WINDOW_AFTER_MS);
-    if let Some(previous) = previous {
-        let previous_end = previous.exited_at.unwrap_or(previous.updated_at);
-        start = start.max(previous_end);
+    if let Some(previous) = previous
+        && let Some(previous_exit) = previous.exited_at
+        && previous_exit <= row.created_at
+    {
+        start = start.max(midpoint_millis(previous_exit, row.created_at));
     }
-    if let Some(next) = next {
-        end = end.min(next.created_at);
+    if let Some(next) = next
+        && ended <= next.created_at
+    {
+        end = end.min(midpoint_millis(ended, next.created_at));
     }
     if end < start {
         end = start;
@@ -940,12 +944,91 @@ fn backfill_window(
     Some((millis_timestamp(start)?, millis_timestamp(end)?))
 }
 
+/// Returns the midpoint between two ordered instants, rounding toward the
+/// earlier one so adjacent slice windows split without overlapping.
+fn midpoint_millis(earlier: i64, later: i64) -> i64 {
+    earlier + (later - earlier) / 2
+}
+
+/// Which launch-rule scrubber one historical backfill must pass through.
+enum BackfillInspect {
+    /// The session's launch rules are present and verified: the slice passes
+    /// through both this scrubber and the snapshot scrubber.
+    Verified(Scrubbed),
+    /// The process ended past the output-retention window, so the Space's
+    /// normal lifecycle already swept its sealed launch rules: the snapshot
+    /// scrubber alone guards the persisted slice.
+    Swept,
+    /// Launch rules are missing inside their retention window or cannot be
+    /// verified: the backfill fails closed without reading or persisting.
+    Withheld,
+}
+
+/// Resolves the launch-rule scrubber one historical backfill uses.
+///
+/// Inside `EXITED_BACKGROUND_RETENTION` the sealed launch rules must load and
+/// verify exactly as a live read requires. Once a process has been ended for
+/// longer than that window the Space has normally deleted the sealed rules;
+/// the backfill then falls back to the current-and-historical Vault scrubber
+/// alone, which still fails closed when any key cannot be read.
+async fn backfill_inspect_scrubber(
+    context: &ComputersEnv<'_>,
+    account: Id,
+    row: &BackgroundProcessRow,
+) -> BackfillInspect {
+    let launch = match context
+        .computers
+        .processes
+        .launch_secrets(row.computer_id, &row.session_id)
+    {
+        Some(launch) => Some(launch),
+        None => {
+            neha_bot::process_events::load_launch_secrets(
+                context.secrets.provider_keys,
+                row.computer_id,
+                &row.session_id,
+            )
+            .await
+        }
+    };
+    let Some(launch) = launch else {
+        let retention = i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis())
+            .unwrap_or(i64::MAX);
+        let now_ms = Timestamp::now().as_microseconds() / 1_000;
+        let swept = row
+            .exited_at
+            .unwrap_or(row.updated_at)
+            .saturating_add(retention)
+            <= now_ms;
+        return if swept {
+            BackfillInspect::Swept
+        } else {
+            BackfillInspect::Withheld
+        };
+    };
+    match neha_bot::run::redaction::inspect_scrubber(
+        context.core.state,
+        context.core.store.backend(),
+        Some(context.secrets.provider_keys),
+        account,
+        row.computer_id,
+        &launch,
+    )
+    .await
+    {
+        Some(scrubber) => BackfillInspect::Verified(scrubber),
+        None => BackfillInspect::Withheld,
+    }
+}
+
 /// Attempts one fail-closed historical transcript backfill for an empty or
 /// dirty stored snapshot and persists the scrubbed result with its marker.
 ///
 /// Returns the updated turn and its serialized snapshot when an attempt was
 /// made; `None` when the row is not a candidate, the Computer cannot serve the
-/// slice, or the scrubbers cannot be verified.
+/// slice, or the scrubbers cannot be verified. A process ended past
+/// `EXITED_BACKGROUND_RETENTION` may have lost its sealed launch rules; it
+/// falls back to the snapshot scrubber alone, which still fails closed.
 #[allow(clippy::too_many_arguments)]
 async fn backfill_stored_turn(
     context: &ComputersEnv<'_>,
@@ -964,11 +1047,16 @@ async fn backfill_stored_turn(
     {
         return None;
     }
-    // Resolve the launch + Vault scrubbers before asking the Computer for any
-    // text: the Computer must never return text this Space cannot scrub. A
-    // missing launch rule or unverifiable current key fails closed.
-    let inspect = inspect_scrubber(context, account, row).await.ok()?;
+    // Resolve the Vault and launch scrubbers before asking the Computer for
+    // any text: the Computer must never return text this Space cannot scrub.
+    // An unverifiable current or historical Vault key fails closed; so does a
+    // missing launch rule inside its retention window.
     let snapshot_scrubber = resolve_snapshot_scrubber(context, row).await.ok()?;
+    let inspect = match backfill_inspect_scrubber(context, account, row).await {
+        BackfillInspect::Verified(scrubber) => Some(scrubber),
+        BackfillInspect::Swept => None,
+        BackfillInspect::Withheld => return None,
+    };
     let (started_at, ended_at) = backfill_window(row, kind, session_id, boundaries)?;
     let slice = source
         .read_slice(
@@ -995,15 +1083,25 @@ async fn backfill_stored_turn(
         }
         updated.no_turn_recorded =
             slice.no_turn_recorded && updated.prompt.is_none() && updated.replies.is_empty();
+        if updated.status == CodingTurnStatus::Completed
+            && updated.error.is_none()
+            && slice.status == Some(CodingTurnStatus::Failed)
+        {
+            updated.status = CodingTurnStatus::Failed;
+            updated.error = slice.error;
+        }
     }
     updated.truncated |= slice.truncated;
-    let mut updated = scrub_turn(&updated, &inspect);
+    let mut updated = match inspect.as_ref() {
+        Some(scrubber) => scrub_turn(&updated, scrubber),
+        None => updated,
+    };
     sanitize_turn_prompt(kind, &mut updated, &row.command_summary);
     let mut updated = scrub_turn(&updated, &snapshot_scrubber);
     clear_transient_live_fields(&mut updated);
     let updated = fit_turn(updated);
     let snapshot = snapshot_json(&updated)?;
-    let _ = context
+    if let Err(error) = context
         .core
         .store
         .processes()
@@ -1013,7 +1111,16 @@ async fn backfill_stored_turn(
             Some(session_id.to_owned()),
             Some(snapshot.clone()),
         )
-        .await;
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.conversation_write_failed",
+            computer = %row.computer_id,
+            error = %error,
+            "a backfilled coding conversation snapshot could not be recorded"
+        );
+    }
     Some((updated, snapshot))
 }
 

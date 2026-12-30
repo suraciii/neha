@@ -409,17 +409,20 @@ function RedirectedPhrase() {
 function UnstructuredPhrase(props: { recency: string }) {
   const text = () =>
     t("chat.processes.conversation.live.unstructured", { recency: props.recency }).trim();
-  const split = () => {
+  const parts = () => {
     if (!locale().startsWith("zh")) return null;
+    if (props.recency.trim() === "") {
+      return { before: "", phrase: text().replace(/^（/, "").replace(/）$/, "") };
+    }
     const match = /^(.*?)(（[^）]*）)$/.exec(text());
     return match === null ? null : { before: match[1] ?? "", phrase: match[2] ?? "" };
   };
   return (
-    <Show when={split()} fallback={text()}>
-      {(parts) => (
+    <Show when={parts()} fallback={text()}>
+      {(segments) => (
         <>
-          {parts().before}
-          <span class="coding-conv__phrase">{parts().phrase}</span>
+          {segments().before}
+          <span class="coding-conv__phrase">{segments().phrase}</span>
         </>
       )}
     </Show>
@@ -925,7 +928,10 @@ export default function CodingConversationView(props: CodingConversationViewProp
       }
       return line;
     }
-    if (turn?.unstructured_output === true) {
+    const ownProgress =
+      turn !== undefined &&
+      ((turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0);
+    if (turn?.unstructured_output === true && !ownProgress) {
       const line: LiveLine = {
         status: t("chat.processes.conversation.live.running"),
         unit: elapsed,
@@ -933,9 +939,6 @@ export default function CodingConversationView(props: CodingConversationViewProp
       };
       return line;
     }
-    const ownProgress =
-      turn !== undefined &&
-      ((turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0);
     if (status === "working" || ownProgress) {
       return {
         status: t("chat.processes.conversation.live.working"),
@@ -1358,9 +1361,9 @@ export default function CodingConversationView(props: CodingConversationViewProp
       if (!isRunning || turn === undefined) return;
       const status = turn.live_status;
       if (isToolLiveStatus(status)) return;
-      if (turn.unstructured_output === true) return;
       const ownProgress =
         (turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0;
+      if (turn.unstructured_output === true && !ownProgress) return;
       if (status === "working" || ownProgress) return;
       if (turn.output_redirected === true) return;
       const start = parseTime(turn.started_at);
