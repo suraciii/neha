@@ -258,18 +258,26 @@ class BridgeContract {
     const exposeCalls = [];
     const walkExposeCalls = (node) => {
       if (node.kind === SyntaxKind.CallExpression) {
-        const callee = unwrap(node.expression);
-        if (
-          callee.kind === SyntaxKind.PropertyAccessExpression &&
-          callee.name &&
-          callee.name.text === "exposeInMainWorld"
-        ) {
-          exposeCalls.push(node);
-        }
+        if (this.memberName(node.expression) === "exposeInMainWorld") exposeCalls.push(node);
       }
       node.forEachChild(walkExposeCalls);
     };
     walkExposeCalls(entry.root);
+    const checkContextBridgeUse = (node) => {
+      if (
+        node.kind === SyntaxKind.Identifier &&
+        node.text === "contextBridge" &&
+        !this.isRecognizedContextBridgeUse(node, entry)
+      ) {
+        this.fail(
+          entry,
+          node,
+          "unrecognized contextBridge use; only contextBridge.exposeInMainWorld(...) is allowed",
+        );
+      }
+      node.forEachChild(checkContextBridgeUse);
+    };
+    checkContextBridgeUse(entry.root);
 
     const branches = new Map();
     const collected = new Set();
@@ -285,12 +293,7 @@ class BridgeContract {
           const exposed = {};
           const walkExposed = (child) => {
             if (child.kind === SyntaxKind.CallExpression) {
-              const callee = unwrap(child.expression);
-              if (
-                callee.kind === SyntaxKind.PropertyAccessExpression &&
-                callee.name &&
-                callee.name.text === "exposeInMainWorld"
-              ) {
+              if (this.memberName(child.expression) === "exposeInMainWorld") {
                 const [bridge, keys] = this.exposeCall(child, entry);
                 if (Object.hasOwn(exposed, bridge)) {
                   this.fail(entry, child, `duplicate bridge ${bridge} in ${kind}`);
@@ -317,6 +320,52 @@ class BridgeContract {
       );
     }
     return branches;
+  }
+
+  memberName(node) {
+    const member = unwrap(node);
+    if (!member) return null;
+    if (member.kind === SyntaxKind.PropertyAccessExpression) {
+      return member.name ? member.name.text : null;
+    }
+    if (member.kind === SyntaxKind.ElementAccessExpression) {
+      const argument = unwrap(member.argumentExpression);
+      if (
+        argument &&
+        (argument.kind === SyntaxKind.StringLiteral ||
+          argument.kind === SyntaxKind.NoSubstitutionTemplateLiteral)
+      ) {
+        return argument.text;
+      }
+    }
+    return null;
+  }
+
+  isRecognizedContextBridgeUse(identifier, entry) {
+    const parent = identifier.parent;
+    if (!parent) return false;
+    // The `require("electron")` destructuring binds the name once.
+    if (parent.kind === SyntaxKind.BindingElement) return true;
+    if (
+      parent.kind !== SyntaxKind.PropertyAccessExpression &&
+      parent.kind !== SyntaxKind.ElementAccessExpression
+    ) {
+      return false;
+    }
+    if (
+      !parent.expression ||
+      parent.expression.kind !== SyntaxKind.Identifier ||
+      parent.expression.text !== "contextBridge" ||
+      this.memberName(parent) !== "exposeInMainWorld"
+    ) {
+      return false;
+    }
+    const call = parent.parent;
+    if (!call || call.kind !== SyntaxKind.CallExpression) return false;
+    const callee = unwrap(call.expression);
+    return (
+      callee.kind === parent.kind && callee.getStart(entry.root) === parent.getStart(entry.root)
+    );
   }
 
   pageKindValues(condition, entry) {
@@ -359,12 +408,12 @@ class BridgeContract {
   exposeCall(call, entry) {
     const callee = unwrap(call.expression);
     if (
-      callee.kind !== SyntaxKind.PropertyAccessExpression ||
+      (callee.kind !== SyntaxKind.PropertyAccessExpression &&
+        callee.kind !== SyntaxKind.ElementAccessExpression) ||
       !callee.expression ||
       callee.expression.kind !== SyntaxKind.Identifier ||
       callee.expression.text !== "contextBridge" ||
-      !callee.name ||
-      callee.name.text !== "exposeInMainWorld"
+      this.memberName(callee) !== "exposeInMainWorld"
     ) {
       this.fail(entry, call, "unrecognized exposeInMainWorld call");
     }
@@ -436,7 +485,10 @@ class CodeResolver {
     const codes = new Set();
     const walk = (node) => {
       if (node.kind === SyntaxKind.ObjectLiteralExpression) {
-        this.scanObject(node, codes);
+        if (!this.isObjectAssignArgument(node)) this.scanObject(node, codes);
+      }
+      if (node.kind === SyntaxKind.CallExpression && this.isObjectAssignCall(node)) {
+        this.scanObjectAssign(node, codes);
       }
       if (
         node.kind === SyntaxKind.BinaryExpression &&
@@ -453,6 +505,104 @@ class CodeResolver {
     };
     walk(this.entry.root);
     return codes;
+  }
+
+  isObjectAssignCall(call) {
+    const callee = unwrap(call.expression);
+    return (
+      callee.kind === SyntaxKind.PropertyAccessExpression &&
+      callee.expression &&
+      callee.expression.kind === SyntaxKind.Identifier &&
+      callee.expression.text === "Object" &&
+      callee.name &&
+      callee.name.text === "assign"
+    );
+  }
+
+  isObjectAssignArgument(object) {
+    let current = object;
+    while (current.parent && UNWRAP_KINDS.has(current.parent.kind)) current = current.parent;
+    const call = current.parent;
+    if (!call || call.kind !== SyntaxKind.CallExpression || !this.isObjectAssignCall(call)) {
+      return false;
+    }
+    const start = object.getStart(this.entry.root);
+    return call.arguments.some((argument) => {
+      const candidate = unwrap(argument);
+      return (
+        candidate &&
+        candidate.kind === SyntaxKind.ObjectLiteralExpression &&
+        candidate.getStart(this.entry.root) === start
+      );
+    });
+  }
+
+  scanObjectAssign(call, codes) {
+    const args = call.arguments.map((argument) => unwrap(argument));
+    const hasBridgeResult = args.some(
+      (argument) =>
+        argument.kind === SyntaxKind.ObjectLiteralExpression &&
+        argument.properties.some((property) => {
+          const key = property.name ? nameOf(property.name) : null;
+          return key === "ok" || key === "warningCode";
+        }),
+    );
+    if (!hasBridgeResult) return;
+
+    let ok = null;
+    let okNode = null;
+    let codeValues = null;
+    for (const argument of args) {
+      if (argument.kind !== SyntaxKind.ObjectLiteralExpression) {
+        this.fail(argument, "Object.assign merges a bridge result with an unresolved argument");
+      }
+      const props = argument.properties;
+      let okProp = null;
+      let codeProp = null;
+      let warningProp = null;
+      props.forEach((property) => {
+        if (property.kind === SyntaxKind.SpreadAssignment) {
+          this.fail(property, "Object.assign bridge result uses spread");
+        }
+        if (property.name && property.name.kind === SyntaxKind.ComputedPropertyName) {
+          this.fail(property, "computed property name in an Object.assign bridge result");
+        }
+        const key = property.name ? nameOf(property.name) : null;
+        if (key === "ok") okProp = property;
+        if (key === "code") codeProp = property;
+        if (key === "warningCode") warningProp = property;
+        if (
+          (property.kind === SyntaxKind.MethodDeclaration ||
+            property.kind === SyntaxKind.GetAccessor ||
+            property.kind === SyntaxKind.SetAccessor) &&
+          (key === "code" || key === "warningCode")
+        ) {
+          this.fail(property, "method named code/warningCode");
+        }
+      });
+      const ctx = { scopeNode: enclosingFunction(argument) ?? this.entry.root };
+      if (warningProp) {
+        for (const value of this.resolveProperty(warningProp, ctx)) codes.add(value);
+      }
+      if (okProp) {
+        const okValue =
+          okProp.kind === SyntaxKind.PropertyAssignment ? unwrap(okProp.initializer) : null;
+        if (okValue && okValue.kind === SyntaxKind.FalseKeyword) ok = false;
+        else if (okValue && okValue.kind === SyntaxKind.TrueKeyword) ok = true;
+        else ok = "unknown";
+        okNode = okProp;
+      }
+      if (codeProp) codeValues = this.resolveProperty(codeProp, ctx);
+    }
+    if (ok === "unknown") {
+      if (codeValues !== null) {
+        this.fail(okNode, "Object.assign bridge result has a dynamic `ok` with a code");
+      }
+      return;
+    }
+    if (ok === false && codeValues !== null) {
+      for (const value of codeValues) codes.add(value);
+    }
   }
 
   scanObject(object, codes) {

@@ -125,11 +125,48 @@ test("preload reader counts quoted keys and rejects spread or computed keys", ()
     ].join("\n"),
   );
   assert.deepEqual(branches.get("trusted"), { nehaDesktop: ["ok", "quoted-key"] });
+  const computed = contract.preloadExposuresFromSource(
+    "fixture-preload.js",
+    [
+      'if (pageKind === "trusted") {',
+      '  contextBridge.exposeInMainWorld("nehaDesktop", ({ ok: () => 1 }));',
+      '  contextBridge["exposeInMainWorld"]("extra", ({ secret: () => 2 }));',
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(computed.get("trusted"), {
+    nehaDesktop: ["ok"],
+    extra: ["secret"],
+  });
   assert.throws(
     () =>
       contract.preloadExposuresFromSource(
         "fixture-preload.js",
         'if (pageKind === "trusted") { contextBridge.exposeInMainWorld("nehaDesktop", ({ ...other, ok: () => 1 })); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.preloadExposuresFromSource(
+        "fixture-preload.js",
+        'if (pageKind === "trusted") { contextBridge[key]("extra", ({ secret: () => 1 })); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.preloadExposuresFromSource(
+        "fixture-preload.js",
+        'if (pageKind === "trusted") { contextBridge.exposeInIsolatedWorld("extra", ({ secret: () => 1 })); }',
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.preloadExposuresFromSource(
+        "fixture-preload.js",
+        'const expose = contextBridge.exposeInMainWorld; if (pageKind === "trusted") { expose("nehaDesktop", ({ ok: () => 1 })); }',
       ),
     ContractSyntaxError,
   );
@@ -223,6 +260,12 @@ test("code reader follows templates, static literals, and resolved dynamic codes
     "function build(started) { return { ok: true, code: started.code }; }",
   );
   assert.deepEqual([...pairingCode], []);
+
+  const assigned = contract.bridgeCodesFromSource(
+    "fixture.js",
+    'function build() { return Object.assign({ ok: false }, { code: "spaces.add.failed" }); }',
+  );
+  assert.deepEqual([...assigned], ["spaces.add.failed"]);
 });
 
 test("code reader fails closed on interpolated, dynamic, or overriding codes", () => {
@@ -231,6 +274,30 @@ test("code reader fails closed on interpolated, dynamic, or overriding codes", (
       contract.bridgeCodesFromSource(
         "fixture.js",
         `function build(part) { return { ok: false, code: \`spaces.\${part}.failed\` }; }`,
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        "function build(code) { return Object.assign({ ok: false }, { code }); }",
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        "function build(extra) { return Object.assign({ ok: false }, extra); }",
+      ),
+    ContractSyntaxError,
+  );
+  assert.throws(
+    () =>
+      contract.bridgeCodesFromSource(
+        "fixture.js",
+        "function build(extra) { return Object.assign({ ok: false }, { ...extra }); }",
       ),
     ContractSyntaxError,
   );
