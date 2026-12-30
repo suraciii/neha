@@ -1003,7 +1003,20 @@ async fn serve_viewer(
                             bytes_to_computer =
                                 bytes_to_computer.saturating_add(bytes.len() as u64);
                         }
-                        _ => {
+                        Ok(Err(_)) => {
+                            // `serve_screen_line` dropped `from_viewer` concurrently
+                            // on picture EOF before `PictureClosed` was polled: arm
+                            // the grace window instead of turning an incoming
+                            // `ScreenFailed` into a `write_timeout`.
+                            if !picture_closed_pending {
+                                picture_closed_pending = true;
+                                picture_closed_deadline
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + PICTURE_CLOSED_GRACE);
+                            }
+                            continue;
+                        }
+                        Err(_) => {
                             end_reason = "write_timeout";
                             break;
                         }
