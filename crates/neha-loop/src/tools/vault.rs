@@ -172,10 +172,10 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: REQUEST_CREDENTIAL.to_owned(),
-            description: "Ask the acting User for a credential or one-off secure input (password, \
-                          token, or OTP). Secrets never enter this conversation. Use a built-in \
-                          `template` or custom `schema` (not both); `defaults` pre-fills public \
-                          fields; set `ephemeral_only: true` for one-time codes."
+            description: "Ask the acting User for a credential, contact details, or one-off \
+                          secure input. Use `contact` for plain contact info, another built-in \
+                          `template`, or custom `schema` (not both); `defaults` pre-fills public \
+                          fields; `ephemeral_only: true` is for one-time codes."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -208,7 +208,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     "template": {
                         "type": "string",
                         "enum": ["secret", "ssh", "login", "database", "contact", "card", "custom"],
-                        "description": "A built-in entry shape; omit it for a single secret value."
+                        "description": "A built-in entry shape; use `contact` for plain contact details (name, phone, email, address), or omit it for a single secret value."
                     },
                     "schema": {
                         "type": "object",
@@ -244,7 +244,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                                         },
                                         "x-secret": {
                                             "type": "boolean",
-                                            "description": "Mark secret fields (including OTP codes) true so their values never enter this conversation."
+                                            "description": "Set true ONLY for values whose exposure risks misuse or loss: passwords, tokens, API keys, private keys, OTP codes, payment card numbers/CVV, and government ID numbers (such as national ID or passport). Leave false (default) for ordinary readable details such as name, phone number, email, address, username, or site URL so the User types them in plain text and you can read and reuse them."
                                         }
                                     },
                                     "required": ["key", "title", "type"],
@@ -261,7 +261,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "defaults": {
                         "type": "object",
-                        "description": "Prefilled values for known non-secret fields (such as site URL or email), keyed by property name."
+                        "description": "Prefilled values for known non-secret fields (such as site URL, name, phone, or email the User already shared), keyed by property name."
                     }
                 },
                 "required": ["label", "purpose"],

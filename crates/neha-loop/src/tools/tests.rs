@@ -3361,6 +3361,24 @@ fn the_vault_request_schema_advertises_its_shapes() {
             .is_some_and(|d| d.contains("OTP")),
         "x-secret schema documents marking OTP/secret fields"
     );
+    assert!(
+        properties["template"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("contact") && d.contains("phone")),
+        "template schema steers plain contact details to the contact template"
+    );
+    assert!(
+        field["properties"]["x-secret"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("Leave false") && d.contains("government ID")),
+        "x-secret schema separates ordinary readable details from secrets and IDs"
+    );
+    assert!(
+        properties["defaults"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("name") && d.contains("phone")),
+        "defaults schema names ordinary readable prefill examples"
+    );
     assert_eq!(
         spec.parameters["required"],
         serde_json::json!(["label", "purpose"]),

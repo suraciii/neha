@@ -436,8 +436,8 @@ export function vaultValidationErrors(
       errors.exp_month = t("vault.card.error.expiry");
     }
   }
-  // A Vault entry holds a credential, so it must carry at least one secret.
-  // Name the first secret field so the error sits on a control.
+  // A form that declares secret fields needs at least one filled secret;
+  // name the first secret field so the error sits on a control.
   if (secretKeys.length > 0 && secretKeys.every((key) => isBlank(secrets[key]))) {
     const first = secretKeys[0];
     if (first !== undefined && errors[first] === undefined) {
@@ -821,7 +821,7 @@ export interface VaultFillField {
   title: string;
 }
 
-/** The fields of a login, payment card, or contact entry a controlled screen can fill. */
+/** The fields of a login, payment card, contact, or custom entry a controlled screen can fill. */
 export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
   if (entry.template === "card") {
     const values = entry.values ?? {};
@@ -849,18 +849,37 @@ export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
       })
       .map((field) => ({ key: field.key, title: field.title }));
   }
+  if (entry.template === "custom") {
+    const schema = vaultEntrySchema(entry);
+    if (!schema) return [];
+    const values = entry.values ?? {};
+    return schema.fields
+      .filter((field) => {
+        if (!isScreenFillableField(field)) return false;
+        if (isSecretField(field)) return true;
+        const value = values[field.key];
+        if (field.type === "string") return typeof value === "string" && value.trim() !== "";
+        return typeof value === "number" && Number.isFinite(value);
+      })
+      .map((field) => ({ key: field.key, title: field.title }));
+  }
   if (entry.template !== "login") return [];
   const schema = vaultEntrySchema(entry);
   if (!schema) return [];
   return schema.fields
-    .filter(
-      (field) =>
-        (field.type === "string" && !isMultilineField(field)) ||
-        field.type === "number" ||
-        field.type === "integer",
-    )
+    .filter(isScreenFillableField)
     .map((field) => ({ key: field.key, title: field.title }))
     .sort((left, right) => fillFieldOrder(left) - fillFieldOrder(right));
+}
+
+// The Space injects only single-line strings and numbers into a controlled
+// screen: multiline strings and booleans are refused.
+function isScreenFillableField(field: VaultFieldSpec): boolean {
+  return (
+    (field.type === "string" && !isMultilineField(field)) ||
+    field.type === "number" ||
+    field.type === "integer"
+  );
 }
 
 // The order a picker offers the common sign-in fields: the username first, the
@@ -872,7 +891,7 @@ function fillFieldOrder(field: VaultFillField): number {
   return 2;
 }
 
-/** The saved login entries that have at least one field a screen can fill. */
+/** The saved entries that have at least one field a screen can fill. */
 export function vaultFillEntries(entries: readonly VaultEntry[] | undefined): VaultEntry[] {
   if (!entries || entries.length === 0) return [];
   return entries.filter((entry) => entry.readable !== false && vaultFillFields(entry).length > 0);

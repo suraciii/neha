@@ -532,4 +532,100 @@ describe("CredentialCard", () => {
     expect(dialog.textContent).toContain("保存并提供");
     expect(dialog.textContent).toContain("拒绝提供");
   });
+
+  it("tells the truth about mixed and public-only forms when saving, using once, or replacing", () => {
+    const mixedSchema: VaultSchema = {
+      type: "object",
+      fields: [
+        { key: "name", title: "Name", type: "string", format: null },
+        { key: "id_number", title: "ID number", type: "string", format: null, "x-secret": true },
+      ],
+      required: ["name", "id_number"],
+    };
+    const publicSchema: VaultSchema = {
+      type: "object",
+      fields: [
+        { key: "contact", title: "Contact", type: "string", format: null },
+        { key: "phone", title: "Phone", type: "string", format: null },
+      ],
+      required: ["contact"],
+    };
+    const mixed = structuredRequest({
+      request: "v-mixed",
+      name: "patient",
+      label: "Patient details",
+      template: "custom",
+      schema: mixedSchema,
+      defaults: {},
+    });
+    const mixedScreen = card(mixed);
+    const mixedDialog = openDialog(mixedScreen);
+    const mixedSave = control<HTMLInputElement>(mixedDialog, 'input[name="vault_save"]');
+    expect(mixedSave.closest("label")?.textContent).toBe("Save to your Vault");
+    expect(control(mixedDialog, ".credential__save-hint").textContent).toBe(
+      "Locked fields stay encrypted and hidden from Scout. Other fields can be read and reused by Scout until you edit or revoke access in the Vault.",
+    );
+    flush(() => fireEvent.click(mixedSave));
+    expect(control(mixedDialog, ".credential__save-hint").textContent).toBe(
+      "Used for this Run only and not saved. Locked fields stay hidden from Chat; other fields are readable by Scout for this Run only.",
+    );
+    mixedScreen.unmount();
+
+    const publicRequest = structuredRequest({
+      request: "v-contact",
+      name: "ada",
+      label: "Contact details",
+      template: "contact",
+      schema: publicSchema,
+      defaults: {},
+    });
+    const publicScreen = card(publicRequest);
+    const publicDialog = openDialog(publicScreen);
+    expect(control(publicDialog, ".credential__save-hint").textContent).toBe(
+      "Saved as readable details without encryption. Only Scout can read them, and you can edit or remove them in the Vault.",
+    );
+    expect(
+      control<HTMLInputElement>(publicDialog, 'input[name="vault_save"]').closest("label")
+        ?.textContent,
+    ).toBe("Save to your Vault");
+    flush(() =>
+      fireEvent.click(control<HTMLInputElement>(publicDialog, 'input[name="vault_save"]')),
+    );
+    expect(control(publicDialog, ".credential__save-hint").textContent).toBe(
+      "Used for this Run only and not saved. Readable by Scout for this Run only.",
+    );
+    publicScreen.unmount();
+
+    const ephemeralMixed = card({ ...mixed, request: "v-ephemeral", ephemeral_only: true });
+    const ephemeralMixedDialog = openDialog(ephemeralMixed);
+    expect(ephemeralMixedDialog.querySelector('input[name="vault_save"]')).toBeNull();
+    expect(control(ephemeralMixedDialog, ".credential__warning").textContent).toBe(
+      "Used for this Run only and not saved. Locked fields stay hidden from Chat; other fields are readable by Scout for this Run only.",
+    );
+    ephemeralMixed.unmount();
+
+    const ephemeralLegacy = card({ ...legacy, request: "v-legacy-once", ephemeral_only: true });
+    const ephemeralLegacyDialog = openDialog(ephemeralLegacy);
+    expect(control(ephemeralLegacyDialog, ".credential__warning").textContent).toBe(
+      "Used for this Run only. Nothing is saved or shown in Chat.",
+    );
+    ephemeralLegacy.unmount();
+
+    const replacingPublic = structuredRequest({
+      request: "v-replace",
+      name: "ada",
+      label: "Contact details",
+      template: "contact",
+      schema: publicSchema,
+      defaults: {},
+      replace: "e1",
+    });
+    const replacingScreen = card(replacingPublic, [entry({ entry: "e1", name: "ada" })]);
+    const replacingDialog = openDialog(replacingScreen);
+    expect(replacingDialog.querySelector('input[name="vault_save"]')).toBeNull();
+    expect(control(replacingDialog, ".credential__warning").textContent).toBe(
+      "Saved as readable details without encryption. Only Scout can read them, and you can edit or remove them in the Vault.",
+    );
+    replacingScreen.unmount();
+  });
 });

@@ -3107,7 +3107,7 @@ describe("the screen's Vault picker lifecycle", () => {
     fireEvent.input(filter, { target: { value: "nothing-matches" } });
     flush();
     expect(picker()?.querySelector(".screen__vault-empty")?.textContent).toBe(
-      "No saved login matches.",
+      "No saved entry matches.",
     );
 
     // The parent's loaded list replaces the panel's own entries.

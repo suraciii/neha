@@ -563,7 +563,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(row(view, "Deploy hook")).toBeTruthy());
   });
 
-  it("refuses a custom schema that breaks the field rules", async () => {
+  it("saves a public-only custom schema and refuses a broken key", async () => {
     space.vaultEntries = [];
     const view = await openVault();
     await waitFor(() =>
@@ -591,11 +591,16 @@ describe("App Vault workspace", () => {
 
     typed(create, "vault_custom_key_1", "bad_key");
     submitPage(view);
-    await waitFor(() => expect(create.textContent).toContain("Declare at least one secret field."));
-    expect(space.vaultSets).toEqual([]);
-    // The page stays open with the rows to fix; it does not write a broken
-    // schema and it does not drop the User's work.
-    expect(create.querySelector('[name="vault_custom_key_2"]')).toBeTruthy();
+    await waitFor(() => expect(space.vaultSets).toHaveLength(1));
+    const sent = space.vaultSets[0]!;
+    expect(sent.template).toBe("custom");
+    expect(sent.schema?.fields).toEqual([
+      { key: "bad_key", title: "Bad key", type: "string" },
+      { key: "endpoint", title: "Endpoint", type: "string" },
+    ]);
+    expect(sent.secrets ?? {}).toEqual({});
+    expect(sent.values ?? {}).toEqual({});
+    await waitFor(() => expect(row(view, "Broken credential")).toBeTruthy());
   });
 
   it("searches label, name, hint, and readable values", async () => {
