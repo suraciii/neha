@@ -1361,7 +1361,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ? [...(chatState.groupApprovals[chatState.activeGroup.id] ?? [])]
         : [],
       activities: Object.values(groupActivities()),
-      groupWaitingOn: chatState.activeGroup ? groupWaitingOn(chatState.activeGroup) : undefined,
       computer: chatState.activeComputer,
       messages: [...chatState.messages],
       detachedMessageIds: [...chatState.detachedMessageIds],
@@ -2032,7 +2031,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerUpdates,
     groupProgress,
     groupStates,
-    groupWaitingOn,
     shownActivities,
     shownActivity,
     waitingBots,
@@ -2365,7 +2363,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     grantReadFolder,
     groupProgress,
     groupStates,
-    groupWaitingOn,
     handleRecordEvent: (event: RecordEvent) => record().handleRecordEvent(event),
     invalidateBotReads,
     loadVendors,

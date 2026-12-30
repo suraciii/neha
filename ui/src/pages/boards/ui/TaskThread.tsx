@@ -1365,13 +1365,16 @@ export default function TaskThread(props: TaskThreadProps) {
                         approval={approval}
                         botName={botName(approval.bot)}
                         botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
+                        viewer={props.account.id}
                         waitingName={userName(approval.waiting_on)}
                         position={active() ? place() : undefined}
                         total={active() ? total() : undefined}
                         onNavigate={
                           active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
                         }
-                        canAnswer={canPost() && approval.can_answer === true}
+                        canAnswer={
+                          approval.can_answer === true && (approval.direct === true || canPost())
+                        }
                         pending={pending()}
                         draftEditable={draftEditable()}
                         onDecide={(card, allow, outgoingDraft) =>
@@ -1417,7 +1420,8 @@ export default function TaskThread(props: TaskThreadProps) {
                         question.input.text
                       }
                       viewer={props.account.id}
-                      canAnswer={canPost()}
+                      canAnswer={question.can_answer ?? canPost()}
+                      waitDirect={question.direct ?? question.acting === props.account.id}
                       actingName={userName(question.acting)}
                       pending={busyQuestion() === question.question}
                       readOnly={archived()}

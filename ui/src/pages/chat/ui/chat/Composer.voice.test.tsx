@@ -200,7 +200,6 @@ function mount(
         queue: null,
         waiting: null,
         waitingRun: null,
-        groupWaitingOn: null,
       } as Parameters<typeof createChatStatus>[0],
       identity,
     );

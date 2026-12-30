@@ -111,6 +111,9 @@ describe("Group Thread directory", () => {
         onOpen={() => {}}
         accountId="u1"
         drafts={{ t3: "Unsent reply" }}
+        waitingByThread={
+          new Map([["t1", { prompt: "Approval needed", bot: "b1", kind: "approval" as const }]])
+        }
         {...extra}
       />
     ));
@@ -188,7 +191,12 @@ describe("Group Thread directory", () => {
     const chips = view
       .getAllByRole("button")
       .filter((button) => button.hasAttribute("aria-pressed"));
-    expect(chips.map((chip) => chip.textContent)).toEqual(["All3", "Waiting1", "Mine1", "Drafts1"]);
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      "All3",
+      "Waiting on you1",
+      "Mine1",
+      "Drafts1",
+    ]);
     const markAll = view.getByRole("button", { name: "Mark all read" });
     expect(chips[chips.length - 1]?.nextElementSibling).toBe(markAll);
   });
@@ -245,6 +253,9 @@ describe("Group Thread directory", () => {
         },
       },
       codingThread: (thread) => (thread === "runningD" ? { running: 2, bot: "b1" } : null),
+      waitingByThread: new Map([
+        ["waitingF", { prompt: "Approval needed", bot: "b1", kind: "approval" as const }],
+      ]),
       tasks: [
         {
           task: "tk-failed",
@@ -307,9 +318,9 @@ describe("Group Thread directory", () => {
       users,
       bots,
       waitingByThread: new Map([
-        ["waitPrompt", { prompt: "Ship the release?", bot: "b1" }],
-        ["waitFallback", { prompt: "", bot: "b1" }],
-        ["waitShort", { prompt: "", bot: null }],
+        ["waitPrompt", { prompt: "Ship the release?", bot: "b1", kind: "approval" }],
+        ["waitFallback", { prompt: "", bot: "b1", kind: "question" }],
+        ["waitShort", { prompt: "", bot: null, kind: "credential" }],
       ]),
       tasks: [
         {
@@ -346,7 +357,7 @@ describe("Group Thread directory", () => {
     expect(fallbackRow?.textContent).toContain("Approval needed");
 
     const shortRow = matching(view, "Wait short");
-    expect(shortRow?.textContent).toContain("Waiting");
+    expect(shortRow?.textContent).toContain("Credential needed");
 
     const trackedRow = matching(view, "Ship login polish");
     expect(trackedRow?.textContent).toContain("Draft");
@@ -411,11 +422,11 @@ describe("Group Thread directory", () => {
       />
     ));
     const rows = rowButtons(view);
-    expect(rows[0]?.textContent).toContain("Ship login polish");
-    expect(rows[0]?.textContent).toContain("Draft");
-    expect(rows[1]?.textContent).toContain("Someone else's");
-    expect(rows[1]?.textContent).not.toContain("Dropped idea");
-    expect(rows[1]?.textContent).not.toContain("Canceled");
+    const tracked = rows.find((row) => row.textContent?.includes("Ship login polish"));
+    expect(tracked?.textContent).toContain("Draft");
+    const other = rows.find((row) => row.textContent?.includes("Someone else's"));
+    expect(other?.textContent).not.toContain("Dropped idea");
+    expect(other?.textContent).not.toContain("Canceled");
   });
 
   it("resets the filter when switching Groups while preserving it for updates to the same Group", () => {
@@ -433,6 +444,9 @@ describe("Group Thread directory", () => {
         onOpen={() => {}}
         accountId="u1"
         drafts={{ t3: "Unsent reply" }}
+        waitingByThread={
+          new Map([["t1", { prompt: "Approval needed", bot: "b1", kind: "approval" as const }]])
+        }
       />
     ));
     const chip = (name: string) => {

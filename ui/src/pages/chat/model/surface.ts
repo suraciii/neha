@@ -229,7 +229,6 @@ export interface ChatPageSurface {
     stopped: Accessor<RunActivity | null>;
     shown: Accessor<RunActivity | null>;
     activities: ChatRuntime["shownActivities"];
-    groupWaitingOn: Accessor<string | null | undefined>;
     waiting: Accessor<RunWait | null>;
     waitingRun: Accessor<string | null>;
     // The Space predates attention_list, so Question eligibility falls back to
@@ -396,8 +395,6 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       stopped: runtime.stoppedActivity,
       shown: runtime.shownActivity,
       activities: runtime.shownActivities,
-      groupWaitingOn: () =>
-        deps.chat.activeGroup === null ? undefined : runtime.groupWaitingOn(deps.chat.activeGroup),
       waiting: runtime.waitingOf,
       waitingRun: runtime.waitingRunOf,
       attentionUnsupported: runtime.attentionUnsupported,

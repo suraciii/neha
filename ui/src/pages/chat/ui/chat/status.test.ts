@@ -33,7 +33,6 @@ function statusOf(approvals: Approval[]) {
     queue: null,
     waiting: null,
     waitingRun: null,
-    groupWaitingOn: null,
   };
   return createChatStatus(
     props as unknown as Parameters<typeof createChatStatus>[0],

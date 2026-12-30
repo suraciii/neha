@@ -187,7 +187,20 @@ expired?: boolean,
 /**
  * Whether this viewer may answer the waiting Approval.
  */
-can_answer: boolean, };
+can_answer: boolean,
+/**
+ * Whether this viewer is the direct (L1) responder for the Approval.
+ *
+ * A direct responder is the Acting User, the Local Computer's owner, a
+ * Space management approver, or a Group/Board writer who inherits an
+ * orphaned Approval after its Acting User lost the right to answer.
+ */
+direct?: boolean,
+/**
+ * Whether only the owner of the Local Computer the action touches may
+ * answer it. Derived for the reader-safe L3 notice.
+ */
+owner_only?: boolean, };
 
 /**
  * One effective approval exception for a User.

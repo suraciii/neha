@@ -716,10 +716,6 @@ export default function ChatPage(props: ChatPageProps) {
             () => page.run.activities(),
             (values) => values.activities.filter((entry): entry is RunActivity => entry !== null),
           );
-          const groupWaitingOn = shown(
-            () => page.run.groupWaitingOn(),
-            (values) => values.groupWaitingOn,
-          );
           const computer = shown(
             () => chat.activeComputer,
             (values) => values.computer,
@@ -1007,7 +1003,6 @@ export default function ChatPage(props: ChatPageProps) {
               chat: openChat,
               group,
               bots: () => chat.bots,
-              groupWaitingOn,
               threadRequest: () => (retiring() ? null : threadRequest()),
               onClearThreadRequest: clearThreadRequest,
               groupMembersRequest,

@@ -28,7 +28,6 @@ export interface FrozenChat {
   group: Group | null;
   groupApprovals: GroupApproval[];
   activities: (RunActivity | null)[];
-  groupWaitingOn: string | null | undefined;
   computer: Computer | null;
   messages: Message[];
   detachedMessageIds: string[];

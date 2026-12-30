@@ -583,11 +583,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.view.waitingByThread ??
       waitingByThread({
         group: chat.team.group(),
-        accountId: chat.workspace.account().id,
         messages: chat.session.messages(),
-        questions: chat.session.questions(),
-        groupApprovals: chat.session.groupApprovals(),
-        credentials: chat.session.credentials(),
+        entries: chat.workspace.attentionEntries() ?? [],
       }),
   );
   // Only the Group's main Stream carries the outside-avatar reading layout.
@@ -913,12 +910,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
+            viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             position={props.timeline.position()}
             total={props.status.waiting().length}
             onNavigate={(step) => props.timeline.show(step)}
             canAnswer={
-              card().can_answer && canPostGroup(chat.team.group(), chat.workspace.account())
+              card().can_answer === true &&
+              (card().direct === true || canPostGroup(chat.team.group(), chat.workspace.account()))
             }
             pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
@@ -1353,11 +1352,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // reader as the acting member.
   const canAnswerQuestion = (question: QuestionView): boolean => {
     const group = chat.team.group();
-    if (!group) return question.acting === chat.workspace.account().id;
+    if (!group) {
+      return question.can_answer ?? question.acting === chat.workspace.account().id;
+    }
     const answerable = chat.session.answerableQuestions();
     return (
-      canPostGroup(group, chat.workspace.account()) &&
-      (answerable === undefined || answerable[question.question] !== undefined)
+      question.can_answer ??
+      (canPostGroup(group, chat.workspace.account()) &&
+        (answerable === undefined || answerable[question.question] !== undefined))
     );
   };
 
@@ -1592,6 +1594,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             <ControlRequestCard
               botName={props.status.botName()}
               botPicture={chat.team.bot()?.picture ?? undefined}
+              waitId={card().request ?? card().run}
               text={card().text}
               accepted={card().accepted}
               pending={chat.session.controlRequestPending()}

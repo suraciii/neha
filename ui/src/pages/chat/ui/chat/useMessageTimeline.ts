@@ -445,7 +445,8 @@ export function createMessageTimeline(
         const card =
           findAttribute("data-approval", wanted) ??
           findAttribute("data-request", wanted) ??
-          findAttribute("data-question", wanted);
+          findAttribute("data-question", wanted) ??
+          findAttribute("data-wait-card", wanted);
         if (!card) {
           props.onFocused();
           return;

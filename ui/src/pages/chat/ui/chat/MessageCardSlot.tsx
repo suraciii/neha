@@ -65,6 +65,7 @@ export default function MessageCardSlot(props: {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
+            viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             draftEditable={draftEditable()}
           />

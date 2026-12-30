@@ -1182,6 +1182,24 @@
 
   /* A notification opens the Chat at its Card, which takes focus: the ring says
      which Card the User landed on. */
+  .request__notice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
+    color: var(--ink-3);
+    font: 400 var(--text-sm) / 20px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+
+  .request__notice--cover {
+    color: var(--ink-2);
+  }
+
+  .request__notice .icon {
+    margin-top: 3px;
+  }
+
   @media (forced-colors: none) {
     .approval:focus-visible {
       box-shadow: var(--focus-ring);

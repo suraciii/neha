@@ -800,6 +800,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               class="approval approval--settled"
               aria-live="polite"
               data-approval={props.approval.approval}
+              data-wait-card={props.approval.approval}
               tabindex={-1}
             >
               <div class="approval__settled-row">
@@ -879,6 +880,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             class="approval"
             aria-live="polite"
             data-approval={props.approval.approval}
+            data-wait-card={props.approval.approval}
             tabindex={-1}
           >
             <header class="approval__head">
@@ -1059,6 +1061,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           class="approval approval--draft"
           aria-live="polite"
           data-approval={props.approval.approval}
+          data-wait-card={props.approval.approval}
           tabindex={-1}
         >
           <OutgoingDraftCard

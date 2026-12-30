@@ -1584,6 +1584,7 @@ async fn an_approval_names_its_chat_and_card() {
 #[tokio::test]
 async fn a_group_question_notices_its_acting_member() {
     let (mut state, user, bot, chat, run) = state();
+    let other = Id::new();
     state.chats.clear();
     let source_id = state.runs[&run].message;
     let mut source = state
@@ -1596,6 +1597,24 @@ async fn a_group_question_notices_its_acting_member() {
     source.thread_id = Some(chat);
     set_messages(&mut state, [source]);
     state.runs.get_mut(&run).unwrap().reply = None;
+    state.users.insert(
+        user,
+        UserView {
+            id: user,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
+    state.users.insert(
+        other,
+        UserView {
+            id: other,
+            display_name: "Grace".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
     state.groups.insert(
         chat,
         neha_record::state::GroupView {
@@ -1604,12 +1623,26 @@ async fn a_group_question_notices_its_acting_member() {
             owner: user,
             name: "Team".to_owned(),
             created: Timestamp::UNIX_EPOCH,
-            members: vec![neha_record::state::GroupMemberView {
-                member: neha::record::GroupMemberRef::User { id: user },
-                added_by: None,
-                role: neha::record::GroupRole::Post,
-                subscription: None,
-            }],
+            members: vec![
+                neha_record::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: user },
+                    added_by: None,
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+                neha_record::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::Bot { id: bot },
+                    added_by: Some(user),
+                    role: neha::record::GroupRole::Post,
+                    subscription: Some(neha::record::GroupBotSubscription::Mentions),
+                },
+                neha_record::state::GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: other },
+                    added_by: Some(user),
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+            ],
             everyone: None,
             status: neha_record::state::ChatStatus::Idle,
             active_runs: Vec::new(),
@@ -1633,31 +1666,42 @@ async fn a_group_question_notices_its_acting_member() {
     )
     .await
     .unwrap();
+    push.subscribe(
+        other,
+        Id::new(),
+        "https://push.example.com/b".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
     let question = Id::new();
-    let notice = push
-        .notices(
-            &event(
-                EventKind::QuestionRequested,
-                user,
-                serde_json::json!({
-                    "question": question,
-                    "message": Id::new(),
-                    "run": run,
-                    "chat": chat,
-                    "bot": bot,
-                    "acting": user,
-                    "step": 1,
-                    "index": 0,
-                    "call": "call",
-                    "input": {"text": "Continue?"},
-                    "expires_at": null,
-                }),
-            ),
-            &state,
-        )
-        .into_iter()
-        .next()
-        .unwrap();
+    let notices = push.notices(
+        &event(
+            EventKind::QuestionRequested,
+            user,
+            serde_json::json!({
+                "question": question,
+                "message": Id::new(),
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": user,
+                "step": 1,
+                "index": 0,
+                "call": "call",
+                "input": {"text": "Continue?"},
+                "expires_at": null,
+            }),
+        ),
+        &state,
+    );
+    // The other Post member may cover the Question (L2) but never receives a
+    // push notification for it.
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, user);
+    let notice = &notices[0];
     assert_eq!(notice.kind, "question");
     assert_eq!(
         notice.url,

@@ -1193,19 +1193,27 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (host.isBoardConversation(question.chat)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    const own = question.acting === host.accountId();
+    const direct = question.direct ?? own;
+    // Only a direct (L1) responder enters the global attention identity.
     // A Group Question's request reaches every reader, but only the acting
-    // User owns the Run it waits on. Another member shows the Card and asks
-    // the Space whether they may answer; it never follows someone else's
-    // Run or derives a Group role rule.
-    if (question.acting !== host.accountId()) {
+    // User owns the Run it waits on; another direct reader (for example an
+    // Owner covering an orphaned Run) answers without following that Run.
+    if (direct) host.rememberAnswerable("questions", question.question, question.chat);
+    if (!own) {
       showQuestion(host.setChatState, question);
-      host.scheduler.queueAttentionRefresh();
+      if (
+        direct ||
+        host.isGroupConversation(question.chat) ||
+        host.isBoardConversation(question.chat)
+      ) {
+        host.scheduler.queueAttentionRefresh();
+      }
       return;
     }
     // The acting User's own request is answerable now. Only a Group or Board
     // needs the authoritative read to confirm it for the other readers; a
     // private Chat request would spend three reads to confirm what the event said.
-    host.rememberAnswerable("questions", question.question, question.chat);
     if (host.isGroupConversation(question.chat) || host.isBoardConversation(question.chat)) {
       host.scheduler.queueAttentionRefresh();
     }
@@ -1321,7 +1329,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const audience = approvalAudience(event);
     if (audience) {
       host.groups.showGroupApproval(audience);
-      if (audience.can_answer === true) {
+      if (audience.direct === true && audience.can_answer === true) {
         host.rememberAnswerable("approvals", audience.approval, audience.conversation);
       }
       if (host.isBoardConversation(audience.conversation)) {

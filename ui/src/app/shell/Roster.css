@@ -338,6 +338,36 @@
     background: var(--accent-soft);
   }
 
+  /* An L1 waiting Group row keeps its warm ink on --raised when selected or
+     hovered instead of stacking orange on the darker selected ground. */
+  @media (hover: hover) {
+    .roster__row--group.is-waiting:hover {
+      background: var(--raised);
+    }
+  }
+
+  .roster__row--group.is-waiting.is-active {
+    background: var(--raised);
+  }
+
+  .roster__row--group.is-waiting.is-active .bav {
+    --dot-cutout: var(--raised);
+  }
+
+  .roster__row--group.is-waiting.is-active .member-pictures {
+    --mp-ground: var(--raised);
+  }
+
+  .roster__row--group .member-pictures {
+    --mp-size: 32px;
+  }
+
+  @media (width <= 900px) {
+    .roster__row--group .member-pictures {
+      --mp-size: 40px;
+    }
+  }
+
   .roster__avatar {
     position: relative;
     display: grid;

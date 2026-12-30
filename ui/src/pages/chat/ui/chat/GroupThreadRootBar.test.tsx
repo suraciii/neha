@@ -44,7 +44,7 @@ function renderBar(options: {
   phone: boolean;
   thread: ThreadSummary;
   unread?: UnreadThreadSummary;
-  waiting?: { prompt: string; bot: string | null };
+  waiting?: { prompt: string; bot: string | null; kind: "approval" };
 }) {
   return render(() => (
     <GroupThreadRootBar
@@ -134,7 +134,7 @@ describe("GroupThreadRootBar state mark order", () => {
   });
 
   it("keeps the waiting order on both layouts", () => {
-    const waiting = { prompt: "Needs you", bot: "b1" };
+    const waiting = { prompt: "Needs you", bot: "b1", kind: "approval" as const };
     const desktop = renderBar({ phone: false, thread: summary("waiting"), waiting });
     expect(replyClasses(desktop)).toEqual([
       "group-thread-root__dot group-thread-root__dot--waiting",

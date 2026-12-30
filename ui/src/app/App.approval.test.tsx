@@ -494,17 +494,17 @@ describe("App with approvals", () => {
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(lines(view, ".approval__summary")).toEqual(["printf hi > a.txt"]);
     expect(lines(view, ".approval__caution")).toEqual([]);
-    expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your approval");
+    expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
 
     flush(() => setLocale("zh-CN"));
-    expect(header(view)).toContain("等待你的审批");
+    expect(header(view)).toContain("等你审批");
     expect(headline(view)).toBe("允许 Scout 使用这台电脑？");
     expect(buttons(view).map((button) => button.textContent)).toEqual(["仅允许这一次", "拒绝"]);
 
     // A granted approval lets the Run work again, and the live row says so.
     press(view, "仅允许这一次");
     await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("正在思考…"));
-    expect(header(view)).not.toContain("等待你的审批");
+    expect(header(view)).not.toContain("等你审批");
     expect(card(view)).toContain("已允许这一次");
   });
 
@@ -531,11 +531,11 @@ describe("App with approvals", () => {
       rule: null,
     });
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-    expect(header(view)).toContain("Waiting for your approval");
+    expect(header(view)).toContain("Approval needed");
 
     press(view, "Allow once");
     await waitFor(() => expect(card(view)).toContain("Allowed once"));
-    expect(header(view)).not.toContain("Waiting for your approval");
+    expect(header(view)).not.toContain("Approval needed");
 
     // The held read answers, and says nothing waits any more.
     space.releaseApprovals();
@@ -546,7 +546,7 @@ describe("App with approvals", () => {
     await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
     expect(card(view)).toContain("Allowed once");
-    expect(header(view)).not.toContain("Waiting for your approval");
+    expect(header(view)).not.toContain("Approval needed");
   });
 
   it("keeps the Chat waiting while another of its approvals still waits", async () => {
@@ -586,7 +586,7 @@ describe("App with approvals", () => {
     });
     const view = await openChat();
 
-    expect(header(view)).toContain("Waiting for your approval");
+    expect(header(view)).toContain("2 waiting for you");
     // One card at a time, and its place among the two that wait.
     expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
     expect(place(view)).toBe("1 of 2");
@@ -596,7 +596,7 @@ describe("App with approvals", () => {
     // waits for the second one.
     press(view, "Allow once");
     await waitFor(() => expect(card(view)).toContain("Allowed once"));
-    expect(header(view)).toContain("Waiting for your approval");
+    expect(header(view)).toContain("Approval needed");
     expect(view.container.querySelectorAll(".approval")).toHaveLength(2);
     // The answered approval leaves the attention list, and the roster row keeps
     // saying that the one that still waits waits.
@@ -674,7 +674,7 @@ describe("App with approvals", () => {
     waitingRun();
     const view = await openChat();
 
-    expect(header(view)).toContain("Waiting for your approval");
+    expect(header(view)).toContain("Approval needed");
     expect(lines(view, ".approval__summary")).toEqual(["printf hi > a.txt"]);
     // A waiting Run holds no place, so the composer names none.
     expect(view.container.querySelector(".composer__queue")).toBeNull();
@@ -684,13 +684,13 @@ describe("App with approvals", () => {
     await waitFor(() => expect(card(view)).toContain("Action denied"));
     await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
     expect(view.container.querySelector(".composer__send.composer__stop")).toBeTruthy();
-    expect(header(view)).not.toContain("Waiting for your approval");
+    expect(header(view)).not.toContain("Approval needed");
   });
 
   it("keeps waiting when a late answer about the record says the Run works", async () => {
     waitingRun();
     const view = await openChat();
-    expect(header(view)).toContain("Waiting for your approval");
+    expect(header(view)).toContain("Approval needed");
 
     // An answer read before the approval still says the Run is running.
     space.runs.r1 = { status: "running" };
@@ -698,13 +698,13 @@ describe("App with approvals", () => {
     record("neha.chat.compacted", { chat: "h1" });
     await waitFor(() => expect(space.runShows.length).toBeGreaterThan(shows));
     await flush();
-    expect(header(view)).toContain("Waiting for your approval");
+    expect(header(view)).toContain("Approval needed");
     expect(view.container.querySelector(".activity")).toBeNull();
 
     // Only the decision lets the Run work again.
     press(view, "Allow once");
     await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
-    expect(header(view)).not.toContain("Waiting for your approval");
+    expect(header(view)).not.toContain("Approval needed");
   });
 
   it("keeps what a live request says about a lasting rule", async () => {

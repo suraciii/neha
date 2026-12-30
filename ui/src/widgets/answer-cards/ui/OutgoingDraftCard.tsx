@@ -4,6 +4,7 @@ import { BotAvatar } from "@/entities/bot";
 import type { BotPicture, OutgoingDraft, OutgoingDraftValues } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  type ApprovalNoticeKind,
   normalizeOutgoingDraftValues,
   OUTGOING_DRAFT_ERROR_KEYS,
   outgoingDraftCopyText,
@@ -46,6 +47,9 @@ export interface OutgoingDraftCardProps {
   botPicture?: BotPicture | null;
   subagentTitle?: string | null;
   waitingName?: string;
+  // The state line a waiting draft shows: L2 cover, L3 read-only, or none for
+  // a direct (L1) reader. Undefined keeps the legacy waiting note.
+  noticeKind?: ApprovalNoticeKind | null;
   headerAction?: JSX.Element;
   onSend?: (values: OutgoingDraftValues) => void;
   onDecline?: () => void;
@@ -77,6 +81,21 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const waiting = () => !frozen();
   const canAnswerNow = () => props.canAnswer !== false && !props.unavailable;
   const editableNow = () => waiting() && canAnswerNow() && props.editable !== false;
+  const shownNotice = (): ApprovalNoticeKind | null => {
+    if (!waiting() || props.waitingName === undefined || props.unavailable) return null;
+    if (props.noticeKind !== undefined) {
+      if (props.noticeKind === null) return null;
+      if (props.noticeKind === "cover") return canAnswerNow() ? "cover" : null;
+      return !canAnswerNow() ? props.noticeKind : null;
+    }
+    return canAnswerNow() ? null : "waiting";
+  };
+  const noticeText = (kind: ApprovalNoticeKind, name: string) => {
+    if (kind === "cover") return t("group.approval.canCover", { name });
+    if (kind === "owner") return t("group.approval.waitingOwner", { name });
+    if (kind === "manager") return t("group.approval.waitingManager", { name });
+    return t("group.approval.waiting", { name });
+  };
 
   const finalValues = () => props.decidedValues ?? props.draft.values;
   const shownTo = () => (frozen() ? finalValues().to : to());
@@ -256,12 +275,18 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
         <p class="outgoing-draft__note">{t("outgoingDraft.expiredNote")}</p>
       </Show>
 
-      <Show
-        when={waiting() && !canAnswerNow() && props.waitingName !== undefined && !props.unavailable}
-      >
-        <p class="outgoing-draft__note" role="status">
-          {t("group.approval.waiting", { name: props.waitingName ?? "" })}
-        </p>
+      <Show when={shownNotice()}>
+        {(kind) => (
+          <p
+            class={`request__notice${kind() === "cover" ? " request__notice--cover" : ""}`}
+            role="status"
+          >
+            <Show when={kind() === "owner"}>
+              <Icon name="lock" size="sm" />
+            </Show>
+            {noticeText(kind(), props.waitingName ?? "")}
+          </p>
+        )}
       </Show>
       <Show when={props.unavailable}>
         <p class="outgoing-draft__note" role="status">

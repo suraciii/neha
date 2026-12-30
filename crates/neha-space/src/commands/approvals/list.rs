@@ -25,7 +25,7 @@ pub(crate) fn approval_cards_in(
         .map(|(view, audience)| {
             // A full card is answerable: a reader who lost access reads the
             // bounded projection instead, where `can_answer` says so.
-            if audience.waiting_on == account && audience.can_answer {
+            if audience.direct && audience.can_answer {
                 let mut view = state.approval_for_viewer(view, account);
                 view.thread = audience.thread;
                 serde_json::to_value(&view).map_err(json_error)
