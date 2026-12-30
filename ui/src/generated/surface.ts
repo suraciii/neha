@@ -202,6 +202,18 @@ prompt?: string,
  */
 prompt_source?: string,
 /**
+ * The label this turn's own process was started with, when any.
+ *
+ * Each turn carries its own label instead of borrowing the opened
+ * target's title; absent on older Spaces.
+ */
+label?: string,
+/**
+ * Whether this turn's command redirected the coding agent's output away
+ * from the process output, when the Space can tell.
+ */
+output_redirected?: boolean,
+/**
  * The agent's reply paragraphs, in order.
  */
 replies?: Array<string>,

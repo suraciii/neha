@@ -8,10 +8,13 @@
 //! process, never its Conversation, label, command, or working directory, and
 //! a Space Admin gets neither privilege from being an Admin.
 
+use futures_util::future::BoxFuture;
 use neha::coding_conversation::{
-    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, detect_coding_agent_command,
-    is_safe_session_id,
+    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, command_redirects_output,
+    detect_coding_agent_command, is_safe_session_id, sanitize_turn_prompt,
 };
+use neha::coding_transcript::CodingTranscriptSlice;
+use neha::computer::CODING_TRANSCRIPT_CAPABILITY;
 use neha::id::Id;
 use neha::surface::{
     BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,
@@ -50,6 +53,16 @@ const REDACTION_RULES_WITHHELD: &str =
 
 /// The most earlier turns one stitched conversation carries.
 const MAX_HISTORY_TURNS: usize = 20;
+
+/// How far before a turn's start and after its exit a historical slice may
+/// reach, absorbing clock and transcript-write skew around the process edges.
+const BACKFILL_WINDOW_BEFORE_MS: i64 = 5_000;
+const BACKFILL_WINDOW_AFTER_MS: i64 = 10_000;
+
+/// A superseded attempt that ran at most this long and was retried within the
+/// next two minutes with the same title or input is a quick failed retry.
+const QUICK_RETRY_MAX_DURATION_MS: i64 = 15_000;
+const QUICK_RETRY_MAX_GAP_MS: i64 = 120_000;
 
 /// How long a person's stop waits to read the conversation it is ending.
 ///
@@ -232,6 +245,20 @@ async fn inspect_conversation(
     account: Id,
     row: &BackgroundProcessRow,
 ) -> Result<Outcome, ApiError> {
+    inspect_conversation_with_source(context, account, row, &ComputerTranscriptSource).await
+}
+
+/// Reads one coding agent's natural-language conversation through one
+/// transcript-slice source.
+///
+/// Tests substitute a scripted source to drive the backfill orchestration
+/// without a live Computer; production uses [`ComputerTranscriptSource`].
+pub(crate) async fn inspect_conversation_with_source(
+    context: &ComputersEnv<'_>,
+    account: Id,
+    row: &BackgroundProcessRow,
+    source: &dyn TranscriptSliceSource,
+) -> Result<Outcome, ApiError> {
     let kind = row_agent_kind(row).ok_or_else(|| {
         ApiError::invalid_argument("this background process does not run a recognized coding agent")
     })?;
@@ -246,9 +273,7 @@ async fn inspect_conversation(
             .and_then(decode_snapshot)
     {
         let scrubber = resolve_snapshot_scrubber(context, row).await?;
-        let mut turn = scrub_turn(&stored, &scrubber);
-        clear_transient_live_fields(&mut turn);
-        target = Some(fit_turn(turn));
+        target = Some(sanitized_snapshot_turn(kind, row, &stored, &scrubber));
         target_scrubber = Some(scrubber);
         used_snapshot = true;
     }
@@ -286,6 +311,7 @@ async fn inspect_conversation(
                 .map_err(|_| ApiError::redaction_unavailable(withheld))?,
         };
         let mut turn = scrub_turn(&turn, &scrubber);
+        sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
         if exited {
             clear_transient_live_fields(&mut turn);
             // A person's stop is the reason the exit path recorded. The answer
@@ -325,23 +351,20 @@ async fn inspect_conversation(
         target = Some(turn);
         target_scrubber = Some(scrubber);
     }
-    let target = target.expect("the conversation path resolved a target turn");
-    let scrubber = target_scrubber.expect("the conversation path resolved a scrubber");
+    let mut target = target.expect("the conversation path resolved a target turn");
+    let target_scrubber = target_scrubber.expect("the conversation path resolved a scrubber");
     let effective_agent_session_id = target
         .agent_session_id
         .clone()
         .or_else(|| {
             row.agent_session_id
                 .as_deref()
-                .map(|session_id| scrubber.text(session_id))
+                .map(|session_id| target_scrubber.text(session_id))
         })
         .filter(|session_id| is_safe_session_id(session_id));
     let mut truncated = target.truncated;
-    let mut ordered: Vec<(i64, String, BackgroundProcessConversationTurn)> = vec![(
-        row.created_at,
-        row.session_id.clone(),
-        conversation_turn(row, target.clone()),
-    )];
+    let mut target_row = row.clone();
+    let mut history_turns: Vec<(BackgroundProcessRow, CodingConversationTurn)> = Vec::new();
     if let Some(session_id) = effective_agent_session_id.as_deref() {
         let rows = context
             .core
@@ -362,13 +385,107 @@ async fn inspect_conversation(
         // Two extra rows past the history budget let the chain walk see past
         // the turns it keeps, so a chain that reaches the window's old edge
         // can still tell that an earlier turn was omitted.
-        let (history, overflow) = stitched_history(row, kind, rows, MAX_HISTORY_TURNS + 2);
-        truncated |= overflow;
+        let (mut chain, chain_truncated) =
+            stitched_chain(&target_row, kind, rows, MAX_HISTORY_TURNS + 2);
+        truncated |= chain_truncated;
+        let has_history_rows = chain
+            .iter()
+            .any(|candidate| candidate.session_id != target_row.session_id);
+        let mut history_scrubber: Option<Scrubbed> = used_snapshot.then(|| target_scrubber.clone());
+        if exited {
+            let target_needs = used_snapshot && snapshot_needs_backfill(&target);
+            let chain_needs = chain.iter().any(|candidate| {
+                candidate.session_id != target_row.session_id
+                    && candidate
+                        .conversation_snapshot
+                        .as_deref()
+                        .and_then(decode_snapshot)
+                        .is_some_and(|mut stored| {
+                            sanitize_turn_prompt(kind, &mut stored, &candidate.command_summary);
+                            snapshot_needs_backfill(&stored)
+                        })
+            });
+            if (target_needs || chain_needs) && source.available(context, row.computer_id) {
+                if history_scrubber.is_none() && (target_needs || has_history_rows) {
+                    history_scrubber = Some(resolve_snapshot_scrubber(context, row).await?);
+                }
+                let boundaries = context
+                    .core
+                    .store
+                    .processes()
+                    .background_processes_for_chat(row.chat_id)
+                    .await
+                    .unwrap_or_default();
+                if target_needs
+                    && let Some((updated, snapshot)) = backfill_stored_turn(
+                        context,
+                        account,
+                        &target_row,
+                        kind,
+                        session_id,
+                        &target,
+                        &boundaries,
+                        source,
+                    )
+                    .await
+                {
+                    target_row.conversation_snapshot = Some(snapshot);
+                    target = sanitized_snapshot_turn(kind, &target_row, &updated, &target_scrubber);
+                    truncated |= target.truncated;
+                    if let Some(entry) = chain
+                        .iter_mut()
+                        .find(|candidate| candidate.session_id == target_row.session_id)
+                    {
+                        *entry = target_row.clone();
+                    }
+                }
+                if chain_needs {
+                    let history_scrubber = match history_scrubber.as_ref() {
+                        Some(scrubber) => scrubber.clone(),
+                        None => resolve_snapshot_scrubber(context, row).await?,
+                    };
+                    for candidate in chain
+                        .iter_mut()
+                        .filter(|candidate| candidate.session_id != target_row.session_id)
+                    {
+                        let Some(stored) = candidate
+                            .conversation_snapshot
+                            .as_deref()
+                            .and_then(decode_snapshot)
+                        else {
+                            continue;
+                        };
+                        let mut sanitized = scrub_turn(&stored, &history_scrubber);
+                        sanitize_turn_prompt(kind, &mut sanitized, &candidate.command_summary);
+                        clear_transient_live_fields(&mut sanitized);
+                        if !snapshot_needs_backfill(&sanitized) {
+                            continue;
+                        }
+                        if let Some((_updated, snapshot)) = backfill_stored_turn(
+                            context,
+                            account,
+                            candidate,
+                            kind,
+                            session_id,
+                            &sanitized,
+                            &boundaries,
+                            source,
+                        )
+                        .await
+                        {
+                            candidate.conversation_snapshot = Some(snapshot);
+                        }
+                    }
+                }
+            }
+        }
+        let (history, history_truncated) =
+            visible_history(&target_row, kind, chain, MAX_HISTORY_TURNS);
+        truncated |= history_truncated;
         if !history.is_empty() {
-            let history_scrubber = if used_snapshot {
-                scrubber.clone()
-            } else {
-                resolve_snapshot_scrubber(context, row).await?
+            let history_scrubber = match history_scrubber {
+                Some(scrubber) => scrubber,
+                None => resolve_snapshot_scrubber(context, row).await?,
             };
             for candidate in history {
                 let Some(stored) = candidate
@@ -378,31 +495,23 @@ async fn inspect_conversation(
                 else {
                     continue;
                 };
-                let mut turn = scrub_turn(&stored, &history_scrubber);
-                clear_transient_live_fields(&mut turn);
-                let turn = fit_turn(turn);
+                let turn = sanitized_snapshot_turn(kind, &candidate, &stored, &history_scrubber);
                 truncated |= turn.truncated;
-                ordered.push((
-                    candidate.created_at,
-                    candidate.session_id.clone(),
-                    BackgroundProcessConversationTurn {
-                        process_session_id: candidate.session_id.clone(),
-                        started_at: millis_timestamp(candidate.created_at),
-                        ended_at: candidate.exited_at.and_then(millis_timestamp),
-                        status: turn.status,
-                        exit_code: candidate.exit_code,
-                        prompt: turn.prompt,
-                        prompt_source: turn.prompt_source,
-                        replies: turn.replies,
-                        live_status: None,
-                        activity_count: 0,
-                        unstructured_output: false,
-                        last_activity_at: None,
-                        error: turn.error,
-                    },
-                ));
+                history_turns.push((candidate, turn));
             }
         }
+    }
+    let mut ordered: Vec<(i64, String, BackgroundProcessConversationTurn)> = vec![(
+        row.created_at,
+        row.session_id.clone(),
+        conversation_turn(row, target.clone()),
+    )];
+    for (candidate, turn) in history_turns {
+        ordered.push((
+            candidate.created_at,
+            candidate.session_id.clone(),
+            conversation_turn(&candidate, turn),
+        ));
     }
     ordered.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
     let turns: Vec<BackgroundProcessConversationTurn> =
@@ -413,7 +522,7 @@ async fn inspect_conversation(
     let conversation = BackgroundProcessConversation {
         tool: kind,
         agent_session_id: effective_agent_session_id,
-        cwd: non_empty(scrubber.text(&row.cwd)),
+        cwd: non_empty(target_scrubber.text(&row.cwd)),
         // The header names the newest turn's state: opening an earlier turn of
         // a session that has since finished must not report it as running.
         status: turns.last().map_or(target.status, |turn| turn.status),
@@ -430,7 +539,7 @@ async fn inspect_conversation(
         can_stop: can_stop_row(context, account, row),
         label: non_empty(row.label.clone()),
         command: non_empty(row.command_summary.clone()),
-        cwd: non_empty(scrubber.text(&row.cwd)),
+        cwd: non_empty(target_scrubber.text(&row.cwd)),
         started_at: Timestamp::from_microseconds(row.created_at.saturating_mul(1_000)),
         exit_code: row.exit_code,
         screen: None,
@@ -440,7 +549,9 @@ async fn inspect_conversation(
     Outcome::read(result)
 }
 
-/// Returns the other turns of the target's sequential chain, in start order.
+/// Returns the contiguous sequential chain containing the target, in start
+/// order, together with whether an older chain turn may sit past the fetched
+/// window.
 ///
 /// The store already narrowed the rows to one Computer, acting User,
 /// Conversation, Bot, Thread, coding agent, and business session id. The
@@ -452,7 +563,7 @@ async fn inspect_conversation(
 /// containing the target is kept; a run that reaches the fetched window's old
 /// edge may have more turns beyond it, so it reports truncation even before the
 /// history budget cuts it.
-fn stitched_history(
+fn stitched_chain(
     target: &BackgroundProcessRow,
     kind: CodingAgentKind,
     fetched: Vec<BackgroundProcessRow>,
@@ -474,76 +585,143 @@ fn stitched_history(
         (left.created_at, &left.session_id).cmp(&(right.created_at, &right.session_id))
     });
 
-    struct Stitch<'a> {
-        created_at: i64,
-        session_id: &'a str,
-        row: &'a BackgroundProcessRow,
-        is_target: bool,
-    }
-    let mut entries: Vec<Stitch<'_>> = candidates
-        .iter()
-        .map(|row| Stitch {
-            created_at: row.created_at,
-            session_id: row.session_id.as_str(),
-            row,
-            is_target: false,
-        })
-        .collect();
-    entries.push(Stitch {
-        created_at: target.created_at,
-        session_id: target.session_id.as_str(),
-        row: target,
-        is_target: true,
-    });
+    let mut entries: Vec<(BackgroundProcessRow, bool)> =
+        candidates.into_iter().map(|row| (row, false)).collect();
+    entries.push((target.clone(), true));
     entries.sort_by(|left, right| {
-        (left.created_at, left.session_id).cmp(&(right.created_at, right.session_id))
+        (left.0.created_at, &left.0.session_id).cmp(&(right.0.created_at, &right.0.session_id))
     });
     let target_index = entries
         .iter()
-        .position(|entry| entry.is_target)
+        .position(|(_, is_target)| *is_target)
         .expect("the target row is in the stitched sequence");
     let mut start = target_index;
-    while start > 0 && chain_continues(entries[start - 1].row, entries[start].created_at) {
+    while start > 0 && chain_continues(&entries[start - 1].0, entries[start].0.created_at) {
         start -= 1;
     }
     let mut end = target_index + 1;
-    while end < entries.len() && chain_continues(entries[end - 1].row, entries[end].created_at) {
+    while end < entries.len() && chain_continues(&entries[end - 1].0, entries[end].0.created_at) {
         end += 1;
     }
-    let mut truncated = fetch_full && start == 0;
-    let last_index = end - 1;
-    let mut chain: Vec<BackgroundProcessRow> = entries[start..end]
-        .iter()
-        .enumerate()
-        .filter(|(offset, entry)| {
-            if entry.is_target {
-                return false;
-            }
-            // Drop superseded failed retries that never produced an agent reply
-            // (such as immediate CLI flag errors retried seconds later in the
-            // same session), while keeping the target and the newest tail turn.
-            let superseded = start + offset < last_index;
-            !(superseded && is_empty_failed_snapshot(entry.row))
-        })
-        .map(|(_, entry)| entry.row.clone())
+    let truncated = fetch_full && start == 0;
+    let chain = entries
+        .into_iter()
+        .skip(start)
+        .take(end - start)
+        .map(|(row, _)| row)
         .collect();
-    if chain.len() > MAX_HISTORY_TURNS {
-        truncated = true;
-        chain.drain(..chain.len() - MAX_HISTORY_TURNS);
-    }
     (chain, truncated)
 }
 
-/// Whether a stored snapshot records a failed attempt that never produced any
-/// agent replies.
-fn is_empty_failed_snapshot(row: &BackgroundProcessRow) -> bool {
-    row.conversation_snapshot
+/// Returns the visible earlier turns of one stitched chain in start order.
+///
+/// Deterministic new records drop superseded turns that proved the transcript
+/// recorded no turn. Older Computers keep a fallback for quick superseded
+/// retries that produced no reply: a turn that ran at most fifteen seconds and
+/// was retried within two minutes with the same title or input is folded out of
+/// the stitched history without deleting its row. The target and the newest
+/// tail turn stay visible.
+fn visible_history(
+    target: &BackgroundProcessRow,
+    kind: CodingAgentKind,
+    chain: Vec<BackgroundProcessRow>,
+    window_limit: usize,
+) -> (Vec<BackgroundProcessRow>, bool) {
+    let last_index = chain.len().saturating_sub(1);
+    let mut visible: Vec<BackgroundProcessRow> = Vec::new();
+    for (index, candidate) in chain.iter().enumerate() {
+        if candidate.session_id == target.session_id {
+            continue;
+        }
+        let Some(stored) = candidate
+            .conversation_snapshot
+            .as_deref()
+            .and_then(decode_snapshot)
+        else {
+            continue;
+        };
+        let mut turn = stored;
+        sanitize_turn_prompt(kind, &mut turn, &candidate.command_summary);
+        let superseded = index < last_index;
+        if superseded && turn.no_turn_recorded {
+            continue;
+        }
+        if superseded && is_quick_superseded_retry(candidate, &turn, kind, chain.get(index + 1)) {
+            continue;
+        }
+        visible.push(candidate.clone());
+    }
+    let mut truncated = false;
+    if visible.len() > window_limit {
+        truncated = true;
+        visible.drain(..visible.len() - window_limit);
+    }
+    (visible, truncated)
+}
+
+/// Whether an older superseded attempt is a quick failed retry that produced
+/// no reply and was followed within two minutes by a turn with the same title
+/// or input.
+fn is_quick_superseded_retry(
+    candidate: &BackgroundProcessRow,
+    turn: &CodingConversationTurn,
+    kind: CodingAgentKind,
+    next: Option<&BackgroundProcessRow>,
+) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    let Some(exited_at) = candidate.exited_at else {
+        return false;
+    };
+    if !turn.replies.is_empty() {
+        return false;
+    }
+    let duration = exited_at.saturating_sub(candidate.created_at);
+    if !(0..=QUICK_RETRY_MAX_DURATION_MS).contains(&duration) {
+        return false;
+    }
+    let gap = next.created_at.saturating_sub(exited_at);
+    if !(0..=QUICK_RETRY_MAX_GAP_MS).contains(&gap) {
+        return false;
+    }
+    let left_label = candidate.label.trim();
+    let right_label = next.label.trim();
+    if !left_label.is_empty() && left_label == right_label {
+        return true;
+    }
+    let next_turn = next
+        .conversation_snapshot
         .as_deref()
         .and_then(decode_snapshot)
-        .is_some_and(|turn| {
-            turn.status == neha::coding_conversation::CodingTurnStatus::Failed
-                && turn.replies.is_empty()
-        })
+        .map(|mut turn| {
+            sanitize_turn_prompt(kind, &mut turn, &next.command_summary);
+            turn
+        });
+    let same_text = |left: Option<&str>, right: Option<&str>| matches!((left, right), (Some(a), Some(b)) if !a.trim().is_empty() && a.trim() == b.trim());
+    same_text(
+        turn.prompt.as_deref(),
+        next_turn.as_ref().and_then(|turn| turn.prompt.as_deref()),
+    ) || same_text(
+        turn.prompt_source.as_deref(),
+        next_turn
+            .as_ref()
+            .and_then(|turn| turn.prompt_source.as_deref()),
+    )
+}
+
+/// Scrubs one stored snapshot with the current keys, clears any shell
+/// expression prompt, drops transient live fields, and fits the budget.
+fn sanitized_snapshot_turn(
+    kind: CodingAgentKind,
+    row: &BackgroundProcessRow,
+    stored: &CodingConversationTurn,
+    scrubber: &Scrubbed,
+) -> CodingConversationTurn {
+    let mut turn = scrub_turn(stored, scrubber);
+    sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
+    clear_transient_live_fields(&mut turn);
+    fit_turn(turn)
 }
 
 /// Whether one recorded turn can precede the next in a sequential chain.
@@ -564,6 +742,279 @@ fn row_agent_kind(row: &BackgroundProcessRow) -> Option<CodingAgentKind> {
         .as_deref()
         .and_then(CodingAgentKind::parse)
         .or_else(|| detect_coding_agent_command(&row.command_summary))
+}
+
+/// One historical transcript slice request for a Space history backfill.
+pub(crate) struct BackfillRequest<'a> {
+    pub(crate) row: &'a BackgroundProcessRow,
+    pub(crate) kind: CodingAgentKind,
+    pub(crate) agent_session_id: &'a str,
+    pub(crate) started_at: Timestamp,
+    pub(crate) ended_at: Timestamp,
+}
+
+/// Reads one historical transcript slice for a Space history backfill.
+///
+/// Production routes a remote daemon over its channel and an in-process
+/// Computer through its local runtime; tests substitute a scripted source to
+/// drive the orchestration seam without a live Computer.
+pub(crate) trait TranscriptSliceSource: Send + Sync {
+    fn available(&self, context: &ComputersEnv<'_>, computer: Id) -> bool;
+    fn read_slice<'a>(
+        &'a self,
+        context: &'a ComputersEnv<'_>,
+        request: BackfillRequest<'a>,
+    ) -> BoxFuture<'a, Option<CodingTranscriptSlice>>;
+}
+
+/// The production slice source for one Space context.
+pub(crate) struct ComputerTranscriptSource;
+
+impl TranscriptSliceSource for ComputerTranscriptSource {
+    fn available(&self, context: &ComputersEnv<'_>, computer: Id) -> bool {
+        if in_process_computer(context, computer) {
+            return context.computers.local_hosted.is_some();
+        }
+        context
+            .computers
+            .links
+            .has_capability(computer, CODING_TRANSCRIPT_CAPABILITY)
+    }
+
+    fn read_slice<'a>(
+        &'a self,
+        context: &'a ComputersEnv<'_>,
+        request: BackfillRequest<'a>,
+    ) -> BoxFuture<'a, Option<CodingTranscriptSlice>> {
+        Box::pin(async move {
+            let row = request.row;
+            if in_process_computer(context, row.computer_id) {
+                return read_in_process_transcript_slice(
+                    context,
+                    row,
+                    request.kind,
+                    request.agent_session_id,
+                    request.started_at,
+                    request.ended_at,
+                )
+                .await;
+            }
+            let channel = context.computers.links.channel(row.computer_id)?;
+            let bot_folder = context.core.state.read().ok().and_then(|state| {
+                state
+                    .bots
+                    .get(&row.bot_id)
+                    .and_then(|bot| bot.working_dir.clone())
+            });
+            channel
+                .coding_transcript_slice(
+                    &row.bot_id.to_string(),
+                    bot_folder,
+                    request.kind,
+                    request.agent_session_id,
+                    request.started_at,
+                    request.ended_at,
+                )
+                .await
+        })
+    }
+}
+
+/// Whether one Computer runs its sandbox in this Space process.
+fn in_process_computer(context: &ComputersEnv<'_>, computer: Id) -> bool {
+    if context
+        .computers
+        .local_process_managers
+        .get(computer)
+        .is_some()
+    {
+        return true;
+    }
+    if context.computers.links.hosted_workers() || context.computers.local_hosted.is_none() {
+        return false;
+    }
+    context
+        .core
+        .state
+        .read()
+        .ok()
+        .and_then(|state| {
+            state
+                .computers
+                .get(&computer)
+                .map(|view| view.kind == "hosted")
+        })
+        .unwrap_or(false)
+}
+
+/// Reads one historical slice from an in-process Hosted Computer's runtime.
+async fn read_in_process_transcript_slice(
+    context: &ComputersEnv<'_>,
+    row: &BackgroundProcessRow,
+    kind: CodingAgentKind,
+    agent_session_id: &str,
+    started_at: Timestamp,
+    ended_at: Timestamp,
+) -> Option<CodingTranscriptSlice> {
+    let local = context.computers.local_hosted?;
+    let bot = {
+        let state = context.core.state.read().ok()?;
+        state.bots.get(&row.bot_id).cloned()?
+    };
+    let workspace = context
+        .computers
+        .runtime
+        .lock()
+        .ok()
+        .and_then(|runtime| runtime.hosted_workspace(row.computer_id).cloned())
+        .unwrap_or_else(|| local.workspace_dir(row.computer_id));
+    let bot_dir = local.bot_workspace_dir(row.computer_id, &bot);
+    std::fs::create_dir_all(&bot_dir).ok()?;
+    let bot_path = bot_dir.to_string_lossy().into_owned();
+    let runtime = neha_computer::LocalRuntime::hosted_with_hidden(
+        &workspace,
+        vec![local.root().to_path_buf()],
+    )
+    .and_then(|runtime| runtime.with_working_dir(&bot_path))
+    .ok()?;
+    runtime
+        .coding_transcript_slice(kind, agent_session_id, started_at, ended_at)
+        .await
+        .ok()
+}
+
+/// Whether a stored snapshot is an empty or dirty shell that online history
+/// backfill may heal.
+fn snapshot_needs_backfill(turn: &CodingConversationTurn) -> bool {
+    !turn.backfill_attempted
+        && !turn.no_turn_recorded
+        && (turn.prompt.is_none() || turn.replies.is_empty())
+}
+
+/// Computes the bounded historical slice window for one ended row, clipped by
+/// the nearest turns of the same business session in the same permission
+/// domain and guaranteed never to run backwards.
+fn backfill_window(
+    row: &BackgroundProcessRow,
+    kind: CodingAgentKind,
+    session_id: &str,
+    boundaries: &[BackgroundProcessRow],
+) -> Option<(Timestamp, Timestamp)> {
+    let mut same: Vec<&BackgroundProcessRow> = boundaries
+        .iter()
+        .filter(|candidate| candidate.computer_id == row.computer_id)
+        .filter(|candidate| candidate.acting_user_id == row.acting_user_id)
+        .filter(|candidate| candidate.chat_id == row.chat_id)
+        .filter(|candidate| candidate.bot_id == row.bot_id)
+        .filter(|candidate| candidate.thread_id == row.thread_id)
+        .filter(|candidate| row_agent_kind(candidate) == Some(kind))
+        .filter(|candidate| candidate.agent_session_id.as_deref() == Some(session_id))
+        .collect();
+    if !same
+        .iter()
+        .any(|candidate| candidate.session_id == row.session_id)
+    {
+        same.push(row);
+    }
+    same.sort_by(|left, right| {
+        (left.created_at, &left.session_id).cmp(&(right.created_at, &right.session_id))
+    });
+    let index = same
+        .iter()
+        .position(|candidate| candidate.session_id == row.session_id)?;
+    let previous = index.checked_sub(1).map(|index| same[index]);
+    let next = same.get(index + 1).copied();
+    let ended = row.exited_at.unwrap_or(row.updated_at).max(row.created_at);
+    let mut start = row.created_at.saturating_sub(BACKFILL_WINDOW_BEFORE_MS);
+    let mut end = ended.saturating_add(BACKFILL_WINDOW_AFTER_MS);
+    if let Some(previous) = previous {
+        let previous_end = previous.exited_at.unwrap_or(previous.updated_at);
+        start = start.max(previous_end);
+    }
+    if let Some(next) = next {
+        end = end.min(next.created_at);
+    }
+    if end < start {
+        end = start;
+    }
+    Some((millis_timestamp(start)?, millis_timestamp(end)?))
+}
+
+/// Attempts one fail-closed historical transcript backfill for an empty or
+/// dirty stored snapshot and persists the scrubbed result with its marker.
+///
+/// Returns the updated turn and its serialized snapshot when an attempt was
+/// made; `None` when the row is not a candidate, the Computer cannot serve the
+/// slice, or the scrubbers cannot be verified.
+#[allow(clippy::too_many_arguments)]
+async fn backfill_stored_turn(
+    context: &ComputersEnv<'_>,
+    account: Id,
+    row: &BackgroundProcessRow,
+    kind: CodingAgentKind,
+    session_id: &str,
+    stored: &CodingConversationTurn,
+    boundaries: &[BackgroundProcessRow],
+    source: &dyn TranscriptSliceSource,
+) -> Option<(CodingConversationTurn, String)> {
+    if row.status != StoredBackgroundProcessStatus::Exited
+        || !is_safe_session_id(session_id)
+        || !snapshot_needs_backfill(stored)
+        || !source.available(context, row.computer_id)
+    {
+        return None;
+    }
+    // Resolve the launch + Vault scrubbers before asking the Computer for any
+    // text: the Computer must never return text this Space cannot scrub. A
+    // missing launch rule or unverifiable current key fails closed.
+    let inspect = inspect_scrubber(context, account, row).await.ok()?;
+    let snapshot_scrubber = resolve_snapshot_scrubber(context, row).await.ok()?;
+    let (started_at, ended_at) = backfill_window(row, kind, session_id, boundaries)?;
+    let slice = source
+        .read_slice(
+            context,
+            BackfillRequest {
+                row,
+                kind,
+                agent_session_id: session_id,
+                started_at,
+                ended_at,
+            },
+        )
+        .await?;
+    let mut updated = stored.clone();
+    updated.agent_session_id = Some(session_id.to_owned());
+    updated.backfill_attempted = true;
+    if slice.readable {
+        if let Some(prompt) = slice.prompt.filter(|prompt| !prompt.trim().is_empty()) {
+            updated.prompt = Some(prompt);
+            updated.prompt_source = None;
+        }
+        if !slice.replies.is_empty() {
+            updated.replies = slice.replies;
+        }
+        updated.no_turn_recorded =
+            slice.no_turn_recorded && updated.prompt.is_none() && updated.replies.is_empty();
+    }
+    updated.truncated |= slice.truncated;
+    let mut updated = scrub_turn(&updated, &inspect);
+    sanitize_turn_prompt(kind, &mut updated, &row.command_summary);
+    let mut updated = scrub_turn(&updated, &snapshot_scrubber);
+    clear_transient_live_fields(&mut updated);
+    let updated = fit_turn(updated);
+    let snapshot = snapshot_json(&updated)?;
+    let _ = context
+        .core
+        .store
+        .processes()
+        .set_background_conversation(
+            row.computer_id,
+            row.session_id.clone(),
+            Some(session_id.to_owned()),
+            Some(snapshot.clone()),
+        )
+        .await;
+    Some((updated, snapshot))
 }
 
 /// Resolves the current-key scrubber one stored conversation snapshot needs.
@@ -624,6 +1075,8 @@ fn conversation_turn(
         exit_code: row.exit_code,
         prompt: turn.prompt,
         prompt_source: turn.prompt_source,
+        label: non_empty(row.label.clone()),
+        output_redirected: Some(command_redirects_output(&row.command_summary)),
         replies: turn.replies,
         live_status: turn.live_status,
         activity_count: turn.activity_count,
@@ -708,21 +1161,23 @@ async fn capture_stopping_conversation(
     context: &ComputersEnv<'_>,
     row: &BackgroundProcessRow,
 ) -> Option<String> {
-    if row.conversation_snapshot.is_some() || row_agent_kind(row).is_none() {
+    if row.conversation_snapshot.is_some() {
         return None;
     }
+    let kind = row_agent_kind(row)?;
     // Resolve the rules before reading: the Computer must never be asked for
     // text this Space cannot scrub.
     let scrubber = inspect_scrubber(context, row.acting_user_id, row)
         .await
         .ok()?;
-    let turn = tokio::time::timeout(
+    let mut turn = tokio::time::timeout(
         STOP_CONVERSATION_TIMEOUT,
         read_conversation_turn(context, row),
     )
     .await
     .ok()?
     .ok()??;
+    sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
     neha_bot::process_events::captured_snapshot(&turn, Some(&scrubber), true, true)
 }
 

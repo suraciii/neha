@@ -10,14 +10,17 @@ import {
   createSignal,
   createUniqueId,
   For,
+  Match,
   onCleanup,
   onSettled,
   Show,
+  Switch,
   untrack,
 } from "solid-js";
 import { type Commands, ProtocolError } from "@/shared/api";
-import { locale, t } from "@/shared/i18n";
+import { type Locale, locale, t } from "@/shared/i18n";
 import {
+  type BackgroundProcessConversation,
   type BackgroundProcessConversationTurn,
   type BackgroundProcessItem,
   type BackgroundProcessSnapshot,
@@ -29,7 +32,6 @@ import {
 import {
   dateTimeLabel,
   dayLabel,
-  durationLabel,
   effectiveTimeZone,
   timeOfDay,
   zonedDayNumber,
@@ -52,7 +54,7 @@ import "./CodingConversationView.css";
 const CONVERSATION_POLL_MS = 2_500;
 const RECENCY_TICK_MS = 15_000;
 const FOLLOW_THRESHOLD_PX = 48;
-const TURN_SEPARATOR_MS = 5 * 60_000;
+const TURN_SEPARATOR_MINUTES = 5;
 const PROMPT_LINE_LIMIT = 12;
 const PROMPT_CHAR_LIMIT = 600;
 const JUMP_SETTLE_MS = 600;
@@ -201,13 +203,18 @@ function failureFor(error: unknown): ConversationFailure {
   return "offline";
 }
 
-function liveStatusText(
+type ToolLiveStatus = "reading" | "editing" | "running_command" | "searching";
+
+function isToolLiveStatus(
   live: BackgroundProcessConversationTurn["live_status"],
-  hasReplies: boolean,
-): string {
+): live is ToolLiveStatus {
+  return (
+    live === "reading" || live === "editing" || live === "running_command" || live === "searching"
+  );
+}
+
+function toolLiveStatusText(live: ToolLiveStatus): string {
   switch (live) {
-    case "waiting":
-      return t("chat.processes.conversation.live.waiting");
     case "reading":
       return t("chat.processes.conversation.live.reading");
     case "editing":
@@ -216,13 +223,86 @@ function liveStatusText(
       return t("chat.processes.conversation.live.running_command");
     case "searching":
       return t("chat.processes.conversation.live.searching");
-    case "working":
-      return t("chat.processes.conversation.live.working");
-    default:
-      return hasReplies
-        ? t("chat.processes.conversation.live.working")
-        : t("chat.processes.conversation.live.waiting");
   }
+}
+
+// A prompt that is only an unexpanded shell expression is a command line,
+// not something the Bot said: show no bubble for it. Natural language that
+// merely contains code is left intact.
+function dollarParenClosesAtEnd(text: string): boolean {
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let index = 1; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote !== null) {
+      if (char === "\\" && quote === '"') {
+        index += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "\\") {
+      index += 1;
+      continue;
+    }
+    if (char === "(") {
+      depth += 1;
+    } else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return index === text.length - 1;
+      if (depth < 0) return false;
+    }
+  }
+  return false;
+}
+
+function backtickClosesAtEnd(text: string): boolean {
+  for (let index = 1; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\") {
+      index += 1;
+      continue;
+    }
+    if (char === "`") return index === text.length - 1;
+  }
+  return false;
+}
+
+export function isShellExpressionPrompt(value: string): boolean {
+  const text = value.trim();
+  if (text === "") return false;
+  if (text.startsWith("$(")) return dollarParenClosesAtEnd(text);
+  if (text.startsWith("`")) return backtickClosesAtEnd(text);
+  if (text.startsWith("${")) return /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(text);
+  if (text.startsWith("$")) return /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(text);
+  return false;
+}
+
+export function cleanPrompt(value: string | undefined): string {
+  if (value === undefined) return "";
+  const trimmed = value.trim();
+  if (trimmed === "" || isShellExpressionPrompt(trimmed)) return "";
+  return value;
+}
+
+export function localDuration(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  if (whole < 60) {
+    return t("chat.processes.conversation.duration.seconds", { seconds: whole });
+  }
+  if (whole < 3600) {
+    return t("chat.processes.conversation.duration.minutes", {
+      minutes: Math.floor(whole / 60),
+    });
+  }
+  return t("chat.processes.conversation.duration.hours", {
+    hours: Math.floor(whole / 3600),
+  });
 }
 
 function activityRecencyText(lastActivityAt: string | undefined, now: number): string | null {
@@ -251,32 +331,140 @@ function parseTime(value: string | undefined): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-// The quiet timestamp between two turns: only when they are more than five
-// minutes apart or a calendar day divides them.
-function turnSeparator(
-  previous: BackgroundProcessConversationTurn | undefined,
-  current: BackgroundProcessConversationTurn,
+// The quiet timestamp between two turns: compare the displayed minute buckets
+// of their starts (five or more buckets apart), and keep the date when the
+// calendar day changes.
+export function turnSeparatorLabel(
+  previousStartedAt: string | undefined,
+  currentStartedAt: string | undefined,
+  zone: string = effectiveTimeZone(),
+  language: Locale = locale(),
 ): string | null {
-  const currentAt = current.started_at;
-  if (previous === undefined || currentAt === undefined) return null;
-  const previousAt = previous.ended_at ?? previous.started_at;
-  if (previousAt === undefined) return null;
-  const currentDate = new Date(currentAt);
-  const previousDate = new Date(previousAt);
-  if (Number.isNaN(currentDate.getTime()) || Number.isNaN(previousDate.getTime())) return null;
-  const zone = effectiveTimeZone();
-  const crossedDay = zonedDayNumber(previousDate, zone) !== zonedDayNumber(currentDate, zone);
-  const gap = currentDate.getTime() - previousDate.getTime();
-  if (!crossedDay && gap <= TURN_SEPARATOR_MS) return null;
-  const time = timeOfDay(currentAt);
-  if (!crossedDay) return time;
-  return `${dayLabel(currentAt, locale())} · ${time}`;
+  if (previousStartedAt === undefined || currentStartedAt === undefined) return null;
+  const previousDate = new Date(previousStartedAt);
+  const currentDate = new Date(currentStartedAt);
+  if (Number.isNaN(previousDate.getTime()) || Number.isNaN(currentDate.getTime())) return null;
+  const previousDay = zonedDayNumber(previousDate, zone);
+  const currentDay = zonedDayNumber(currentDate, zone);
+  if (!Number.isFinite(previousDay) || !Number.isFinite(currentDay)) return null;
+  const time = timeOfDay(currentStartedAt, zone);
+  if (time === "") return null;
+  if (previousDay !== currentDay) {
+    return `${dayLabel(currentStartedAt, language, zone)} · ${time}`;
+  }
+  const previousTime = timeOfDay(previousStartedAt, zone);
+  if (previousTime === "") return null;
+  const minutesOf = (clock: string): number => {
+    const [hours, minutes] = clock.split(":").map(Number);
+    return (hours ?? 0) * 60 + (minutes ?? 0);
+  };
+  if (minutesOf(time) - minutesOf(previousTime) < TURN_SEPARATOR_MINUTES) return null;
+  return time;
 }
 
-function QuietState(props: { text: string; class?: string }) {
+export function conversationContentKey(current: BackgroundProcessConversation): string {
+  return [
+    current.status,
+    current.truncated === true ? "1" : "0",
+    ...current.turns.map((turn) =>
+      [
+        turn.process_session_id,
+        turn.status,
+        turn.started_at ?? "",
+        turn.ended_at ?? "",
+        turn.label ?? "",
+        turn.output_redirected === true ? "1" : "0",
+        turn.prompt ?? "",
+        turn.prompt_source ?? "",
+        turn.error ?? "",
+        turn.live_status ?? "",
+        String(turn.activity_count ?? 0),
+        turn.unstructured_output === true ? "1" : "0",
+        turn.last_activity_at ?? "",
+        (turn.replies ?? []).join("\u0001"),
+      ].join("\u0002"),
+    ),
+  ].join("\u0003");
+}
+
+function phraseSegments(text: string): string[] {
+  return text.match(/[^，]+，?/g) ?? [text];
+}
+
+function PhraseText(props: { text: string }) {
+  const chinese = () => locale().startsWith("zh");
+  return (
+    <Show when={chinese()} fallback={props.text}>
+      <For each={phraseSegments(props.text)}>
+        {(phrase) => <span class="coding-conv__phrase">{phrase}</span>}
+      </For>
+    </Show>
+  );
+}
+
+function RedirectedPhrase() {
+  return <PhraseText text={t("chat.processes.conversation.live.redirected")} />;
+}
+
+function UnstructuredPhrase(props: { recency: string }) {
+  const text = () =>
+    t("chat.processes.conversation.live.unstructured", { recency: props.recency }).trim();
+  const split = () => {
+    if (!locale().startsWith("zh")) return null;
+    const match = /^(.*?)(（[^）]*）)$/.exec(text());
+    return match === null ? null : { before: match[1] ?? "", phrase: match[2] ?? "" };
+  };
+  return (
+    <Show when={split()} fallback={text()}>
+      {(parts) => (
+        <>
+          {parts().before}
+          <span class="coding-conv__phrase">{parts().phrase}</span>
+        </>
+      )}
+    </Show>
+  );
+}
+
+function promptSourceParts(file: string): { before: string; filename: string; after: string } {
+  const marker = "\u0000";
+  const template = t("chat.processes.conversation.promptSource", { file: marker });
+  const index = template.indexOf(marker);
+  if (index < 0) return { before: template, filename: file, after: "" };
+  const beforeMarker = template.slice(0, index);
+  const afterMarker = template.slice(index + marker.length);
+  const open = beforeMarker.slice(-1);
+  const close = afterMarker.slice(0, 1);
+  if ((open === "（" && close === "）") || (open === "(" && close === ")")) {
+    return {
+      before: beforeMarker.slice(0, -1),
+      filename: `${open}${file}${close}`,
+      after: afterMarker.slice(1),
+    };
+  }
+  return { before: beforeMarker, filename: file, after: afterMarker };
+}
+
+function PromptSource(props: { file: string }) {
+  const parts = () => promptSourceParts(props.file);
+  return (
+    <>
+      {parts().before}
+      <span class="coding-conv__filename">{parts().filename}</span>
+      {parts().after}
+    </>
+  );
+}
+
+function QuietState(props: { text: string; class?: string; hint?: string; phrases?: boolean }) {
   return (
     <div class={["coding-conv__notice", props.class ?? ""].filter(Boolean).join(" ")} role="status">
-      <p class="coding-conv__quiet">{props.text}</p>
+      <p class="coding-conv__quiet">
+        <Show when={props.phrases === true} fallback={props.text}>
+          <PhraseText text={props.text} />
+        </Show>
+      </p>
+      <Show when={props.hint}>{(hint) => <p class="coding-conv__quiet">{hint()}</p>}</Show>
     </div>
   );
 }
@@ -297,35 +485,68 @@ function turnEndReason(turn: BackgroundProcessConversationTurn): string | null {
   return null;
 }
 
-function ConversationTurn(props: {
+interface CleanedTurn {
   turn: BackgroundProcessConversationTurn;
+  prompt: string;
+  replies: string[];
+  promptSource: string;
+  label: string;
+}
+
+interface LiveDetail {
+  kind: "text" | "unit" | "unstructured" | "redirected";
+  text: string;
+}
+
+interface LiveLine {
+  status: string;
+  unit: string | null;
+  detail: LiveDetail | null;
+}
+
+function cleanTurn(turn: BackgroundProcessConversationTurn): CleanedTurn {
+  return {
+    turn,
+    prompt: cleanPrompt(turn.prompt),
+    replies: (turn.replies ?? []).filter((reply) => reply.trim() !== ""),
+    promptSource: turn.prompt_source?.trim() ?? "",
+    label: turn.label?.trim() ?? "",
+  };
+}
+
+function turnSeparator(previous: CleanedTurn | undefined, current: CleanedTurn): string | null {
+  return turnSeparatorLabel(previous?.turn.started_at, current.turn.started_at);
+}
+
+function ConversationTurn(props: {
+  view: CleanedTurn;
   botName: string | null;
   toolLabel: string;
-  label: string;
-  first: boolean;
   isLast: boolean;
   conversationRunning: boolean;
 }) {
+  const promptId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
   // A refresh replaces the turn value in place, keeping this slot and the
   // reader's fold. When a trimmed history shifts a different process session
   // into the slot, the open prompt must not follow it.
   createEffect(
-    () => props.turn.process_session_id,
+    () => props.view.turn.process_session_id,
     (sessionId, previous) => {
       if (previous !== undefined && previous !== sessionId) setExpanded(false);
     },
   );
-  const prompt = () => props.turn.prompt ?? "";
+  const turn = () => props.view.turn;
+  const prompt = () => props.view.prompt;
   const hasPrompt = () => prompt().trim() !== "";
-  const promptSource = () => props.turn.prompt_source?.trim() ?? "";
+  const promptSource = () => props.view.promptSource;
   const promptLong = () => {
     const text = prompt();
     if ([...text].length > PROMPT_CHAR_LIMIT) return true;
     return text.split(/\r?\n/).length > PROMPT_LINE_LIMIT;
   };
-  const promptTime = () => stampTime(props.turn.started_at);
-  const replyTime = () => (props.turn.ended_at !== undefined ? stampTime(props.turn.ended_at) : "");
+  const promptTime = () => stampTime(turn().started_at);
+  const replyTime = () => (turn().ended_at !== undefined ? stampTime(turn().ended_at) : "");
   const botName = () => {
     const known = props.botName?.trim() ?? "";
     return known !== "" ? known : t("chat.processes.conversation.bot");
@@ -339,14 +560,26 @@ function ConversationTurn(props: {
     const parts = [botName()];
     const time = promptTime();
     if (time !== "") parts.push(time);
-    const label = props.label.trim();
-    parts.push(props.first && label !== "" ? label : t("chat.processes.conversation.startedTask"));
+    const label = props.view.label;
+    parts.push(label !== "" ? label : t("chat.processes.conversation.startedTask"));
     return parts.join(" · ");
   };
-  const replies = () => props.turn.replies ?? [];
+  const replies = () => props.view.replies;
   const replyStamp = () => {
     const time = replyTime();
     return time === "" ? props.toolLabel : `${props.toolLabel} · ${time}`;
+  };
+  const turnEnded = () => !props.conversationRunning || turn().status !== "running";
+  const noReplyNote = (): string | null => {
+    if (!turnEnded()) return null;
+    if (hasPrompt()) {
+      if (replies().length > 0) return null;
+      return turn().output_redirected === true
+        ? t("chat.processes.conversation.noReply.redirected")
+        : t("chat.processes.conversation.noReply.text");
+    }
+    if (replies().length > 0) return null;
+    return t("chat.processes.conversation.noReply.earlier");
   };
   // Once the conversation has ended, the last turn's terminal reason belongs in
   // the info popover beside the neutral transcript footer; earlier turns (or
@@ -354,20 +587,21 @@ function ConversationTurn(props: {
   // note inline so failures mid-session are not hidden.
   const turnEndNote = () => {
     if (props.isLast && !props.conversationRunning) return null;
-    if (props.turn.status !== "failed" && props.turn.status !== "stopped") return null;
-    return turnEndReason(props.turn) ?? t("chat.processes.conversation.failure.unknown");
+    if (noReplyNote() !== null) return null;
+    if (turn().status !== "failed" && turn().status !== "stopped") return null;
+    return turnEndReason(turn()) ?? t("chat.processes.conversation.failure.unknown");
   };
 
   return (
-    <div class="coding-conv__turn" data-turn={props.turn.process_session_id}>
+    <div class="coding-conv__turn" data-turn={turn().process_session_id}>
       <Show
         when={hasPrompt()}
         fallback={
           <div class="coding-conv__started-group">
             <p class="coding-conv__started">{startedStamp()}</p>
             <Show when={promptSource() !== ""}>
-              <p class="coding-conv__source">
-                {t("chat.processes.conversation.promptSource", { file: promptSource() })}
+              <p class="coding-conv__source" role="status">
+                <PromptSource file={promptSource()} />
               </p>
             </Show>
           </div>
@@ -376,6 +610,7 @@ function ConversationTurn(props: {
         <div class="coding-conv__user">
           <div class="coding-conv__bubble">
             <p
+              id={promptId}
               class="coding-conv__prompt"
               data-collapsed={promptLong() && !expanded() ? "true" : "false"}
             >
@@ -386,6 +621,7 @@ function ConversationTurn(props: {
                 type="button"
                 class="coding-conv__fold"
                 aria-expanded={expanded() ? "true" : "false"}
+                aria-controls={promptId}
                 onClick={() => setExpanded((value) => !value)}
               >
                 {t(
@@ -393,6 +629,7 @@ function ConversationTurn(props: {
                     ? "chat.processes.conversation.collapse"
                     : "chat.processes.conversation.expand",
                 )}
+                <Icon name={expanded() ? "chevron-up" : "chevron-down"} size="xs" />
               </button>
             </Show>
           </div>
@@ -411,7 +648,20 @@ function ConversationTurn(props: {
           </div>
         )}
       </For>
-      <Show when={turnEndNote()}>{(note) => <p class="coding-conv__turn-note">{note()}</p>}</Show>
+      <Show when={noReplyNote()}>
+        {(note) => (
+          <p class="coding-conv__turn-note" role="status">
+            {note()}
+          </p>
+        )}
+      </Show>
+      <Show when={turnEndNote()}>
+        {(note) => (
+          <p class="coding-conv__turn-note" role="status">
+            {note()}
+          </p>
+        )}
+      </Show>
     </div>
   );
 }
@@ -450,7 +700,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
   let mounted = true;
   let generation = 0;
   let positioned = false;
-  let stream: HTMLDivElement | undefined;
+  let stream: HTMLElement | undefined;
   let infoPanel: HTMLDivElement | undefined;
   let cancelStop: HTMLButtonElement | undefined;
   let confirmStopButton: HTMLButtonElement | undefined;
@@ -469,7 +719,10 @@ export default function CodingConversationView(props: CodingConversationViewProp
 
   const conversation = createMemo(() => snapshot()?.conversation);
   const turns = createMemo(() => conversation()?.turns ?? []);
-  const running = () => snapshot()?.status === "running" || conversation()?.status === "running";
+  const cleanedTurns = createMemo(() => turns().map(cleanTurn));
+  // The process status decides first: a stale conversation or turn status
+  // left over from a historical record never revives a live line or timer.
+  const running = () => snapshot()?.status === "running";
   const permissionLost = () => failure() === "hidden" || failure() === "expired";
 
   const currentReadingKey = () => props.positionKey ?? `${props.computer}\0${props.sessionId}`;
@@ -522,18 +775,19 @@ export default function CodingConversationView(props: CodingConversationViewProp
       : t("chat.coding.reader.subtitle", { bot, tool });
   };
 
-  const displayLabel = () => {
-    if (permissionLost()) return "";
-    const fromSnapshot = snapshot()?.label?.trim() ?? "";
-    if (fromSnapshot !== "") return fromSnapshot;
-    const seed = props.seed;
-    return seed?.can_inspect ? (seed.label?.trim() ?? "") : "";
-  };
-
   const targetTurn = () => {
     const list = turns();
     const exact = list.find((turn) => turn.process_session_id === props.sessionId);
     return exact ?? list[list.length - 1];
+  };
+
+  const activeTurn = () => {
+    const list = turns();
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const turn = list[index];
+      if (turn?.status === "running") return turn;
+    }
+    return undefined;
   };
 
   const startedValue = () => {
@@ -546,7 +800,8 @@ export default function CodingConversationView(props: CodingConversationViewProp
   // backwards end time is omitted rather than guessed from a viewing clock.
   const endedValue = () => {
     const turn = targetTurn();
-    if (turn === undefined || turn.status === "running") return null;
+    if (turn === undefined) return null;
+    if (turn.status === "running" && running()) return null;
     const end = parseTime(turn.ended_at);
     if (end === null) return null;
     const start = parseTime(turn.started_at);
@@ -561,7 +816,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
     const start = parseTime(turn.started_at);
     const end = parseTime(turn.ended_at);
     if (start === null || end === null || end < start) return null;
-    return durationLabel(end - start);
+    return localDuration((end - start) / 1000);
   };
 
   const endedText = () => {
@@ -616,50 +871,97 @@ export default function CodingConversationView(props: CodingConversationViewProp
     return resume === "" ? null : { kind: "resume", value: resume };
   };
 
-  const hasAnyReply = () => turns().some((turn) => (turn.replies ?? []).length > 0);
   const hasAnyText = () =>
-    turns().some(
-      (turn) =>
-        (turn.prompt?.trim() ?? "") !== "" ||
-        (turn.replies ?? []).some((reply) => reply.trim() !== ""),
-    );
-  const unstructured = () => snapshot() !== null && !running() && !hasAnyText();
+    cleanedTurns().some((entry) => entry.prompt.trim() !== "" || entry.replies.length > 0);
+  const emptyConversation = () => snapshot() !== null && !running() && !hasAnyText();
+  const conversationRedirected = () => turns().some((turn) => turn.output_redirected === true);
+  const safeResumeAvailable = () => {
+    const resume = conversation()?.resume_cmd?.trim() ?? "";
+    return resume !== "" && copyTarget() !== null;
+  };
 
-  const activeLiveText = () => {
-    if (!running()) return null;
-    const active = [...turns()].reverse().find((turn) => turn.status === "running");
-    if (active?.unstructured_output === true) {
-      const base = t("chat.processes.conversation.live.unstructured");
-      const recency = activityRecencyText(active.last_activity_at, nowMs());
-      return recency === null ? base : `${base} · ${recency}`;
-    }
-    const parts: string[] = [
-      liveStatusText(active?.live_status, (active?.replies ?? []).length > 0 || hasAnyReply()),
-    ];
-    const count = active?.activity_count ?? 0;
-    if (count > 0) {
-      parts.push(
-        t(
+  const liveElapsedSeconds = (
+    turn: BackgroundProcessConversationTurn | undefined,
+    now: number,
+  ): number | null => {
+    if (turn === undefined) return null;
+    const start = parseTime(turn.started_at);
+    if (start === null) return null;
+    return Math.max(0, Math.floor((now - start) / 1000));
+  };
+
+  const activeLiveLine = (): LiveLine => {
+    const turn = activeTurn();
+    const now = nowMs();
+    const status = turn?.live_status;
+    const elapsedSeconds = liveElapsedSeconds(turn, now);
+    const elapsed =
+      elapsedSeconds === null
+        ? null
+        : t("chat.processes.conversation.live.elapsed", {
+            duration: localDuration(elapsedSeconds),
+          });
+    const recency = activityRecencyText(turn?.last_activity_at, now);
+    if (isToolLiveStatus(status)) {
+      const line: LiveLine = {
+        status: toolLiveStatusText(status),
+        unit: null,
+        detail: null,
+      };
+      const count = turn?.activity_count ?? 0;
+      if (count > 0) {
+        line.unit = t(
           count === 1
             ? "chat.processes.conversation.live.actions.one"
             : "chat.processes.conversation.live.actions.other",
           { count },
-        ),
-      );
+        );
+      }
+      if (recency !== null) {
+        line.detail = { kind: "text", text: recency };
+      } else if (elapsed !== null) {
+        if (line.unit === null) line.unit = elapsed;
+        else line.detail = { kind: "unit", text: elapsed };
+      }
+      return line;
     }
-    const recency =
-      active?.live_status === "waiting"
-        ? null
-        : activityRecencyText(active?.last_activity_at, nowMs());
-    if (recency !== null) {
-      parts.push(recency);
+    if (turn?.unstructured_output === true) {
+      const line: LiveLine = {
+        status: t("chat.processes.conversation.live.running"),
+        unit: elapsed,
+        detail: { kind: "unstructured", text: recency ?? "" },
+      };
+      return line;
     }
-    return parts.join(" · ");
-  };
-
-  const terminalAnnouncement = () => {
-    if (running()) return t("chat.coding.running");
-    return snapshot() !== null ? t("chat.coding.ended") : "";
+    const ownProgress =
+      turn !== undefined &&
+      ((turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0);
+    if (status === "working" || ownProgress) {
+      return {
+        status: t("chat.processes.conversation.live.working"),
+        unit: elapsed,
+        detail: recency === null ? null : { kind: "text", text: recency },
+      };
+    }
+    if (turn?.output_redirected === true) {
+      return {
+        status: t("chat.processes.conversation.live.running"),
+        unit: elapsed,
+        detail: { kind: "redirected", text: "" },
+      };
+    }
+    if (elapsedSeconds !== null && elapsedSeconds > 30) {
+      return {
+        status: t("chat.processes.conversation.live.running"),
+        unit: elapsed,
+        detail: { kind: "text", text: t("chat.processes.conversation.live.noOutput") },
+      };
+    }
+    return {
+      status: t("chat.processes.conversation.live.waiting"),
+      unit: elapsed,
+      detail: null,
+    };
   };
 
   const canStop = () => {
@@ -1034,11 +1336,44 @@ export default function CodingConversationView(props: CodingConversationViewProp
       const onVisibility = () => {
         if (document.visibilityState !== "hidden") setNowMs(Date.now());
       };
+      const onForeground = () => {
+        if (document.visibilityState !== "hidden") setNowMs(Date.now());
+      };
       document.addEventListener("visibilitychange", onVisibility);
+      window.addEventListener("focus", onForeground);
       return () => {
         clearInterval(tick);
         document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("focus", onForeground);
       };
+    },
+  );
+
+  // Rung five changes from waiting to running just past thirty seconds; a
+  // dedicated timer lands on that boundary instead of waiting for the next
+  // fifteen-second or whole-minute beat.
+  createEffect(
+    () => [running(), activeTurn(), nowMs()] as const,
+    ([isRunning, turn, now]) => {
+      if (!isRunning || turn === undefined) return;
+      const status = turn.live_status;
+      if (isToolLiveStatus(status)) return;
+      if (turn.unstructured_output === true) return;
+      const ownProgress =
+        (turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0;
+      if (status === "working" || ownProgress) return;
+      if (turn.output_redirected === true) return;
+      const start = parseTime(turn.started_at);
+      if (start === null) return;
+      const elapsedMs = Math.max(0, now - start);
+      const seconds = Math.floor(elapsedMs / 1000);
+      if (seconds > 30) return;
+      const delay = Math.max(0, 31_000 - elapsedMs);
+      const timer = window.setTimeout(() => {
+        if (document.visibilityState === "hidden") return;
+        setNowMs(Date.now());
+      }, delay);
+      return () => window.clearTimeout(timer);
     },
   );
 
@@ -1162,25 +1497,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const contentKey = createMemo(() => {
     const current = conversation();
     if (current === undefined) return "";
-    return [
-      current.status,
-      current.truncated === true ? "1" : "0",
-      ...current.turns.map((turn) =>
-        [
-          turn.process_session_id,
-          turn.status,
-          turn.started_at ?? "",
-          turn.ended_at ?? "",
-          turn.prompt ?? "",
-          turn.prompt_source ?? "",
-          turn.error ?? "",
-          turn.live_status ?? "",
-          String(turn.activity_count ?? 0),
-          turn.unstructured_output === true ? "1" : "0",
-          (turn.replies ?? []).join("\u0001"),
-        ].join("\u0002"),
-      ),
-    ].join("\u0003");
+    return conversationContentKey(current);
   });
 
   // The first content that arrives decides where the reader starts: a
@@ -1374,19 +1691,18 @@ export default function CodingConversationView(props: CodingConversationViewProp
         </div>
 
         <div class="coding-conv__view">
-          <div
+          <section
             class="coding-conv__stream"
             ref={(element) => {
               stream = element;
             }}
             onScroll={handleScroll}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the transcript scroll region takes focus so keyboard users can scroll the conversation.
+            tabindex="0"
+            aria-label={t("chat.coding.entry")}
             aria-busy={loading() ? "true" : undefined}
           >
             <div class="coding-conv__column">
-              <span class="sr-only" role="status">
-                {terminalAnnouncement()}
-              </span>
-
               <Show when={loading() && snapshot() === null}>
                 <div class="coding-conv__notice">
                   <LoadingState label={t("common.loading")} />
@@ -1416,27 +1732,35 @@ export default function CodingConversationView(props: CodingConversationViewProp
 
               <Show when={snapshot() !== null}>
                 <Show
-                  when={!unstructured()}
-                  fallback={<QuietState text={t("chat.coding.noText")} />}
+                  when={!emptyConversation()}
+                  fallback={
+                    <QuietState
+                      text={
+                        conversationRedirected()
+                          ? t("chat.coding.noDetails")
+                          : t("chat.coding.noText")
+                      }
+                      phrases={conversationRedirected()}
+                      hint={safeResumeAvailable() ? t("chat.coding.resumeHint") : undefined}
+                    />
+                  }
                 >
                   <Show when={conversation()?.truncated === true}>
                     <p class="coding-conv__trimmed">{t("chat.processes.conversation.truncated")}</p>
                   </Show>
                   {/* keyed={false} keeps each turn's DOM (and open prompt)
                       when a poll answers with fresh turn objects. */}
-                  <For each={turns()} keyed={false}>
-                    {(turn, index) => (
+                  <For each={cleanedTurns()} keyed={false}>
+                    {(view, index) => (
                       <>
-                        <Show when={turnSeparator(turns()[index - 1], turn())}>
+                        <Show when={turnSeparator(cleanedTurns()[index - 1], view())}>
                           {(label) => <p class="coding-conv__time-sep">{label()}</p>}
                         </Show>
                         <ConversationTurn
-                          turn={turn()}
+                          view={view()}
                           botName={viewerBotName()}
                           toolLabel={toolLabel() ?? ""}
-                          label={displayLabel()}
-                          first={index === 0}
-                          isLast={index === turns().length - 1}
+                          isLast={index === cleanedTurns().length - 1}
                           conversationRunning={running()}
                         />
                       </>
@@ -1444,13 +1768,44 @@ export default function CodingConversationView(props: CodingConversationViewProp
                   </For>
                 </Show>
                 <Show when={running()}>
-                  <div class="coding-conv__live" role="status">
+                  <div class="coding-conv__live">
                     <RunStatusMark status="running" />
-                    <span class="coding-conv__live-text">{activeLiveText()}</span>
+                    <span class="coding-conv__live-text">
+                      <span role="status">{activeLiveLine().status}</span>
+                      <Show when={activeLiveLine().unit}>
+                        {(unit) => (
+                          <>
+                            {" · "}
+                            <span class="coding-conv__live-unit">{unit()}</span>
+                          </>
+                        )}
+                      </Show>
+                      <Show when={activeLiveLine().detail}>
+                        {(detail) => (
+                          <>
+                            {" · "}
+                            <Switch>
+                              <Match when={detail().kind === "redirected"}>
+                                <RedirectedPhrase />
+                              </Match>
+                              <Match when={detail().kind === "unstructured"}>
+                                <UnstructuredPhrase recency={detail().text} />
+                              </Match>
+                              <Match when={detail().kind === "unit"}>
+                                <span class="coding-conv__live-unit">{detail().text}</span>
+                              </Match>
+                              <Match when={detail().kind === "text"}>{detail().text}</Match>
+                            </Switch>
+                          </>
+                        )}
+                      </Show>
+                    </span>
                   </div>
                 </Show>
                 <Show when={!running()}>
-                  <p class="coding-conv__ended">{endedText()}</p>
+                  <p class="coding-conv__ended" role="status">
+                    {endedText()}
+                  </p>
                 </Show>
                 <Show when={refreshFailed()}>
                   <div class="coding-conv__refresh-error" role="status">
@@ -1467,7 +1822,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
                 </Show>
               </Show>
             </div>
-          </div>
+          </section>
           <Show when={showJump()}>
             <button type="button" class="coding-conv__jump" onClick={() => stickToBottom(true)}>
               <Icon name="arrow-down" size="sm" />
