@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
  */
 final class PushHttpClient {
 
-    static final int NETWORK_TIMEOUT_MS = 8000;
+    static final int NETWORK_TIMEOUT_MS = PushHttpStatus.NETWORK_TIMEOUT_MS;
     static final int MAX_STATUS_BYTES = 16 * 1024;
     static final int MAX_RESPONSE_BYTES = 16 * 1024;
     static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
@@ -107,6 +107,22 @@ final class PushHttpClient {
         return httpJson(method, urlString, origin, cookieHeader, jsonBody, null);
     }
 
+    /**
+     * Sends one JSON request and returns only the status code.
+     *
+     * <p>This path never reads the response body, so a 2xx whose body is
+     * delayed or stalled still reports success.
+     */
+    static int httpJsonStatus(
+        String method,
+        String urlString,
+        String origin,
+        String cookieHeader,
+        String jsonBody
+    ) {
+        return PushHttpStatus.sendJson(method, urlString, origin, cookieHeader, jsonBody);
+    }
+
     /** Sends one JSON request with an optional Authorization header and reads its bounded answer. */
     static HttpResult httpJson(
         String method,
@@ -115,45 +131,6 @@ final class PushHttpClient {
         String cookieHeader,
         String jsonBody,
         String authorization
-    ) {
-        return httpJson(
-            method,
-            urlString,
-            origin,
-            cookieHeader,
-            jsonBody,
-            authorization,
-            MAX_JSON_BYTES
-        );
-    }
-
-    /** Sends one JSON request and returns only the status code. */
-    static int httpJsonStatus(
-        String method,
-        String urlString,
-        String origin,
-        String cookieHeader,
-        String jsonBody
-    ) {
-        return httpJson(
-            method,
-            urlString,
-            origin,
-            cookieHeader,
-            jsonBody,
-            null,
-            MAX_RESPONSE_BYTES
-        ).status;
-    }
-
-    private static HttpResult httpJson(
-        String method,
-        String urlString,
-        String origin,
-        String cookieHeader,
-        String jsonBody,
-        String authorization,
-        int maxBytes
     ) {
         HttpURLConnection conn = null;
         try {
@@ -178,7 +155,7 @@ final class PushHttpClient {
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) return new HttpResult(status, null);
             try (InputStream in = conn.getInputStream()) {
-                return new HttpResult(status, readBounded(in, maxBytes));
+                return new HttpResult(status, readBounded(in, MAX_JSON_BYTES));
             }
         } catch (IOException | RuntimeException ignored) {
             return new HttpResult(-1, null);
