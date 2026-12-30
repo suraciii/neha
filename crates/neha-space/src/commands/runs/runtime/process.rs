@@ -2,6 +2,7 @@
 //! withheld tail, and process result scrubbing.
 
 use super::*;
+use neha_bot::run::wall_clock_final_margin;
 
 #[cfg(feature = "test-support")]
 static PROCESS_DISPATCH_PAUSES: neha_record::pause::PauseMap<Id> =
@@ -62,6 +63,45 @@ fn zero_process_read_wait(call: &mut neha_computer::ProcessCall) {
 
 pub(super) fn clamp_background_process_read_wait(wait_ms: &mut u64) {
     *wait_ms = (*wait_ms).min(neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS);
+}
+
+/// Returns the milliseconds left before a Run's final wrap-up window opens.
+fn remaining_to_wrap_up_ms(
+    deadline: neha::time::Timestamp,
+    started_at: neha::time::Timestamp,
+    now: neha::time::Timestamp,
+) -> Option<u64> {
+    let total_micros = deadline
+        .as_microseconds()
+        .checked_sub(started_at.as_microseconds())?;
+    let total_micros = u64::try_from(total_micros).ok()?;
+    let margin = wall_clock_final_margin(std::time::Duration::from_micros(total_micros));
+    let margin_micros = i64::try_from(margin.as_micros()).ok()?;
+    let wrap_up_at = deadline.as_microseconds().saturating_sub(margin_micros);
+    let remaining_micros = wrap_up_at.saturating_sub(now.as_microseconds());
+    Some(u64::try_from(remaining_micros).map_or(0, |micros| micros / 1_000))
+}
+
+/// Caps a Run-bound foreground `process_read` wait so it returns before the
+/// Run's final wrap-up window opens.
+pub(super) fn clamp_run_process_read_wait(
+    state: neha_record::state::StateRef<'_>,
+    run_id: Id,
+    now: neha::time::Timestamp,
+    wait_ms: &mut u64,
+) {
+    let Ok(state) = state.read() else {
+        return;
+    };
+    let Some(run) = state.runs.get(&run_id) else {
+        return;
+    };
+    let (Some(deadline), Some(started_at)) = (run.budget_deadline, run.started_at) else {
+        return;
+    };
+    if let Some(remaining) = remaining_to_wrap_up_ms(deadline, started_at, now) {
+        *wait_ms = (*wait_ms).min(remaining);
+    }
 }
 
 /// Returns the session one managed process call addresses, when it names one.
@@ -422,6 +462,22 @@ impl RedactingRuntime<'_> {
                 ));
             }
             background = Some(row);
+        }
+        // A Run-bound foreground read may wait for output, but never past the
+        // Run's final wrap-up window: the Model must wake in time to deliver a
+        // structured handoff before the hard wall-clock limit.
+        if background.is_none()
+            && let neha_computer::ProcessCall::Read { wait_ms, .. } = &mut call
+            && *wait_ms > 0
+        {
+            let now = self
+                .log
+                .as_ref()
+                .map(|log| log.expiry().clock().now())
+                .or_else(|| self.plane.map(|plane| plane.expiry.clock().now()));
+            if let Some(now) = now {
+                clamp_run_process_read_wait(self.state, self.run, now, wait_ms);
+            }
         }
         let runtime = match self.runtime_for(target).await {
             Ok(runtime) => runtime,

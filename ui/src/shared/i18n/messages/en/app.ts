@@ -1120,6 +1120,12 @@ const app = {
     'This Run reached its single-run action limit ({limit}) and stopped automatically. Reply "continue" to pick up where it left off, or split the task and try again.',
   "chat.failure.budget_exceeded.wall_clock":
     'This Run reached its single-run time limit ({limit}) and stopped automatically. Reply "continue" to pick up where it left off, or split the task and try again.',
+  "chat.failure.subagent_budget_exceeded":
+    "This subagent reached its single-run limit and stopped automatically. The parent Bot has been notified to handle the next steps.",
+  "chat.failure.subagent_budget_exceeded.actions":
+    "This subagent reached its single-run action limit ({limit}) and stopped automatically. The parent Bot has been notified to handle the next steps.",
+  "chat.failure.subagent_budget_exceeded.wall_clock":
+    "This subagent reached its single-run time limit ({limit}) and stopped automatically. The parent Bot has been notified to handle the next steps.",
   "chat.failure.context_too_long":
     "This conversation is larger than the Model's context. Start a new chat or attach less and try again.",
   "chat.failure.empty_reply":

@@ -17,7 +17,7 @@ use crate::automation::AutomationControl;
 use crate::error::BotError;
 use crate::expiry::Expiry;
 use crate::ports::{BotHost, BotModelPort, BotQuotaPort, RunWebSearchPlan};
-use crate::run::{ActiveRunGuard, RunQueue};
+use crate::run::{ActiveRunGuard, RunQueue, budget_limits, subagent_is_automation_derived};
 use neha::config::LimitsConfig;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
@@ -126,27 +126,20 @@ pub struct ContinuePlan {
 #[cfg(test)]
 fn run_deadline(
     pending: &PendingRun,
+    automation_derived: bool,
     expiry: &Expiry,
     limits: &LimitsConfig,
 ) -> Option<neha::time::Timestamp> {
-    run_deadline_at(pending, expiry.clock().now(), limits)
+    run_deadline_at(pending, automation_derived, expiry.clock().now(), limits)
 }
 
 fn run_deadline_at(
     pending: &PendingRun,
+    automation_derived: bool,
     now: neha::time::Timestamp,
     limits: &LimitsConfig,
 ) -> Option<neha::time::Timestamp> {
-    let limit = match pending.origin {
-        neha::record::RunOrigin::Automation => {
-            limits.automation_wall_clock.min(limits.run_wall_clock)
-        }
-        neha::record::RunOrigin::Subagent => limits.subagent_wall_clock.min(limits.run_wall_clock),
-        neha::record::RunOrigin::User
-        | neha::record::RunOrigin::BoardTask
-        | neha::record::RunOrigin::SubagentDelivery
-        | neha::record::RunOrigin::ProcessEvent => limits.run_wall_clock,
-    };
+    let (_, limit) = budget_limits(pending.origin, automation_derived, *limits);
     let micros = i64::try_from(limit.as_micros()).ok()?;
     neha::time::Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)
 }
@@ -177,12 +170,16 @@ pub async fn start_run<'a>(
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
-    let (queued, thread_busy, max_main) = {
+    let (queued, thread_busy, max_main, automation_derived) = {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let queued = state
             .runs
             .get(&pending.run)
             .is_some_and(|run| run.status == RunStatus::Queued);
+        let automation_derived = state
+            .runs
+            .get(&pending.run)
+            .is_some_and(|run| subagent_is_automation_derived(&state, run));
         let thread_busy = pending.subagent.is_none()
             && runs
                 .active_run_for_thread(&state, pending.bot.id, pending.chat.id(), pending.thread_id)
@@ -190,7 +187,7 @@ pub async fn start_run<'a>(
         let max_main = automation
             .effective_limits(&state)
             .max_concurrent_runs_per_bot as usize;
-        (queued, thread_busy, max_main)
+        (queued, thread_busy, max_main, automation_derived)
     };
     if !queued {
         return Ok(StartRunOutcome::NotQueued);
@@ -242,7 +239,12 @@ pub async fn start_run<'a>(
                 "message": pending.message,
                 "command": pending.command,
                 "subagent": pending.subagent,
-                "budget_deadline": run_deadline_at(pending, now, &automation.limits),
+                "budget_deadline": run_deadline_at(
+                    pending,
+                    automation_derived,
+                    now,
+                    &automation.limits,
+                ),
             }),
         )
         .acting(pending.acting),
@@ -1024,14 +1026,25 @@ mod tests {
         let started = neha::time::Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
         let clock: Arc<dyn Clock> = Arc::new(FixedClock(started));
         let expiry = Expiry::with_clock(clock, Duration::from_secs(30 * 60));
-        for (run_limit, automation_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
+        for (run_limit, automation_limit, subagent_limit) in [
+            (2 * 60 * 60, 60 * 60, 30 * 60),
+            (60 * 60, 2 * 60 * 60, 30 * 60),
+            (24 * 60 * 60, 60 * 60, 24 * 60 * 60),
+        ] {
             let limits = LimitsConfig {
                 run_wall_clock: Duration::from_secs(run_limit),
                 automation_wall_clock: Duration::from_secs(automation_limit),
+                subagent_wall_clock: Duration::from_secs(subagent_limit),
                 ..LimitsConfig::default()
             };
-            let ordinary = run_deadline(&pending(RunOrigin::User), &expiry, &limits).unwrap();
-            let standing = run_deadline(&pending(RunOrigin::Automation), &expiry, &limits).unwrap();
+            let ordinary =
+                run_deadline(&pending(RunOrigin::User), false, &expiry, &limits).unwrap();
+            let standing =
+                run_deadline(&pending(RunOrigin::Automation), false, &expiry, &limits).unwrap();
+            let subagent =
+                run_deadline(&pending(RunOrigin::Subagent), false, &expiry, &limits).unwrap();
+            let automation_subagent =
+                run_deadline(&pending(RunOrigin::Subagent), true, &expiry, &limits).unwrap();
 
             assert_eq!(
                 ordinary.as_microseconds() - started.as_microseconds(),
@@ -1041,7 +1054,36 @@ mod tests {
                 standing.as_microseconds() - started.as_microseconds(),
                 i64::try_from(run_limit.min(automation_limit) * 1_000_000).unwrap()
             );
+            assert_eq!(
+                subagent.as_microseconds() - started.as_microseconds(),
+                i64::try_from(run_limit.min(subagent_limit) * 1_000_000).unwrap()
+            );
+            assert_eq!(
+                automation_subagent.as_microseconds() - started.as_microseconds(),
+                i64::try_from(run_limit.min(subagent_limit).min(automation_limit) * 1_000_000)
+                    .unwrap()
+            );
         }
+    }
+
+    #[test]
+    fn default_subagent_deadline_is_one_day_and_automation_derived_is_one_hour() {
+        let started = neha::time::Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(started));
+        let expiry = Expiry::with_clock(clock, Duration::from_secs(30 * 60));
+        let limits = LimitsConfig::default();
+        let ordinary = run_deadline(&pending(RunOrigin::Subagent), false, &expiry, &limits)
+            .expect("the Subagent deadline");
+        let automation = run_deadline(&pending(RunOrigin::Subagent), true, &expiry, &limits)
+            .expect("the automation-derived Subagent deadline");
+        assert_eq!(
+            ordinary.as_microseconds() - started.as_microseconds(),
+            24 * 60 * 60 * 1_000_000
+        );
+        assert_eq!(
+            automation.as_microseconds() - started.as_microseconds(),
+            60 * 60 * 1_000_000
+        );
     }
 
     #[test]

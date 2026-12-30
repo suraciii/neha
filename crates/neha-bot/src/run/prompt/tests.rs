@@ -7128,15 +7128,105 @@ fn a_subagent_later_turn_leaves_the_users_words_out() {
 }
 
 #[test]
+fn a_stopped_subagent_history_keeps_error_and_plan_progress_within_two_kib() {
+    let (owner, bot, chat, subagent, earlier_message, message) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let mut prior = subagent_run(
+        chat,
+        bot,
+        owner,
+        subagent,
+        earlier_message,
+        5,
+        "First input.",
+    );
+    prior.status = RunStatus::Failed;
+    prior.error = Some(
+        "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000)."
+            .to_owned(),
+    );
+    prior.plan = vec![
+        neha::record::PlanEntry {
+            title: "Read the spec".to_owned(),
+            state: neha::record::PlanState::Done,
+        },
+        neha::record::PlanEntry {
+            title: "Write the code".to_owned(),
+            state: neha::record::PlanState::Doing,
+        },
+        neha::record::PlanEntry {
+            title: "Run the gates".to_owned(),
+            state: neha::record::PlanState::Pending,
+        },
+    ];
+    let current = subagent_run(chat, bot, owner, subagent, message, 10, "Second input.");
+    let snapshot = subagent_snapshot(&current, vec![prior.clone()], Vec::new());
+    let history = super::subagent_history_from_snapshot(&snapshot, &current);
+    let summary = content(&history[1]);
+    assert!(
+        summary.starts_with("(the earlier run stopped before a final answer: "),
+        "{summary}"
+    );
+    assert!(summary.contains("Action limit"), "{summary}");
+    assert!(summary.contains("- [done] Read the spec"), "{summary}");
+    assert!(summary.contains("- [doing] Write the code"), "{summary}");
+    assert!(summary.contains("- [pending] Run the gates"), "{summary}");
+    assert!(summary.len() <= 2048, "{}", summary.len());
+
+    let mut long_prior = prior.clone();
+    long_prior.plan = (0..32)
+        .map(|index| neha::record::PlanEntry {
+            title: format!("Step {index} {}", "x".repeat(180)),
+            state: neha::record::PlanState::Doing,
+        })
+        .collect();
+    let snapshot = subagent_snapshot(&current, vec![long_prior], Vec::new());
+    let history = super::subagent_history_from_snapshot(&snapshot, &current);
+    let summary = content(&history[1]);
+    assert!(summary.len() <= 2048, "{}", summary.len());
+    assert!(summary.contains("Plan progress:"), "{summary}");
+
+    let mut empty_prior = prior;
+    empty_prior.error = None;
+    empty_prior.plan = Vec::new();
+    let snapshot = subagent_snapshot(&current, vec![empty_prior], Vec::new());
+    let history = super::subagent_history_from_snapshot(&snapshot, &current);
+    assert_eq!(
+        content(&history[1]),
+        "(the earlier run ended without a final answer)"
+    );
+}
+
+#[test]
 fn a_subagent_prompt_leads_with_the_outcome_and_deliverable_paths() {
-    let mut fixture = fixture(false, false);
-    fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
-    let subagent_prompt = prompt(&fixture);
+    let mut subagent_fixture = fixture(false, false);
+    subagent_fixture
+        .state
+        .runs
+        .get_mut(&subagent_fixture.run)
+        .unwrap()
+        .subagent = Some(Id::new());
+    let subagent_prompt = prompt(&subagent_fixture);
     assert!(
         subagent_prompt.contains(
             "Lead your final answer with the outcome and any deliverable file paths or Page titles."
         ),
         "{subagent_prompt}"
+    );
+    assert!(
+        subagent_prompt.contains("prefer a larger `wait_ms` (such as 180000–300000)"),
+        "{subagent_prompt}"
+    );
+    let main_prompt = prompt(&fixture(false, false));
+    assert!(
+        !main_prompt.contains("prefer a larger `wait_ms`"),
+        "{main_prompt}"
     );
 }
 
@@ -7181,6 +7271,54 @@ fn a_short_delivery_keeps_its_whole_answer_and_never_cuts_the_header() {
     assert!(delivery.ends_with("Done: wrote /tmp/report.md."));
     assert!(!delivery.contains("bytes omitted"));
     assert!(!delivery.contains("subagent_list"));
+}
+
+#[test]
+fn a_budget_failed_subagent_delivery_keeps_plan_progress_and_continue_hint() {
+    let mut run = finished_subagent("Migration report", "");
+    run.status = RunStatus::Failed;
+    run.error_code = Some("budget_exceeded".to_owned());
+    run.error = Some(
+        "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000)."
+            .to_owned(),
+    );
+    run.plan = vec![
+        neha::record::PlanEntry {
+            title: "Read the spec".to_owned(),
+            state: neha::record::PlanState::Done,
+        },
+        neha::record::PlanEntry {
+            title: "Write the code".to_owned(),
+            state: neha::record::PlanState::Doing,
+        },
+    ];
+    let delivery = delivery_text(&run);
+    assert!(delivery.contains("Status: Failed."), "{delivery}");
+    assert!(
+        delivery.contains("Failure: I stopped this run"),
+        "{delivery}"
+    );
+    assert!(
+        delivery.contains(
+            "This Subagent stopped at its single-run budget limit rather than a task-blocking error; call `subagent_send` to continue it or take over the remaining steps."
+        ),
+        "{delivery}"
+    );
+    assert!(delivery.contains("Plan progress:"), "{delivery}");
+    assert!(delivery.contains("- [done] Read the spec"), "{delivery}");
+    assert!(delivery.contains("- [doing] Write the code"), "{delivery}");
+
+    // An older record with only the fixed budget sentence still gets the hint.
+    let mut legacy = run.clone();
+    legacy.error_code = None;
+    assert!(delivery_text(&legacy).contains("subagent_send"));
+
+    // A task-blocking failure keeps its failure line without the budget hint.
+    let mut other = run;
+    other.error_code = Some("request_rejected".to_owned());
+    other.error = Some("the Provider rejected the request (HTTP 400): bad".to_owned());
+    let delivery = delivery_text(&other);
+    assert!(!delivery.contains("subagent_send"), "{delivery}");
 }
 
 #[test]

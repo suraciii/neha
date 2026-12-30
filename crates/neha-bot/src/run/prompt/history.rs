@@ -4,7 +4,7 @@ use std::sync::RwLockReadGuard;
 use neha::computer::Picture;
 use neha::id::Id;
 use neha::model::NON_VISION_PICTURE_NOTE;
-use neha::record::{Author, RunOrigin};
+use neha::record::{Author, PlanEntry, RunOrigin};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -1087,9 +1087,9 @@ pub fn compaction_span(
 ///
 /// The child has no Chat history. Its earlier Runs carry the turns it already
 /// worked, in record order; the current Run's input is the last User turn.
-/// Failed or stopped earlier Runs keep a placeholder assistant turn so their
-/// input is not lost.
-/// Builds the private history of a Subagent from one projected snapshot.
+/// Failed or stopped earlier Runs keep a bounded summary of the failure and
+/// plan progress (or a placeholder when neither exists) so their input and
+/// progress are not lost.
 #[must_use]
 pub fn subagent_history_from_snapshot(
     snapshot: &HistorySnapshot,
@@ -1116,13 +1116,74 @@ pub fn subagent_history_from_snapshot(
         if let Some(result) = &run.result {
             history.push(LoopMessage::assistant(result.clone()));
         } else if run.status.is_terminal() {
-            history.push(LoopMessage::assistant(
-                "(the earlier run ended without a final answer)",
-            ));
+            let summary = if run.error.is_some() || !run.plan.is_empty() {
+                subagent_stopped_summary(run)
+            } else {
+                "(the earlier run ended without a final answer)".to_owned()
+            };
+            history.push(LoopMessage::assistant(summary));
         }
     }
     history.extend(subagent_opening_turn(snapshot, current, first_turn));
     history
+}
+
+/// The largest fallback summary a later Subagent turn reads for an earlier Run
+/// that stopped without a final answer, in UTF-8 bytes.
+pub(super) const SUBAGENT_FALLBACK_SUMMARY_BYTES: usize = 2 * 1024;
+
+/// Renders one plan's progress lines, oldest entry first.
+pub(super) fn plan_progress_lines(plan: &[PlanEntry]) -> String {
+    let mut text = String::from("Plan progress:");
+    for entry in plan {
+        text.push_str("\n- [");
+        text.push_str(entry.state.as_str());
+        text.push_str("] ");
+        text.push_str(&neha_record::state::prompt_line(&entry.title));
+    }
+    text
+}
+
+/// Cuts one text to a byte budget on a character boundary.
+pub(super) fn clip_bytes(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Builds the bounded fallback summary for an earlier Subagent Run that ended
+/// without a final answer but recorded an error or plan progress.
+fn subagent_stopped_summary(run: &neha_record::state::RunView) -> String {
+    let plan = if run.plan.is_empty() {
+        String::new()
+    } else {
+        plan_progress_lines(&run.plan)
+    };
+    let mut summary = String::from("(the earlier run stopped before a final answer");
+    if let Some(error) = run
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+    {
+        let plan_extra = if plan.is_empty() { 0 } else { 1 + plan.len() };
+        let max_error = SUBAGENT_FALLBACK_SUMMARY_BYTES
+            .saturating_sub(summary.len() + ": ".len() + ")".len() + plan_extra);
+        summary.push_str(": ");
+        summary.push_str(&clip_bytes(error, max_error));
+    }
+    summary.push(')');
+    if !plan.is_empty() {
+        summary.push('\n');
+        let remaining = SUBAGENT_FALLBACK_SUMMARY_BYTES.saturating_sub(summary.len());
+        summary.push_str(&clip_bytes(&plan, remaining));
+    }
+    summary
 }
 
 /// The characters of the User's own Message a Subagent's first turn quotes.

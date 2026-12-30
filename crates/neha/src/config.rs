@@ -223,8 +223,14 @@ pub struct LimitsConfig {
     /// Message.
     pub max_subagent_deliveries: u32,
     /// The Subagent wall-clock budget, capped by the global Run budget.
+    ///
+    /// A Subagent Run derived from an Automation is additionally capped by
+    /// `automation_wall_clock`.
     pub subagent_wall_clock: Duration,
     /// The Subagent Action budget, capped by the global Run budget.
+    ///
+    /// A Subagent Run derived from an Automation is additionally capped by
+    /// `automation_max_actions`.
     pub subagent_max_actions: u32,
 }
 
@@ -246,8 +252,8 @@ impl Default for LimitsConfig {
             max_concurrent_subagents: DEFAULT_MAX_CONCURRENT_SUBAGENTS,
             max_subagent_depth: 1,
             max_subagent_deliveries: 8,
-            subagent_wall_clock: Duration::from_secs(30 * 60),
-            subagent_max_actions: 100,
+            subagent_wall_clock: Duration::from_secs(24 * 60 * 60),
+            subagent_max_actions: 1_000,
         }
     }
 }

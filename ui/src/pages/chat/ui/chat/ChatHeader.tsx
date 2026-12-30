@@ -16,10 +16,11 @@ import {
   MemberPictures,
 } from "@/entities/bot";
 import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
+import { localizedFailureText } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
 import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction";
@@ -297,7 +298,7 @@ function SubagentRow(props: {
                     {(error) => (
                       <section class="chat__agent-output chat__agent-output--error">
                         <h4>{t("chat.subagent.error")}</h4>
-                        <p>{error()}</p>
+                        <p>{localizedFailureText(error(), locale(), { subagent: true })}</p>
                       </section>
                     )}
                   </Show>

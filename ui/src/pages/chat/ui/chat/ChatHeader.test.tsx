@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -393,6 +393,58 @@ describe("ChatHeader Subagent panel", () => {
         "The tool refused",
       ),
     );
+  });
+
+  it("localizes Subagent budget failures without raw English or a continue prompt", async () => {
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3600s elapsed (limit: 3600s).";
+    const actions =
+      "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000).";
+    const cases = [
+      {
+        locale: "zh-CN" as const,
+        raw: wallClock,
+        expected: "这个子智能体达到了单次时长上限（1 小时），已自动停止并通知主 Bot 接手处理。",
+        forbidden: ["wall-clock", "1h", "继续", "continue"],
+      },
+      {
+        locale: "zh-CN" as const,
+        raw: actions,
+        expected: "这个子智能体达到了单次操作上限（1000 步），已自动停止并通知主 Bot 接手处理。",
+        forbidden: ["Action limit", "actions used", "继续", "continue"],
+      },
+      {
+        locale: "en-US" as const,
+        raw: wallClock,
+        expected:
+          "This subagent reached its single-run time limit (1h) and stopped automatically. The parent Bot has been notified to handle the next steps.",
+        forbidden: ["wall-clock", "continue"],
+      },
+      {
+        locale: "en-US" as const,
+        raw: actions,
+        expected:
+          "This subagent reached its single-run action limit (1000) and stopped automatically. The parent Bot has been notified to handle the next steps.",
+        forbidden: ["Action limit", "continue"],
+      },
+    ];
+    for (const item of cases) {
+      flush(() => setLocale(item.locale));
+      const view = header({ detailError: item.raw });
+      const trigger = view.getByRole("button", {
+        name: item.locale === "zh-CN" ? /2 个子智能体/ : /2 Subagents/,
+      });
+      flush(() => fireEvent.click(trigger));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: /Research/ }));
+      await within(dialog).findByText(item.expected);
+      const text = dialog.textContent ?? "";
+      for (const forbidden of item.forbidden) {
+        expect(text).not.toContain(forbidden);
+      }
+      expect(text).not.toContain("I stopped this run");
+      view.unmount();
+    }
   });
 
   it("closes on outside pointer, Escape, and a Conversation switch", () => {

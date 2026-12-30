@@ -3231,9 +3231,65 @@ describe("RunDetailsView conversation entry", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("1 小时");
     expect(alert.textContent).not.toContain("wall-clock limit");
+    expect(alert.textContent).toContain("发送「继续」");
+    expect(alert.textContent).not.toContain("子智能体");
     expect(screen.getByText(/共进行了 24 步内部处理/)).toBeTruthy();
     // Even if an older server reports has_earlier with an empty page, never
     // render a dead no-op Load earlier button.
     expect(screen.queryByRole("button", { name: "加载更早步骤" })).toBeNull();
+  });
+
+  it("uses honest Subagent budget copy in Chinese and English without a continue prompt", async () => {
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3600s elapsed (limit: 3600s).";
+    const actions =
+      "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000).";
+    const cases = [
+      {
+        locale: "zh-CN" as const,
+        raw: wallClock,
+        expected: "这个子智能体达到了单次时长上限（1 小时），已自动停止并通知主 Bot 接手处理。",
+        forbidden: ["wall-clock", "1h", "继续", "continue"],
+      },
+      {
+        locale: "zh-CN" as const,
+        raw: actions,
+        expected: "这个子智能体达到了单次操作上限（1000 步），已自动停止并通知主 Bot 接手处理。",
+        forbidden: ["Action limit", "actions used", "继续", "continue"],
+      },
+      {
+        locale: "en-US" as const,
+        raw: wallClock,
+        expected:
+          "This subagent reached its single-run time limit (1h) and stopped automatically. The parent Bot has been notified to handle the next steps.",
+        forbidden: ["wall-clock", "continue"],
+      },
+      {
+        locale: "en-US" as const,
+        raw: actions,
+        expected:
+          "This subagent reached its single-run action limit (1000) and stopped automatically. The parent Bot has been notified to handle the next steps.",
+        forbidden: ["Action limit", "continue"],
+      },
+    ];
+    for (const item of cases) {
+      setLocale(item.locale);
+      setup(
+        trace({
+          run: runItem({
+            origin: "subagent",
+            status: "failed",
+            error: item.raw,
+            action_count: 0,
+          }),
+        }),
+      );
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(item.expected);
+      for (const forbidden of item.forbidden) {
+        expect(alert.textContent).not.toContain(forbidden);
+      }
+      cleanup();
+    }
   });
 });

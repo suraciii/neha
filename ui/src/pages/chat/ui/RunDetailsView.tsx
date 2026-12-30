@@ -750,7 +750,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     }
     const code = failureCodeOf(undefined, raw);
     if (code === "budget_exceeded") {
-      const copy = budgetFailureCopy(raw, locale());
+      const copy = budgetFailureCopy(raw, locale(), {
+        subagent: run()?.origin === "subagent",
+      });
       return t(copy.key, copy.params);
     }
     return code === null ? raw : t(failureKey(code));

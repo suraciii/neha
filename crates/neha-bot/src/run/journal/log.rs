@@ -35,7 +35,7 @@ use crate::run::prompt::HistoryCursor;
 
 use super::PromptParts;
 use super::compaction::{Compactor, FlushedNote};
-use super::guards::{draining_refusal, exceeded_budget};
+use super::guards::{draining_refusal, exceeded_budget, subagent_is_automation_derived};
 
 /// Plans one silent-flush note, returning the approvals lock guard that must
 /// stay held while the caller appends the draft, or `Ok(None)` when the plan
@@ -210,8 +210,10 @@ impl<'a> RunLog<'a> {
     pub fn budget_exceeded(&self) -> Option<BudgetExceeded> {
         let state = self.state().read().ok()?;
         let run = state.runs.get(&self.run)?;
+        let automation_derived = subagent_is_automation_derived(&state, run);
         exceeded_budget(
             run.origin,
+            automation_derived,
             run.actions.len(),
             run.budget_deadline,
             run.started_at,
@@ -229,8 +231,10 @@ impl<'a> RunLog<'a> {
         let Some(run) = state.runs.get(&self.run) else {
             return BudgetPressure::Normal;
         };
+        let automation_derived = subagent_is_automation_derived(&state, run);
         super::guards::budget_pressure(
             run.origin,
+            automation_derived,
             run.actions.len(),
             run.budget_deadline,
             run.started_at,
