@@ -178,6 +178,27 @@ pub fn wake_command(computer: Id, session: &str, tag: &str) -> (Id, String) {
     (command, fingerprint)
 }
 
+/// Parses one `process-wake:{computer}:{session}:{tag}` command fingerprint.
+///
+/// The Computer id is a UUID without `:`, so the first separator ends it and
+/// the last separator names the trailing wake tag. A session id may itself
+/// contain `:`, so it is the whole middle segment rather than a fixed
+/// three-part split.
+fn parse_wake_command_fingerprint(fingerprint: &str) -> Option<(Id, &str, &str)> {
+    let rest = fingerprint.strip_prefix("process-wake:")?;
+    let (computer, rest) = rest.split_once(':')?;
+    let (session, tag) = rest.rsplit_once(':')?;
+    if session.is_empty() || tag.is_empty() {
+        return None;
+    }
+    let computer = computer.parse::<Id>().ok()?;
+    Some((computer, session, tag))
+}
+
+/// The most causal hops a legacy `ProcessEvent` wake lineage may walk before
+/// it fails closed to unattended work.
+const MAX_LEGACY_WAKE_HOPS: usize = 32;
+
 /// Whether a terminal exit wake for this session is already recorded.
 ///
 /// Both terminal tags are checked: a reconciled wake and an ordinary end wake
@@ -520,6 +541,372 @@ struct LoadedTrustRun {
     is_hot: bool,
 }
 
+/// Whether a Run carries any Automation identity, which never inherits
+/// watched-process trust through a legacy lineage walk.
+fn has_automation_identity(run: &neha_record::state::RunView) -> bool {
+    run.origin == RunOrigin::Automation
+        || run.automation.is_some()
+        || run.origin_automation.is_some()
+        || run.quiet
+}
+
+/// Whether a Run belongs to the same Conversation, Bot, and acting User as
+/// the wake being resolved.
+fn run_in_wake_scope(run: &neha_record::state::RunView, row: &BackgroundProcessRow) -> bool {
+    run.chat == row.chat_id && run.bot == row.bot_id && run.acting == row.acting_user_id
+}
+
+/// Lazily loaded owner-scoped background processes used only when a legacy
+/// wake's `commands` row was trimmed and the session has to be found by
+/// session id. A failed load is cached as a miss so the whole walk stays
+/// fail-closed.
+#[derive(Default)]
+struct LegacyOwnerProcesses {
+    rows: Option<Vec<BackgroundProcessRow>>,
+    failed: bool,
+}
+
+impl LegacyOwnerProcesses {
+    async fn unique_session_row(
+        &mut self,
+        plane: &PlaneHolder,
+        row: &BackgroundProcessRow,
+        session_id: &str,
+    ) -> Option<BackgroundProcessRow> {
+        if !self.failed && self.rows.is_none() {
+            match plane
+                .store
+                .processes()
+                .background_processes_for_owner(row.bot_id, row.owner_key.clone())
+                .await
+            {
+                Ok(rows) => self.rows = Some(rows),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::process",
+                        session = %row.session_id,
+                        %error,
+                        "could not load background processes for a legacy wake lineage; keeping the wake unattended"
+                    );
+                    self.failed = true;
+                }
+            }
+        }
+        let rows = if self.failed {
+            None
+        } else {
+            self.rows.as_deref()
+        }?;
+        let mut matches = rows
+            .iter()
+            .filter(|candidate| candidate.session_id == session_id);
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first.clone())
+    }
+}
+
+/// One loaded ancestor Run and the anchor context of the process row that
+/// preceded it in the lineage walk.
+struct LegacyRunStep {
+    loaded: LoadedTrustRun,
+    anchor_message: Id,
+    anchor_is_owner_user: bool,
+}
+
+/// The next step of a bounded legacy lineage walk.
+enum LegacyWalk {
+    /// A legacy `ProcessEvent` wake Run whose system header names the
+    /// predecessor process session.
+    ProcessWake { command: Id, input: Option<String> },
+    /// A loaded ancestor Run to classify with the current anchor context.
+    Run(Box<LegacyRunStep>),
+}
+
+/// Loads one ancestor Run for a legacy lineage walk.
+async fn load_legacy_ancestor(plane: &PlaneHolder, run_id: Id) -> Option<LoadedTrustRun> {
+    match load_runs_for_trust(plane, &[run_id]).await {
+        Ok(mut runs) => runs.remove(&run_id),
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::process",
+                run = %run_id,
+                %error,
+                "could not load a legacy wake ancestor Run; keeping the wake unattended"
+            );
+            None
+        }
+    }
+}
+
+/// Locates the background process row whose session woke `command`.
+///
+/// The command fingerprint is the exact `(computer, session, tag)` proof; a
+/// trimmed or unrelated `commands` row falls back to one strictly unique
+/// owner-scoped session match. Any store failure, ambiguous collision, or
+/// fingerprint mismatch returns `None`, which the caller treats as fail-closed.
+async fn legacy_previous_process_row(
+    plane: &PlaneHolder,
+    row: &BackgroundProcessRow,
+    command: Id,
+    expected_sid: &str,
+    owner_processes: &mut LegacyOwnerProcesses,
+) -> Option<BackgroundProcessRow> {
+    let record = match plane.store.command(command).await {
+        Ok(record) => record,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::process",
+                session = %row.session_id,
+                %error,
+                "could not read a legacy wake's command record; keeping the wake unattended"
+            );
+            return None;
+        }
+    };
+    let Some(record) = record else {
+        return owner_processes
+            .unique_session_row(plane, row, expected_sid)
+            .await;
+    };
+    if !record.fingerprint.starts_with("process-wake:") {
+        return owner_processes
+            .unique_session_row(plane, row, expected_sid)
+            .await;
+    }
+    let (computer, session, tag) = parse_wake_command_fingerprint(&record.fingerprint)?;
+    if session != expected_sid || wake_command(computer, session, tag).0 != command {
+        return None;
+    }
+    match plane
+        .store
+        .processes()
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::process",
+                session = %row.session_id,
+                %error,
+                "could not read a legacy wake's predecessor process; keeping the wake unattended"
+            );
+            None
+        }
+    }
+}
+
+/// Positively proves owner-watched lineage for one legacy `ProcessEvent`
+/// candidate by walking its explicit causal ancestry backward within a fixed
+/// hop budget.
+///
+/// The walk starts at `primary`, an unproven `ProcessEvent` wake Run. Each
+/// hop extracts the predecessor session from the wake's system header,
+/// locates that process row without cross-computer ambiguity, checks its
+/// domain, Space-owned Computer, and explicit `origin_run_id`, loads the
+/// predecessor Run, refuses any Watcher or Automation identity, and stops on
+/// an owner-watched `User` or `BoardTask` Run. Missing rows, read failures,
+/// `origin_run_id == None`, non-Space-owned Computers, cycles, and more than
+/// [`MAX_LEGACY_WAKE_HOPS`] hops all fail closed.
+async fn legacy_process_run_proves_watched(
+    plane: &PlaneHolder,
+    row: &BackgroundProcessRow,
+    primary: &neha_record::state::RunView,
+    anchor_is_owner_user: bool,
+    owner_processes: &mut LegacyOwnerProcesses,
+) -> bool {
+    let mut hops = 0usize;
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(primary.id);
+    let mut walk = LegacyWalk::ProcessWake {
+        command: primary.command,
+        input: primary.input.clone(),
+    };
+    loop {
+        match walk {
+            LegacyWalk::ProcessWake { command, input } => {
+                if hops >= MAX_LEGACY_WAKE_HOPS {
+                    return false;
+                }
+                hops += 1;
+                let Some(step) = resolve_legacy_process_step(
+                    plane,
+                    row,
+                    command,
+                    input.as_deref(),
+                    anchor_is_owner_user,
+                    owner_processes,
+                )
+                .await
+                else {
+                    return false;
+                };
+                if !visited.insert(step.loaded.run.id) {
+                    return false;
+                }
+                walk = LegacyWalk::Run(Box::new(step));
+            }
+            LegacyWalk::Run(step) => {
+                let LegacyRunStep {
+                    loaded,
+                    anchor_message,
+                    anchor_is_owner_user: prev_anchor_is_owner_user,
+                } = *step;
+                if neha_record::state::taint::watcher_trigger(&loaded.run)
+                    || has_automation_identity(&loaded.run)
+                {
+                    return false;
+                }
+                match loaded.run.origin {
+                    RunOrigin::User => {
+                        if loaded.is_hot {
+                            let Ok(state) = plane.state.read() else {
+                                tracing::warn!(
+                                    target: "neha::process",
+                                    session = %row.session_id,
+                                    "could not read the Space state for a legacy wake lineage; keeping the wake unattended"
+                                );
+                                return false;
+                            };
+                            return state.attended_runs.contains(&loaded.run.id);
+                        }
+                        return loaded.run.message == anchor_message && prev_anchor_is_owner_user;
+                    }
+                    RunOrigin::BoardTask => return true,
+                    RunOrigin::ProcessEvent => {
+                        let proved = if loaded.is_hot {
+                            loaded.run.origin_attended
+                        } else {
+                            loaded.run.origin_automation.is_none()
+                                && (neha_record::state::parse_process_wake_attended(
+                                    loaded.run.origin,
+                                    loaded.run.input.as_deref(),
+                                ) || loaded.run.external_taint == Some(false))
+                        };
+                        if proved {
+                            return true;
+                        }
+                        walk = LegacyWalk::ProcessWake {
+                            command: loaded.run.command,
+                            input: loaded.run.input,
+                        };
+                    }
+                    RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
+                        if loaded.is_hot {
+                            return loaded.run.origin_attended;
+                        }
+                        let Some(parent_id) = loaded.run.subagent_parent else {
+                            return loaded.run.origin == RunOrigin::SubagentDelivery
+                                && loaded.run.origin_automation.is_none()
+                                && loaded.run.message == anchor_message
+                                && prev_anchor_is_owner_user;
+                        };
+                        if hops >= MAX_LEGACY_WAKE_HOPS || !visited.insert(parent_id) {
+                            return false;
+                        }
+                        hops += 1;
+                        let Some(parent) = load_legacy_ancestor(plane, parent_id).await else {
+                            return false;
+                        };
+                        if !run_in_wake_scope(&parent.run, row) {
+                            return false;
+                        }
+                        walk = LegacyWalk::Run(Box::new(LegacyRunStep {
+                            loaded: parent,
+                            anchor_message,
+                            anchor_is_owner_user: prev_anchor_is_owner_user,
+                        }));
+                    }
+                    RunOrigin::Automation => return false,
+                }
+            }
+        }
+    }
+}
+
+/// Resolves one `ProcessWake` hop to its predecessor process row and loaded
+/// ancestor Run, applying the domain, Space-owned Computer, explicit
+/// `origin_run_id`, and anchor-Message checks. Any failure returns `None`,
+/// which fails the walk closed.
+async fn resolve_legacy_process_step(
+    plane: &PlaneHolder,
+    row: &BackgroundProcessRow,
+    command: Id,
+    input: Option<&str>,
+    anchor_is_owner_user: bool,
+    owner_processes: &mut LegacyOwnerProcesses,
+) -> Option<LegacyRunStep> {
+    let expected_sid = wake_session_id(input)?;
+    let prev_row =
+        legacy_previous_process_row(plane, row, command, expected_sid, owner_processes).await?;
+    if prev_row.chat_id != row.chat_id
+        || prev_row.bot_id != row.bot_id
+        || prev_row.acting_user_id != row.acting_user_id
+    {
+        return None;
+    }
+    let space_owned_computer = {
+        let Ok(state) = plane.state.read() else {
+            tracing::warn!(
+                target: "neha::process",
+                session = %row.session_id,
+                "could not read the Space state for a legacy wake lineage; keeping the wake unattended"
+            );
+            return None;
+        };
+        state
+            .computers
+            .get(&prev_row.computer_id)
+            .is_some_and(|view| {
+                view.kind == "hosted" || (view.kind == "local" && view.owner == row.acting_user_id)
+            })
+    };
+    if !space_owned_computer {
+        return None;
+    }
+    let prev_run_id = prev_row.origin_run_id?;
+    let prev_loaded = load_legacy_ancestor(plane, prev_run_id).await?;
+    if !run_in_wake_scope(&prev_loaded.run, row) {
+        return None;
+    }
+    let prev_anchor_is_owner_user = if prev_row.origin_message_id == row.origin_message_id {
+        anchor_is_owner_user
+    } else {
+        match plane
+            .store
+            .reader()
+            .message_by_id(prev_row.origin_message_id)
+            .await
+        {
+            Ok(Some(message))
+                if message.chat == row.chat_id
+                    && message.author == Author::User(row.acting_user_id)
+                    && message.acting.is_none() =>
+            {
+                true
+            }
+            Ok(_) => return None,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    session = %row.session_id,
+                    %error,
+                    "could not read a legacy wake ancestor's anchor Message; keeping the wake unattended"
+                );
+                return None;
+            }
+        }
+    };
+    Some(LegacyRunStep {
+        loaded: prev_loaded,
+        anchor_message: prev_row.origin_message_id,
+        anchor_is_owner_user: prev_anchor_is_owner_user,
+    })
+}
+
 /// Resolves trust and external taint for a queued `ProcessEvent` wake.
 ///
 /// A wake receives [`WakeTrust::Watched`] only when the background process runs
@@ -668,7 +1055,7 @@ async fn resolve_wake_trust(
     let anchor_is_owner_user =
         anchor.author == Author::User(row.acting_user_id) && anchor.acting.is_none();
 
-    let (all_prove_watched, primary_schedule) = {
+    let (mut all_prove_watched, primary_schedule, legacy_process_candidates) = {
         let state = match plane.state.read() {
             Ok(state) => state,
             Err(error) => {
@@ -689,16 +1076,13 @@ async fn resolve_wake_trust(
             if neha_record::state::taint::watcher_trigger(run) {
                 return WakeTrust::Unattended;
             }
-            let automation_identity = run.origin == RunOrigin::Automation
-                || run.automation.is_some()
-                || run.origin_automation.is_some()
-                || run.quiet;
-            if automation_identity && verified_owner_schedule(&state, run, row).is_none() {
+            if has_automation_identity(run) && verified_owner_schedule(&state, run, row).is_none() {
                 return WakeTrust::Unattended;
             }
         }
         let mut all_prove_watched = true;
         let mut primary_schedule: Option<Id> = None;
+        let mut legacy_process_candidates: Vec<Id> = Vec::new();
         for id in &primary_ids {
             let Some(loaded) = runs.get(id) else {
                 return WakeTrust::Unattended;
@@ -722,11 +1106,49 @@ async fn resolve_wake_trust(
                 primary_schedule = Some(work_id);
                 all_prove_watched = false;
             } else if !run_proves_watched(&state, loaded, &runs, row, anchor_is_owner_user, true) {
+                let legacy_candidate = primary_schedule.is_none()
+                    && loaded.run.origin == RunOrigin::ProcessEvent
+                    && loaded.run.origin_automation.is_none()
+                    && !neha_record::state::taint::watcher_trigger(&loaded.run)
+                    && !has_automation_identity(&loaded.run);
+                if !legacy_candidate {
+                    return WakeTrust::Unattended;
+                }
+                if !legacy_process_candidates.contains(id) {
+                    legacy_process_candidates.push(*id);
+                }
+                all_prove_watched = false;
+            }
+        }
+        (
+            all_prove_watched,
+            primary_schedule,
+            legacy_process_candidates,
+        )
+    };
+    let legacy_self_healed = !legacy_process_candidates.is_empty();
+    if legacy_self_healed {
+        let mut owner_processes = LegacyOwnerProcesses::default();
+        for id in &legacy_process_candidates {
+            let Some(loaded) = runs.get(id) else {
+                return WakeTrust::Unattended;
+            };
+            if !legacy_process_run_proves_watched(
+                plane,
+                row,
+                &loaded.run,
+                anchor_is_owner_user,
+                &mut owner_processes,
+            )
+            .await
+            {
                 return WakeTrust::Unattended;
             }
         }
-        (all_prove_watched, primary_schedule)
-    };
+        if primary_schedule.is_none() {
+            all_prove_watched = true;
+        }
+    }
 
     let mut external_taint = row.externally_tainted;
     if !external_taint {
@@ -749,6 +1171,12 @@ async fn resolve_wake_trust(
                 break;
             }
         }
+    }
+    if legacy_self_healed {
+        // A self-healed legacy lineage proves origin only; its external
+        // cleanliness is unknown, so it stays conservatively externally
+        // tainted for Auto review and Automation/Space-management gates.
+        external_taint = true;
     }
 
     if all_prove_watched {
@@ -1265,7 +1693,8 @@ mod tests {
 
     use super::{
         EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
-        floor_char_boundary, wake_computer_refusal, wake_text,
+        floor_char_boundary, parse_wake_command_fingerprint, wake_command, wake_computer_refusal,
+        wake_text,
     };
     use crate::process_events::USER_STOPPED_REASON;
     use crate::run::redaction::Scrubbed;
@@ -1632,6 +2061,39 @@ mod tests {
         assert_eq!(super::adaptive_watch_max_secs(1_500, 2), 1_500);
         assert_eq!(super::adaptive_watch_max_secs(1_500, 4), 1_800);
         assert_eq!(super::adaptive_watch_max_secs(9_999, 0), 3_600);
+    }
+
+    #[test]
+    fn wake_fingerprints_parse_their_exact_computer_session_and_tag() {
+        let computer = Id::new();
+        let (_, fingerprint) = wake_command(computer, "process-1", "ended");
+        assert_eq!(
+            parse_wake_command_fingerprint(&fingerprint),
+            Some((computer, "process-1", "ended"))
+        );
+        // A session id may itself contain ':'; the first separator ends the
+        // Computer id and the last separator before the tag keeps it whole.
+        let (_, colon_fingerprint) = wake_command(computer, "a:b:c", "watch-12");
+        assert_eq!(
+            parse_wake_command_fingerprint(&colon_fingerprint),
+            Some((computer, "a:b:c", "watch-12"))
+        );
+        let invalid = [
+            String::new(),
+            "process-wake".to_owned(),
+            "other:00000000-0000-0000-0000-000000000000:s:ended".to_owned(),
+            "process-wake:not-a-uuid:s:ended".to_owned(),
+            format!("process-wake:{computer}"),
+            format!("process-wake:{computer}::ended"),
+            format!("process-wake:{computer}:s:"),
+        ];
+        for value in invalid {
+            assert_eq!(
+                parse_wake_command_fingerprint(&value),
+                None,
+                "invalid wake fingerprint: {value}"
+            );
+        }
     }
 
     #[test]
