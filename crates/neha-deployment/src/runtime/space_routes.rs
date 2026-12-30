@@ -5,7 +5,7 @@
 //! endpoints live in the sibling Control Plane routes.
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Path as AxumPath};
 use axum::http::Uri;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
@@ -21,21 +21,40 @@ use serde_json::{Value, json};
 
 use std::net::IpAddr;
 use std::path::Component;
+use std::sync::Weak;
 
 use super::direct::DirectPeerAuth;
 use super::routes::*;
 use super::*;
 
-/// The Space-lifecycle router's state answers the shared Host Session question
-/// through its Control Plane. This adapter lives on the runtime side so the
-/// Control Plane routes never name the runtime type.
-impl HostState for DeploymentRuntime {
-    fn control_plane(&self) -> &ControlPlane {
-        &self.cp
+/// The Space-lifecycle router's state: the Control Plane answers the shared
+/// Host Session question, and the `Weak` runtime lets a request reach the live
+/// deployment without the cached router keeping it alive.
+pub(super) type SpaceState = (Arc<ControlPlane>, Weak<DeploymentRuntime>);
+
+/// One request's live Deployment runtime, upgraded from the router state.
+///
+/// The cached router holds only a `Weak` to the runtime, so it never forms an
+/// `Arc` cycle with [`DeploymentRuntime`]; a request that outlives the runtime
+/// answers `503 Service Unavailable`.
+pub(super) struct LiveHosting(pub(super) Arc<DeploymentRuntime>);
+
+impl FromRequestParts<SpaceState> for LiveHosting {
+    type Rejection = HostApiError;
+
+    async fn from_request_parts(
+        _parts: &mut Parts,
+        state: &SpaceState,
+    ) -> Result<Self, Self::Rejection> {
+        state
+            .1
+            .upgrade()
+            .map(LiveHosting)
+            .ok_or_else(|| HostApiError::service_unavailable("the deployment is shutting down"))
     }
 }
 
-pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
+pub(crate) fn router(hosting: &Arc<DeploymentRuntime>) -> Router {
     let router = Router::new()
         .route(ep::SETUP, post(setup))
         .route(ep::SETUP_DESKTOP, post(setup_desktop))
@@ -61,7 +80,7 @@ pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
         )
         .route(ep::ADMIN_SPACES_RELEASE_ADDRESS, post(release_address))
         .fallback(get(static_file));
-    router.with_state(hosting)
+    router.with_state((Arc::clone(&hosting.cp), Arc::downgrade(hosting)))
 }
 
 /// Applies the layers every root-domain route shares, in one place.
@@ -75,7 +94,7 @@ pub(crate) fn with_common_layers(router: Router) -> Router {
 }
 
 async fn setup(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     method: Method,
@@ -182,13 +201,17 @@ fn require_desktop_local(
 /// Host Session, instead of leaking `400`/`401` from a later extractor.
 struct DesktopLocal;
 
-impl FromRequestParts<Arc<DeploymentRuntime>> for DesktopLocal {
+impl FromRequestParts<SpaceState> for DesktopLocal {
     type Rejection = HostApiError;
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &Arc<DeploymentRuntime>,
+        state: &SpaceState,
     ) -> Result<Self, Self::Rejection> {
+        let hosting = state
+            .1
+            .upgrade()
+            .ok_or_else(|| HostApiError::service_unavailable("the deployment is shutting down"))?;
         if parts
             .extensions
             .get::<neha_net::peer::PeerTransport>()
@@ -205,15 +228,15 @@ impl FromRequestParts<Arc<DeploymentRuntime>> for DesktopLocal {
             .ok_or_else(|| {
                 HostApiError::forbidden("the Desktop Local route is available only on this machine")
             })?;
-        require_origin(&parts.headers, &state.cp)?;
-        require_desktop_local(state, peer, &parts.headers)?;
+        require_origin(&parts.headers, &state.0)?;
+        require_desktop_local(&hosting, peer, &parts.headers)?;
         Ok(Self)
     }
 }
 
 /// Creates the passwordless Local Owner from the one-time setup token.
 async fn setup_desktop(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     _desktop: DesktopLocal,
     headers: HeaderMap,
     Json(request): Json<DesktopSetupRequest>,
@@ -234,7 +257,7 @@ async fn setup_desktop(
 
 /// Redeems one one-use Desktop session ticket for a fresh Host Session.
 async fn redeem_desktop_session(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     _desktop: DesktopLocal,
     headers: HeaderMap,
     Json(request): Json<DesktopSessionRequest>,
@@ -250,7 +273,7 @@ async fn redeem_desktop_session(
 
 /// Mints one short-lived one-use code that signs the system browser in.
 async fn create_browser_handoff(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     _desktop: DesktopLocal,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
@@ -263,7 +286,7 @@ async fn create_browser_handoff(
 
 /// Redeems one browser handoff code into a browser Host Session.
 async fn redeem_browser_handoff(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     _desktop: DesktopLocal,
     headers: HeaderMap,
     Json(request): Json<BrowserHandoffRequest>,
@@ -281,7 +304,7 @@ async fn redeem_browser_handoff(
 /// deployment whose relay uses a static token answers `204`: the device keeps
 /// the token it paired with.
 async fn renew_direct_grant(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     peer: DirectPeerAuth,
 ) -> Result<Response, HostApiError> {
     let Some(grant) = hosting.cp.direct_renew_grant().await? else {
@@ -301,7 +324,7 @@ async fn renew_direct_grant(
 }
 
 async fn set_space_disabled(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -333,7 +356,7 @@ async fn set_space_disabled(
 }
 
 async fn set_space_custom_domain(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -365,7 +388,7 @@ async fn set_space_custom_domain(
 }
 
 async fn restore_space(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -379,7 +402,7 @@ async fn restore_space(
 }
 
 async fn release_address(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<ReleaseAddressRequest>,
@@ -393,7 +416,7 @@ async fn release_address(
 }
 
 async fn spaces(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     authed: HostAuthed,
 ) -> Result<Json<SpacesResponse>, HostApiError> {
     let mut spaces = hosting
@@ -429,7 +452,7 @@ async fn spaces(
 }
 
 async fn create_space(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     Json(request): Json<CreateSpaceRequest>,
@@ -447,7 +470,7 @@ async fn create_space(
 }
 
 async fn rename_space(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -464,7 +487,7 @@ async fn rename_space(
 }
 
 async fn enter(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -496,7 +519,7 @@ async fn enter(
 }
 
 async fn leave_impact(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -510,7 +533,7 @@ async fn leave_impact(
 }
 
 async fn leave(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -524,7 +547,7 @@ async fn leave(
 }
 
 async fn delete_space(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
@@ -541,7 +564,7 @@ async fn delete_space(
 }
 
 async fn static_file(
-    State(hosting): State<Arc<DeploymentRuntime>>,
+    LiveHosting(hosting): LiveHosting,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {

@@ -206,7 +206,6 @@ async fn enable_authenticator(fixture: &LocalFixture, cookie: &str) -> String {
 impl Drop for LocalFixture {
     fn drop(&mut self) {
         self.task.abort();
-        self.hosting.clear_host_router();
     }
 }
 
