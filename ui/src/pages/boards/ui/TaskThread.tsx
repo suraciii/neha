@@ -81,6 +81,7 @@ import {
   GroupApprovalCard,
   MessageCardRenderer,
   QuestionCard,
+  requestComputerPermissionGuide,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
@@ -761,6 +762,7 @@ export default function TaskThread(props: TaskThreadProps) {
   };
   const canBulkApproveCard = (card: Approval) =>
     card.reason !== "cross_computer_pivot" &&
+    card.reason !== "computer_permission" &&
     (card.outgoing_draft === undefined || card.outgoing_draft === null) &&
     !isHighRiskApproval(card, approvalIntent(card));
   const allowAllOffered = () =>
@@ -1401,6 +1403,9 @@ export default function TaskThread(props: TaskThreadProps) {
                         }
                         onAllowAll={allowAllOffered() ? () => void allowAllApprovals() : undefined}
                         onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+                        onPermissionGuide={(approval, permission) =>
+                          requestComputerPermissionGuide(props.commands, approval, permission)
+                        }
                         homeComputer={
                           props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
                         }

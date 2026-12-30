@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Approval, Computer } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { type Approval, type Computer, ProtocolError } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import ApprovalCard from "./ApprovalCard";
 
@@ -113,6 +113,8 @@ const computers: Computer[] = [
   },
 ];
 
+const macBook = computers[1] as Computer;
+
 // The cross-boundary guard's card: a Run that read outside its local machine
 // now asks to act on it. The record names the Local Computer it would reach.
 const pivot: Approval = {
@@ -173,6 +175,21 @@ const destructiveRule: Approval = {
   summary: "shell: rm -rf build/cache",
 };
 
+// A system-permission card: the Bot asks the owner to enable accessibility on
+// the Local Computer before it can view or operate desktop apps.
+const computerPermission: Approval = {
+  ...firstUse,
+  approval: "a-perm",
+  action: "act-perm",
+  tool: "app_act",
+  summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+  reason: "computer_permission",
+  computer: "c2",
+  arguments: {},
+  cautions: [],
+  lasting_scope: null,
+};
+
 function card(
   approval: Approval,
   pending = false,
@@ -193,6 +210,34 @@ function card(
       group={shared?.group}
       machineOwnerFirstUse={shared?.machineOwnerFirstUse}
       onDecide={() => undefined}
+    />
+  ));
+}
+
+function permissionCard(
+  approval: Approval,
+  options: {
+    computers?: Computer[];
+    computer?: Computer | null;
+    pending?: boolean;
+    readOnly?: boolean;
+    onDecide?: (approval: Approval, allow: boolean, lasting: boolean) => void;
+    onPermissionGuide?: (
+      approval: Approval,
+      permission: string,
+    ) => Promise<string | null> | undefined;
+  } = {},
+) {
+  return render(() => (
+    <ApprovalCard
+      approval={approval}
+      botName="Scout"
+      pending={options.pending ?? false}
+      computers={options.computers}
+      computer={options.computer}
+      readOnly={options.readOnly}
+      onDecide={options.onDecide ?? (() => undefined)}
+      onPermissionGuide={options.onPermissionGuide}
     />
   ));
 }
@@ -2011,5 +2056,281 @@ describe("ApprovalCard", () => {
     expect(element(nonOwner.container, ".approval__reason").textContent).toBe(
       "Scout will read and write files and run commands directly on Default Computer. This applies once.",
     );
+  });
+
+  it("renders a system-permission card with live rows and primary-first actions", () => {
+    const mac: Computer = {
+      ...macBook,
+      permissions: [
+        { kind: "accessibility", state: "denied" },
+        { kind: "screen_recording", state: "denied" },
+      ],
+    };
+    const view = permissionCard(computerPermission, { computers: [mac] });
+    expect(view.getByRole("heading", { level: 2, name: "System permission needed" })).toBeTruthy();
+    expect(view.getByText(computerPermission.summary)).toBeTruthy();
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-permission]")];
+    expect(rows.map((row) => row.dataset.permission)).toEqual([
+      "accessibility",
+      "screen_recording",
+    ]);
+    expect(rows[0]?.textContent).toBe("Accessibility permission: Not enabled");
+    expect(rows[1]?.textContent).toBe("Screen recording permission: Not enabled");
+    const actionButtons = buttons(view.container);
+    expect(actionButtons.map((item) => item.textContent)).toEqual([
+      "I've enabled it, continue",
+      "Open system permission guide",
+      "Not now",
+    ]);
+    expect(actionButtons[0]?.classList).toContain("btn--primary");
+    expect(actionButtons[2]?.classList).toContain("btn--quiet");
+    expect(view.container.querySelectorAll("[title]")).toHaveLength(0);
+  });
+
+  it("sends one-time allow and deny decisions from the permission card", () => {
+    const onDecide = vi.fn();
+    const view = permissionCard(computerPermission, { computers, onDecide });
+    const [allow, , deny] = buttons(view.container);
+    flush(() => fireEvent.click(allow as HTMLButtonElement));
+    expect(onDecide).toHaveBeenLastCalledWith(computerPermission, true, false);
+    flush(() => fireEvent.click(deny as HTMLButtonElement));
+    expect(onDecide).toHaveBeenLastCalledWith(computerPermission, false, false);
+    expect(onDecide).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the guide for the missing permission and shows its returned message inline", async () => {
+    const onPermissionGuide = vi.fn(async () => "Permission guide opened on this Computer.");
+    const denied: Computer = {
+      ...macBook,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    };
+    const view = permissionCard(computerPermission, {
+      computers: [denied],
+      onPermissionGuide,
+    });
+    flush(() => fireEvent.click(button(view.container, "Open system permission guide")));
+    expect(onPermissionGuide).toHaveBeenCalledWith(computerPermission, "accessibility");
+    await waitFor(() =>
+      expect(view.getByRole("status").textContent).toBe(
+        "Permission guide opened on this Computer.",
+      ),
+    );
+    view.unmount();
+
+    const screenDenied: Computer = {
+      ...macBook,
+      permissions: [
+        { kind: "accessibility", state: "granted" },
+        { kind: "screen_recording", state: "denied" },
+      ],
+    };
+    const observeScreenshot: Approval = {
+      ...computerPermission,
+      approval: "a-perm-observe",
+      action: "act-perm-observe",
+      tool: "app_observe",
+      arguments: { screenshot: true },
+    };
+    const second = vi.fn(async () => null);
+    const secondView = permissionCard(observeScreenshot, {
+      computers: [screenDenied],
+      onPermissionGuide: second,
+    });
+    flush(() => fireEvent.click(button(secondView.container, "Open system permission guide")));
+    expect(second).toHaveBeenCalledWith(observeScreenshot, "screen_recording");
+    await waitFor(() =>
+      expect(secondView.getByRole("status").textContent).toBe(
+        t("computer.permissions.guideOpened"),
+      ),
+    );
+
+    const bothDenied: Computer = {
+      ...macBook,
+      permissions: [
+        { kind: "accessibility", state: "denied" },
+        { kind: "screen_recording", state: "denied" },
+      ],
+    };
+    const bothGuide = vi.fn(async () => null);
+    const bothView = permissionCard(observeScreenshot, {
+      computers: [bothDenied],
+      onPermissionGuide: bothGuide,
+    });
+    flush(() => fireEvent.click(button(bothView.container, "Open system permission guide")));
+    expect(bothGuide).toHaveBeenCalledWith(observeScreenshot, "accessibility");
+  });
+
+  it("does not send app_act or non-screenshot cards to the screen-recording guide", () => {
+    const accessibilityOnly: Computer = {
+      ...macBook,
+      permissions: [
+        { kind: "accessibility", state: "granted" },
+        { kind: "screen_recording", state: "denied" },
+      ],
+    };
+    const appActGuide = vi.fn();
+    const actView = permissionCard(computerPermission, {
+      computers: [accessibilityOnly],
+      onPermissionGuide: appActGuide,
+    });
+    const actGuide = button(actView.container, "Open system permission guide") as HTMLButtonElement;
+    expect(actGuide.disabled).toBe(true);
+    expect(actView.getByText(t("approval.permission.guideNotNeeded"))).toBeTruthy();
+    expect(actGuide.getAttribute("aria-describedby")).toBeTruthy();
+    flush(() => fireEvent.click(actGuide));
+    expect(appActGuide).not.toHaveBeenCalled();
+    actView.unmount();
+
+    const observePlain: Approval = {
+      ...computerPermission,
+      approval: "a-perm-observe-plain",
+      action: "act-perm-observe-plain",
+      tool: "app_observe",
+      arguments: {},
+    };
+    const plainGuide = vi.fn();
+    const plainView = permissionCard(observePlain, {
+      computers: [accessibilityOnly],
+      onPermissionGuide: plainGuide,
+    });
+    const plainGuideButton = button(
+      plainView.container,
+      "Open system permission guide",
+    ) as HTMLButtonElement;
+    expect(plainGuideButton.disabled).toBe(true);
+    expect(plainView.getByText(t("approval.permission.guideNotNeeded"))).toBeTruthy();
+    flush(() => fireEvent.click(plainGuideButton));
+    expect(plainGuide).not.toHaveBeenCalled();
+    plainView.unmount();
+
+    const noScreenRow: Computer = {
+      ...macBook,
+      permissions: [{ kind: "accessibility", state: "granted" }],
+    };
+    const noRowGuide = vi.fn();
+    const noRowView = permissionCard(
+      { ...computerPermission, tool: "app_observe", arguments: { screenshot: true } },
+      { computers: [noScreenRow], onPermissionGuide: noRowGuide },
+    );
+    const noRowButton = button(
+      noRowView.container,
+      "Open system permission guide",
+    ) as HTMLButtonElement;
+    expect(noRowButton.disabled).toBe(true);
+    expect(noRowView.getByText(t("approval.permission.guideNotNeeded"))).toBeTruthy();
+    flush(() => fireEvent.click(noRowButton));
+    expect(noRowGuide).not.toHaveBeenCalled();
+  });
+
+  it("shows a calm inline error when the permission guide fails", async () => {
+    const denied: Computer = {
+      ...macBook,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    };
+    const invalid = permissionCard(computerPermission, {
+      computers: [denied],
+      onPermissionGuide: async () => {
+        throw new ProtocolError("invalid_argument", "Computer is offline");
+      },
+    });
+    flush(() => fireEvent.click(button(invalid.container, "Open system permission guide")));
+    await waitFor(() =>
+      expect(invalid.getByRole("status").textContent).toBe("Computer is offline"),
+    );
+    invalid.unmount();
+
+    const generic = permissionCard(computerPermission, {
+      computers: [denied],
+      onPermissionGuide: async () => {
+        throw new Error("raw technical failure");
+      },
+    });
+    flush(() => fireEvent.click(button(generic.container, "Open system permission guide")));
+    await waitFor(() =>
+      expect(generic.getByRole("status").textContent).toBe(t("computer.permissions.failed")),
+    );
+    expect(generic.container.textContent).not.toContain("raw technical failure");
+  });
+
+  it("disables the guide and explains why when no guide handler is available", () => {
+    const view = permissionCard(computerPermission, { computers });
+    const guide = button(view.container, "Open system permission guide") as HTMLButtonElement;
+    expect(guide.disabled).toBe(true);
+    const note = view.getByText(
+      "Permission guidance cannot be opened from here. Open this Computer's settings to enable it.",
+    );
+    expect(note?.textContent).toBe(
+      "Permission guidance cannot be opened from here. Open this Computer's settings to enable it.",
+    );
+    expect(note?.id).toBeTruthy();
+    expect(guide.getAttribute("aria-describedby")).toBe(note?.id);
+  });
+
+  it("refreshes permission rows as the Computer view updates", () => {
+    const [known, setKnown] = createSignal<Computer[]>([
+      {
+        ...macBook,
+        permissions: [{ kind: "accessibility", state: "denied" }],
+      },
+    ]);
+    const view = render(() => (
+      <ApprovalCard
+        approval={computerPermission}
+        botName="Scout"
+        pending={false}
+        computers={known()}
+        onDecide={() => undefined}
+      />
+    ));
+    flush();
+    expect(view.container.querySelector('[data-permission="accessibility"]')?.textContent).toBe(
+      "Accessibility permission: Not enabled",
+    );
+    expect(view.container.querySelectorAll("[data-permission]")).toHaveLength(1);
+
+    setKnown([
+      {
+        ...macBook,
+        permissions: [
+          { kind: "accessibility", state: "granted" },
+          { kind: "screen_recording", state: "denied" },
+        ],
+      },
+    ]);
+    flush();
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-permission]")];
+    expect(rows.map((row) => row.dataset.permission)).toEqual([
+      "accessibility",
+      "screen_recording",
+    ]);
+    expect(rows[0]?.textContent).toBe("Accessibility permission: Enabled");
+    expect(rows[1]?.textContent).toBe("Screen recording permission: Not enabled");
+  });
+
+  it("localizes the system-permission card in Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    const denied: Computer = {
+      ...macBook,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    };
+    const view = permissionCard(
+      {
+        ...computerPermission,
+        summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+      },
+      { computers: [denied] },
+    );
+    expect(view.getByRole("heading", { level: 2, name: "需要开启系统权限" })).toBeTruthy();
+    expect(
+      view.getByText("要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。"),
+    ).toBeTruthy();
+    expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
+      "可访问性权限：未开启",
+    );
+    expect(buttons(view.container).map((item) => item.textContent)).toEqual([
+      "我已开启，继续",
+      "打开系统授权引导",
+      "暂不开启",
+    ]);
   });
 });

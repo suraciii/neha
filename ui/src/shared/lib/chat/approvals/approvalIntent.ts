@@ -4,6 +4,7 @@
 // same rules: a deterministic command, path, or kind chain is never shown as
 // an intent, and a displayed phrase stays one bounded, control-safe line.
 
+import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
 
 // The longest broad-tool intent phrase the Space accepts.
@@ -30,6 +31,256 @@ export const SCREEN_ACTION_KINDS: Record<string, string> = {
 // The English labels of the known screen kinds: a chain built from them is
 // the deterministic `screen_act` fallback, never a model intent.
 const SCREEN_LABELS: ReadonlySet<string> = new Set(Object.values(SCREEN_ACTION_KINDS));
+
+// The readable verb for each `app_act` action kind, matching the Space's
+// `app_action_kind` output. The UI localizes these deterministic chains; a
+// model-authored intent never matches one as a whole chain.
+export const APP_ACTION_KINDS: Record<string, string> = {
+  click: "click",
+  double_click: "double click",
+  right_click: "right click",
+  type: "type",
+  type_secret: "type secret",
+  set_value: "set value",
+  select_text: "select text",
+  key: "key",
+  paste: "paste",
+  invoke: "invoke",
+  perform_action: "perform action",
+  show: "show",
+  activate: "activate",
+  scroll: "scroll",
+  drag: "drag",
+  hover: "hover",
+  wait: "wait",
+};
+
+// The readable verb for each `browser_act` action kind, matching the Space's
+// summary output.
+export const BROWSER_ACTION_KINDS: Record<string, string> = {
+  click: "click",
+  fill: "fill",
+  fill_secret: "fill secret",
+  type: "type",
+  select: "select",
+  press: "press",
+  scroll: "scroll",
+  upload: "upload",
+  switch_tab: "switch tab",
+  back: "back",
+};
+
+// The catalog keys of each app and browser action label.
+const APP_ACTION_KEYS: Record<string, MessageKey> = {
+  click: "chat.activity.app.click",
+  "double click": "chat.activity.app.doubleClick",
+  "right click": "chat.activity.app.rightClick",
+  type: "chat.activity.app.type",
+  "type secret": "chat.activity.app.typeSecret",
+  "set value": "chat.activity.app.setValue",
+  "select text": "chat.activity.app.selectText",
+  key: "chat.activity.app.key",
+  paste: "chat.activity.app.paste",
+  invoke: "chat.activity.app.invoke",
+  "perform action": "chat.activity.app.performAction",
+  show: "chat.activity.app.show",
+  activate: "chat.activity.app.activate",
+  scroll: "chat.activity.app.scroll",
+  drag: "chat.activity.app.drag",
+  hover: "chat.activity.app.hover",
+  wait: "chat.activity.app.wait",
+};
+
+const BROWSER_ACTION_KEYS: Record<string, MessageKey> = {
+  click: "chat.activity.app.click",
+  fill: "chat.activity.browser.fill",
+  "fill secret": "chat.activity.browser.fillSecret",
+  type: "chat.activity.app.type",
+  select: "chat.activity.browser.select",
+  press: "chat.activity.browser.press",
+  scroll: "chat.activity.app.scroll",
+  upload: "chat.activity.browser.upload",
+  "switch tab": "chat.activity.browser.switchTab",
+  back: "chat.activity.browser.back",
+};
+
+// The safe default summaries the Space writes when no model intent exists.
+const APP_DEFAULT_SUMMARIES: Record<string, string> = {
+  app_windows: "List app windows",
+  app_observe: "Observe app",
+  app_act: "App action",
+  browser_act: "Browser action",
+};
+
+const APP_DEFAULT_SUMMARY_KEYS: Record<string, MessageKey> = {
+  app_windows: "tool.appWindows",
+  app_observe: "tool.appObserve",
+  app_act: "tool.appAct",
+  browser_act: "tool.browserAct",
+};
+
+const APP_TOOL_NAMES = new Set(["app_windows", "app_observe", "app_act", "browser_act"]);
+
+// The app tools whose summaries may name a live app/window/observation handle.
+const APP_HANDLE_TOOLS = new Set([
+  "app_windows",
+  "app_observe",
+  "app_act",
+  "app_snapshot",
+  "app_click",
+  "app_type",
+  "app_type_secret",
+  "app_set_value",
+  "app_scroll",
+]);
+
+// A recorded summary that is only a live handle names no readable target.
+// Unambiguous machine-shaped refs are matched anywhere; a legacy named-window
+// summary (`window notes`) is matched only when it is a whole ` · ` segment,
+// so an ordinary sentence that mentions a window never matches.
+const APP_HANDLE_TOKEN =
+  /(?:^|[\s·:：])(?:app-\d+|obs-\d+|@obs-\d+(?::\S*)?|@snap(?:[-:]\S*)?|snap-\d+(?::\S*)?|window-\d+|window\s+\d+|w-\d+)(?:$|[\s·:：])/i;
+const APP_WINDOW_HANDLE = /^window\s+\S+$/i;
+// A blind-fill marker ends with its target (`... into window notes`), so a
+// named window after `into` is a handle even inside that longer sentence.
+const APP_WINDOW_TARGET = /\binto\s+window\s+\S+$/i;
+const APP_TOOL_PREFIXES = [
+  "app_windows",
+  "app_observe",
+  "app_act",
+  "app_snapshot",
+  "app_click",
+  "app_type",
+  "app_type_secret",
+  "app_set_value",
+  "app_scroll",
+];
+
+// Whether a recorded app summary would only expose a live handle to the
+// reader. The Space keeps these off new records; an older record is hidden
+// behind the tool's own name instead.
+export function hidesInternalAppSummary(tool: string, summary: string, external = false): boolean {
+  if (external || !APP_HANDLE_TOOLS.has(tool)) return false;
+  const body = stripAppToolPrefix(tool, summary);
+  if (APP_HANDLE_TOKEN.test(body)) return true;
+  if (body.split(" · ").some((part) => APP_WINDOW_HANDLE.test(part.trim()))) return true;
+  return APP_WINDOW_TARGET.test(body);
+}
+
+function stripAppToolPrefix(tool: string, summary: string): string {
+  const trimmed = summary.trim();
+  for (const name of [tool, ...APP_TOOL_PREFIXES]) {
+    for (const colon of [":", "："]) {
+      const prefix = `${name}${colon}`;
+      if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length).trim();
+    }
+  }
+  return trimmed;
+}
+
+// Whether a summary is one of the deterministic safe defaults, rather than a
+// model-authored intent phrase.
+export function isAppDefaultSummary(tool: string, summary: string): boolean {
+  const expected = APP_DEFAULT_SUMMARIES[tool];
+  if (expected === undefined) return false;
+  return stripAppToolPrefix(tool, summary) === expected;
+}
+
+function appLabels(
+  tool: string,
+): { kinds: Record<string, string>; keys: Record<string, MessageKey> } | null {
+  if (tool === "app_act") return { kinds: APP_ACTION_KINDS, keys: APP_ACTION_KEYS };
+  if (tool === "browser_act") return { kinds: BROWSER_ACTION_KINDS, keys: BROWSER_ACTION_KEYS };
+  return null;
+}
+
+// The known English action labels of a deterministic app or browser chain,
+// with an optional trailing ellipsis; null for anything else.
+function appKindChain(tool: string, summary: string): string[] | null {
+  const labels = appLabels(tool);
+  if (labels === null) return null;
+  const allowed = new Set(Object.values(labels.kinds));
+  const value = summary.trim();
+  if (value === "") return null;
+  const tokens = value.split(" → ");
+  const hasEllipsis = tokens.at(-1) === "…";
+  const kinds = hasEllipsis ? tokens.slice(0, -1) : tokens;
+  if (kinds.length === 0 || kinds.some((kind) => !allowed.has(kind))) return null;
+  return hasEllipsis ? [...kinds, "…"] : kinds;
+}
+
+function localizeAppChain(tool: string, summary: string): string | null {
+  const labels = appLabels(tool);
+  const chain = appKindChain(tool, summary);
+  if (labels === null || chain === null) return null;
+  return chain
+    .map((token) => {
+      if (token === "…") return token;
+      const key = labels.keys[token];
+      return key === undefined ? token : t(key);
+    })
+    .join(" → ");
+}
+
+// Localizes one ` · ` segment when it is a chain or a safe default phrase.
+function localizeAppSegment(tool: string, segment: string): string | null {
+  const defaultKey = APP_DEFAULT_SUMMARY_KEYS[tool];
+  if (defaultKey !== undefined && isAppDefaultSummary(tool, segment)) return t(defaultKey);
+  return localizeAppChain(tool, segment);
+}
+
+// Localizes each chain or default segment of an app summary joined by ` · `,
+// keeping the app name and any blind-fill marker as they were written.
+function localizeAppSegments(tool: string, summary: string): string | null {
+  let changed = false;
+  const parts = summary.split(" · ").map((part) => {
+    const localized = localizeAppSegment(tool, part);
+    if (localized === null) return part;
+    changed = true;
+    return localized;
+  });
+  return changed ? parts.join(" · ") : null;
+}
+
+/**
+ * Localizes the deterministic fallback the Space writes for the app-control
+ * tools: the action-kind chain (`click → type`), an app name followed by a
+ * chain (`Google Chrome · click → type`), and the safe default tool phrases.
+ * A model-authored phrase, an unknown token, or an external tool's summary
+ * comes back untouched.
+ */
+export function localizeAppActionFallback(
+  tool: string,
+  summary: string | null | undefined,
+  external = false,
+): string | null {
+  if (summary === null || summary === undefined) return null;
+  if (external) return summary;
+  const defaultKey = APP_DEFAULT_SUMMARY_KEYS[tool];
+  if (defaultKey !== undefined && isAppDefaultSummary(tool, summary)) return t(defaultKey);
+  if (!APP_TOOL_NAMES.has(tool)) return summary;
+  const trimmed = summary.trim();
+  const prefix = `${tool}:`;
+  const hasPrefix = trimmed.startsWith(prefix);
+  const body = hasPrefix ? trimmed.slice(prefix.length).trim() : trimmed;
+  const chain = localizeAppChain(tool, body);
+  if (chain !== null) return hasPrefix ? `${prefix} ${chain}` : chain;
+  const segments = localizeAppSegments(tool, body);
+  if (segments !== null) return hasPrefix ? `${prefix} ${segments}` : segments;
+  return summary;
+}
+
+// Whether a summary is a model-authored phrase rather than a deterministic
+// app chain, safe default, or live handle.
+function isAppFreeIntent(tool: string, summary: string): boolean {
+  if (hidesInternalAppSummary(tool, summary)) return false;
+  if (isAppDefaultSummary(tool, summary)) return false;
+  const body = stripAppToolPrefix(tool, summary);
+  if (body === `${tool} on this Computer`) return false;
+  if (tool === "app_windows" && body.startsWith("List app windows · ")) return false;
+  if (body.split(" · ").some((part) => appKindChain(tool, part) !== null)) return false;
+  return true;
+}
 
 // The first word of an obvious shell command line. Natural-language intent
 // phrases ("Check deployment config", "检查部署配置") stay outside this list.
@@ -217,6 +468,14 @@ export function isFreeIntentSummary(
   if (tool === "shell") return !isShellCommandFallback(value);
   if (tool === "screen_act") return screenKindChain(value) === null;
   if (tool === "run_skill_script") return !value.includes(" / ");
+  if (
+    tool === "app_windows" ||
+    tool === "app_observe" ||
+    tool === "app_act" ||
+    tool === "browser_act"
+  ) {
+    return isAppFreeIntent(tool, value);
+  }
   return false;
 }
 

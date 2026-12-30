@@ -1149,6 +1149,48 @@ impl AppControlDriver {
     }
 }
 
+/// The real application and window one app tool call targets, resolved from
+/// the live handle metadata a Computer reported.
+///
+/// It never carries an internal handle such as `app-1`, a raw window id, or an
+/// observation id: only display-safe identity travels to summaries and cards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAppTarget {
+    /// The deterministic identity used for per-application consent.
+    pub canonical_app_id: String,
+    /// The application's display name, as its window list reported it.
+    pub app_name: String,
+    /// The window title, when the call named one.
+    pub window_title: Option<String>,
+    /// Whether an `app_act` batch contains `activate`, which takes focus.
+    pub has_activate: bool,
+}
+
+/// Derives the deterministic identity of one application.
+///
+/// A non-empty bundle id (lower-cased) wins, because it names the same
+/// application across locales and display names. Otherwise the normalized
+/// display name answers, prefixed with `name:` so the two families never
+/// collide.
+#[must_use]
+pub fn canonical_app_id(bundle_id: Option<&str>, app_name: &str) -> String {
+    if let Some(bundle) = bundle_id.map(str::trim).filter(|bundle| !bundle.is_empty()) {
+        return bundle.to_lowercase();
+    }
+    let normalized = app_name
+        .trim()
+        .to_lowercase()
+        .split(|ch: char| ch.is_whitespace() || ch.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if normalized.is_empty() {
+        "name:unknown".to_owned()
+    } else {
+        format!("name:{normalized}")
+    }
+}
+
 /// How a process read renders its answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2289,6 +2331,13 @@ pub const COMPUTER_MCP_DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
 /// Computer's owner or no ready app driver is attached.
 pub const LOCAL_APP_CONTROL_REFUSAL: &str =
     "Local app control requires the Computer owner and a ready driver";
+
+/// Why an application action is refused after the User allowed it: the
+/// operating system still does not grant the driver its permission.
+///
+/// The approval card asks the User to grant it; this sentence is the safety
+/// net for a call that reaches dispatch before the grant lands.
+pub const APP_PERMISSION_REFUSAL: &str = "the system permission for app control is not granted yet; open the Computer's permission settings, then try again";
 
 /// The user-facing refusal when a Hosted Worker cannot start because the
 /// platform's active Worker queue is full or the wait for a slot ran out.

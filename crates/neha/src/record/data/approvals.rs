@@ -833,6 +833,13 @@ pub enum ApprovalReason {
     /// An action that runs or writes on an SSH Computer, which no fence
     /// isolates.
     SshAction,
+    /// The operating system has not granted the Local Computer's app driver
+    /// the permission the call needs (accessibility, or screen recording for
+    /// a screenshot observation).
+    ///
+    /// The card asks the User to grant it; an Allow answer lets this one call
+    /// proceed and never records a lasting rule or a machine policy.
+    ComputerPermission,
 }
 
 impl ApprovalReason {
@@ -852,6 +859,7 @@ impl ApprovalReason {
             Self::Review => "review",
             Self::CrossComputerPivot => "cross_computer_pivot",
             Self::SshAction => "ssh_action",
+            Self::ComputerPermission => "computer_permission",
         }
     }
 }

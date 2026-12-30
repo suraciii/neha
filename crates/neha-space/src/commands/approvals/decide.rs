@@ -109,6 +109,7 @@ pub(crate) async fn approval_decide(
             "a cross-computer card only allows this one time",
         ));
     }
+    refuse_permission_lasting(&view, lasting)?;
     if view.outgoing_draft.is_none() && outgoing_draft.is_some() {
         return Err(ApiError::invalid_argument(
             "this approval carries no outgoing draft",
@@ -251,6 +252,7 @@ pub(crate) async fn approval_decide(
                 | ApprovalReason::ReadGrant
                 | ApprovalReason::FirstUseLocal
                 | ApprovalReason::CrossComputerPivot
+                | ApprovalReason::ComputerPermission
         )
         && screen_rules.is_none()
         && update_computer.is_none()
@@ -435,6 +437,20 @@ pub(crate) async fn approval_decide(
         vec![view.bot],
         appended.events,
     )
+}
+
+/// Refuses a lasting answer to a system-permission guide card.
+///
+/// Its Allow lets the one waiting call proceed; it never records a lasting
+/// rule or a machine policy, so an "always allow" is not a shape this card
+/// can take.
+fn refuse_permission_lasting(view: &ApprovalView, lasting: bool) -> Result<(), ApiError> {
+    if lasting && view.reason == ApprovalReason::ComputerPermission {
+        return Err(ApiError::invalid_argument(
+            "a system permission card only allows this one time",
+        ));
+    }
+    Ok(())
 }
 
 /// Refuses a lasting answer to a card whose SSH Computer changed while it
@@ -1269,5 +1285,40 @@ mod tests {
             .expect_err("a lasting answer cannot invent a scope the card never offered");
         assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
         assert!(format!("{refused}").contains("offers no lasting answer"));
+    }
+
+    #[test]
+    fn a_system_permission_card_never_takes_a_lasting_answer() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let view: ApprovalView = serde_json::from_value(json!({
+            "approval": Id::new(),
+            "run": Id::new(),
+            "bot": Id::new(),
+            "computer": computer,
+            "chat": Id::new(),
+            "acting": owner,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "app_observe",
+            "arguments": {"app": "app-1", "screenshot": true},
+            "summary": "要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+            "reason": "computer_permission",
+            "ambiguous": false,
+            "cautions": [],
+            "lasting_scope": {"local_computer": {"computer": computer}},
+            "decided": null,
+            "expired": false,
+            "seq": neha::seq::Seq::from_i64(1).unwrap(),
+        }))
+        .expect("a system permission card");
+        let refused = refuse_permission_lasting(&view, true)
+            .expect_err("a permission card can only allow its one waiting call");
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(format!("{refused}").contains("only allows this one time"));
+        refuse_permission_lasting(&view, false)
+            .expect("a one-time Allow or Deny is the card's answer shape");
     }
 }

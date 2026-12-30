@@ -1393,6 +1393,430 @@ describe("ActivityCard action stream", () => {
   });
 });
 
+describe("ActivityCard desktop app aggregation", () => {
+  it("merges consecutive desktop-app actions with the same intent and opens at the first action", () => {
+    const onOpenRun = vi.fn();
+    const value = activity({
+      actions: [
+        toolAction({
+          action: "a1",
+          tool: "app_observe",
+          computer: "c1",
+          summary: "在现有登录会话中查找天眼日志窗口",
+        }),
+        toolAction({
+          action: "a2",
+          tool: "app_act",
+          computer: "c1",
+          summary: "在现有登录会话中查找天眼日志窗口",
+        }),
+        toolAction({
+          action: "a3",
+          tool: "app_windows",
+          computer: "c1",
+          summary: "在现有登录会话中查找天眼日志窗口",
+        }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true, onOpenRun });
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.dataset.action).toBe("a1");
+    expect(rows[0]?.dataset.count).toBe("3");
+    expect(rows[0]?.textContent).toContain(
+      "Computer actions ×3 · 在现有登录会话中查找天眼日志窗口",
+    );
+    expect(rows[0]?.querySelector('use[href*="#i-pointer"]')).not.toBeNull();
+    fireEvent.click(rows[0] as HTMLButtonElement);
+    expect(onOpenRun).toHaveBeenCalledWith("r1", expect.any(HTMLElement), "a1");
+  });
+
+  it("names a single desktop-app row without ×1 and omits an absent intent", () => {
+    const withIntent = renderCard(
+      activity({
+        actions: [toolAction({ action: "a1", tool: "app_act", summary: "整理日志" })],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(withIntent.view)).toHaveLength(1);
+    expect(flowRows(withIntent.view)[0]?.textContent).toContain("Computer actions · 整理日志");
+    expect(cardText(withIntent.view)).not.toContain("×1");
+
+    const withoutIntent = renderCard(
+      activity({
+        actions: [toolAction({ action: "a2", tool: "app_act", summary: "click → type" })],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(withoutIntent.view)[0]?.textContent).toContain("Computer actions");
+    expect(cardText(withoutIntent.view)).not.toContain("×1");
+  });
+
+  it("localizes the desktop-app aggregate row in Chinese", () => {
+    useLocale("zh-CN");
+    const merged = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "a1", tool: "app_observe", summary: "整理日志" }),
+          toolAction({ action: "a2", tool: "app_act", summary: "整理日志" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(merged.view)[0]?.textContent).toContain("操作电脑 ×2 · 整理日志");
+    const bare = renderCard(
+      activity({
+        actions: [toolAction({ action: "b1", tool: "app_observe", summary: "Observe app" })],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(bare.view)[0]?.textContent).toContain("操作电脑");
+    expect(flowRows(bare.view)[0]?.textContent).not.toContain("Observe app");
+  });
+
+  it("breaks the desktop-app group on a failed action and keeps the failure visible", () => {
+    const value = activity({
+      actions: [
+        toolAction({ action: "a1", tool: "app_act", summary: "整理日志" }),
+        toolAction({
+          action: "a2",
+          tool: "app_act",
+          summary: "整理日志",
+          status: "failed",
+          error: "accessibility permission denied",
+        }),
+        toolAction({ action: "a3", tool: "app_act", summary: "整理日志" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows.map((row) => row.dataset.action)).toEqual(["a1", "a2", "a3"]);
+    expect(rows.some((row) => row.dataset.count !== undefined)).toBe(false);
+    expect(rows[1]?.classList).toContain("activity__row--failed");
+    expect(rows[1]?.textContent).toContain("Computer actions · 整理日志");
+    expect(cardText(view)).not.toContain("×2");
+  });
+
+  it("breaks the desktop-app group on a waiting or unknown action", () => {
+    const value = activity({
+      actions: [
+        toolAction({ action: "a1", tool: "app_act", summary: "整理日志" }),
+        toolAction({
+          action: "a2",
+          tool: "app_act",
+          summary: "整理日志",
+          status: "unknown",
+        }),
+        toolAction({ action: "a3", tool: "app_act", summary: "整理日志" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows.map((row) => row.dataset.action)).toEqual(["a1", "a2", "a3"]);
+    expect(rows.some((row) => row.dataset.count !== undefined)).toBe(false);
+  });
+
+  it("breaks the desktop-app group when the Computer changes or a non-desktop tool intervenes", () => {
+    const switched = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "a1", tool: "app_act", computer: "c1", summary: "整理日志" }),
+          toolAction({ action: "a2", tool: "app_act", computer: "c2", summary: "整理日志" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(switched.view)).toHaveLength(2);
+    expect(flowRows(switched.view).some((row) => row.dataset.count !== undefined)).toBe(false);
+
+    const intervened = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "b1", tool: "app_act", summary: "整理日志" }),
+          toolAction({ action: "b2", tool: "read_file", summary: "notes.md" }),
+          toolAction({ action: "b3", tool: "app_act", summary: "整理日志" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(intervened.view).map((row) => row.dataset.action)).toEqual(["b1", "b2", "b3"]);
+    expect(flowRows(intervened.view).some((row) => row.dataset.count !== undefined)).toBe(false);
+  });
+
+  it("merges desktop-app actions without an intent only by the same app or probe step", () => {
+    // A bare app_act chain names no application, so two calls stay separate.
+    const bareChains = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "a1", tool: "app_act", summary: "click → type" }),
+          toolAction({ action: "a2", tool: "app_act", summary: "click → type" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const bareRows = flowRows(bareChains.view);
+    expect(bareRows.map((row) => row.dataset.action)).toEqual(["a1", "a2"]);
+    expect(bareRows.some((row) => row.dataset.count !== undefined)).toBe(false);
+
+    // A resolved app-name prefix lets calls merge by app, even across
+    // different action chains.
+    const sameAppChain = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "b1", tool: "app_act", summary: "Google Chrome · click → type" }),
+          toolAction({ action: "b2", tool: "app_act", summary: "Google Chrome · click → type" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(sameAppChain.view)).toHaveLength(1);
+    expect(flowRows(sameAppChain.view)[0]?.dataset.count).toBe("2");
+    expect(flowRows(sameAppChain.view)[0]?.textContent).toContain("Computer actions ×2");
+
+    const sameAppDifferentChain = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "c1", tool: "app_act", summary: "Google Chrome · click → type" }),
+          toolAction({ action: "c2", tool: "app_act", summary: "Google Chrome · type → key" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(sameAppDifferentChain.view)).toHaveLength(1);
+    expect(flowRows(sameAppDifferentChain.view)[0]?.dataset.count).toBe("2");
+
+    const differentApps = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "d1", tool: "app_act", summary: "Google Chrome · click → type" }),
+          toolAction({ action: "d2", tool: "app_act", summary: "Safari · click → type" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(differentApps.view)).toHaveLength(2);
+    expect(flowRows(differentApps.view).some((row) => row.dataset.count !== undefined)).toBe(false);
+
+    // Default probes of one tool merge; different tools stay apart.
+    const defaultProbes = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "e1", tool: "app_windows", summary: "List app windows" }),
+          toolAction({ action: "e2", tool: "app_windows", summary: "List app windows" }),
+          toolAction({ action: "e3", tool: "app_observe", summary: "Observe app" }),
+          toolAction({ action: "e4", tool: "app_observe", summary: "Observe app" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const probeRows = flowRows(defaultProbes.view);
+    expect(probeRows).toHaveLength(2);
+    expect(probeRows[0]?.dataset.count).toBe("2");
+    expect(probeRows[1]?.dataset.count).toBe("2");
+
+    const defaultActionProbes = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "f1", tool: "app_act", summary: "App action" }),
+          toolAction({ action: "f2", tool: "app_act" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(defaultActionProbes.view)).toHaveLength(1);
+    expect(flowRows(defaultActionProbes.view)[0]?.dataset.count).toBe("2");
+
+    const sameApp = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "g1", tool: "app_observe", summary: "Google Chrome" }),
+          toolAction({ action: "g2", tool: "app_observe", summary: "Google Chrome" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(sameApp.view)).toHaveLength(1);
+    expect(flowRows(sameApp.view)[0]?.dataset.count).toBe("2");
+
+    const different = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "h1", tool: "app_act", summary: "click → type" }),
+          toolAction({ action: "h2", tool: "app_act", summary: "click → key" }),
+          toolAction({ action: "h3", tool: "app_observe", summary: "Google Chrome" }),
+          toolAction({ action: "h4", tool: "app_observe", summary: "Safari" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(different.view)).toHaveLength(4);
+
+    const differentIntents = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "i1", tool: "app_act", summary: "整理日志" }),
+          toolAction({ action: "i2", tool: "app_act", summary: "发送邮件" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(differentIntents.view)).toHaveLength(2);
+  });
+
+  it("merges a running tail after succeeded desktop-app actions and closes the group after it", () => {
+    const value = activity({
+      actions: [
+        toolAction({ action: "a1", tool: "app_observe", summary: "整理日志", status: "succeeded" }),
+        toolAction({ action: "a2", tool: "app_act", summary: "整理日志", status: "running" }),
+        toolAction({ action: "a3", tool: "app_act", summary: "整理日志", status: "succeeded" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.dataset.count).toBe("2");
+    expect(rows[0]?.dataset.status).toBe("running");
+    expect(rows[0]?.classList).toContain("activity__row--running");
+    expect(
+      within(rows[0] as HTMLElement).getByRole("img", { name: t("chat.activity.running") }),
+    ).toBeTruthy();
+    expect(rows[1]?.dataset.action).toBe("a3");
+  });
+
+  it("starts a new group at an action that waited for an approval", () => {
+    const desktop = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "a1", tool: "app_act", summary: "整理日志", status: "succeeded" }),
+          toolAction({
+            action: "a2",
+            tool: "app_act",
+            summary: "整理日志",
+            status: "succeeded",
+            waited: true,
+          }),
+          toolAction({ action: "a3", tool: "app_act", summary: "整理日志", status: "succeeded" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const rows = flowRows(desktop.view);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.dataset.action).toBe("a1");
+    expect(rows[0]?.dataset.count).toBeUndefined();
+    expect(rows[1]?.dataset.action).toBe("a2");
+    expect(rows[1]?.dataset.count).toBe("2");
+
+    const waitedFirst = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "b1",
+            tool: "app_observe",
+            summary: "查看日志",
+            status: "succeeded",
+            waited: true,
+          }),
+          toolAction({ action: "b2", tool: "app_act", summary: "查看日志", status: "succeeded" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(waitedFirst.view)).toHaveLength(1);
+    expect(flowRows(waitedFirst.view)[0]?.dataset.action).toBe("b1");
+    expect(flowRows(waitedFirst.view)[0]?.dataset.count).toBe("2");
+
+    const standard = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "c1", tool: "read_file", summary: "a.md", status: "succeeded" }),
+          toolAction({
+            action: "c2",
+            tool: "read_file",
+            summary: "a.md",
+            status: "succeeded",
+            waited: true,
+          }),
+          toolAction({ action: "c3", tool: "read_file", summary: "a.md", status: "succeeded" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const standardRows = flowRows(standard.view);
+    expect(standardRows).toHaveLength(2);
+    expect(standardRows[0]?.dataset.action).toBe("c1");
+    expect(standardRows[0]?.dataset.count).toBeUndefined();
+    expect(standardRows[1]?.dataset.action).toBe("c2");
+    expect(standardRows[1]?.dataset.count).toBe("2");
+  });
+
+  it("hides legacy agent-desktop handles and named windows from action rows", () => {
+    const value = activity({
+      actions: [
+        toolAction({ action: "a1", tool: "app_snapshot", summary: "window notes" }),
+        toolAction({ action: "a2", tool: "app_click", summary: "@snap-1:e1" }),
+        toolAction({ action: "a3", tool: "app_snapshot", summary: "app_snapshot: window w1" }),
+        toolAction({ action: "a4", tool: "app_observe", summary: "window notes" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.textContent).toContain(toolDisplayName("app_snapshot"));
+    expect(rows[1]?.textContent).toContain(toolDisplayName("app_click"));
+    expect(rows[2]?.textContent).toContain(toolDisplayName("app_snapshot"));
+    expect(rows[3]?.textContent).toContain("Computer actions");
+    for (const leaked of ["window notes", "@snap-1:e1", "window w1", "@snap"]) {
+      expect(cardText(view)).not.toContain(leaked);
+    }
+
+    const natural = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "b1",
+            tool: "app_observe",
+            summary: "Close the window settings",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(flowRows(natural.view)[0]?.textContent).toContain("Close the window settings");
+  });
+
+  it("hides legacy secret-fill targets from action rows", () => {
+    const value = activity({
+      actions: [
+        toolAction({
+          action: "a1",
+          tool: "app_type_secret",
+          summary: 'type secret "bank" into @obs-1:e4',
+        }),
+        toolAction({
+          action: "a2",
+          tool: "app_type_secret",
+          summary: 'type secret "bank" into @snap-1:e1',
+        }),
+        toolAction({
+          action: "a3",
+          tool: "app_type_secret",
+          summary: 'type secret "bank" (password) into window notes',
+        }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(row.textContent).toContain(toolDisplayName("app_type_secret"));
+    }
+    for (const leaked of ["@obs-1:e4", "@snap-1:e1", "window notes"]) {
+      expect(cardText(view)).not.toContain(leaked);
+    }
+  });
+});
+
 describe("ActivityCard plan states", () => {
   it("weakens a leftover doing entry once the Run is completed", () => {
     for (const locale of ["en-US", "zh-CN"] as const) {

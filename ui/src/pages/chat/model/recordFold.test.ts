@@ -1123,6 +1123,7 @@ describe("Outgoing draft approvals", () => {
 
   function draftHost() {
     const state = emptyChatState();
+    const noteApprovalWait = vi.fn();
     const setChatState = ((update: unknown) => {
       if (typeof update === "function") (update as (draft: ChatState) => void)(state);
       else if (update && typeof update === "object") Object.assign(state, update);
@@ -1166,6 +1167,7 @@ describe("Outgoing draft approvals", () => {
         setBackgroundStatus: vi.fn(),
         holdChatRun: vi.fn(),
       },
+      activity: { noteApprovalWait },
       run: {
         isQuiet: () => true,
         isFollowing: () => false,
@@ -1182,8 +1184,14 @@ describe("Outgoing draft approvals", () => {
       },
       scheduler: { queueRefresh: vi.fn(), queueAttentionRefresh: vi.fn() },
     } as unknown as RecordHost;
-    return { host, state };
+    return { host, state, noteApprovalWait };
   }
+
+  it("remembers the action a requested approval waits for", () => {
+    const world = draftHost();
+    handleRecordEvent(world.host, requestedEvent());
+    expect(world.noteApprovalWait).toHaveBeenCalledWith("r1", "act1");
+  });
 
   it("folds a version 2 requested draft and freezes the final decided values", () => {
     const world = draftHost();

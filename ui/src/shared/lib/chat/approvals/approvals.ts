@@ -14,7 +14,11 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
 import { compareSeq } from "@/shared/lib/primitives";
-import { approvalIntent } from "./approvalIntent";
+import {
+  approvalIntent,
+  hidesInternalAppSummary,
+  localizeAppActionFallback,
+} from "./approvalIntent";
 import { readOutgoingDraft, readOutgoingDraftValues } from "./outgoingDraft";
 
 // Approvals arrive in order of their identifiers, which carry the time.
@@ -149,6 +153,7 @@ const APPROVAL_REASONS = new Set<ApprovalReason>([
   "review",
   "cross_computer_pivot",
   "ssh_action",
+  "computer_permission",
 ]);
 
 const REVIEW_CONTEXTS = new Set<string>([
@@ -1217,7 +1222,7 @@ function localizeRawDetailClauses(tool: string, text: string, external: boolean)
       t("tool.summary.typeSecret", { entry }),
     );
   }
-  return out;
+  return localizeAppActionFallback(tool, out, external) ?? out;
 }
 
 /**
@@ -1255,6 +1260,7 @@ export function rawApprovalDetail(
       }
     }
   }
+  if (hidesInternalAppSummary(approval.tool, body, external)) return toolLabel;
   return localizeRawDetailClauses(approval.tool, body, external);
 }
 

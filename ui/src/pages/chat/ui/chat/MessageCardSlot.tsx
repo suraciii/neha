@@ -3,7 +3,12 @@ import type { Approval, ApprovalAudienceView, GroupApproval, VaultRequest } from
 import { t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import { ApprovalCard, CredentialCard, GroupApprovalCard } from "@/widgets/answer-cards";
+import {
+  ApprovalCard,
+  CredentialCard,
+  GroupApprovalCard,
+  requestComputerPermissionGuide,
+} from "@/widgets/answer-cards";
 import { useChatView } from "./context";
 import type { ChatIdentity } from "./identity";
 import type { ChatStatusView } from "./status";
@@ -56,6 +61,9 @@ export default function MessageCardSlot(props: {
             readOnly={unavailable()}
             draftEditable={draftEditable()}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
+            onPermissionGuide={(approval, permission) =>
+              requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
+            }
             onDecide={chat.session.onDecide}
           />
         }

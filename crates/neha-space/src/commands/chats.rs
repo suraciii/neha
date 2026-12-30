@@ -2264,6 +2264,7 @@ pub(crate) async fn chat_read(
         context.core.store,
         context.core.state,
         account.id,
+        context.computers.links,
         &mut messages,
     )
     .await?;
@@ -2444,6 +2445,7 @@ pub(crate) async fn conversation_read(
         context.core.store,
         context.core.state,
         account.id,
+        context.computers.links,
         &mut messages,
     )
     .await?;

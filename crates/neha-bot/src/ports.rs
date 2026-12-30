@@ -345,6 +345,45 @@ pub trait BotLinksPort: Send + Sync {
         computer: &neha_record::state::ComputerView,
         acting: Id,
     ) -> bool;
+    /// Returns whether a Local Computer has an application-control driver.
+    ///
+    /// A driver can be present while the operating system still withholds its
+    /// permission; the tool surface follows the driver so the Model can reach
+    /// the in-conversation permission guide instead of never seeing the tools.
+    fn has_app_driver(&self, computer: Id) -> bool {
+        let _ = computer;
+        false
+    }
+    /// Returns whether one operating-system permission is granted.
+    ///
+    /// `None` means this Space has no observation for the Computer; callers
+    /// fail closed and treat it as not granted.
+    fn permission_granted(&self, computer: Id, kind: &str) -> Option<bool> {
+        let _ = (computer, kind);
+        None
+    }
+    /// Returns the operating system a Computer's channel declared, spelled as
+    /// its wire name (`"macos"`, `"windows"`, or `"linux"`).
+    ///
+    /// The Bot crate stays free of the Computer I/O adapter, so the small
+    /// spelling crosses the seam instead of that crate's enum.
+    fn platform_os(&self, computer: Id) -> Option<&'static str> {
+        let _ = computer;
+        None
+    }
+    /// Resolves the real application and window one app tool call targets.
+    ///
+    /// Returns `None` when the live handle metadata does not know the call's
+    /// application; callers then fall back to a handle-free generic label.
+    fn resolve_app_target(
+        &self,
+        computer: Id,
+        bot: Id,
+        arguments: &serde_json::Value,
+    ) -> Option<neha::computer::ResolvedAppTarget> {
+        let _ = (computer, bot, arguments);
+        None
+    }
     /// Returns whether a Local Computer supports local screen control.
     fn supports_local_control(&self, computer: Id) -> bool;
     /// Returns whether the Computer's daemon accepts target-based app scrolls.

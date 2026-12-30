@@ -30,7 +30,7 @@ use crate::memory::{MemoryWrite, memory_entries_for_call, plan_memory_with_entri
 use crate::ports::{BotToolFailureStatus, RunWebSearchRefresh};
 
 use super::RunLog;
-use super::answers::{approval_summary, created_bot_from_output};
+use super::answers::{approval_summary_with, created_bot_from_output};
 use super::approval::{self, ApprovalPlan};
 use super::approval_card::{
     ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
@@ -1741,6 +1741,12 @@ impl Recorder for RunRecorder<'_, '_> {
                 // settings it was made for, and a copy's card records the
                 // source end's settings as well, so dispatch compares both
                 // ends before moving bytes.
+                let summary = approval_summary_with(
+                    call,
+                    card.cwd.as_deref(),
+                    card.path_style,
+                    card.app_context.as_ref(),
+                );
                 let draft = ApprovalCardDraft {
                     ambiguous: card.ambiguous,
                     rule: card.rule,
@@ -1765,7 +1771,7 @@ impl Recorder for RunRecorder<'_, '_> {
                         card.computer,
                         card.chat,
                         call.tool.clone(),
-                        approval_summary(call, card.cwd.as_deref(), card.path_style),
+                        summary,
                         card.reason,
                         cautions_for_call_with_script(
                             &call.tool,
@@ -1821,54 +1827,124 @@ impl Recorder for RunRecorder<'_, '_> {
                 neha_loop::Dispatched::default(),
             ));
         };
-        let state = self
-            .log
-            .state()
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let run = state
-            .runs
-            .get(&self.log.run)
-            .cloned()
-            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
-        let bot = state
-            .bots
-            .get(&run.bot)
-            .cloned()
-            .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
-        let home = crate::computer_access::home_computer(&run, &bot);
-        // Space management runs in the Space, not on the Computer the card
-        // names as the Run's Home. Revoking a grant must not stop an approved
-        // management tool: a Primary Bot has to be able to claim another
-        // Computer or move itself off its Home.
-        let space_management = approval.reason == ApprovalReason::SpaceManagement;
-        // A web page read or self-container creation runs in the Space, never
-        // on a Computer, so its one-time answer asks no Computer Grant and
-        // names no Computer to act on even when the Bot's Home Computer
-        // changed while the card waited.
-        if approval.server.is_none()
-            && (call.tool == neha::tool::WEB_FETCH
-                || approval.tool == neha::tool::WEB_FETCH
-                || neha_loop::tools::is_self_container(&call.tool))
-        {
-            return allow_for_approval(&approval, call, neha_loop::Dispatched::default());
-        }
-        // The answer was given for one Computer. A grant the owner revoked
-        // while the card waited must not execute, so the target is checked
-        // again under the decision that resumes the action.
-        if !space_management
-            && approval.server.is_none()
-            && approval.computer != home
-            && crate::computer_access::resolve_run_computer_use(
-                &state,
-                &run,
-                &bot,
-                approval.computer,
-            ) != Ok(crate::computer_access::ComputerUseKind::Granted)
-        {
-            return Ok(neha_loop::Authorization::Refuse(
-                "the User's Computer Grant was revoked before the action ran".to_owned(),
-            ));
+        // Read and validate the card's Computer against the Run's current Home
+        // and Grant in one short state scope: no state guard may cross the
+        // replan await below, or this future stops being `Send`.
+        let (run, bot, home) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .cloned()
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            let bot = state
+                .bots
+                .get(&run.bot)
+                .cloned()
+                .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+            let home = crate::computer_access::home_computer(&run, &bot);
+            // Space management runs in the Space, not on the Computer the card
+            // names as the Run's Home. Revoking a grant must not stop an
+            // approved management tool: a Primary Bot has to be able to claim
+            // another Computer or move itself off its Home.
+            let space_management = approval.reason == ApprovalReason::SpaceManagement;
+            // A web page read or self-container creation runs in the Space,
+            // never on a Computer, so its one-time answer asks no Computer
+            // Grant and names no Computer to act on even when the Bot's Home
+            // Computer changed while the card waited.
+            if approval.server.is_none()
+                && (call.tool == neha::tool::WEB_FETCH
+                    || approval.tool == neha::tool::WEB_FETCH
+                    || neha_loop::tools::is_self_container(&call.tool))
+            {
+                return allow_for_approval(&approval, call, neha_loop::Dispatched::default());
+            }
+            // The answer was given for one Computer. A grant the owner revoked
+            // while the card waited must not execute, so the target is checked
+            // again under the decision that resumes the action.
+            if !space_management
+                && approval.server.is_none()
+                && approval.computer != home
+                && crate::computer_access::resolve_run_computer_use(
+                    &state,
+                    &run,
+                    &bot,
+                    approval.computer,
+                ) != Ok(crate::computer_access::ComputerUseKind::Granted)
+            {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "the User's Computer Grant was revoked before the action ran".to_owned(),
+                ));
+            }
+            (run, bot, home)
+        };
+        // A system-permission guide card is planned before the hard
+        // confirmation gates (a saved Vault blind fill, an explicit Ask rule,
+        // or an ambiguous form). The User's Allow only grants the operating
+        // system permission, so the action must pass the ordinary planner
+        // again before it can dispatch; otherwise allowing the permission card
+        // would skip a confirmation the User never saw. This runs after the
+        // card's Computer and Grant were revalidated, and the replan must name
+        // that same Computer: an old permission answer never authorizes
+        // another machine after the Bot moved or its Home changed.
+        if approval.reason == ApprovalReason::ComputerPermission {
+            let plan = approval::plan_approval_async(&self.log, call).await?;
+            // Read the current Home after the replan awaited: a Bot that moved
+            // while the replan ran must not let the stale pre-replan Home pass
+            // the target check below.
+            let current_home = {
+                let state = self
+                    .log
+                    .state()
+                    .read()
+                    .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+                let run = state
+                    .runs
+                    .get(&self.log.run)
+                    .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+                let bot = state
+                    .bots
+                    .get(&run.bot)
+                    .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+                crate::computer_access::home_computer(run, bot)
+            };
+            return match plan {
+                ApprovalPlan::Allow(dispatched) => {
+                    if !approval::permission_target_matches(
+                        dispatched.computer,
+                        current_home,
+                        approval.computer,
+                    ) {
+                        return Ok(neha_loop::Authorization::Refuse(
+                            approval::COMPUTER_PERMISSION_TARGET_CHANGED.to_owned(),
+                        ));
+                    }
+                    allow_for_approval(&approval, call, dispatched)
+                }
+                ApprovalPlan::Refuse(reason) => Ok(neha_loop::Authorization::Refuse(reason)),
+                ApprovalPlan::Wait(card) => {
+                    if !approval::permission_target_matches(
+                        Some(card.computer),
+                        current_home,
+                        approval.computer,
+                    ) {
+                        return Ok(neha_loop::Authorization::Refuse(
+                            approval::COMPUTER_PERMISSION_TARGET_CHANGED.to_owned(),
+                        ));
+                    }
+                    Ok(neha_loop::Authorization::Refuse(
+                        if card.reason == ApprovalReason::ComputerPermission {
+                            approval::COMPUTER_PERMISSION_STILL_MISSING.to_owned()
+                        } else {
+                            approval::COMPUTER_PERMISSION_RECONFIRM.to_owned()
+                        },
+                    ))
+                }
+            };
         }
         // Unwrap a `call_mcp_tool` gateway call so resumed approval checks verify
         // the real target MCP tool, server identity, and unwrapped arguments
@@ -1966,14 +2042,22 @@ impl Recorder for RunRecorder<'_, '_> {
                     "the answer names a Computer MCP tool the call no longer names".to_owned(),
                 ));
             }
-            if let Some(reason) = crate::computer_access::computer_mcp_refusal(
-                &state,
-                &run,
-                &bot,
-                self.log.acting,
-                source,
-                self.log.links(),
-            ) {
+            let refusal = {
+                let state = self
+                    .log
+                    .state()
+                    .read()
+                    .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+                crate::computer_access::computer_mcp_refusal(
+                    &state,
+                    &run,
+                    &bot,
+                    self.log.acting,
+                    source,
+                    self.log.links(),
+                )
+            };
+            if let Some(reason) = refusal {
                 return Ok(neha_loop::Authorization::Refuse(reason));
             }
             return allow_for_approval(

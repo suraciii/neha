@@ -86,6 +86,7 @@ const CORE_BUILT_IN_TOOLS = [
   "app_windows",
   "app_observe",
   "app_act",
+  "browser_act",
 ];
 
 describe("built-in tool names", () => {

@@ -7,9 +7,11 @@
 
 use std::collections::HashMap;
 
+use neha::computer::ResolvedAppTarget;
 use neha::id::Id;
 use neha::record::ActionStatus;
 use neha::tool::{MCP_ARGUMENT_KEYS, MCP_FALLBACK_MAX_CHARS, sensitive_argument_key};
+use neha_bot::ports::BotLinksPort;
 use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
 use neha_loop::tools;
 use serde_json::Value;
@@ -25,6 +27,8 @@ const SHELL_SUMMARY_CHARS: usize = 80;
 const FILE_PATH_CHARS: usize = 120;
 /// The longest MCP argument value kept inside a summary, in characters.
 const MCP_VALUE_CHARS: usize = 60;
+/// The longest window title shown beside an application name, in characters.
+const APP_WINDOW_TITLE_CHARS: usize = 40;
 
 /// The display strings derived for one action.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,6 +41,18 @@ pub(crate) struct Charms {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProcessLabels {
     sessions: HashMap<String, String>,
+}
+
+/// The live Computer links and Run identity a summary resolves an app target
+/// from.
+///
+/// `home` is the Run's Home Computer, used when the action itself names none,
+/// matching how dispatch resolves `action.computer.unwrap_or(home)`. A caller
+/// without links passes `None` and gets the handle-free fallback labels.
+pub(crate) struct AppSummaryContext<'a> {
+    pub links: &'a dyn BotLinksPort,
+    pub bot: Id,
+    pub home: Option<Id>,
 }
 
 impl ProcessLabels {
@@ -105,6 +121,7 @@ pub(crate) fn for_action(
     state: &State,
     action: &ActionView,
     process_labels: &ProcessLabels,
+    app: Option<&AppSummaryContext<'_>>,
 ) -> Charms {
     let complete_output = (action.status == ActionStatus::Succeeded
         && !action.truncated
@@ -113,7 +130,7 @@ pub(crate) fn for_action(
     let summary = match action.server {
         Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
         None => model_intent(&action.tool, &action.arguments)
-            .or_else(|| builtin_summary(state, action, process_labels)),
+            .or_else(|| builtin_summary(state, action, process_labels, app)),
     };
     let result_hint = result_hint_for(
         action.server,
@@ -133,10 +150,15 @@ pub(crate) fn for_action(
 /// The projection carries the small extracted summary fields plus the older
 /// path/command/script hints, so the same rules work without a size limit on
 /// the call's arguments or a complete listing.
+///
+/// The projection carries no app arguments to resolve, so the app tools keep
+/// their handle-free default labels; the context stays in the signature so
+/// both summary paths are called the same way.
 pub(crate) fn for_snapshot(
     state: &State,
     action: &RunActionTool,
     process_labels: &ProcessLabels,
+    _app: Option<&AppSummaryContext<'_>>,
 ) -> Charms {
     let summary = match action.server {
         Some(server) => mcp_summary_value(state, server, &action.tool, action.mcp_arg.as_deref()),
@@ -220,8 +242,14 @@ fn builtin_summary(
     state: &State,
     action: &ActionView,
     process_labels: &ProcessLabels,
+    app: Option<&AppSummaryContext<'_>>,
 ) -> Option<String> {
     let arguments = &action.arguments;
+    let app_target = || {
+        let app = app?;
+        let computer = action.computer.or(app.home)?;
+        app.links.resolve_app_target(computer, app.bot, arguments)
+    };
     match action.tool.as_str() {
         tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
             file_path_summary(argument_str(arguments, "path"))
@@ -266,8 +294,9 @@ fn builtin_summary(
                 .as_deref(),
         ),
         tools::WEB_SEARCH => single_line_summary(argument_str(arguments, "query")),
-        tools::APP_OBSERVE => app_observe_summary(arguments),
-        tools::APP_ACT => app_act_summary(arguments),
+        tools::APP_WINDOWS => Some("List app windows".to_owned()),
+        tools::APP_OBSERVE => Some(app_observe_summary(app_target().as_ref())),
+        tools::APP_ACT => Some(app_act_summary(arguments, app_target().as_ref())),
         "app_snapshot" => app_snapshot_summary(arguments),
         "app_click" | "app_type" | "app_set_value" | "app_scroll" => app_target_summary(arguments),
         tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
@@ -313,6 +342,9 @@ fn snapshot_builtin_summary(
                 .as_deref(),
         ),
         tools::WEB_SEARCH => single_line_summary(action.browser_query.as_deref()),
+        tools::APP_WINDOWS => Some("List app windows".to_owned()),
+        tools::APP_OBSERVE => Some("Observe app".to_owned()),
+        tools::APP_ACT => Some("App action".to_owned()),
         tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
             process_labels.label(action.process_session.as_deref())
         }
@@ -782,10 +814,10 @@ fn screen_summary_from_kinds(kinds: &[&str]) -> Option<String> {
     Some(clipped(&one_line(&parts.join(" → ")), SUMMARY_CHARS))
 }
 
-/// Summarizes an `app_act` batch by its first action kinds only, matching
-/// `screen_act`: coordinates, typed text, targets, and Vault entry or field
-/// names never enter a Run summary.
-fn app_act_summary(arguments: &Value) -> Option<String> {
+/// Builds the readable action chain of an `app_act` batch from its first
+/// action kinds only, matching `screen_act`: coordinates, typed text, targets,
+/// and Vault entry or field names never enter a Run summary.
+fn app_act_action_chain(arguments: &Value) -> Option<String> {
     let actions = arguments.get("actions")?.as_array()?;
     if actions.is_empty() {
         return None;
@@ -817,6 +849,25 @@ fn app_act_summary(arguments: &Value) -> Option<String> {
     Some(clipped(&one_line(&parts.join(" → ")), SUMMARY_CHARS))
 }
 
+/// Summarizes an `app_act` batch by the resolved application and its action
+/// chain.
+///
+/// A resolved target names the real application; without one the chain stands
+/// alone, and a call with neither reads as the generic `"App action"`.
+fn app_act_summary(arguments: &Value, target: Option<&ResolvedAppTarget>) -> String {
+    let chain = app_act_action_chain(arguments);
+    let name = target
+        .map(|target| target.app_name.trim())
+        .filter(|name| !name.is_empty());
+    let text = match (name, chain) {
+        (Some(name), Some(chain)) => format!("{name} · {chain}"),
+        (Some(name), None) => name.to_owned(),
+        (None, Some(chain)) => chain,
+        (None, None) => return "App action".to_owned(),
+    };
+    clipped(&one_line(&text), SUMMARY_CHARS)
+}
+
 /// Maps one `app_act` action kind to its readable verb.
 fn app_action_kind(kind: &str) -> &str {
     match kind {
@@ -830,41 +881,46 @@ fn app_action_kind(kind: &str) -> &str {
     }
 }
 
-/// Summarizes an `app_observe` call by its observed app and window refs.
-fn app_observe_summary(arguments: &Value) -> Option<String> {
-    let app = argument_str(arguments, "app")
-        .map(str::trim)
-        .filter(|app| !app.is_empty());
-    let window = argument_str(arguments, "window")
-        .map(str::trim)
-        .filter(|window| !window.is_empty());
-    let text = match (app, window) {
-        (Some(app), Some(window)) => format!("{app} window {window}"),
-        (Some(app), None) => app.to_owned(),
-        (None, Some(window)) => format!("window {window}"),
-        (None, None) => return None,
+/// Summarizes an `app_observe` call by its resolved application and window
+/// title.
+///
+/// The live handles (`app-1`, `window w1`, `@obs-1`) never enter a summary: a
+/// call the live cache cannot resolve reads as the generic `"Observe app"`.
+fn app_observe_summary(target: Option<&ResolvedAppTarget>) -> String {
+    let Some(target) = target else {
+        return "Observe app".to_owned();
     };
-    Some(clipped(&one_line(&text), SUMMARY_CHARS))
+    let name = target.app_name.trim();
+    if name.is_empty() {
+        return "Observe app".to_owned();
+    }
+    let title = target
+        .window_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(|title| clipped(&one_line(title), APP_WINDOW_TITLE_CHARS));
+    match title {
+        Some(title) => clipped(&one_line(&format!("{name} · {title}")), SUMMARY_CHARS),
+        None => clipped(&one_line(name), SUMMARY_CHARS),
+    }
 }
 
-/// Summarizes a legacy `app_snapshot` call by its observed window ref.
-fn app_snapshot_summary(arguments: &Value) -> Option<String> {
-    let window = argument_str(arguments, "window")
-        .map(str::trim)
-        .filter(|window| !window.is_empty())?;
-    Some(clipped(
-        &one_line(&format!("window {window}")),
-        SUMMARY_CHARS,
-    ))
+/// Summarizes a legacy `app_snapshot` call without exposing its window ref.
+///
+/// The retired shape names only a window handle, which is not a user-facing
+/// target; the generic observation label stands in for it.
+fn app_snapshot_summary(_arguments: &Value) -> Option<String> {
+    Some("Observe app".to_owned())
 }
 
-/// Summarizes a legacy per-action call by its element target ref only; typed
-/// text and replacement values never enter the summary.
-fn app_target_summary(arguments: &Value) -> Option<String> {
-    let target = argument_str(arguments, "target")
-        .map(str::trim)
-        .filter(|target| !target.is_empty())?;
-    Some(clipped(&one_line(target), SUMMARY_CHARS))
+/// Summarizes a legacy per-action call by a handle-free generic label.
+///
+/// Its target is an opaque `@snap-...` or window ref (typed text and
+/// replacement values never enter the summary), so the row names the action
+/// instead of the live handle.
+fn app_target_summary(_arguments: &Value) -> Option<String> {
+    Some("App action".to_owned())
 }
 
 /// Maps one `screen_act` action kind to its readable verb.
@@ -981,8 +1037,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Charms, ProcessLabels, clipped, for_action as live_charms, for_snapshot as snapshot_charms,
-        mcp_argument, one_line, visible_tool,
+        AppSummaryContext, Charms, ProcessLabels, clipped, for_action as live_charms,
+        for_snapshot as snapshot_charms, mcp_argument, one_line, visible_tool,
     };
     use neha::tool::sensitive_argument_key;
     use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
@@ -1100,11 +1156,11 @@ mod tests {
     }
 
     fn for_action(state: &State, action: &ActionView) -> Charms {
-        live_charms(state, action, &ProcessLabels::default())
+        live_charms(state, action, &ProcessLabels::default(), None)
     }
 
     fn for_snapshot(state: &State, action: &RunActionTool) -> Charms {
-        snapshot_charms(state, action, &ProcessLabels::default())
+        snapshot_charms(state, action, &ProcessLabels::default(), None)
     }
 
     #[test]
@@ -1711,29 +1767,31 @@ mod tests {
         ] {
             assert!(!text.contains(leaked), "{leaked} leaked into {text}");
         }
+        // Without a live handle cache, no raw app/window/observation handle
+        // ever reaches a summary.
+        for observe in [
+            json!({"app": "app-1", "window": "w1"}),
+            json!({"window": "w1"}),
+            json!({"app": "app-1"}),
+            json!({}),
+        ] {
+            let text = summary(&state, &action("app_observe", observe)).unwrap();
+            assert_eq!(text, "Observe app");
+            for leaked in ["app-1", "w1", "@obs-"] {
+                assert!(!text.contains(leaked), "{leaked} leaked into {text}");
+            }
+        }
         assert_eq!(
-            summary(
-                &state,
-                &action("app_observe", json!({"app": "app-1", "window": "w1"}))
-            )
-            .as_deref(),
-            Some("app-1 window w1")
+            summary(&state, &action("app_act", json!({"actions": []}))).as_deref(),
+            Some("App action")
         );
         assert_eq!(
-            summary(&state, &action("app_observe", json!({"window": "w1"}))).as_deref(),
-            Some("window w1")
+            summary(&state, &action("app_act", json!({"actions": "x"}))).as_deref(),
+            Some("App action")
         );
         assert_eq!(
-            summary(&state, &action("app_observe", json!({"app": "app-1"}))).as_deref(),
-            Some("app-1")
-        );
-        assert_eq!(
-            summary(&state, &action("app_act", json!({"actions": []}))),
-            None
-        );
-        assert_eq!(
-            summary(&state, &action("app_act", json!({"actions": "x"}))),
-            None
+            summary(&state, &action("app_windows", json!({}))).as_deref(),
+            Some("List app windows")
         );
         assert_eq!(
             summary(
@@ -1751,10 +1809,10 @@ mod tests {
             Some("double click → type secret → perform action")
         );
 
-        // Legacy per-action tools stay summarized by refs/kinds only.
+        // Legacy tools never show their opaque window or element handles.
         assert_eq!(
             summary(&state, &action("app_snapshot", json!({"window": "w1"}))).as_deref(),
-            Some("window w1")
+            Some("Observe app")
         );
         for tool in ["app_click", "app_type", "app_set_value", "app_scroll"] {
             let arguments = json!({
@@ -1766,7 +1824,7 @@ mod tests {
             });
             assert_eq!(
                 summary(&state, &action(tool, arguments)).as_deref(),
-                Some("@snap-1:e1"),
+                Some("App action"),
                 "{tool}"
             );
         }
@@ -1780,6 +1838,256 @@ mod tests {
                 )
             ),
             None
+        );
+    }
+
+    #[test]
+    fn app_summaries_resolve_live_targets_and_never_leak_handles() {
+        use crate::computer_link::{AccessCapabilities, ComputerLinks};
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(4);
+        let _link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([
+                {
+                    "app": "app-1",
+                    "window_id": "w1",
+                    "title": "Inbox — 12 new",
+                    "app_name": "Notes",
+                    "bundle_id": "com.apple.Notes"
+                },
+                {
+                    "app": "app-2",
+                    "id": "w2",
+                    "title": "A window title that is far too long to show whole in a summary line",
+                    "name": "Terminal"
+                }
+            ])
+            .to_string(),
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w1  snapshot: obs-1\n- @obs-1:e4 AXButton \"Save\"",
+        );
+        let context = |bot| AppSummaryContext {
+            links: &links,
+            bot,
+            home: Some(computer),
+        };
+        let live = |tool: &str, arguments: Value| {
+            live_charms(
+                &State::default(),
+                &action(tool, arguments),
+                &ProcessLabels::default(),
+                Some(&context(bot)),
+            )
+            .summary
+        };
+
+        // The resolved display identity names the real application and window,
+        // never the live handles the Computer issued.
+        assert_eq!(
+            live("app_observe", json!({"app": "app-1", "window": "w1"})).as_deref(),
+            Some("Notes · Inbox — 12 new")
+        );
+        assert_eq!(
+            live("app_observe", json!({"app": "app-1"})).as_deref(),
+            Some("Notes")
+        );
+        assert_eq!(
+            live("app_observe", json!({"window": "w1"})).as_deref(),
+            Some("Notes · Inbox — 12 new")
+        );
+        assert_eq!(
+            live("app_observe", json!({"app": "unknown"})).as_deref(),
+            Some("Observe app")
+        );
+        assert_eq!(
+            live(
+                "app_observe",
+                json!({"app": "app-1", "summary": "查看收件箱"})
+            )
+            .as_deref(),
+            Some("查看收件箱")
+        );
+
+        let long = live("app_observe", json!({"window": "w2"})).unwrap();
+        assert!(long.starts_with("Terminal · "), "{long}");
+        assert!(
+            long.chars().count() <= "Terminal · ".chars().count() + 40,
+            "the window title stays within 40 characters: {long}"
+        );
+        assert!(!long.contains("far too long to show whole"), "{long}");
+
+        assert_eq!(
+            live(
+                "app_act",
+                json!({
+                    "app": "app-1",
+                    "actions": [
+                        {"kind": "click", "target": "@obs-1:e4"},
+                        {"kind": "type", "text": "do-not-show"}
+                    ]
+                })
+            )
+            .as_deref(),
+            Some("Notes · click → type")
+        );
+        // A batch that names no app resolves through its observation target.
+        assert_eq!(
+            live(
+                "app_act",
+                json!({"actions": [{"kind": "click", "target": "@obs-1:e4"}]})
+            )
+            .as_deref(),
+            Some("Notes · click")
+        );
+        assert_eq!(
+            live(
+                "app_act",
+                json!({
+                    "actions": [
+                        {"kind": "double_click"},
+                        {"kind": "type_secret", "entry": "vault-entry"}
+                    ]
+                })
+            )
+            .as_deref(),
+            Some("double click → type secret")
+        );
+        assert_eq!(
+            live("app_act", json!({"app": "app-1", "actions": []})).as_deref(),
+            Some("Notes")
+        );
+        assert_eq!(
+            live("app_windows", json!({})).as_deref(),
+            Some("List app windows")
+        );
+
+        // The cache is per Bot: another Bot cannot resolve this Bot's handles.
+        let other = live_charms(
+            &State::default(),
+            &action("app_observe", json!({"app": "app-1", "window": "w1"})),
+            &ProcessLabels::default(),
+            Some(&context(other_bot)),
+        );
+        assert_eq!(other.summary.as_deref(), Some("Observe app"));
+        let other_act = live_charms(
+            &State::default(),
+            &action(
+                "app_act",
+                json!({"app": "app-1", "actions": [{"kind": "click"}]}),
+            ),
+            &ProcessLabels::default(),
+            Some(&context(other_bot)),
+        );
+        assert_eq!(other_act.summary.as_deref(), Some("click"));
+
+        // No resolved summary carries an internal handle or typed text.
+        for text in [
+            live("app_observe", json!({"app": "app-1", "window": "w1"})),
+            live(
+                "app_act",
+                json!({
+                    "app": "app-1",
+                    "actions": [
+                        {"kind": "click", "target": "@obs-1:e4"},
+                        {"kind": "type", "text": "do-not-show"}
+                    ]
+                }),
+            ),
+            live("app_observe", json!({"window": "w2"})),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for leaked in [
+                "app-1",
+                "app-2",
+                "w1",
+                "w2",
+                "obs-1",
+                "@obs-",
+                "do-not-show",
+            ] {
+                assert!(!text.contains(leaked), "{leaked} leaked into {text}");
+            }
+        }
+
+        // The projected snapshot path keeps its safe defaults and never falls
+        // back to raw handles; a model intent still wins.
+        let projected = |tool: &str| {
+            snapshot_charms(
+                &State::default(),
+                &snapshot(tool),
+                &ProcessLabels::default(),
+                Some(&context(bot)),
+            )
+            .summary
+        };
+        assert_eq!(
+            projected("app_windows").as_deref(),
+            Some("List app windows")
+        );
+        assert_eq!(projected("app_observe").as_deref(), Some("Observe app"));
+        assert_eq!(projected("app_act").as_deref(), Some("App action"));
+        for text in [
+            projected("app_windows"),
+            projected("app_observe"),
+            projected("app_act"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for leaked in ["app-1", "app-2", "w1", "obs-1", "@obs-"] {
+                assert!(!text.contains(leaked), "{leaked} leaked into {text}");
+            }
+        }
+        let mut observe = snapshot("app_observe");
+        observe.intent = Some("查看收件箱".to_owned());
+        assert_eq!(
+            snapshot_charms(
+                &State::default(),
+                &observe,
+                &ProcessLabels::default(),
+                Some(&context(bot))
+            )
+            .summary
+            .as_deref(),
+            Some("查看收件箱")
+        );
+        let mut act = snapshot("app_act");
+        act.intent = Some("填写表单".to_owned());
+        assert_eq!(
+            snapshot_charms(
+                &State::default(),
+                &act,
+                &ProcessLabels::default(),
+                Some(&context(bot))
+            )
+            .summary
+            .as_deref(),
+            Some("填写表单")
+        );
+        let mut windows = snapshot("app_windows");
+        windows.intent = Some("查找天眼日志窗口".to_owned());
+        assert_eq!(
+            snapshot_charms(
+                &State::default(),
+                &windows,
+                &ProcessLabels::default(),
+                Some(&context(bot))
+            )
+            .summary
+            .as_deref(),
+            Some("查找天眼日志窗口")
         );
     }
 
@@ -2295,12 +2603,16 @@ mod tests {
         ];
         let labels = ProcessLabels::from_actions(&actions);
         assert_eq!(
-            live_charms(&state, &actions[0], &labels).summary.as_deref(),
+            live_charms(&state, &actions[0], &labels, None)
+                .summary
+                .as_deref(),
             Some("运行测试")
         );
         for action in &actions[1..] {
             assert_eq!(
-                live_charms(&state, action, &labels).summary.as_deref(),
+                live_charms(&state, action, &labels, None)
+                    .summary
+                    .as_deref(),
                 Some("运行测试"),
                 "{} uses the process_start label",
                 action.tool
@@ -2308,14 +2620,17 @@ mod tests {
         }
         let unknown = followup("process_read", "sess-2");
         assert_eq!(
-            live_charms(&state, &unknown, &labels).summary,
+            live_charms(&state, &unknown, &labels, None).summary,
             None,
             "an unknown session falls back to no summary, never the session id"
         );
 
         // A session started in another Run never resolves in this Run.
         let other_run = ProcessLabels::from_actions(&[start("其他进程", r#"{"session":"other"}"#)]);
-        assert_eq!(live_charms(&state, &actions[1], &other_run).summary, None);
+        assert_eq!(
+            live_charms(&state, &actions[1], &other_run, None).summary,
+            None
+        );
 
         for (label, output, truncated, omitted) in [
             ("  ", r#"{"session":"sess-1"}"#, false, 0),
@@ -2328,7 +2643,7 @@ mod tests {
             bad.omitted_bytes = omitted;
             let labels = ProcessLabels::from_actions(&[bad]);
             assert_eq!(
-                live_charms(&state, &actions[1], &labels).summary,
+                live_charms(&state, &actions[1], &labels, None).summary,
                 None,
                 "label {label:?}, output {output:?}, truncated {truncated}, omitted {omitted}"
             );
@@ -2336,7 +2651,10 @@ mod tests {
         let mut failed = start("运行测试", r#"{"session":"sess-1"}"#);
         failed.status = ActionStatus::Failed;
         let labels = ProcessLabels::from_actions(&[failed]);
-        assert_eq!(live_charms(&state, &actions[1], &labels).summary, None);
+        assert_eq!(
+            live_charms(&state, &actions[1], &labels, None).summary,
+            None
+        );
 
         // The projection carries the same extracted session and label.
         let mut snap_start = snapshot("process_start");
@@ -2352,7 +2670,7 @@ mod tests {
         let snap_labels = ProcessLabels::from_snapshots(&snapshots);
         for action in &snapshots[1..] {
             assert_eq!(
-                snapshot_charms(&state, action, &snap_labels)
+                snapshot_charms(&state, action, &snap_labels, None)
                     .summary
                     .as_deref(),
                 Some("运行测试"),
@@ -2363,7 +2681,7 @@ mod tests {
         let mut snap_unknown = snapshot("process_read");
         snap_unknown.process_session = Some("sess-2".to_owned());
         assert_eq!(
-            snapshot_charms(&state, &snap_unknown, &snap_labels).summary,
+            snapshot_charms(&state, &snap_unknown, &snap_labels, None).summary,
             None
         );
         let mut blank_start = snapshot("process_start");
@@ -2373,7 +2691,7 @@ mod tests {
         let mut snap_read = snapshot("process_read");
         snap_read.process_session = Some("sess-1".to_owned());
         assert_eq!(
-            snapshot_charms(&state, &snap_read, &blank_labels).summary,
+            snapshot_charms(&state, &snap_read, &blank_labels, None).summary,
             None
         );
     }
@@ -2419,16 +2737,16 @@ mod tests {
 
         let mut snap = snapshot("process_list");
         snap.listing_output = Some(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#.to_owned());
-        let charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        let charms = snapshot_charms(&state, &snap, &ProcessLabels::default(), None);
         assert_eq!(charms.summary, None);
         assert_eq!(charms.result_hint.as_deref(), Some("2 sessions"));
         snap.status = ActionStatus::Failed;
-        let failed_charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        let failed_charms = snapshot_charms(&state, &snap, &ProcessLabels::default(), None);
         assert_eq!(failed_charms.summary, None);
         assert_eq!(failed_charms.result_hint, None);
         snap.status = ActionStatus::Succeeded;
         snap.listing_output = None;
-        let empty_charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        let empty_charms = snapshot_charms(&state, &snap, &ProcessLabels::default(), None);
         assert_eq!(empty_charms.summary, None);
         assert_eq!(empty_charms.result_hint, None);
     }

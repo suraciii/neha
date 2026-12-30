@@ -171,6 +171,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let observe_parameters = json!({
         "type": "object",
         "properties": {
+            "summary": super::summary_schema(),
             "app": string(MAX_REF_BYTES),
             "window": string(MAX_WINDOW_BYTES),
             "query": string(MAX_QUERY_CHARS),
@@ -184,6 +185,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let windows_parameters = json!({
         "type": "object",
         "properties": {
+            "summary": super::summary_schema(),
             "query": string(MAX_QUERY_CHARS),
         },
         "additionalProperties": false
@@ -191,6 +193,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let act_parameters = json!({
         "type": "object",
         "properties": {
+            "summary": super::summary_schema(),
             "app": string(MAX_REF_BYTES),
             "window": string(MAX_WINDOW_BYTES),
             "observe": {"type": "boolean"},
@@ -231,6 +234,16 @@ fn check_keys(map: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> 
         return Err(format!("unexpected field {key:?}"));
     }
     Ok(())
+}
+
+/// Accepts and drops the optional live-progress `summary` argument.
+///
+/// The schema bounds its length; parsing only refuses a non-string value.
+fn take_summary(map: &mut Map<String, Value>) -> Result<(), String> {
+    match map.remove("summary") {
+        None | Some(Value::Null) | Some(Value::String(_)) => Ok(()),
+        Some(_) => Err("summary must be a string".to_owned()),
+    }
 }
 
 fn take_ref(map: &mut Map<String, Value>, key: &str, max: usize) -> Result<Option<String>, String> {
@@ -728,7 +741,8 @@ fn parse_action_step(value: &Value) -> Result<AppStep, String> {
 /// Parses one `app_act` call into the ordered Space calls it makes.
 pub(super) fn app_batch(arguments: &str) -> Result<AppBatch, String> {
     let mut map = arguments_map(arguments)?;
-    check_keys(&map, &["app", "window", "actions", "observe"])?;
+    check_keys(&map, &["app", "window", "actions", "observe", "summary"])?;
+    take_summary(&mut map)?;
     let app = take_ref(&mut map, "app", MAX_REF_BYTES)?;
     let window = take_ref(&mut map, "window", MAX_WINDOW_BYTES)?;
     let observe = take_bool(&mut map, "observe")?;
@@ -765,7 +779,8 @@ pub(super) fn action(name: &str, arguments: &str) -> Result<Action, String> {
     let mut map = arguments_map(arguments)?;
     let command = match name {
         APP_WINDOWS => {
-            check_keys(&map, &["query"])?;
+            check_keys(&map, &["query", "summary"])?;
+            take_summary(&mut map)?;
             let query = take_query(&mut map)?;
             ScreenCommand::AppWindows { query }
         }
@@ -773,6 +788,7 @@ pub(super) fn action(name: &str, arguments: &str) -> Result<Action, String> {
             check_keys(
                 &map,
                 &[
+                    "summary",
                     "app",
                     "window",
                     "query",
@@ -782,6 +798,7 @@ pub(super) fn action(name: &str, arguments: &str) -> Result<Action, String> {
                     "max_elements",
                 ],
             )?;
+            take_summary(&mut map)?;
             let app = take_ref(&mut map, "app", MAX_REF_BYTES)?;
             let window = take_ref(&mut map, "window", MAX_WINDOW_BYTES)?;
             if app.is_none() && window.is_none() {
