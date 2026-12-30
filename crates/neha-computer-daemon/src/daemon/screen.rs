@@ -33,6 +33,7 @@ use super::channel::{
     CANCEL_GRACE, FrameContext, OUTBOUND_QUEUE_BYTES, release_bytes, socket_url, socket_url_worker,
     within_byte_budget,
 };
+use super::desktop_events::{DesktopControlEvent, ScreenChange, emit as emit_desktop_event};
 
 mod inject;
 pub(super) use inject::{Injector, ScreenInput, hosted_input, local_input};
@@ -605,18 +606,24 @@ pub(super) struct ControlState {
 }
 
 impl ControlState {
-    fn report(&self, event: &'static str) {
+    fn report(&self, change: ScreenChange) {
         if self.local {
+            let event = change.tracing_event();
             tracing::info!(target: "neha::computer::status", event, viewers = self.viewers,
                 controlled = !self.sessions.is_empty(),
                 space_key = %self.space_key, space_url = %self.space_url,
                 computer_id = %self.computer_id, "Local screen activity changed");
+            emit_desktop_event(DesktopControlEvent::Screen {
+                change,
+                viewers: self.viewers,
+                controlled: !self.sessions.is_empty(),
+            });
         }
     }
 
     fn end_route(&mut self, session: &str) {
         if self.sessions.remove(session) {
-            self.report("computer.control.changed");
+            self.report(ScreenChange::ControlChanged);
         }
     }
 
@@ -833,7 +840,7 @@ impl ControlState {
             // session is added and no input routes. The User asks again after
             // the owner releases.
             if !self.claim_machine() {
-                self.report("computer.control.changed");
+                self.report(ScreenChange::ControlChanged);
                 return None;
             }
             // A newer session that takes the Bot over replaces the old one,
@@ -846,14 +853,14 @@ impl ControlState {
                 self.sessions.remove(previous);
             }
             self.sessions.insert(session.to_owned());
-            self.report("computer.control.changed");
+            self.report(ScreenChange::ControlChanged);
             // Controlling a screen holds it; a claim after a grace keeps it.
             self.leases.insert(bot.to_owned());
             return replaced;
         }
         let removed = self.sessions.remove(session);
         if removed {
-            self.report("computer.control.changed");
+            self.report(ScreenChange::ControlChanged);
         }
         // A newer session may hold the Bot already: only the session that
         // reported the control clears it, so an old session's release does
@@ -961,7 +968,7 @@ impl<'a> LocalViewer<'a> {
     fn opened(controls: &'a Controls) -> Self {
         let mut state = controls.lock().expect("control state");
         state.viewers += 1;
-        state.report("computer.screen.opened");
+        state.report(ScreenChange::Opened);
         Self(controls)
     }
 }
@@ -970,7 +977,7 @@ impl Drop for LocalViewer<'_> {
     fn drop(&mut self) {
         let mut state = self.0.lock().expect("control state");
         state.viewers -= 1;
-        state.report("computer.screen.closed");
+        state.report(ScreenChange::Closed);
     }
 }
 
