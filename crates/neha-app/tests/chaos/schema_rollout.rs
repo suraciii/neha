@@ -1144,9 +1144,9 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .execute(&rollout.admin)
     .await?;
     // The oldest online fixture carries the schema 77 event-fact
-    // columns/run_steers table, the schema 78 command actor column, and the
-    // schema 79 Workspace archive multipart upload column, but predates the
-    // schema 80 space limits column, the schema 81 Task state columns, and the
+    // columns/run_steers table, the schema 78 command actor column, the schema
+    // 79 Workspace archive multipart upload column, and the schema 80 space
+    // limits column, but predates the schema 81 Task state columns and the
     // schema 82 application policy columns.
     assert!(
         rollout.baseline_objects_present().await?,
@@ -1225,14 +1225,15 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture carries the schema 80 space limits column"
     );
     assert!(
-        rollout.v81_objects_present().await?,
-        "the oldest supported fixture carries the schema 81 Task state columns"
+        !rollout.v81_objects_present().await?,
+        "the oldest supported fixture predates the schema 81 Task state columns"
     );
     assert!(
         !rollout.v82_objects_present().await?,
         "the oldest supported fixture predates the schema 82 application policy columns"
     );
-    // The pinned binary carries the schema 80 space limits column.
+    // The pinned binary carries the schema 80 space limits and schema 81 Task
+    // state columns.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
