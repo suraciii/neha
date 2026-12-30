@@ -1,5 +1,7 @@
 # Run a Space in containers
 
+[English](container.md) | [简体中文](zh-CN/container.md)
+
 This guide deploys a **Hosted Space** with Docker Compose on one Linux host or one Apple Silicon Mac. Users reach it through Caddy on a public HTTPS domain; the Space and its Hosted Computers run in containers that publish no port.
 
 A **Local Space** is different: the desktop app starts it on your computer and it keeps its Hosted Computers in its own process. Use this guide when you want a server that other people reach over the network.

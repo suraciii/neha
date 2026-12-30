@@ -25,7 +25,7 @@ The browser client also offers the installers: open **Get the app** in a Space's
 
 [GitHub Releases](https://github.com/suraciii/neha/releases) publishes Release builds (`YYYY.M.N`, such as `2026.12.3`). Container images use immutable Release tags and the rolling `:latest` tag.
 
-Nightly builds from `main` use desktop version `0.0.<N>-ci.g<sha7>` and publish `linux/amd64` container images under `:nightly` and immutable `:nightly-YYYYMMDD-g<sha7>` tags. Nightly desktop builds update from the official R2 Nightly feed at `/nightly/`; unsigned macOS builds do not update automatically. Linux `x86_64` archives and Android APKs remain GitHub Actions artifacts for 5 days.
+Nightly builds from `main` use desktop version `0.0.<N>-ci.g<sha7>` and publish `linux/amd64` container images under `:nightly` and immutable `:nightly-YYYYMMDD-g<sha7>` tags. Nightly desktop builds update from the official R2 Nightly feed at `/nightly/`; unsigned macOS builds do not update automatically. Linux `x86_64` archives, Android APKs, and desktop installers remain GitHub Actions artifacts for 5 days.
 
 Nightly builds test unreleased changes from `main` and stay on the Nightly track. To return to Release, install a compatible Release build or restore a backup.
 

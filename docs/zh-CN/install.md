@@ -25,7 +25,7 @@ Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到
 
 [GitHub Releases](https://github.com/suraciii/neha/releases) 发布正式版（`YYYY.M.N`，如 `2026.12.3`）。容器镜像使用不可变正式版标签与滚动 `:latest` 标签。
 
-Nightly 构建来自 `main`，桌面端版本为 `0.0.<N>-ci.g<sha7>`，并将 `linux/amd64` 容器镜像发布到 `:nightly` 与不可变的 `:nightly-YYYYMMDD-g<sha7>` 标签。Nightly 桌面端从官方 R2 Nightly Feed（`/nightly/`）更新；未签名的 macOS 构建不会自动更新。Linux `x86_64` 压缩包与 Android APK 仍作为 GitHub Actions 构建产物保留 5 天。
+Nightly 构建来自 `main`，桌面端版本为 `0.0.<N>-ci.g<sha7>`，并将 `linux/amd64` 容器镜像发布到 `:nightly` 与不可变的 `:nightly-YYYYMMDD-g<sha7>` 标签。Nightly 桌面端从官方 R2 Nightly Feed（`/nightly/`）更新；未签名的 macOS 构建不会自动更新。Linux `x86_64` 压缩包、Android APK 与桌面安装包仍作为 GitHub Actions 构建产物保留 5 天。
 
 Nightly 构建用于测试 `main` 上尚未发布的改动，并停留在 Nightly 通道。如需回到正式版，请安装兼容的正式版或恢复备份。
 
