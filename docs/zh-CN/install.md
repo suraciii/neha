@@ -23,14 +23,11 @@ Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到
 
 浏览器客户端也会提供安装包：在 Space 的账号菜单中打开「获取应用」，或在 iPhone 上选择「添加到主屏幕」，即可安装桌面应用、Android 应用或浏览器应用本身。自托管的部署也可以直接分发自己的副本，相关设置见英文版 [Serve a Space on a domain](../deploying.md#client-app-downloads)。
 
-[GitHub Releases](https://github.com/suraciii/neha/releases) 提供两个发布通道：
+[GitHub Releases](https://github.com/suraciii/neha/releases) 发布正式版（`YYYY.M.N`，如 `2026.12.3`）。容器镜像使用不可变正式版标签与滚动 `:latest` 标签。
 
-- **Stable**（`YYYY.M.N`，如 `2026.12.0`）：稳定版，容器镜像标签为 `:latest`。
-- **Beta**（`YYYY.M.N-beta.K`，如 `2026.12.0-beta.1`）：预览版，容器镜像标签为 `:beta`。
+Nightly 构建来自 `main`，桌面端版本为 `0.0.<N>-ci.g<sha7>`，并将 `linux/amd64` 容器镜像发布到 `:nightly` 与不可变的 `:nightly-YYYYMMDD-g<sha7>` 标签。Nightly 桌面端从官方 R2 Nightly Feed（`/nightly/`）更新；未签名的 macOS 构建不会自动更新。Linux `x86_64` 压缩包与 Android APK 仍作为 GitHub Actions 构建产物保留 5 天。
 
-如需测试 `main` 分支尚未发布的改动，Nightly 工作流会将 `linux/amd64` 容器镜像发布到 `ghcr.io/suraciii`，标签为 `:nightly` 与按日期命名的 `:nightly-YYYYMMDD-g<sha>`，并将 Linux `x86_64` 压缩包、桌面安装包和 Android APK 作为 GitHub Actions 构建产物保留 5 天。
-
-桌面端与 Android 应用均内置**接收 Beta 预览版**开关。关闭该开关后会停止推送 Beta 更新，且不会降级已安装的应用；下一个 Stable 版本发布时应用会自动回到 Stable 通道。详见[切回 Stable 通道](../upgrading.md#return-to-the-stable-track)。
+Nightly 构建用于测试 `main` 上尚未发布的改动，并停留在 Nightly 通道。如需回到正式版，请安装兼容的正式版或恢复备份。
 
 ## 校验下载包
 
@@ -55,7 +52,7 @@ macOS `.dmg`/`.zip`、Windows `.exe` 与 Android `.apk` 同样可使用 `gh atte
    - `NEHA_HOST_DATA_DIR` — Docker 宿主机上 `deploy/data` 的绝对路径（例如在 `deploy/` 目录内使用 `$(pwd)/data`）。
    - `NEHA_SUPERVISOR_TOKEN` — Space 与 Supervisor API 之间使用的长随机共享密钥。
    - `NEHA_POSTGRES_PASSWORD` — 内置 PostgreSQL 服务使用的 URL 安全长随机密码。
-   - `NEHA_IMAGE_TAG` — 稳定版填 `latest`，Beta 预览版填 `beta`，或填写具体版本号（如 `2026.12.0`）。
+   - `NEHA_IMAGE_TAG` — 正式版填 `latest`，每日构建填 `nightly`（仅 `linux/amd64`），或填写具体版本号（如 `2026.12.3`）。
 3. 在 `deploy/` 目录下拉取镜像、启动并验收服务栈：
 
    ```bash
@@ -65,11 +62,11 @@ macOS `.dmg`/`.zip`、Windows `.exe` 与 Android `.apk` 同样可使用 `gh atte
    docker compose exec space neha deployment setup-url
    ```
 
-   如果宿主机已有其他反向代理或负载均衡占用 80 与 443 端口，请叠加 `-f compose.yml -f compose.external-proxy.yml` 而非手改 `compose.yml`，详见[在已有反向代理或负载均衡后运行](../container.md#behind-an-existing-reverse-proxy-or-load-balancer)。
+   如果宿主机已有其他反向代理或负载均衡占用 80 与 443 端口，请叠加 `-f compose.yml -f compose.external-proxy.yml` 而非手改 `compose.yml`，详见[在已有反向代理或负载均衡后运行](container.md#在已有反向代理或负载均衡后运行)。
 
 4. 打开 `neha deployment setup-url` 返回的一次性初始化链接，创建 Space 所有者账号并接入模型提供商。初始化完成前，`doctor` 返回 `phase: "awaiting_setup"`（`healthy: true`），Space `/api/*` 路由返回 `503` 与 `{"error": "setup_required"}`，均属预期状态。完成初始化后再运行 `neha deployment doctor --json --public-url https://<your-domain>` 确认进入 `phase: "ready"`。
 
-关于 TLS 配置、macOS 与外部反向代理 Compose 覆盖文件、Worker 出网控制、备份与升级见[容器化部署](../container.md)；公网加固清单见 [SECURITY.md](../../SECURITY.md#harden-a-deployment-on-the-internet)。
+关于 TLS 配置、macOS 与外部反向代理 Compose 覆盖文件、Worker 出网控制、备份与升级见[容器化部署](container.md)；公网加固清单见 [SECURITY.md](../../SECURITY.md#harden-a-deployment-on-the-internet)。
 
 ## Linux 压缩包
 
@@ -122,6 +119,22 @@ Windows 桌面安装包打包了桌面客户端、本地 Space 运行时与本�
 3. 首次启动选择**在这台电脑上开始**以运行本地 Space，或选择**连接到远程 Neha** 加入已有 Space。
 
 完整桌面端说明见[桌面端使用指南](desktop.md)。
+
+## 自托管与更新 Feed
+
+官方客户端与 Space 默认使用官方更新 Feed：桌面端与 Android 应用从 GitHub Releases 检查正式版更新，Nightly 桌面端从官方 R2 Nightly Feed（`/nightly/`）检查更新，Space 从 `ghcr.io/suraciii` 拉取镜像。自托管部署不需要自建更新 Feed。
+
+- **Space 安装包。** [绑定域名对外提供服务](../deploying.md#client-app-downloads)介绍了 `NEHA_CLIENT_DOWNLOADS_DIR`、`NEHA_CLIENT_DOWNLOADS_BASE_URL` 与 `NEHA_CLIENT_DOWNLOADS_MODE`。`neha deployment downloads sync` 仅镜像正式版安装包，不镜像 Nightly。
+- **容器镜像仓库。** 使用私有仓库时，设置 `NEHA_IMAGE_REGISTRY`，并同步服务栈使用的全部镜像，包括 `neha-worker`，以及实际使用的 `neha-worker-bin`、`neha-supervisor-k8s`、`neha-relay`。所有镜像须保持同一标签。
+- **电脑更新。** `NEHA_COMPUTER_RELEASES_DIR` 与 `NEHA_COMPUTER_UPDATE_UPSTREAM` 为配对的电脑镜像正式版更新。`neha update --trust-space-builds`（或 `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`）信任 Space 自身构建；完整说明见[绑定域名对外提供服务](../deploying.md#computer-update-sources)。
+
+如希望在自托管部署中使用 Nightly 且不自建 Feed：
+
+1. 在 `deploy/.env` 中设置 `NEHA_IMAGE_TAG=nightly`（或固定 `nightly-YYYYMMDD-g<sha7>`）；Nightly 镜像仅支持 `linux/amd64`。升级前先备份，按[升级](container.md#升级)步骤显式拉取 `neha-worker:nightly` 并清理旧 Worker。
+2. 从官方 R2 Nightly Feed（`/nightly/`）安装 Neha 桌面端。桌面端会自动跟随该 Feed 更新；自托管 Space 不提供 Nightly Feed。
+3. 独立 CLI 或本地电脑连接 Nightly Space 时，在 Space 设置 `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1`，并在电脑端通过 `neha update --trust-space-builds`、`NEHA_COMPUTER_TRUST_SPACE_BUILDS=1` 或 `computer.json` 中的 `trust_space_builds: true` 显式信任。
+
+无法访问官方 Feed 的纯离线内网不建议使用 Nightly。此类环境请使用正式版部署，配合 `NEHA_CLIENT_DOWNLOADS_DIR`、`NEHA_COMPUTER_RELEASES_DIR` 与私有容器镜像仓库。
 
 ## 从源码构建
 

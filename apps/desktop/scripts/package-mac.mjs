@@ -8,6 +8,7 @@ import {
   cargoProfileDirectory,
   identityForFlavor,
   isPrerelease,
+  nightlyUpdateConfig,
   parseCalVer,
   parseCargoProfile,
   parseWorkspaceVersion,
@@ -231,10 +232,14 @@ export function releaseAssetNames(version, arch, flavor = "stable") {
 }
 
 /** Every file electron-builder must emit for one macOS build. */
-export function packageAssetNames(version, arch, flavor = "stable") {
-  const identity = identityForFlavor(flavor);
+export function packageAssetNames(
+  version,
+  arch,
+  flavor = "stable",
+  { updateManifest = !identityForFlavor(flavor).isDev } = {},
+) {
   const assets = releaseAssetNames(version, arch, flavor);
-  return identity.isDev ? assets : [...assets, "latest-mac.yml"];
+  return updateManifest ? [...assets, "latest-mac.yml"] : assets;
 }
 
 export function assertMacUpdateManifest(manifest, version, arch, flavor = "stable") {
@@ -316,11 +321,13 @@ export function assertPublishable(
 }
 
 /** The extraResources and update manifest every packaged macOS app must carry. */
-export function expectedMacResources(flavor = "stable") {
-  const identity = identityForFlavor(flavor);
+export function expectedMacResources(
+  flavor = "stable",
+  { updateManifest = !identityForFlavor(flavor).isDev } = {},
+) {
   return [
     "neha",
-    ...(identity.isDev ? [] : ["app-update.yml"]),
+    ...(updateManifest ? ["app-update.yml"] : []),
     "checksums-v1.4.1.txt",
     "manifest-v0.4.0-alpha.1.json",
     "manifest-v1.json",
@@ -431,7 +438,13 @@ function findApp(arch, flavor = "stable") {
   );
 }
 
-function verifyPackage(arch, version, signing, flavor = "stable") {
+function verifyPackage(
+  arch,
+  version,
+  signing,
+  flavor = "stable",
+  updateManifest = !identityForFlavor(flavor).isDev,
+) {
   const identity = identityForFlavor(flavor);
   const output = path.join(desktop, "dist");
   const app = findApp(arch, flavor);
@@ -439,7 +452,7 @@ function verifyPackage(arch, version, signing, flavor = "stable") {
   const appResources = path.join(app, "Contents", "Resources");
   const sidecar = path.join(appResources, "neha");
   requireFile(desktopBinary);
-  for (const entry of expectedMacResources(flavor)) {
+  for (const entry of expectedMacResources(flavor, { updateManifest })) {
     requireFile(path.join(appResources, entry));
   }
   for (const [binary, label] of [
@@ -449,16 +462,23 @@ function verifyPackage(arch, version, signing, flavor = "stable") {
     fs.accessSync(binary, fs.constants.X_OK);
     assertBinaryArchitecture(capture("lipo", ["-archs", binary]), arch, label);
   }
-  for (const asset of packageAssetNames(version, arch, flavor)) {
+  for (const asset of packageAssetNames(version, arch, flavor, { updateManifest })) {
     requireFile(path.join(output, asset));
   }
-  if (!identity.isDev) {
+  if (updateManifest) {
     assertMacUpdateManifest(
       fs.readFileSync(path.join(output, "latest-mac.yml"), "utf8"),
       version,
       arch,
       flavor,
     );
+  } else {
+    if (fs.existsSync(path.join(appResources, "app-update.yml"))) {
+      throw new Error("app-update.yml must not be present for a build without update metadata");
+    }
+    if (fs.existsSync(path.join(output, "latest-mac.yml"))) {
+      throw new Error("latest-mac.yml must not be present for a build without update metadata");
+    }
   }
 
   // Both previews (ad-hoc) and releases (Developer ID) carry the hardened
@@ -528,7 +548,15 @@ function main() {
   stageResources(target, options.profile);
 
   cleanAppDirectories(path.join(desktop, "dist"), options.arch, identity.id);
-  const flavorConfig = identity.isDev ? writeFlavorConfig(desktop, identity) : null;
+  const updateConfig = identity.isDev
+    ? null
+    : nightlyUpdateConfig(process.env, { platform: "darwin", signing });
+  const updateManifest =
+    !identity.isDev && !(updateConfig !== null && updateConfig.publish === null);
+  const flavorConfig =
+    identity.isDev || updateConfig !== null
+      ? writeFlavorConfig(desktop, identity, updateConfig)
+      : null;
   try {
     run(
       path.join(desktop, "node_modules", ".bin", "electron-builder"),
@@ -538,7 +566,7 @@ function main() {
   } finally {
     flavorConfig?.cleanup();
   }
-  verifyPackage(options.arch, version, signing, identity.id);
+  verifyPackage(options.arch, version, signing, identity.id, updateManifest);
   if (options.publish === "always") publishRelease(version, options.arch);
 }
 
