@@ -148,6 +148,13 @@ event_kinds! {
         /// A Local Computer's owner chose how much their Bots may do natively
         /// on that machine.
         LocalExecutionPolicySet(super::LocalExecutionPolicySet) => "neha.computer.execution_policy",
+        /// A Local Computer's owner allowed one application on that machine.
+        ComputerAppGrantSet(super::ComputerAppGrantSet) => "neha.computer.app_grant_set",
+        /// A Local Computer's owner withdrew one application's grant.
+        ComputerAppGrantRevoked(super::ComputerAppGrantRevoked) => "neha.computer.app_grant_revoked",
+        /// A Local Computer's owner chose whether bringing an application to
+        /// the foreground asks first.
+        ComputerAppForegroundPolicySet(super::ComputerAppForegroundPolicySet) => "neha.computer.foreground_policy_set",
         /// A Chat was created.
         ChatCreated(super::ChatCreated) => "neha.chat.created",
         /// A Group was created.

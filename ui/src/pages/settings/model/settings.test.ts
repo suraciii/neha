@@ -1085,6 +1085,63 @@ describe("Local Computer execution policy", () => {
   });
 });
 
+describe("Local Computer app policy", () => {
+  it("writes foreground consent and app revocation, applies each view, and refreshes the list", async () => {
+    const seen: Array<{ name: string; args: unknown }> = [];
+    const updated = { id: "c1", kind: "local", app_grants: [] } as unknown as Computer;
+    const { settings, state, command, setComputers, onComputerUpdated } = harness(
+      account,
+      config,
+      (name, args) => {
+        if (name === "computer_list") return [];
+        if (name === "computer_app_foreground_policy_set" || name === "computer_app_grant_revoke") {
+          seen.push({ name, args });
+          return updated;
+        }
+        return undefined;
+      },
+    );
+
+    expect(await settings.setComputerAppForegroundPolicy({ id: "c1" } as Computer, false)).toBe(
+      true,
+    );
+    expect(
+      await settings.revokeComputerAppGrant({ id: "c1" } as Computer, "com.apple.Safari"),
+    ).toBe(true);
+
+    expect(seen).toEqual([
+      {
+        name: "computer_app_foreground_policy_set",
+        args: { computer: "c1", require_foreground_consent: false },
+      },
+      {
+        name: "computer_app_grant_revoke",
+        args: { computer: "c1", app_id: "com.apple.Safari" },
+      },
+    ]);
+    expect(onComputerUpdated).toHaveBeenNthCalledWith(1, updated);
+    expect(onComputerUpdated).toHaveBeenNthCalledWith(2, updated);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(2);
+    expect(setComputers).toHaveBeenCalledTimes(2);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("reports a refused app-policy write and leaves it retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_app_foreground_policy_set") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(await settings.setComputerAppForegroundPolicy({ id: "c1" } as Computer, false)).toBe(
+      false,
+    );
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});
+
 describe("Local Computer working directory", () => {
   it("writes the workspace, applies the answered Computer, and rereads the list", async () => {
     const seen: Array<{ name: string; args: unknown }> = [];

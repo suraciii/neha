@@ -1988,6 +1988,16 @@ mod tests {
     // Recreate the physical source as well as its declared reader version.
     // The caller supplies any pre-77 event-fact rewind needed by its corpus.
     async fn rewind_source(source: &mut SqliteConnection, version: i64) {
+        if version < neha::schema::COMPUTER_APP_POLICY_SCHEMA_VERSION {
+            for column in ["app_grants_json", "require_foreground_consent"] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER TABLE computers DROP COLUMN {column}"
+                )))
+                .execute(&mut *source)
+                .await
+                .unwrap();
+            }
+        }
         if version < neha::schema::SPACE_LIMITS_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
                 .execute(&mut *source)
@@ -2417,6 +2427,7 @@ mod tests {
             "missing-v79",
             "missing-v80",
             "missing-v81",
+            "missing-v82",
             "missing-starter-prompts-column",
             "missing-finished-at",
             "token-nonunique",
@@ -2699,6 +2710,21 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                "missing-v82" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    for column in ["app_grants_json", "require_foreground_consent"] {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "ALTER TABLE computers DROP COLUMN {column}"
+                        )))
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    }
+                }
                 "missing-starter-prompts-column" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
@@ -2802,12 +2828,13 @@ mod tests {
                     | "missing-v79"
                     | "missing-v80"
                     | "missing-v81"
+                    | "missing-v82"
                     | "missing-starter-prompts-column"
             ) {
                 assert!(
                     message.contains("migrate-schema --expand")
                         && message.contains(
-                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81 objects"
+                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82 objects"
                         ),
                     "{case}: {error}"
                 );

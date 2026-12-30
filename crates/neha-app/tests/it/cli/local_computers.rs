@@ -1579,6 +1579,74 @@ fn one_daemon_serves_two_paired_spaces() {
     });
 }
 
+#[test]
+fn computer_apps_commands_reach_the_real_space_entry_point() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_server, url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let machine = MachineEnv::under(&home, &directory.path().join("machine"));
+    let paired = computer_command(
+        &machine,
+        &credential,
+        &["computer", "pair", "--space", &url, "--yes"],
+    );
+    assert!(
+        paired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&paired.stderr)
+    );
+    let computer = first_word(&field(
+        &String::from_utf8_lossy(&paired.stdout),
+        "Paired Computer ",
+    ));
+
+    let listed = run(
+        &home,
+        &credential,
+        &["computer", "apps", "list", &computer, "--json"],
+    );
+    let listed: serde_json::Value = serde_json::from_str(&listed).expect("the JSON app list");
+    assert_eq!(listed["computer"], computer.as_str());
+    assert_eq!(listed["apps"], json!([]));
+
+    let allowed = run(
+        &home,
+        &credential,
+        &["computer", "apps", "foreground", &computer, "--allow"],
+    );
+    assert!(allowed.contains("will not ask"), "{allowed}");
+    let repeated = run(
+        &home,
+        &credential,
+        &["computer", "apps", "foreground", &computer, "--allow"],
+    );
+    assert!(repeated.contains("will not ask"), "{repeated}");
+
+    let revoked = run(
+        &home,
+        &credential,
+        &[
+            "computer",
+            "apps",
+            "revoke",
+            &computer,
+            "com.example.missing",
+        ],
+    );
+    assert!(
+        revoked.contains("Revoked application com.example.missing"),
+        "{revoked}"
+    );
+
+    let ask = run(
+        &home,
+        &credential,
+        &["computer", "apps", "foreground", &computer, "--ask"],
+    );
+    assert!(ask.contains("will ask"), "{ask}");
+}
+
 #[cfg(not(windows))]
 #[test]
 fn computer_run_keeps_a_saved_workspace_spelling_with_a_trailing_space() {

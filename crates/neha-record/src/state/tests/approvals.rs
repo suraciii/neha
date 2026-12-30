@@ -3725,3 +3725,425 @@ fn parse_process_wake_attended_header_and_watched_tainted_tier() {
         "a tainted Schedule ProcessEvent never becomes OwnerWatched or OwnerSchedule"
     );
 }
+
+/// The lasting scope of one application grant answer.
+fn app_scope(
+    computer: Id,
+    app_id: &str,
+    app_name: &str,
+    allow_foreground: bool,
+    also_allow_local: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "app_grant": {
+            "computer": computer,
+            "app_id": app_id,
+            "app_name": app_name,
+            "allow_foreground": allow_foreground,
+            "also_allow_local": also_allow_local,
+        }
+    })
+}
+
+/// Asks one application card on a Run and returns its Approval and the next
+/// free sequence number.
+#[allow(clippy::too_many_arguments)]
+fn ask_app(
+    state: &mut ReplayState,
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    computer: Id,
+    run: Id,
+    seq: i64,
+    reason: &str,
+    app: Option<serde_json::Value>,
+    lasting_scope: Option<serde_json::Value>,
+) -> (Id, i64) {
+    let mut data = approval_requested(chat, bot, computer, owner, run, Id::new());
+    data["reason"] = serde_json::json!(reason);
+    data["tool"] = serde_json::json!("app_observe");
+    if let Some(app) = app {
+        data["app"] = app;
+    }
+    if let Some(scope) = lasting_scope {
+        data["lasting_scope"] = scope.clone();
+        data["lasting_scope_display"] = scope;
+    }
+    let approval: Id = serde_json::from_value(data["approval"].clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    (approval, seq + 1)
+}
+
+#[test]
+fn a_lasting_application_answer_also_settles_first_use_without_a_machine_policy() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let (approval, seq) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        chat,
+        computer,
+        run,
+        seq,
+        "app_access",
+        Some(serde_json::json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "also_allow_local": true,
+        })),
+        Some(app_scope(
+            computer,
+            "com.example.notes",
+            "Notes",
+            false,
+            true,
+        )),
+    );
+    let mut decided = approval_decided(run, approval, true, owner);
+    decided["lasting"] = serde_json::json!(true);
+    apply_decision(&mut state, owner, decided, seq);
+
+    assert!(state.app_run_allowed(run, computer, "com.example.notes"));
+    assert!(
+        state.first_use_allowed(bot, owner, computer),
+        "the owner's lasting combined answer settles the Bot's first use"
+    );
+    assert!(
+        !state.local_run_allowed(run),
+        "a lasting answer needs no run-scoped fallback"
+    );
+    assert!(
+        state.owner_computer_allowed.is_empty(),
+        "an application answer writes no machine-wide consent"
+    );
+    assert_eq!(
+        state.computers[&computer].execution_policy, None,
+        "an application answer writes no machine policy"
+    );
+}
+
+#[test]
+fn a_one_time_application_answer_covers_its_run_and_its_local_consent() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let (approval, seq) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        chat,
+        computer,
+        run,
+        seq,
+        "app_access",
+        Some(serde_json::json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "also_allow_local": true,
+        })),
+        None,
+    );
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        seq,
+    );
+
+    assert!(state.app_run_allowed(run, computer, "com.example.notes"));
+    assert!(
+        state.local_run_allowed(run),
+        "a one-time combined answer lets this Run run locally"
+    );
+    assert!(state.first_use_allowed.is_empty());
+    assert_eq!(state.computers[&computer].execution_policy, None);
+}
+
+#[test]
+fn an_application_answer_reads_the_app_from_its_scope_when_the_card_omits_it() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let (approval, seq) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        chat,
+        computer,
+        run,
+        seq,
+        "app_access",
+        None,
+        Some(app_scope(computer, "com.example.mail", "Mail", false, true)),
+    );
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        seq,
+    );
+
+    assert!(state.app_run_allowed(run, computer, "com.example.mail"));
+    assert!(state.local_run_allowed(run));
+}
+
+#[test]
+fn a_foreground_answer_and_application_consent_are_cleared_when_the_run_ends() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let (app_approval, next) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        chat,
+        computer,
+        run,
+        seq,
+        "app_access",
+        Some(serde_json::json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "also_allow_local": false,
+        })),
+        Some(app_scope(
+            computer,
+            "com.example.notes",
+            "Notes",
+            false,
+            false,
+        )),
+    );
+    seq = next;
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, app_approval, true, owner),
+        seq,
+    );
+    seq += 1;
+    let (foreground_approval, next) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        chat,
+        computer,
+        run,
+        seq,
+        "app_foreground",
+        Some(serde_json::json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "also_allow_local": false,
+        })),
+        Some(app_scope(
+            computer,
+            "com.example.notes",
+            "Notes",
+            true,
+            false,
+        )),
+    );
+    seq = next;
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, foreground_approval, true, owner),
+        seq,
+    );
+    seq += 1;
+
+    assert!(state.app_run_allowed(run, computer, "com.example.notes"));
+    assert!(state.app_foreground_run_allowed(run, computer, "com.example.notes"));
+    assert!(
+        !state.app_run_allowed(run, computer, "com.example.mail"),
+        "a consent names only its own application"
+    );
+    assert!(state.first_use_allowed.is_empty());
+    assert!(!state.local_run_allowed(run));
+
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded"}),
+            seq,
+        ))
+        .unwrap();
+    assert!(!state.app_run_allowed(run, computer, "com.example.notes"));
+    assert!(!state.app_foreground_run_allowed(run, computer, "com.example.notes"));
+}
+
+#[test]
+fn a_denied_application_answer_records_no_consent() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let (approval, seq) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        chat,
+        computer,
+        run,
+        seq,
+        "app_access",
+        Some(serde_json::json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "also_allow_local": true,
+        })),
+        Some(app_scope(
+            computer,
+            "com.example.notes",
+            "Notes",
+            false,
+            true,
+        )),
+    );
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, false, owner),
+        seq,
+    );
+
+    assert!(!state.app_run_allowed(run, computer, "com.example.notes"));
+    assert!(!state.local_run_allowed(run));
+    assert!(state.first_use_allowed.is_empty());
+}
+
+#[test]
+fn a_shared_group_application_answer_mints_no_cross_run_local_consent() {
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let group = Id::new();
+    a_user(&mut state, owner, 19);
+    let member = Id::new();
+    a_user(&mut state, member, 20);
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            21,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot},
+                "added_by": owner,
+            }),
+            22,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "user", "id": member},
+                "added_by": owner,
+            }),
+            23,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, group, run, 24);
+    let (approval, seq) = ask_app(
+        &mut state,
+        owner,
+        bot,
+        group,
+        computer,
+        run,
+        seq,
+        "app_access",
+        Some(serde_json::json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "also_allow_local": true,
+        })),
+        Some(app_scope(
+            computer,
+            "com.example.notes",
+            "Notes",
+            false,
+            true,
+        )),
+    );
+    let mut decided = approval_decided(run, approval, true, owner);
+    decided["lasting"] = serde_json::json!(true);
+    apply_decision(&mut state, owner, decided, seq);
+
+    assert!(state.app_run_allowed(run, computer, "com.example.notes"));
+    assert!(
+        state.first_use_allowed.is_empty(),
+        "a shared Group never mints cross-Run first use"
+    );
+    assert!(!state.local_run_allowed(run));
+}
+
+#[test]
+fn an_old_approval_card_without_an_application_reads_as_none() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let data = approval_requested(chat, bot, computer, owner, run, Id::new());
+    let approval: Id = serde_json::from_value(data["approval"].clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    let view = state
+        .cold()
+        .approval_value(&approval)
+        .expect("the approval was recorded")
+        .clone();
+    assert_eq!(view.app, None);
+    let mut value = serde_json::to_value(&view).unwrap();
+    assert!(
+        value.get("app").is_none(),
+        "an approval without an application omits the field"
+    );
+    value.as_object_mut().unwrap().remove("app");
+    let decoded: crate::state::ApprovalView = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        decoded.app, None,
+        "a record written before application approvals reads as none"
+    );
+}

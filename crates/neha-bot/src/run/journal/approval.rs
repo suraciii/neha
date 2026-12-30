@@ -4,10 +4,13 @@
 //! MCP first-call consent, Space management, and recovery identity checks keep
 //! their own entry points.
 
+use neha::computer::{
+    APP_TARGET_UNKNOWN_REFUSAL, PROTECTED_APP_REFUSAL, ResolvedAppTarget, protected_credential_app,
+};
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{
-    ApprovalReason, ApprovalScope, LocalExecutionPolicy, RuleEffect, SshComputerConfig,
+    ApprovalApp, ApprovalReason, ApprovalScope, LocalExecutionPolicy, RuleEffect, SshComputerConfig,
 };
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 use serde_json::Value;
@@ -80,6 +83,8 @@ pub struct ApprovalCard {
     /// The exact `http://` origin pinned by a one-time approval for a
     /// non-card Vault fill on an unencrypted page.
     pub http_fill_origin: Option<String>,
+    /// The resolved application an AppAccess or AppForeground card asks about.
+    pub app: Option<ApprovalApp>,
     pub dispatched: Dispatched,
 }
 
@@ -154,6 +159,49 @@ pub const COMPUTER_PERMISSION_RECONFIRM: &str = "The system permission is now gr
 pub const COMPUTER_PERMISSION_TARGET_CHANGED: &str =
     "the Computer this card named is no longer the action's target";
 
+/// The refusal a resumed application-access answer gets when the application
+/// is still not allowed after replanning.
+pub const APP_ACCESS_STILL_MISSING: &str = "The User has not allowed this application yet, \
+    so the action did not run. Call the same tool again to show the application approval card.";
+
+/// The refusal a resumed foreground answer gets when the application still may
+/// not come to the foreground after replanning.
+pub const APP_FOREGROUND_STILL_MISSING: &str = "The User has not allowed this application to \
+    come to the foreground yet, so the action did not run. Wait for the User or use a \
+    background approach; do not retry activate.";
+
+/// The refusal a resumed application answer gets when another human
+/// confirmation is now required.
+pub const APP_APPROVAL_RECONFIRM: &str = "This application action still needs the User's \
+    confirmation and did not run. Call the same tool again to show the confirmation card.";
+
+/// The exact foreground-step denial the Model reads after the User chooses to
+/// handle that step themselves.
+pub const FOREGROUND_USER_HANDLED_REFUSAL: &str = "The User chose to handle the foreground step \
+    themselves. Wait for the User or use a background approach; do not retry activate.";
+
+/// Returns the refusal for a call this Run already tried and the User denied.
+fn denied_action_refusal(call: &LoopCall) -> String {
+    let activates = call.tool == neha::tool::APP_ACT
+        && call
+            .arguments
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|actions| {
+                actions.iter().any(|action| {
+                    action
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.trim() == "activate")
+                })
+            });
+    if activates {
+        FOREGROUND_USER_HANDLED_REFUSAL.to_owned()
+    } else {
+        "You already tried this action and the user denied it. Do not retry it.".to_owned()
+    }
+}
+
 /// Whether the Computer a resumed permission answer would dispatch to is the
 /// one the User's card named.
 ///
@@ -202,7 +250,28 @@ fn computer_permission_card(
         outgoing_draft: None,
         http_fill_origin: None,
         app_context: Some(AppApprovalContext::Permission { sentence }),
+        app: None,
     })
+}
+
+/// Whether the resolved application is a password manager or credential app.
+///
+/// `ResolvedAppTarget` intentionally carries only display-safe identity. The
+/// canonical id is either a bundle id, an executable basename, or a normalized
+/// `name:` fallback, so checking it in both identity positions covers every
+/// representation the shared predicate knows without another protected-name
+/// list here.
+fn protected_app_target(target: &ResolvedAppTarget) -> bool {
+    let canonical = target.canonical_app_id.as_str();
+    protected_credential_app(Some(canonical), Some(canonical), &target.app_name).is_some()
+}
+
+/// Reads the rolling-upgrade gate before taking the State lock.
+async fn app_policy_writable(log: &RunLog<'_>) -> Result<bool, LoopError> {
+    log.store()
+        .computer_app_policy_writable()
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))
 }
 
 /// Reads any cold external-taint evidence (Subagent history or evicted consumed
@@ -253,6 +322,14 @@ pub async fn plan_approval_async(
     // the state lock; the planner below turns it into a first-use card when the
     // Group's answer covered only the starting Run.
     let cross_run_background = writes_another_runs_background_process(log, call).await;
+    let app_policy_writable = if matches!(
+        call.tool.as_str(),
+        neha::tool::APP_OBSERVE | neha::tool::APP_ACT | neha::tool::APP_TYPE_SECRET
+    ) {
+        app_policy_writable(log).await?
+    } else {
+        false
+    };
     let run_vault_requests = if screen_secret_fills(call).is_empty() {
         Vec::new()
     } else {
@@ -279,6 +356,7 @@ pub async fn plan_approval_async(
             outside.as_ref(),
             cross_run_background,
             Some(&run_vault_requests),
+            app_policy_writable,
         )?
     };
     // Verify every Vault secret referenced by a blind-typing action opens and
@@ -324,7 +402,10 @@ pub fn plan_approval_bound(
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
-    plan_approval_bound_with_taint(state, log, call, bound, None, false, None)
+    // This synchronous compatibility entry point cannot query the backend's
+    // reader-version gate. It keeps the pre-app-policy behavior; production
+    // planning uses the asynchronous entry points, which read the gate.
+    plan_approval_bound_with_taint(state, log, call, bound, None, false, None, false)
 }
 
 /// Asynchronous counterpart to [`plan_approval_bound`] that resolves cold
@@ -336,6 +417,14 @@ pub async fn plan_approval_bound_async(
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
     let outside = resolve_run_outside_taint(log).await?;
+    let app_policy_writable = if matches!(
+        call.tool.as_str(),
+        neha::tool::APP_OBSERVE | neha::tool::APP_ACT | neha::tool::APP_TYPE_SECRET
+    ) {
+        app_policy_writable(log).await?
+    } else {
+        false
+    };
     let run_vault_requests = if screen_secret_fills(call).is_empty() {
         Vec::new()
     } else {
@@ -357,6 +446,7 @@ pub async fn plan_approval_bound_async(
         outside.as_ref(),
         false,
         Some(&run_vault_requests),
+        app_policy_writable,
     )
 }
 
@@ -405,6 +495,7 @@ async fn writes_another_runs_background_process(log: &RunLog<'_>, call: &LoopCal
 
 /// The one approval policy, with optional evidence that the Run read outside
 /// its target when the projection alone cannot prove it.
+#[allow(clippy::too_many_arguments)]
 fn plan_approval_bound_with_taint(
     state: &State,
     log: &RunLog<'_>,
@@ -413,13 +504,12 @@ fn plan_approval_bound_with_taint(
     outside_external: Option<&crate::computer_access::ResolvedOutsideTaint>,
     cross_run_background: bool,
     run_vault_requests: Option<&[neha_record::state::VaultRequestView]>,
+    app_policy_writable: bool,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
     // outright, so a Model cannot turn one denial into a loop of cards.
     if state.was_denied_in_run(log.run, &call.tool, call.server, &call.arguments) {
-        return Ok(ApprovalPlan::Refuse(
-            "You already tried this action and the user denied it. Do not retry it.".to_owned(),
-        ));
+        return Ok(ApprovalPlan::Refuse(denied_action_refusal(call)));
     }
     let run = state
         .runs
@@ -700,6 +790,7 @@ fn plan_approval_bound_with_taint(
                 outgoing_draft: None,
                 app_context: None,
                 http_fill_origin: None,
+                app: None,
             }))
         };
         // Another User's Local action waits for the machine's owner every
@@ -928,6 +1019,7 @@ fn plan_approval_bound_with_taint(
                 approved_http_origin: None,
             },
             app_context: None,
+            app: None,
         })));
     }
     let script_first = script
@@ -1115,7 +1207,14 @@ fn plan_approval_bound_with_taint(
             // cards carry only narrowed scopes, never whole-machine trust.
             // The machine owner's first-use answer in a shared Group may
             // still set that machine's policy, as before.
-            let may_last = owner_trusted || (reason == ApprovalReason::FirstUseLocal && attended);
+            let may_last = owner_trusted
+                || (matches!(
+                    reason,
+                    ApprovalReason::FirstUseLocal
+                        | ApprovalReason::AppAccess
+                        | ApprovalReason::AppForeground
+                ) && attended
+                    && log.acting == computer_view.owner);
             let lasting = if may_last { lasting } else { None };
             let lasting_scope_display = lasting.as_ref().map(display_scope);
             ApprovalPlan::Wait(Box::new(ApprovalCard {
@@ -1140,8 +1239,118 @@ fn plan_approval_bound_with_taint(
                 outgoing_draft: None,
                 app_context: app_context.clone(),
                 http_fill_origin: http_fill_origin.clone(),
+                app: None,
             }))
         };
+        // Another User's Local action waits for the machine's owner every
+        // time: the consent sets belong to the owner's own conversations, and
+        // another User's answer never lets it run or makes it reviewable.
+        if run.acting != computer_view.owner {
+            if first_use {
+                return Ok(local_card(
+                    ApprovalReason::FirstUseLocal,
+                    None,
+                    false,
+                    false,
+                ));
+            }
+            return Ok(local_card(ApprovalReason::Review, None, false, false));
+        }
+        // Per-application consent is a hard human boundary after the
+        // non-owner refusal and before the explicit Ask/ambiguous/secret-fill
+        // red lines and the ordinary Local first-use, read-only, machine-policy,
+        // Minimal, and Auto-review paths. Its Allow re-plans (like the system
+        // permission guide), so those red lines still ask before dispatch and
+        // a hard-line answer never strands an ungranted application. An older
+        // reader floor skips it entirely so a rolling upgrade keeps the
+        // previous behavior until every reader can replay the new events.
+        if app_policy_writable
+            && matches!(
+                call.tool.as_str(),
+                neha::tool::APP_OBSERVE | neha::tool::APP_ACT | neha::tool::APP_TYPE_SECRET
+            )
+        {
+            let Some(target) = log
+                .links()
+                .resolve_app_target(computer, log.bot, &call.arguments)
+            else {
+                return Ok(ApprovalPlan::Refuse(APP_TARGET_UNKNOWN_REFUSAL.to_owned()));
+            };
+            if protected_app_target(&target) {
+                return Ok(ApprovalPlan::Refuse(PROTECTED_APP_REFUSAL.to_owned()));
+            }
+            let grant = computer_view
+                .app_grants
+                .iter()
+                .find(|grant| grant.app_id == target.canonical_app_id);
+            let authorized = grant.is_some()
+                || state.app_run_allowed(log.run, computer, &target.canonical_app_id);
+            let app_card =
+                |reason: ApprovalReason, also_allow_local: bool, allow_foreground: bool| {
+                    let app = ApprovalApp {
+                        app_id: target.canonical_app_id.clone(),
+                        app_name: target.app_name.clone(),
+                        window_title: target.window_title.clone(),
+                        also_allow_local,
+                    };
+                    // Application consent follows the same lasting rule as
+                    // every other Local card: only the owner's watched or
+                    // scheduled work (or their own attended answer) may make a
+                    // machine-level grant. An unattended Run gets a one-time
+                    // card with no lasting range.
+                    let may_last = owner_trusted || (attended && log.acting == computer_view.owner);
+                    let lasting_scope = may_last.then(|| ApprovalScope::AppGrant {
+                        computer,
+                        app_id: app.app_id.clone(),
+                        app_name: app.app_name.clone(),
+                        allow_foreground,
+                        also_allow_local,
+                    });
+                    let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
+                    ApprovalPlan::Wait(Box::new(ApprovalCard {
+                        bot: bot.id,
+                        computer,
+                        path_style: style,
+                        chat: run.chat,
+                        reason,
+                        ambiguous: false,
+                        rule: None,
+                        lasting_scope,
+                        lasting_scope_display,
+                        grant_folder: None,
+                        read_grant_folder: None,
+                        transfer_from: None,
+                        cwd: None,
+                        ssh_settings: None,
+                        transfer_from_settings: None,
+                        auto_review: false,
+                        review_only: false,
+                        dispatched: local_dispatched(),
+                        outgoing_draft: None,
+                        app_context: Some(AppApprovalContext::Target(target.clone())),
+                        app: Some(app),
+                        http_fill_origin: None,
+                    }))
+                };
+            if !authorized {
+                // The first application answer can settle the machine's first
+                // use too. Returning here prevents a second FirstUseLocal card.
+                let also_allow_local = first_use && policy == LocalExecutionPolicy::AskFirst;
+                let allow_foreground = grant.is_some_and(|grant| grant.allow_foreground);
+                return Ok(app_card(
+                    ApprovalReason::AppAccess,
+                    also_allow_local,
+                    allow_foreground,
+                ));
+            }
+            if target.has_activate
+                && computer_view.require_foreground_consent.unwrap_or(true)
+                && !grant.is_some_and(|grant| grant.allow_foreground)
+                && !state.app_foreground_run_allowed(log.run, computer, &target.canonical_app_id)
+            {
+                return Ok(app_card(ApprovalReason::AppForeground, false, true));
+            }
+        }
         // (b) Hard red lines and the User's own Ask rules decide before any
         // policy shortcut. A more specific Allow rule still beats a wider Ask
         // one, exactly as the ordinary rule logic decides it. An ambiguous
@@ -1189,6 +1398,7 @@ fn plan_approval_bound_with_taint(
                 outgoing_draft: None,
                 app_context: app_context.clone(),
                 http_fill_origin: http_fill_origin.clone(),
+                app: None,
             })));
         }
         if forced_secret_fill {
@@ -1207,20 +1417,6 @@ fn plan_approval_bound_with_taint(
         let script_first_ask = read_only_script && script_first && !script_allow_rule;
         let script_policy_asks =
             read_only_script && policy == LocalExecutionPolicy::AskEvery && !script_allow_rule;
-        // Another User's Local action waits for the machine's owner every
-        // time: the consent sets belong to the owner's own conversations, and
-        // another User's answer never lets it run or makes it reviewable.
-        if run.acting != computer_view.owner {
-            if first_use {
-                return Ok(local_card(
-                    ApprovalReason::FirstUseLocal,
-                    None,
-                    false,
-                    false,
-                ));
-            }
-            return Ok(local_card(ApprovalReason::Review, None, false, false));
-        }
         // A read changes nothing: it follows the stored rules and the
         // machine's first-use question, never a mutation boundary. Minimal
         // prompts skips the owner's first-use question for a paired Local
@@ -1490,6 +1686,7 @@ fn plan_approval_bound_with_taint(
                 outgoing_draft: None,
                 app_context: None,
                 http_fill_origin: None,
+                app: None,
             })));
         }
         // A Hosted Computer is an isolated sandbox, so its built-in actions
@@ -1616,6 +1813,7 @@ fn plan_approval_bound_with_taint(
                     outgoing_draft: None,
                     app_context: None,
                     http_fill_origin: None,
+                    app: None,
                 })));
             }
             return Ok(ApprovalPlan::Allow(Dispatched {
@@ -1785,6 +1983,9 @@ fn plan_approval_bound_with_taint(
         // A system-permission guide only allows the one call that waited for
         // it; it never becomes a lasting rule or a machine policy.
         ApprovalReason::ComputerPermission => None,
+        // AppAccess and AppForeground return their own cards above, before the
+        // generic Local/Hosted/SSH card path.
+        ApprovalReason::AppAccess | ApprovalReason::AppForeground => None,
     };
     let lasting_scope = if forced_secret_fill {
         None
@@ -1833,6 +2034,7 @@ fn plan_approval_bound_with_taint(
         outgoing_draft: None,
         app_context: None,
         http_fill_origin,
+        app: None,
     })))
 }
 

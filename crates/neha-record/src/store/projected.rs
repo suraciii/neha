@@ -961,6 +961,10 @@ impl ProjectedStore {
     pub async fn task_status_honesty_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.task_status_honesty_writable().await
     }
+
+    pub async fn computer_app_policy_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.computer_app_policy_writable().await
+    }
 }
 
 impl ProjectedStoreInner {

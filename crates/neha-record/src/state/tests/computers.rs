@@ -1320,3 +1320,272 @@ fn an_update_policy_is_recorded_only_for_a_local_computer_by_its_owner() {
             .is_ok()
     );
 }
+
+/// Records one application-policy event at a chosen event time.
+fn app_event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64, at: i64) -> Event {
+    let mut event = event(kind, author, data, seq);
+    event.at = Timestamp::from_microseconds(at).unwrap();
+    event
+}
+
+#[test]
+fn an_application_grant_and_foreground_policy_are_recorded_by_the_local_owner() {
+    let owner = Id::new();
+    let local = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+    let view = &state.computers[&local];
+    assert!(view.app_grants.is_empty());
+    assert_eq!(view.require_foreground_consent, None);
+    // A record written before the application policy existed omits both
+    // fields on the wire and reads as no grants and asking first.
+    let encoded = serde_json::to_value(view).unwrap();
+    assert!(encoded.get("app_grants").is_none());
+    assert!(encoded.get("require_foreground_consent").is_none());
+
+    let first = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    state
+        .apply(&app_event(
+            EventKind::ComputerAppGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": false,
+            }),
+            2,
+            first.as_microseconds(),
+        ))
+        .unwrap();
+    assert_eq!(
+        state.computers[&local].app_grants,
+        vec![crate::state::ComputerAppGrantView {
+            app_id: "com.example.notes".to_owned(),
+            app_name: "Notes".to_owned(),
+            allow_foreground: false,
+            granted_at: first,
+        }]
+    );
+
+    // A later set replaces the grant's reach but keeps the time the owner
+    // first allowed the application.
+    let later = Timestamp::from_microseconds(first.as_microseconds() + 1_000_000).unwrap();
+    state
+        .apply(&app_event(
+            EventKind::ComputerAppGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "app_id": "com.example.notes",
+                "app_name": "Notes 2",
+                "allow_foreground": true,
+            }),
+            3,
+            later.as_microseconds(),
+        ))
+        .unwrap();
+    state
+        .apply(&app_event(
+            EventKind::ComputerAppGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "app_id": "com.example.mail",
+                "app_name": "Mail",
+                "allow_foreground": false,
+            }),
+            4,
+            later.as_microseconds(),
+        ))
+        .unwrap();
+    let grants = &state.computers[&local].app_grants;
+    assert_eq!(grants.len(), 2);
+    assert_eq!(grants[0].app_name, "Notes 2");
+    assert!(grants[0].allow_foreground);
+    assert_eq!(grants[0].granted_at, first);
+    assert_eq!(grants[1].app_id, "com.example.mail");
+
+    // The foreground policy records the owner's explicit choice.
+    state
+        .apply(&event(
+            EventKind::ComputerAppForegroundPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "require_foreground_consent": false}),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.computers[&local].require_foreground_consent,
+        Some(false)
+    );
+    let encoded = serde_json::to_value(&state.computers[&local]).unwrap();
+    assert_eq!(
+        encoded["require_foreground_consent"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        encoded["app_grants"][0]["app_id"],
+        serde_json::json!("com.example.notes")
+    );
+
+    // Revoking one application removes it; revoking it again changes nothing.
+    state
+        .apply(&event(
+            EventKind::ComputerAppGrantRevoked,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "app_id": "com.example.notes"}),
+            6,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.computers[&local]
+            .app_grants
+            .iter()
+            .map(|grant| grant.app_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["com.example.mail"]
+    );
+    state
+        .apply(&event(
+            EventKind::ComputerAppGrantRevoked,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "app_id": "com.example.notes"}),
+            7,
+        ))
+        .unwrap();
+    assert_eq!(state.computers[&local].app_grants.len(), 1);
+}
+
+#[test]
+fn application_policy_events_come_from_the_local_owner_only() {
+    let owner = Id::new();
+    let other = Id::new();
+    let local = Id::new();
+    let hosted = Id::new();
+    let mut state = State::default();
+    for (computer, kind, seq) in [(local, "local", 1), (hosted, "hosted", 2)] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": kind,
+                    "workspace": "/tmp/laptop",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let events = [
+        (
+            EventKind::ComputerAppGrantSet,
+            serde_json::json!({
+                "computer": local,
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": false,
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            serde_json::json!({"computer": local, "app_id": "com.example.notes"}),
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            serde_json::json!({"computer": local, "require_foreground_consent": false}),
+        ),
+    ];
+    let mut seq = 3;
+    for (kind, data) in &events {
+        let error = state
+            .apply(&event(*kind, Author::User(other), data.clone(), seq))
+            .unwrap_err();
+        assert!(
+            error.ends_with("comes from its owner"),
+            "unexpected error for {kind:?}: {error}"
+        );
+        seq += 1;
+    }
+    assert!(state.computers[&local].app_grants.is_empty());
+    assert_eq!(state.computers[&local].require_foreground_consent, None);
+
+    // Only a Local Computer records an application policy.
+    for (kind, data) in &events {
+        let mut hosted_data = data.clone();
+        hosted_data["computer"] = serde_json::json!(hosted);
+        let error = state
+            .apply(&event(*kind, Author::User(owner), hosted_data, seq))
+            .unwrap_err();
+        assert!(
+            error.contains("Local Computer"),
+            "unexpected error for {kind:?}: {error}"
+        );
+        seq += 1;
+    }
+    assert!(state.computers[&hosted].app_grants.is_empty());
+    assert_eq!(state.computers[&hosted].require_foreground_consent, None);
+
+    // A policy event names an existing Computer.
+    let error = state
+        .apply(&event(
+            EventKind::ComputerAppGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": Id::new(),
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": false,
+            }),
+            seq,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "an application grant names an existing Computer");
+}
+
+#[test]
+fn deleting_a_computer_forgets_its_run_application_consents() {
+    let owner = Id::new();
+    let local = Id::new();
+    let run = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+    state.insert_run_app_access((run, local, "com.example.notes".to_owned()));
+    state.insert_run_app_foreground((run, local, "com.example.notes".to_owned()));
+    state
+        .apply(&event(
+            EventKind::ComputerDeleted,
+            Author::User(owner),
+            serde_json::json!({"computer": local}),
+            2,
+        ))
+        .unwrap();
+    assert!(state.run_app_access.is_empty());
+    assert!(state.run_app_foreground.is_empty());
+}

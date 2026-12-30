@@ -43,6 +43,32 @@ describe("commandFrame", () => {
       id,
       command: { name: "user_transfer", args: { user: id } },
     });
+    expect(
+      commandFrame(id, "computer_app_grant_revoke", {
+        computer: "c1",
+        app_id: "com.apple.Safari",
+      }),
+    ).toStrictEqual({
+      type: "command",
+      id,
+      command: {
+        name: "computer_app_grant_revoke",
+        args: { computer: "c1", app_id: "com.apple.Safari" },
+      },
+    });
+    expect(
+      commandFrame(id, "computer_app_foreground_policy_set", {
+        computer: "c1",
+        require_foreground_consent: false,
+      }),
+    ).toStrictEqual({
+      type: "command",
+      id,
+      command: {
+        name: "computer_app_foreground_policy_set",
+        args: { computer: "c1", require_foreground_consent: false },
+      },
+    });
   });
 
   it("states an empty args object for a command whose fields are all optional", () => {

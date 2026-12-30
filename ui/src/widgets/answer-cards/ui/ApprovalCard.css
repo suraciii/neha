@@ -162,6 +162,44 @@
     overflow-wrap: anywhere;
   }
 
+  /* App access and foreground consent keep one calm explanatory paragraph and,
+    on the first AppAccess card, three short reassurances. They are not risk
+    pills and never borrow the Caution vocabulary. */
+  .approval__app-body {
+    margin: var(--gap-cluster) 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .approval__app-intro {
+    display: grid;
+    gap: var(--gap-detail);
+    margin: var(--gap-cluster) 0 0;
+    padding: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    list-style: none;
+  }
+
+  .approval__app-intro li {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+  }
+
+  .approval__app-intro li::before {
+    content: "";
+    flex: none;
+    width: var(--sp-1);
+    height: var(--sp-1);
+    border-radius: var(--r-pill);
+    background: var(--ink-4);
+    transform: translateY(calc(-1 * var(--sp-1) / 2));
+  }
+
   /* The expanded command toolbar and foldable raw detail block. Low-risk cards
    show only the quiet disclosure until the reader asks for the command. */
 

@@ -741,6 +741,8 @@ pub trait StateAccess: StateCollections {
         // manifest bump rebuilds older entities that still hold terminal rows.
         self.remove_screen_run(&run);
         self.retain_app_control_runs(|(run_id, _)| *run_id != run);
+        self.retain_run_app_access(|(run_id, _, _)| *run_id != run);
+        self.retain_run_app_foreground(|(run_id, _, _)| *run_id != run);
         self.remove_local_run(&run);
         self.remove_run_denied_calls(&run);
         self.retain_vault_answers(|(run_id, _, _), _| *run_id != run);
@@ -806,6 +808,8 @@ pub trait StateAccess: StateCollections {
         self.retain_plan_writes(|(run_id, _, _), _| !runs.contains(run_id));
         self.retain_run_steer_contexts(|(run_id, _), _| !runs.contains(run_id));
         self.retain_app_control_runs(|(run_id, _)| !runs.contains(run_id));
+        self.retain_run_app_access(|(run_id, _, _)| !runs.contains(run_id));
+        self.retain_run_app_foreground(|(run_id, _, _)| !runs.contains(run_id));
         self.retain_vault_answers(|(run_id, _, _), _| !runs.contains(run_id));
         self.retain_memory_answers(|(run_id, _, _), _| !runs.contains(run_id));
         self.retain_subagent_answers(|(run_id, _, _), _| !runs.contains(run_id));
@@ -1451,6 +1455,12 @@ define_state_access! {
     };
     set app_control_runs : AppControlRuns, (Id, Id) {
         insert insert_app_control_run; retain retain_app_control_runs;
+    };
+    set run_app_access : RunAppAccess, (Id, Id, String) {
+        insert insert_run_app_access; retain retain_run_app_access;
+    };
+    set run_app_foreground : RunAppForeground, (Id, Id, String) {
+        insert insert_run_app_foreground; retain retain_run_app_foreground;
     };
     set local_runs : LocalRuns, Id {
         contains local_run_contains; insert insert_local_run; remove remove_local_run;

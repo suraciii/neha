@@ -331,6 +331,10 @@ pub struct ApprovalCardFull {
     pub summary: String,
     /// Why the run asks.
     pub reason: ApprovalReason,
+    /// The resolved application an AppAccess or AppForeground card asks about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub app: Option<neha::record::ApprovalApp>,
     /// Whether a command form defeated the rules and forced the ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -682,4 +686,43 @@ pub struct RuleRemoveResult {
     pub rule: Id,
     /// The User who removed it.
     pub user: Id,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_full_card_reads_old_cards_without_an_application_and_keeps_new_ones() {
+        let mut value = json!({
+            "approval": Id::new(),
+            "run": Id::new(),
+            "bot": Id::new(),
+            "chat": Id::new(),
+            "action": Id::new(),
+            "step": 1,
+            "tool": "app_observe",
+            "summary": "Observe Notes",
+            "reason": "app_access",
+        });
+        let old: ApprovalCardFull = serde_json::from_value(value.clone()).unwrap();
+        assert!(old.app.is_none());
+
+        value["app"] = json!({
+            "app_id": "com.example.notes",
+            "app_name": "Notes",
+            "window_title": "Inbox",
+            "also_allow_local": true,
+        });
+        let card: ApprovalCardFull = serde_json::from_value(value).unwrap();
+        assert_eq!(card.app.as_ref().unwrap().app_id, "com.example.notes");
+        assert_eq!(
+            card.app.as_ref().unwrap().window_title.as_deref(),
+            Some("Inbox")
+        );
+        assert!(card.app.as_ref().unwrap().also_allow_local);
+        let encoded = serde_json::to_value(&card).unwrap();
+        assert_eq!(encoded["app"], json!(card.app.unwrap()));
+    }
 }

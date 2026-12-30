@@ -189,6 +189,8 @@ pub(crate) async fn computer_add(
         // policy is AskFirst until the owner's first lasting answer records
         // one, and a listing says the same.
         execution_policy: Some(neha::record::LocalExecutionPolicy::AskFirst),
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         sandboxed: None,

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type Approval, type Computer, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
+import { APP_ACCESS_INTRO_SEEN_KEY, APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import ApprovalCard from "./ApprovalCard";
 
 // The first action of a Bot on the User's own Computer.
@@ -190,6 +190,49 @@ const computerPermission: Approval = {
   lasting_scope: null,
 };
 
+const appGrant = {
+  computer: "c2",
+  app_id: "com.apple.Safari",
+  app_name: "Safari",
+  allow_foreground: false,
+  also_allow_local: true,
+};
+
+const safariApp = {
+  app_id: appGrant.app_id,
+  app_name: appGrant.app_name,
+  window_title: "Release notes",
+  also_allow_local: true,
+} satisfies NonNullable<Approval["app"]>;
+
+const appAccess: Approval = {
+  ...firstUse,
+  approval: "a-app-access",
+  action: "act-app-access",
+  tool: "app_act",
+  summary: "app_act: click → type",
+  reason: "app_access",
+  computer: "c2",
+  arguments: {},
+  cautions: [],
+  path_style: undefined,
+  lasting_scope: { app_grant: appGrant },
+  lasting_scope_display: { app_grant: appGrant },
+  app: safariApp,
+};
+
+const appForeground: Approval = {
+  ...appAccess,
+  approval: "a-app-foreground",
+  action: "act-app-foreground",
+  reason: "app_foreground",
+  lasting_scope: { app_grant: { ...appGrant, allow_foreground: true, also_allow_local: false } },
+  lasting_scope_display: {
+    app_grant: { ...appGrant, allow_foreground: true, also_allow_local: false },
+  },
+  app: { ...safariApp, also_allow_local: false },
+};
+
 function card(
   approval: Approval,
   pending = false,
@@ -293,6 +336,7 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
 afterEach(() => {
   cleanup();
   localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
+  localStorage.removeItem(APP_ACCESS_INTRO_SEEN_KEY);
   flush(() => setLocale("en-US"));
 });
 
@@ -2409,6 +2453,177 @@ describe("ApprovalCard", () => {
       "我已开启，继续",
       "打开系统授权引导",
       "暂不开启",
+    ]);
+  });
+
+  it("asks per app with three reassurances once and sends each AppAccess answer shape", () => {
+    localStorage.removeItem(APP_ACCESS_INTRO_SEEN_KEY);
+    const decisions: Array<[Approval, boolean, boolean]> = [];
+    const view = render(() => (
+      <ApprovalCard
+        approval={appAccess}
+        botName="Scout"
+        pending={false}
+        onDecide={(approval, allow, lasting) => decisions.push([approval, allow, lasting])}
+      />
+    ));
+
+    expect(view.getByRole("heading", { level: 2, name: "Allow Safari" })).toBeTruthy();
+    expect(view.getByText("Neha will view and operate “Release notes”.")).toBeTruthy();
+    expect(view.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Confirmed per app",
+      "Runs in the background first, without taking over your mouse and keyboard",
+      "You can stop it at any time in the conversation",
+    ]);
+    expect(view.getByText("Always allow covers: Operate Safari")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("app_act: click → type");
+    const actions = buttons(view.container);
+    expect(actions.map((item) => item.textContent)).toEqual([
+      "Allow this app",
+      "Allow once",
+      "Deny",
+    ]);
+    expect(actions[0]?.className).toContain("btn--primary");
+    expect(actions[2]?.className).toContain("btn--quiet");
+    expect(actions.every((item) => item.hasAttribute("title") === false)).toBe(true);
+
+    for (const label of ["Allow this app", "Allow once", "Deny"]) {
+      flush(() => fireEvent.click(button(view.container, label)));
+    }
+    expect(decisions).toEqual([
+      [appAccess, true, true],
+      [appAccess, true, false],
+      [appAccess, false, false],
+    ]);
+    expect(localStorage.getItem(APP_ACCESS_INTRO_SEEN_KEY)).toBe("true");
+    view.unmount();
+
+    const later = card({ ...appAccess, approval: "a-app-access-later" });
+    expect(later.queryByRole("list")).toBeNull();
+    expect(later.getByText("Neha will view and operate “Release notes”.")).toBeTruthy();
+  });
+
+  it("offers only a one-time answer when the Space sends no lasting application range", () => {
+    const oneTime = card({
+      ...appAccess,
+      approval: "a-app-access-once",
+      lasting_scope: null,
+      lasting_scope_display: null,
+    });
+    expect(buttons(oneTime.container).map((item) => item.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    expect(oneTime.queryByRole("button", { name: "Allow this app" })).toBeNull();
+    oneTime.unmount();
+
+    const foreground = card({
+      ...appForeground,
+      approval: "a-app-foreground-once",
+      lasting_scope: null,
+      lasting_scope_display: null,
+    });
+    expect(buttons(foreground.container).map((item) => item.textContent)).toEqual([
+      "Bring to front and continue",
+      "I'll do it myself",
+    ]);
+    expect(foreground.queryByRole("button", { name: "Allow this app in front" })).toBeNull();
+    foreground.unmount();
+  });
+
+  it("omits the AppAccess window sentence and intro on settled, historical, and expired cards", () => {
+    const noWindow = card({
+      ...appAccess,
+      app: { ...safariApp, window_title: undefined },
+    });
+    expect(noWindow.queryByText("Neha will view and operate “Release notes”.")).toBeNull();
+    expect(noWindow.getAllByRole("listitem")).toHaveLength(3);
+
+    for (const settled of [
+      { ...appAccess, decided: true, decidedLasting: true },
+      { ...appAccess, decided: false },
+      { ...appAccess, expired: true },
+    ]) {
+      const view = card(settled);
+      expect(view.queryByRole("list")).toBeNull();
+      expect(view.queryByRole("button", { name: "Allow this app" })).toBeNull();
+      expect(view.queryByRole("button", { name: "Deny" })).toBeNull();
+    }
+
+    const allowed = card({ ...appAccess, decided: true, decidedLasting: true });
+    expect(allowed.getByText("Allow Safari")).toBeTruthy();
+    expect(allowed.getByRole("status").textContent).toBe("Allowed · app access saved");
+  });
+
+  it("offers foreground consent once or for the app and keeps the system headline", () => {
+    const decisions: Array<[boolean, boolean]> = [];
+    const view = render(() => (
+      <ApprovalCard
+        approval={appForeground}
+        botName="Scout"
+        pending={false}
+        onDecide={(_approval, allow, lasting) => decisions.push([allow, lasting])}
+      />
+    ));
+    expect(view.getByRole("heading", { level: 2, name: "Bring Safari to the front" })).toBeTruthy();
+    expect(
+      view.getByText(
+        "This action needs window focus. Neha will not keep using your mouse and keyboard after it finishes.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByRole("list")).toBeNull();
+    expect(view.container.textContent).not.toContain("app_act: click → type");
+    expect(buttons(view.container).map((item) => item.textContent)).toEqual([
+      "Bring to front and continue",
+      "Allow this app in front",
+      "I'll do it myself",
+    ]);
+    for (const label of [
+      "Bring to front and continue",
+      "Allow this app in front",
+      "I'll do it myself",
+    ]) {
+      flush(() => fireEvent.click(button(view.container, label)));
+    }
+    expect(decisions).toEqual([
+      [true, false],
+      [true, true],
+      [false, false],
+    ]);
+
+    const settled = card({ ...appForeground, decided: true, decidedLasting: true });
+    expect(settled.getByText("Bring Safari to the front")).toBeTruthy();
+    expect(settled.getByRole("status").textContent).toBe("Allowed · Safari may come to the front");
+  });
+
+  it("localizes AppAccess and AppForeground cards in Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    const access = card(appAccess);
+    expect(access.getByRole("heading", { level: 2, name: "允许操作 Safari" })).toBeTruthy();
+    expect(access.getByText("Neha 将查看并操作「Release notes」。")).toBeTruthy();
+    expect(access.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "按应用确认",
+      "优先后台运行，不接管你的鼠标和键盘",
+      "随时可在对话中点击停止",
+    ]);
+    expect(access.getByText("总是允许的范围：允许操作 Safari")).toBeTruthy();
+    expect(buttons(access.container).map((item) => item.textContent)).toEqual([
+      "允许此应用",
+      "仅本次允许",
+      "拒绝",
+    ]);
+
+    const foreground = card(appForeground);
+    expect(
+      foreground.getByRole("heading", { level: 2, name: "需要将 Safari 切到前台" }),
+    ).toBeTruthy();
+    expect(
+      foreground.getByText("当前操作需要窗口焦点，完成后不会继续占用你的鼠标和键盘。"),
+    ).toBeTruthy();
+    expect(buttons(foreground.container).map((item) => item.textContent)).toEqual([
+      "切到前台继续",
+      "允许此应用切前台",
+      "我自己来",
     ]);
   });
 });

@@ -105,6 +105,8 @@ fn new_hosted(
         supports_full_access: false,
         supports_cwd: false,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox.
@@ -398,6 +400,8 @@ fn default_local_computer(
         // policy is AskFirst until the owner's first lasting answer records
         // one, and a listing says the same.
         execution_policy: Some(neha::record::LocalExecutionPolicy::AskFirst),
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         sandboxed: None,

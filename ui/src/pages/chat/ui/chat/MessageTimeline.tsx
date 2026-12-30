@@ -569,7 +569,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // The owner of the target Computer may answer its first-use card with
   // "allow all my Bots", even when the conversation is shared.
   const machineOwnerFirstUse = (card: Approval) =>
-    card.reason === "first_use_local" &&
+    (card.reason === "first_use_local" ||
+      card.reason === "app_access" ||
+      card.reason === "app_foreground") &&
     (chat.session.computers() ?? []).some(
       (computer) => computer.id === card.computer && computer.owner === chat.workspace.account().id,
     );
@@ -879,6 +881,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   (card) =>
                     (!("reason" in card) || card.reason !== "cross_computer_pivot") &&
                     (!("reason" in card) || card.reason !== "computer_permission") &&
+                    (!("reason" in card) || card.reason !== "app_access") &&
+                    (!("reason" in card) || card.reason !== "app_foreground") &&
                     !("outgoing_draft" in card && card.outgoing_draft != null) &&
                     !("http_fill_origin" in card && card.http_fill_origin != null),
                 )
@@ -905,6 +909,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           (card): card is Approval =>
                             !isAudienceApproval(card) &&
                             card.reason !== "computer_permission" &&
+                            card.reason !== "app_access" &&
+                            card.reason !== "app_foreground" &&
                             (card.outgoing_draft === undefined || card.outgoing_draft === null) &&
                             (card.http_fill_origin === undefined || card.http_fill_origin === null),
                         ),
@@ -929,8 +935,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
             pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
-            onDecide={(approval, allow, outgoingDraft) =>
-              chat.session.onDecide(approval, allow, false, outgoingDraft)
+            onDecide={(approval, allow, outgoingDraft, lasting) =>
+              chat.session.onDecide(approval, allow, lasting === true, outgoingDraft)
             }
           />
         )}

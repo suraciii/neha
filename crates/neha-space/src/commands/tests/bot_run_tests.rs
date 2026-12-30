@@ -4990,6 +4990,28 @@ mod approval {
             neha_computer::channel::CHANNEL_VERSION,
             None,
         );
+        // These cases exercise the ComputerPermission boundary, not the new
+        // per-application boundary. Give the fixture a resolved, authorized
+        // application so the permission answer can resume without an
+        // unrelated AppAccess card.
+        panel.space.plane.links.record_app_windows(
+            panel.computer,
+            panel.bot.id,
+            &json!([{
+                "app": "WeChat",
+                "window_id": "w1",
+                "title": "Chat",
+                "app_name": "WeChat",
+                "bundle_id": "com.tencent.xinwechat",
+                "canonical_app_id": "com.tencent.xinwechat",
+            }])
+            .to_string(),
+        );
+        panel.space.plane.links.record_app_observe(
+            panel.computer,
+            panel.bot.id,
+            "app: WeChat (WeChat)  window: w1  snapshot: obs-1\n- @obs-1:e1 AXButton \"Send\"",
+        );
         panel
             .space
             .state
@@ -5006,6 +5028,21 @@ mod approval {
                     updated_seq: 1,
                 },
             );
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .computers
+            .get_mut(&panel.computer)
+            .expect("the Local Computer")
+            .app_grants
+            .push(neha_record::state::ComputerAppGrantView {
+                app_id: "com.tencent.xinwechat".to_owned(),
+                app_name: "WeChat".to_owned(),
+                allow_foreground: false,
+                granted_at: neha::time::Timestamp::UNIX_EPOCH,
+            });
         (panel, link)
     }
 
@@ -5410,6 +5447,13 @@ mod approval {
         )
         .expect("a local Computer view");
         view.execution_policy = Some(LocalExecutionPolicy::Allow);
+        view.app_grants
+            .push(neha_record::state::ComputerAppGrantView {
+                app_id: "com.tencent.xinwechat".to_owned(),
+                app_name: "WeChat".to_owned(),
+                allow_foreground: false,
+                granted_at: neha::time::Timestamp::UNIX_EPOCH,
+            });
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.computers.insert(other, view);
@@ -5440,6 +5484,24 @@ mod approval {
             },
             neha_computer::channel::CHANNEL_VERSION,
             None,
+        );
+        panel.space.plane.links.record_app_windows(
+            other,
+            panel.bot.id,
+            &json!([{
+                "app": "WeChat",
+                "window_id": "w1",
+                "title": "Chat",
+                "app_name": "WeChat",
+                "bundle_id": "com.tencent.xinwechat",
+                "canonical_app_id": "com.tencent.xinwechat",
+            }])
+            .to_string(),
+        );
+        panel.space.plane.links.record_app_observe(
+            other,
+            panel.bot.id,
+            "app: WeChat (WeChat)  window: w1  snapshot: obs-1\n- @obs-1:e1 AXButton \"Send\"",
         );
         // Replanning names the new Home Computer: the old permission answer
         // never authorizes it, whether the replan waits or allows.

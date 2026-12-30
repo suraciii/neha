@@ -84,6 +84,7 @@ interface GroupApprovalCardProps {
     approval: ApprovalAudienceView,
     allow: boolean,
     outgoingDraft?: OutgoingDraftValues,
+    lasting?: boolean,
   ) => void;
 }
 
@@ -127,9 +128,33 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
 
   const external = () => props.approval.server !== undefined && props.approval.server !== null;
   const tool = () => toolDisplayName(props.approval.tool, external());
+  const appAccess = () => props.approval.reason === "app_access";
+  const appForeground = () => props.approval.reason === "app_foreground";
+  const appApproval = () => appAccess() || appForeground();
+  const appName = () => escapeControls(props.approval.app?.app_name ?? "");
+  const appBody = () => {
+    if (appForeground()) return t("approval.appForeground.body");
+    const windowTitle = props.approval.app?.window_title;
+    return windowTitle
+      ? t("approval.appAccess.body", { window_title: escapeControls(windowTitle) })
+      : "";
+  };
+  // The Space offers a lasting AppGrant only when this card may set one (the
+  // machine owner's watched or attended answer); an unattended or shared Run
+  // offers none. The audience projection names whether this reader may give it.
+  const appGrantOffered = () => {
+    const scope = props.approval.lasting_scope;
+    return scope !== undefined && scope !== null && "app_grant" in scope;
+  };
+  const appLasting = () => appApproval() && props.approval.can_last === true && appGrantOffered();
   // Group approval cards always keep the system-authored headline and show any
   // model-authored intent underneath as a quiet attributed quote.
-  const headline = () => t("group.approval.headline", { name: props.botName, tool: tool() });
+  const headline = () =>
+    appAccess() && props.approval.app
+      ? t("approval.headline.appAccess", { app_name: appName() })
+      : appForeground() && props.approval.app
+        ? t("approval.headline.appForeground", { app_name: appName() })
+        : t("group.approval.headline", { name: props.botName, tool: tool() });
   const noticeKind = () => approvalNoticeKind(props.approval, props.viewer);
   const noticeText = (kind: ApprovalNoticeKind, name: string) => {
     if (kind === "cover") return t("group.approval.canCover", { name });
@@ -143,7 +168,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const cwd = () => props.approval.cwd || null;
   const shortCwd = () => formatApprovalCwd(cwd());
   const detailText = () => rawApprovalDetail(props.approval, tool());
-  const hasDetails = () => detailText() !== "" || cwd() !== null;
+  const hasDetails = () => !appApproval() && (detailText() !== "" || cwd() !== null);
   const shellCommand = () => !external() && SHELL_COMMAND_TOOLS.has(props.approval.tool);
   const commandSteps = () => {
     const text = detailText();
@@ -175,12 +200,14 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     return "clock";
   };
   const settledTitle = () =>
+    (appApproval() && props.approval.app ? headline() : null) ??
     intent() ??
     (hasReadableApprovalFact(props.approval) ? factLine() : null) ??
     (detailText() ? clippedText(oneLine(detailText()), 48) : null) ??
     headline();
   const hasSettledDetails = () =>
     hasDetails() ||
+    appBody() !== "" ||
     hasReviewAttribution(props.approval) ||
     Boolean(props.approval.subagent_title) ||
     otherCautions().length > 0 ||
@@ -367,6 +394,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </div>
               <Show when={settledOpen() && hasSettledDetails()}>
                 <div id={summaryId} class="approval__settled-details">
+                  <Show when={appBody()}>
+                    {(body) => <p class="approval__app-body">{body()}</p>}
+                  </Show>
                   <Show when={detailText() !== ""}>
                     <div class="approval__fact-row">
                       <span />
@@ -419,7 +449,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               />
               <div class="approval__head-text">
                 <h2>{headline()}</h2>
-                <Show when={intent()}>
+                <Show when={!appApproval() && intent()}>
                   {(said) => (
                     <p class="approval__quote">
                       <Icon name="quote" size="sm" />
@@ -437,7 +467,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </div>
             </header>
 
-            <Show when={detailsOpen() && hasDetails()}>
+            <Show when={appBody()}>{(body) => <p class="approval__app-body">{body()}</p>}</Show>
+
+            <Show when={!appApproval() && detailsOpen() && hasDetails()}>
               <div class="approval__action">
                 <div class="approval__fact-row">
                   <span class={`approval__fact${external() ? " mono" : ""}`}>
@@ -500,7 +532,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               )}
             </Show>
 
-            <Show when={!detailsOpen() && hasDetails()}>
+            <Show when={!appApproval() && !detailsOpen() && hasDetails()}>
               <div class="approval__disclosure">
                 <Button
                   variant="link"
@@ -518,21 +550,83 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             </Show>
             <Show when={props.canAnswer}>
               <div class="approval__actions">
-                <Button
-                  variant="primary"
-                  disabled={props.pending}
-                  onClick={() => props.onDecide?.(props.approval, true)}
+                <Show
+                  when={appLasting()}
+                  fallback={
+                    <>
+                      <Button
+                        variant="primary"
+                        disabled={props.pending}
+                        onClick={() => props.onDecide?.(props.approval, true)}
+                      >
+                        {appAccess()
+                          ? t("chat.approval.allowAppOnce")
+                          : appForeground()
+                            ? t("chat.approval.bringToFront")
+                            : t("chat.approval.allowOnce")}
+                      </Button>
+                      <Button
+                        variant="quiet"
+                        class="approval__deny"
+                        disabled={props.pending}
+                        onClick={() => props.onDecide?.(props.approval, false)}
+                      >
+                        {appForeground() ? t("chat.approval.doItMyself") : t("chat.approval.deny")}
+                      </Button>
+                    </>
+                  }
                 >
-                  {t("chat.approval.allowOnce")}
-                </Button>
-                <Button
-                  variant="quiet"
-                  class="approval__deny"
-                  disabled={props.pending}
-                  onClick={() => props.onDecide?.(props.approval, false)}
-                >
-                  {t("chat.approval.deny")}
-                </Button>
+                  <Show
+                    when={appAccess()}
+                    fallback={
+                      <>
+                        <Button
+                          variant="primary"
+                          disabled={props.pending}
+                          onClick={() => props.onDecide?.(props.approval, true, undefined, false)}
+                        >
+                          {t("chat.approval.bringToFront")}
+                        </Button>
+                        <Button
+                          disabled={props.pending}
+                          onClick={() => props.onDecide?.(props.approval, true, undefined, true)}
+                        >
+                          {t("chat.approval.allowAppForeground")}
+                        </Button>
+                        <Button
+                          variant="quiet"
+                          class="approval__deny"
+                          disabled={props.pending}
+                          onClick={() => props.onDecide?.(props.approval, false)}
+                        >
+                          {t("chat.approval.doItMyself")}
+                        </Button>
+                      </>
+                    }
+                  >
+                    <Button
+                      variant="primary"
+                      disabled={props.pending}
+                      onClick={() => props.onDecide?.(props.approval, true, undefined, true)}
+                    >
+                      {t("chat.approval.allowApp")}
+                    </Button>
+                    <Button
+                      disabled={props.pending}
+                      onClick={() => props.onDecide?.(props.approval, true, undefined, false)}
+                    >
+                      {t("chat.approval.allowAppOnce")}
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      class="approval__deny"
+                      disabled={props.pending}
+                      onClick={() => props.onDecide?.(props.approval, false)}
+                    >
+                      {t("chat.approval.deny")}
+                    </Button>
+                  </Show>
+                </Show>
               </div>
             </Show>
             <Show when={total() > 1}>

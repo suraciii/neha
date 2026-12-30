@@ -266,7 +266,9 @@ export default function TaskThread(props: TaskThreadProps) {
     props.kind === "board" ? boardCommandError(reason) : messageFor(reason);
   const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView) =>
     "reason" in card &&
-    card.reason === "first_use_local" &&
+    (card.reason === "first_use_local" ||
+      card.reason === "app_access" ||
+      card.reason === "app_foreground") &&
     (props.computers ?? []).some(
       (computer) => computer.id === card.computer && computer.owner === props.account.id,
     );
@@ -763,6 +765,8 @@ export default function TaskThread(props: TaskThreadProps) {
   const canBulkApproveCard = (card: Approval) =>
     card.reason !== "cross_computer_pivot" &&
     card.reason !== "computer_permission" &&
+    card.reason !== "app_access" &&
+    card.reason !== "app_foreground" &&
     (card.outgoing_draft === undefined || card.outgoing_draft === null) &&
     !isHighRiskApproval(card, approvalIntent(card));
   const allowAllOffered = () =>
@@ -879,7 +883,11 @@ export default function TaskThread(props: TaskThreadProps) {
         approval.outgoing_draft !== undefined && approval.outgoing_draft !== null;
       // An outgoing draft is sent one time and never creates a lasting rule.
       const sentLasting =
-        !carriesDraft && (soloOwner() || machineOwnerFirstUse(approval)) && lasting;
+        !carriesDraft &&
+        (soloOwner() ||
+          machineOwnerFirstUse(approval) ||
+          ("can_last" in approval && approval.can_last === true)) &&
+        lasting;
       const values =
         allow && carriesDraft && outgoingDraft !== undefined
           ? normalizeOutgoingDraftValues(outgoingDraft)
@@ -1380,8 +1388,8 @@ export default function TaskThread(props: TaskThreadProps) {
                         }
                         pending={pending()}
                         draftEditable={draftEditable()}
-                        onDecide={(card, allow, outgoingDraft) =>
-                          void decideApproval(card, allow, false, outgoingDraft)
+                        onDecide={(card, allow, outgoingDraft, lasting) =>
+                          void decideApproval(card, allow, lasting === true, outgoingDraft)
                         }
                       />
                     ) : (

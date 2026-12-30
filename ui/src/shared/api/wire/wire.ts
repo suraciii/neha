@@ -48,6 +48,7 @@ import type { Role } from "@/generated/identity";
 import type {
   ActionStatus,
   AppContextEntry,
+  ApprovalApp,
   ApprovalMode,
   ApprovalScope,
   Author,
@@ -323,6 +324,7 @@ export type {
   ActionDetail,
   ActionStatus,
   AppContextEntry,
+  ApprovalApp,
   ApprovalAudienceView,
   ApprovalExceptionView,
   ApprovalMode,
@@ -806,6 +808,9 @@ export interface Approval {
   arguments?: Record<string, unknown> | null;
   summary: string;
   reason: ApprovalReason;
+  // The application an AppAccess or AppForeground card asks about. Older
+  // records carry no application and keep their tool-based presentation.
+  app?: ApprovalApp | null;
   // No rule could judge this action's form, so the Space asked instead.
   ambiguous?: boolean | null;
   rule?: string | null;

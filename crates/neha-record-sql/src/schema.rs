@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 81 rollout objects upgrade an existing
+//! list. The additive schema 70 through 82 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -20,10 +20,11 @@ pub use neha::schema::{
     BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, BOT_TEMPLATE_LINKS_SCHEMA_VERSION,
     BOT_USAGE_TOTALS_SCHEMA_VERSION, BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION,
     CODING_CONVERSATION_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
-    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
-    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_APP_POLICY_SCHEMA_VERSION,
+    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
+    EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION,
+    SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
     WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
     schema_build_label,
 };
@@ -422,7 +423,14 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
         ],
     ),
     ("bots", &["starter_prompts_json"]),
-    ("computers", &["update_policy"]),
+    (
+        "computers",
+        &[
+            "update_policy",
+            "app_grants_json",
+            "require_foreground_consent",
+        ],
+    ),
     ("computer_workspace_archives", &["multipart_upload_id"]),
     (
         "background_processes",
@@ -1171,6 +1179,20 @@ pub const VERSION_EIGHTY_ONE_STATEMENTS: &[&str] = &[
     "ALTER TABLE tasks ADD COLUMN state_reason TEXT",
     "ALTER TABLE tasks ADD COLUMN state_history_json TEXT",
 ];
+
+/// Version 82 adds the nullable `computers.app_grants_json` and
+/// `computers.require_foreground_consent` application policy columns.
+///
+/// Both columns are additive and nullable, so a schema 81 reader keeps its
+/// explicit column lists during a mixed-version rollout: a missing grant list
+/// reads as no grants and a missing foreground policy reads as asking first.
+/// Writers wait for `min_reader_version` to reach this version before emitting
+/// `EventKind::ComputerAppGrantSet`, `EventKind::ComputerAppGrantRevoked`, and
+/// `EventKind::ComputerAppForegroundPolicySet`.
+pub const VERSION_EIGHTY_TWO_STATEMENTS: &[&str] = &[
+    "ALTER TABLE computers ADD COLUMN app_grants_json TEXT",
+    "ALTER TABLE computers ADD COLUMN require_foreground_consent INTEGER",
+];
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1606,6 +1628,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_NINE_STATEMENTS,
     VERSION_EIGHTY_STATEMENTS,
     VERSION_EIGHTY_ONE_STATEMENTS,
+    VERSION_EIGHTY_TWO_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

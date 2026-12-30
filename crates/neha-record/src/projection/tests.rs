@@ -55,6 +55,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             execution_policy: Some("execution_policy-32".to_owned()),
             screen_geometry: None,
             update_policy: None,
+            app_grants_json: Some("app_grants_json-33".to_owned()),
+            require_foreground_consent: Some(93),
         }),
         sample(ComputerGrantRow {
             computer_id: "computer_id-34".to_owned(),

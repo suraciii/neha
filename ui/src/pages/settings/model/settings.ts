@@ -1258,6 +1258,32 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // App grants and the foreground preference are machine-level owner policy.
+  // The command answers the authoritative Computer view; put it in the shared
+  // list immediately, then run the ordinary Computer refresh and error flow.
+  async function setComputerAppForegroundPolicy(
+    computer: Computer,
+    requireForegroundConsent: boolean,
+  ): Promise<boolean> {
+    return await writeComputerChange(async () => {
+      const updated = await commands.command("computer_app_foreground_policy_set", {
+        computer: computer.id,
+        require_foreground_consent: requireForegroundConsent,
+      });
+      deps.onComputerUpdated?.(updated);
+    });
+  }
+
+  async function revokeComputerAppGrant(computer: Computer, appId: string): Promise<boolean> {
+    return await writeComputerChange(async () => {
+      const updated = await commands.command("computer_app_grant_revoke", {
+        computer: computer.id,
+        app_id: appId,
+      });
+      deps.onComputerUpdated?.(updated);
+    });
+  }
+
   // A Local Computer's update policy is its owner's alone: whether the Space
   // asks before updating it or updates it when idle. The Space refuses anyone
   // else, and a record written before the choice existed reads as ask.
@@ -1826,6 +1852,8 @@ export function createSettings(deps: SettingsDeps) {
     shareComputer,
     resetComputer,
     setComputerExecutionPolicy,
+    setComputerAppForegroundPolicy,
+    revokeComputerAppGrant,
     setComputerUpdatePolicy,
     applyComputerUpdate,
     readComputer,

@@ -205,6 +205,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     onShare: settings.shareComputer,
     onReset: settings.resetComputer,
     onSetExecutionPolicy: settings.setComputerExecutionPolicy,
+    onSetAppForegroundPolicy: settings.setComputerAppForegroundPolicy,
+    onRevokeAppGrant: settings.revokeComputerAppGrant,
     onSetComputerUpdatePolicy: settings.setComputerUpdatePolicy,
     onApplyComputerUpdate: settings.applyComputerUpdate,
     onReadComputer: settings.readComputer,

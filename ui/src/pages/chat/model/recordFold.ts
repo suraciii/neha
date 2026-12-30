@@ -359,9 +359,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.setPeopleEvents((count) => count + 1);
     return;
   }
-  // Another client changed a Local Computer's execution policy: the Settings
-  // pane shows it, and it governs every Bot of that owner on the machine.
-  if (event.kind === "neha.computer.execution_policy") {
+  // Another client changed a Local Computer's execution or app policy: the
+  // Settings pane shows it, and it governs every Bot of that owner there.
+  if (
+    event.kind === "neha.computer.execution_policy" ||
+    event.kind === "neha.computer.app_grant_set" ||
+    event.kind === "neha.computer.app_grant_revoked" ||
+    event.kind === "neha.computer.foreground_policy_set"
+  ) {
     host.setComputerEvents((count) => count + 1);
     void host.computers.refreshComputers({ coalesce: true });
     return;
