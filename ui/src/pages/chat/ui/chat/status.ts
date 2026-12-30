@@ -1,27 +1,39 @@
 import { createMemo } from "solid-js";
-import type { GroupApproval } from "@/shared/api";
+import type {
+  Account,
+  Approval,
+  Bot,
+  Chat,
+  ChatStatus,
+  Group,
+  GroupApproval,
+  QuestionView,
+  RunProgress,
+  RunWait,
+  VaultRequest,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "@/shared/lib/chat";
 import { isRequestAnswered } from "../../model/credentials";
 import type { ChatIdentity } from "./identity";
-import type { ChatViewProps } from "./props";
 
-type ChatStatusProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "group"
-  | "bot"
-  | "chat"
-  | "groupApprovals"
-  | "approvals"
-  | "credentials"
-  | "questions"
-  | "status"
-  | "queue"
-  | "waiting"
-  | "waitingRun"
-  | "groupWaitingOn"
->;
+// The status projection's flat live source: the Conversation's records, run
+// state, and the Group-level wait it belongs to.
+export interface ChatStatusProps {
+  account: Account;
+  group?: Group | null;
+  bot: Bot | null;
+  chat?: Chat | null;
+  groupApprovals?: GroupApproval[];
+  approvals: Approval[];
+  credentials: VaultRequest[];
+  questions: Record<string, QuestionView>;
+  status: ChatStatus;
+  queue: RunProgress | null;
+  waiting: RunWait | null;
+  waitingRun: string | null;
+  groupWaitingOn?: string | null;
+}
 
 // The one status projection the header, stream, and composer read. Keeping the
 // precedence here prevents three surfaces from naming the same wait differently.

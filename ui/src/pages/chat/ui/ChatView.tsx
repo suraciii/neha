@@ -13,6 +13,7 @@ import { runFailure } from "@/pages/chat/model/runs";
 import type {
   Bot,
   BotPicture,
+  Computer,
   ComputerCapability,
   Message,
   Model,
@@ -104,6 +105,7 @@ import ChatScreen from "./chat/ChatScreen";
 import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
+import { ChatViewProvider } from "./chat/context";
 import DigestCard from "./chat/DigestCard";
 import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
@@ -257,6 +259,17 @@ function ThreadPeekButton(props: { label: string; tooltip: string; onClick: () =
 }
 
 export default function ChatView(props: ChatViewProps) {
+  // The five ports as one stable object. Reading them once under untrack keeps
+  // the props proxy out of the context and the pure projections; the accessors
+  // inside each port stay live.
+  const ports: ChatViewProps = untrack(() => ({
+    session: props.session,
+    workspace: props.workspace,
+    team: props.team,
+    actions: props.actions,
+    chrome: props.chrome,
+  }));
+
   const [membersOpen, setMembersOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
   // The live voice conversation replaces the composer; the jobline and status
@@ -281,8 +294,8 @@ export default function ChatView(props: ChatViewProps) {
   const [threadId, setThreadId] = createSignal<string | null>(null);
   createEffect(
     () => ({
-      open: props.retiring === true ? null : threadId(),
-      report: props.onActiveThreadChange,
+      open: ports.chrome.retiring() === true ? null : threadId(),
+      report: ports.session.onActiveThreadChange(),
     }),
     ({ open, report }) => {
       report?.(open);
@@ -293,9 +306,9 @@ export default function ChatView(props: ChatViewProps) {
   );
   createEffect(
     () => ({
-      retiring: props.retiring === true,
-      visible: !props.group || (groupView() === "stream" && !canvasOpen()),
-      report: props.onGroupStreamVisibleChange,
+      retiring: ports.chrome.retiring() === true,
+      visible: !ports.team.group() || (groupView() === "stream" && !canvasOpen()),
+      report: ports.session.onGroupStreamVisibleChange(),
     }),
     ({ retiring, visible, report }) => {
       if (retiring) return;
@@ -402,24 +415,24 @@ export default function ChatView(props: ChatViewProps) {
   // independent of the window width. A phone is always compact.
   const [chatWidth, setChatWidth] = createSignal(0);
   const [chatNarrow, setChatNarrow] = createSignal(false);
-  const compactThread = () => props.mobile || chatNarrow();
+  const compactThread = () => ports.chrome.mobile() || chatNarrow();
   const workspacePane = createWorkspacePaneWidth({ containerWidth: chatWidth });
   // Each explicit "reply here" raises a request; reading never focuses the
   // composer and opening a Thread on a phone never summons the keyboard.
   let threadFocusSerial = 0;
   const [threadFocusRequest, setThreadFocusRequest] = createSignal(0);
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
-  const unreadThreadList = createMemo(() => Object.values(props.unreadThreads ?? {}));
+  const unreadThreadList = createMemo(() => Object.values(ports.session.unreadThreads() ?? {}));
   const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>();
     const runThreads = new Map<string, string>();
-    for (const run of props.group?.active_runs ?? []) {
+    for (const run of ports.team.group()?.active_runs ?? []) {
       if (run.thread_id) runThreads.set(run.run, run.thread_id);
     }
     for (const summary of summaries()) {
       if (summary.status === "waiting") ids.add(summary.thread.id);
     }
-    for (const approval of props.groupApprovals ?? []) {
+    for (const approval of ports.session.groupApprovals() ?? []) {
       if (approval.decided == null && approval.expired !== true) {
         const thread =
           ("thread" in approval && approval.thread) ||
@@ -427,7 +440,7 @@ export default function ChatView(props: ChatViewProps) {
         if (thread) ids.add(thread);
       }
     }
-    for (const request of props.credentials ?? []) {
+    for (const request of ports.session.credentials() ?? []) {
       if (!isRequestClosed(request)) {
         const thread = request.thread || runThreads.get(request.run);
         if (thread) ids.add(thread);
@@ -439,12 +452,12 @@ export default function ChatView(props: ChatViewProps) {
   // computed once and shared by the Stream rows and the Threads workbench.
   const threadWaitingByThread = createMemo(() =>
     waitingByThread({
-      group: props.group,
-      accountId: props.account.id,
-      messages: props.messages,
-      questions: props.questions,
-      groupApprovals: props.groupApprovals,
-      credentials: props.credentials,
+      group: ports.team.group(),
+      accountId: ports.workspace.account().id,
+      messages: ports.session.messages(),
+      questions: ports.session.questions(),
+      groupApprovals: ports.session.groupApprovals(),
+      credentials: ports.session.credentials(),
     }),
   );
   // Tracks which unread Thread roots currently rendered in the Group stream
@@ -455,12 +468,13 @@ export default function ChatView(props: ChatViewProps) {
   );
   createEffect(
     () => ({
-      active: props.group != null && groupView() === "stream" && props.retiring !== true,
+      active:
+        ports.team.group() != null && groupView() === "stream" && ports.chrome.retiring() !== true,
       unreadIds: unreadThreadList()
         .map((entry) => entry.thread)
         .sort()
         .join(","),
-      messageCount: props.messages.length,
+      messageCount: ports.session.messages().length,
     }),
     ({ active, unreadIds }) => {
       if (!active || unreadIds === "" || typeof IntersectionObserver !== "function") {
@@ -514,11 +528,11 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   const offscreenUnreadThreads = createMemo(() => {
-    if (!props.group || groupView() !== "stream") return [];
+    if (!ports.team.group() || groupView() !== "stream") return [];
     const list = unreadThreadList();
     if (list.length === 0) return [];
     const open = threadId();
-    const loadedRoots = new Set(props.messages.map((message) => message.id));
+    const loadedRoots = new Set(ports.session.messages().map((message) => message.id));
     const observed = observedOffscreenThreads();
     return list.filter(
       (entry) =>
@@ -544,8 +558,10 @@ export default function ChatView(props: ChatViewProps) {
   let boardFilterPanel: HTMLDivElement | undefined;
   let appliedSavedGroupViewFor: string | null = null;
   const [localQuotaStatus, setLocalQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
-  const quotaStatus = (): QuotaStatusResult | null =>
-    props.quotaStatus !== undefined ? props.quotaStatus : localQuotaStatus();
+  const quotaStatus = (): QuotaStatusResult | null => {
+    const shared = ports.workspace.quotaStatus();
+    return shared !== undefined ? shared : localQuotaStatus();
+  };
   const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
   const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
   let quotaGeneration = 0;
@@ -554,18 +570,27 @@ export default function ChatView(props: ChatViewProps) {
   const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
   let taskGeneration = 0;
   const groupNotifications = createNotificationMuteToggle({
-    muted: () =>
-      props.group !== null &&
-      props.group !== undefined &&
-      (props.notificationMuted?.({ kind: "group", group: props.group.id }) ?? false),
-    busy: () =>
-      props.group !== null &&
-      props.group !== undefined &&
-      (props.notificationBusy?.({ kind: "group", group: props.group.id }) ?? false),
-    change: (muted) =>
-      props.group !== null && props.group !== undefined && props.onNotificationMute !== undefined
-        ? props.onNotificationMute({ kind: "group", group: props.group.id }, muted)
-        : Promise.resolve(false),
+    muted: () => {
+      const group = ports.team.group();
+      return (
+        group != null &&
+        (ports.workspace.notificationMuted?.({ kind: "group", group: group.id }) ?? false)
+      );
+    },
+    busy: () => {
+      const group = ports.team.group();
+      return (
+        group != null &&
+        (ports.workspace.notificationBusy?.({ kind: "group", group: group.id }) ?? false)
+      );
+    },
+    change: (muted) => {
+      const group = ports.team.group();
+      if (group == null || ports.workspace.onNotificationMute === undefined) {
+        return Promise.resolve(false);
+      }
+      return ports.workspace.onNotificationMute({ kind: "group", group: group.id }, muted);
+    },
   });
 
   // The Page the viewer shows, and the control that opened it so closing the
@@ -684,7 +709,7 @@ export default function ChatView(props: ChatViewProps) {
       currentOverlay = visibleOverlay();
       return;
     }
-    const recorded = recordedOverlay(props.conversationId);
+    const recorded = recordedOverlay(ports.session.conversationId());
     if (
       at === overlayStack.length - 1 &&
       recorded !== null &&
@@ -702,24 +727,147 @@ export default function ChatView(props: ChatViewProps) {
     currentOverlay = overlayStack.at(-1) ?? null;
   }
 
-  const identity = createChatIdentity(props);
-  const status = createChatStatus(props, identity);
+  // The pure projections (identity, status, composer, timeline) read a flat
+  // source. The getters read the ports' accessors, so nothing is copied.
+  const source = {
+    get account() {
+      return ports.workspace.account();
+    },
+    get bot() {
+      return ports.team.bot();
+    },
+    get chat() {
+      return ports.team.chat();
+    },
+    get group() {
+      return ports.team.group();
+    },
+    get bots() {
+      return ports.team.bots();
+    },
+    get users() {
+      return ports.workspace.users();
+    },
+    get groupApprovals() {
+      return ports.session.groupApprovals();
+    },
+    get approvals() {
+      return ports.session.approvals();
+    },
+    get credentials() {
+      return ports.session.credentials();
+    },
+    get questions() {
+      return ports.session.questions();
+    },
+    get status() {
+      return ports.session.status();
+    },
+    get queue() {
+      return ports.session.queue();
+    },
+    get waiting() {
+      return ports.session.waiting();
+    },
+    get waitingRun() {
+      return ports.session.waitingRun();
+    },
+    get groupWaitingOn() {
+      return ports.team.groupWaitingOn();
+    },
+    get localComputerId() {
+      return ports.session.localComputerId();
+    },
+    get submitting() {
+      return ports.session.submitting();
+    },
+    get draft() {
+      return ports.session.draft();
+    },
+    get edits() {
+      return ports.session.edits();
+    },
+    get retiring() {
+      return ports.chrome.retiring();
+    },
+    get onDraft() {
+      return ports.session.onDraft;
+    },
+    get onEdit() {
+      return ports.session.onEdit;
+    },
+    get onSend() {
+      return ports.session.onSend;
+    },
+    get quote() {
+      return ports.session.quote();
+    },
+    get quoteRevision() {
+      return ports.session.quoteRevision();
+    },
+    get onQuote() {
+      return ports.session.onQuote;
+    },
+    get conversationId() {
+      return ports.session.conversationId();
+    },
+    get error() {
+      return ports.workspace.error();
+    },
+    get messages() {
+      return ports.session.messages();
+    },
+    get onRefreshConversation() {
+      return ports.session.onRefreshConversation;
+    },
+    get activity() {
+      return ports.session.activity();
+    },
+    get activities() {
+      return ports.session.activities();
+    },
+    get conversationLoaded() {
+      return ports.session.conversationLoaded();
+    },
+    get focus() {
+      return ports.session.focus();
+    },
+    get focusMessage() {
+      return ports.session.focusMessage();
+    },
+    get onFocused() {
+      return ports.session.onFocused;
+    },
+    get onRetired() {
+      return ports.chrome.onRetired;
+    },
+    get stopped() {
+      return ports.session.stopped();
+    },
+    get onReadQuoteSource() {
+      return ports.session.onReadQuoteSource();
+    },
+  };
+
+  const identity = createChatIdentity(source);
+  const status = createChatStatus(source, identity);
   // A spoken answer is accepted only when the Question is the Chat's sole
   // pending wait; any other known wait leaves the Card as the only answer.
   const canAnswerQuestionAloud = () => {
-    if (props.group) return false;
-    const questions = Object.values(props.questions).filter(
+    if (ports.team.group()) return false;
+    const questions = Object.values(ports.session.questions()).filter(
       (question) => !question.decision && !question.expired && !question.closed,
     );
-    if (questions.length !== 1 || questions[0]?.acting !== props.account.id) return false;
+    if (questions.length !== 1 || questions[0]?.acting !== ports.workspace.account().id)
+      return false;
     if (status.waiting().length > 0) return false;
-    if (props.credentials.some((request) => !isRequestClosed(request))) return false;
+    if (ports.session.credentials().some((request) => !isRequestClosed(request))) return false;
     if (status.controlRequest() !== null) return false;
     if (status.waitingReason() === "control_request" || status.waitingReason() === "control")
       return false;
     return true;
   };
-  const unavailable = () => props.chat?.bot_usable === false;
+  const unavailable = () => ports.team.chat()?.bot_usable === false;
 
   // A 1:1 Chat opened from a link or a reload may not have read the Computer
   // list yet. When its Bot's Hosted Computer queues, or a failed Run says the
@@ -728,21 +876,22 @@ export default function ChatView(props: ChatViewProps) {
   let queueComputerRead = "";
   createEffect(
     () => {
-      if (props.group || props.retiring) return null;
-      if (!props.onRefreshComputers || (props.computers?.length ?? 0) > 0) return null;
-      const queued = hostedWorkerState(props.computer, false) === "queued";
+      if (ports.team.group() || ports.chrome.retiring()) return null;
+      if (!ports.workspace.onRefreshComputers || (ports.session.computers()?.length ?? 0) > 0)
+        return null;
+      const queued = hostedWorkerState(ports.session.computer(), false) === "queued";
       const exhausted =
         !queued &&
-        [props.activity, ...(props.activities ?? [])].some(
+        [ports.session.activity(), ...(ports.session.activities() ?? [])].some(
           (entry) => entry?.failed === true && failureLooksLikeQueueExhausted(runFailure(entry)),
         );
       if (!queued && !exhausted) return null;
-      return `${props.conversationId}:${queued ? "queued" : "exhausted"}`;
+      return `${ports.session.conversationId()}:${queued ? "queued" : "exhausted"}`;
     },
     (key) => {
       if (key === null || queueComputerRead === key) return;
       queueComputerRead = key;
-      void Promise.resolve(props.onRefreshComputers?.()).catch(() => {});
+      void Promise.resolve(ports.workspace.onRefreshComputers?.()).catch(() => {});
     },
   );
 
@@ -759,13 +908,13 @@ export default function ChatView(props: ChatViewProps) {
     if (!untrack(summariesLoaded)) setSummariesLoading(true);
     setSummariesError(null);
     try {
-      const answer = await props.commands.command("group_threads_list", {
+      const answer = await ports.workspace.commands.command("group_threads_list", {
         group,
       });
       if (current !== summaryGeneration) return;
       const list = Array.isArray(answer) ? answer : [];
       setSummaries(list);
-      props.onGroupThreadsLoaded?.(group, list);
+      ports.session.onGroupThreadsLoaded()?.(group, list);
       setSummariesLoaded(true);
       setSummariesLoading(false);
     } catch (reason) {
@@ -783,7 +932,7 @@ export default function ChatView(props: ChatViewProps) {
     loading: boolean;
     error: string | null;
   } {
-    const group = props.group?.id ?? null;
+    const group = ports.team.group()?.id ?? null;
     if (group === null || summariesGroup() !== group) {
       return { threads: [], loaded: false, loading: true, error: null };
     }
@@ -799,16 +948,16 @@ export default function ChatView(props: ChatViewProps) {
     const current = ++taskGeneration;
     setTasksError(null);
     try {
-      const answer = await props.commands.command("task_list", { group });
+      const answer = await ports.workspace.commands.command("task_list", { group });
       if (current !== taskGeneration) return;
       const loaded = Array.isArray(answer) ? answer : [];
       setTasks(loaded);
       const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
       if (!hasActiveTasks && untrack(groupView) === "board") {
         setGroupView("stream");
-        writeGroupViewPreference(props.account.id, group, "stream");
+        writeGroupViewPreference(ports.workspace.account().id, group, "stream");
       }
-      const savedView = readGroupViewPreference(props.account.id, group);
+      const savedView = readGroupViewPreference(ports.workspace.account().id, group);
       if (
         hasActiveTasks &&
         appliedSavedGroupViewFor !== group &&
@@ -819,7 +968,7 @@ export default function ChatView(props: ChatViewProps) {
         setGroupView("board");
       } else if (!hasActiveTasks && appliedSavedGroupViewFor !== group && savedView === "board") {
         appliedSavedGroupViewFor = group;
-        writeGroupViewPreference(props.account.id, group, "stream");
+        writeGroupViewPreference(ports.workspace.account().id, group, "stream");
       } else if (appliedSavedGroupViewFor !== group) {
         appliedSavedGroupViewFor = group;
       }
@@ -836,11 +985,11 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () =>
       [
-        props.group?.id,
-        props.conversationId,
-        props.retiring === true,
+        ports.team.group()?.id,
+        ports.session.conversationId(),
+        ports.chrome.retiring() === true,
         groupViewRequest(),
-        props.account.id,
+        ports.workspace.account().id,
       ] as const,
     ([group, conversationId, retiring, asked, accountId]) => {
       const known = groupIdentity;
@@ -905,9 +1054,9 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () =>
       [
-        props.group?.id,
-        props.retiring === true,
-        props.threadRequest,
+        ports.team.group()?.id,
+        ports.chrome.retiring() === true,
+        ports.team.threadRequest(),
         pageDocked(),
         // Track blocking overlays so closing the top overlay re-runs this effect
         // until the requested Thread can open.
@@ -930,16 +1079,16 @@ export default function ChatView(props: ChatViewProps) {
           return;
         }
       }
-      props.onClearThreadRequest?.();
+      ports.team.onClearThreadRequest?.();
       untrack(() => openThread(request.thread));
     },
   );
   // Keep embedded 1:1 `task_ref` Cards in sync with live WebSocket Task events
   // without reloading the entire Chat (only runs when `task_ref` Cards exist).
   const chatTaskRefIds = createMemo(() => {
-    if (props.group) return [] as string[];
+    if (ports.team.group()) return [] as string[];
     const ids: string[] = [];
-    for (const message of props.messages) {
+    for (const message of ports.session.messages()) {
       if (!message.card) continue;
       const ref = taskRefCardReference(message.card);
       if (ref && !ids.includes(ref.task)) {
@@ -962,10 +1111,10 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () =>
       [
-        props.conversationId,
-        props.retiring === true,
+        ports.session.conversationId(),
+        ports.chrome.retiring() === true,
         chatTaskRefIds().join(","),
-        props.taskEvents ?? 0,
+        ports.workspace.taskEvents() ?? 0,
       ] as const,
     ([conversationId, retiring, joined, events], previous) => {
       const switched = previous === undefined || previous[0] !== conversationId;
@@ -994,7 +1143,7 @@ export default function ChatView(props: ChatViewProps) {
         void Promise.all(
           ids.map(async (taskId) => {
             try {
-              const shown = await props.commands.command("task_show", { task: taskId });
+              const shown = await ports.workspace.commands.command("task_show", { task: taskId });
               return shown ? ([taskId, shown] as const) : null;
             } catch {
               return null;
@@ -1014,12 +1163,12 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () =>
       [
-        props.group?.id,
-        props.messages.at(-1)?.id,
-        props.status,
+        ports.team.group()?.id,
+        ports.session.messages().at(-1)?.id,
+        ports.session.status(),
         // A Subagent changing its Thread's background is a change the Group's
         // own state may not carry, so the Thread list reads again for it.
-        props.group?.background,
+        ports.team.group()?.background,
       ] as const,
     ([group]) => {
       if (group) void loadThreads(group);
@@ -1032,7 +1181,7 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () => ({
       asked: groupViewRequest(),
-      group: props.group?.id ?? null,
+      group: ports.team.group()?.id ?? null,
       thread: untrack(() => threadId()),
     }),
     (asked) => {
@@ -1060,8 +1209,8 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () =>
       [
-        props.conversationId,
-        props.retiring === true,
+        ports.session.conversationId(),
+        ports.chrome.retiring() === true,
         pageOpenRequest(),
         // The overlays decide what gives way; each is a signal, so a sheet
         // that closes re-offers the request.
@@ -1095,7 +1244,12 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => [props.group?.id, props.messages.at(-1)?.id, props.taskEvents] as const,
+    () =>
+      [
+        ports.team.group()?.id,
+        ports.session.messages().at(-1)?.id,
+        ports.workspace.taskEvents(),
+      ] as const,
     ([group]) => {
       if (!group) return;
       void loadTasks(group);
@@ -1103,17 +1257,21 @@ export default function ChatView(props: ChatViewProps) {
   );
   createEffect(
     () =>
-      props.quotaStatus !== undefined
+      ports.workspace.quotaStatus() !== undefined
         ? null
-        : props.retiring === true || props.status === "working"
+        : ports.chrome.retiring() === true || ports.session.status() === "working"
           ? null
-          : `${props.conversationId}:${props.status}`,
+          : `${ports.session.conversationId()}:${ports.session.status()}`,
     (key, previous) => {
-      if (key === null || key === previous || typeof props.commands?.command !== "function") {
+      if (
+        key === null ||
+        key === previous ||
+        typeof ports.workspace.commands?.command !== "function"
+      ) {
         return;
       }
       const generation = ++quotaGeneration;
-      void Promise.resolve(props.commands.command("quota_status"))
+      void Promise.resolve(ports.workspace.commands.command("quota_status"))
         .then((answer) => {
           if (generation === quotaGeneration && answer && typeof answer === "object") {
             setLocalQuotaStatus(answer);
@@ -1125,10 +1283,13 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => (props.quotaStatus === undefined || props.retiring === true ? null : props.status),
+    () =>
+      ports.workspace.quotaStatus() === undefined || ports.chrome.retiring() === true
+        ? null
+        : ports.session.status(),
     (next, previous) => {
       if (previous === "working" && next !== null && next !== "working") {
-        void props.onRefreshQuotaStatus?.();
+        void ports.workspace.onRefreshQuotaStatus?.();
       }
     },
   );
@@ -1137,12 +1298,11 @@ export default function ChatView(props: ChatViewProps) {
   // Operator paused Hosted Compute. A billed Computer spends Deployment credit
   // and its owner's Space quota no matter which Model the Bot runs.
   createEffect(
-    () =>
-      props.computerCapability !== undefined
-        ? false
-        : props.computer?.kind === "hosted"
-          ? props.computer.id
-          : null,
+    () => {
+      if (ports.workspace.computerCapability() !== undefined) return false;
+      const computer = ports.session.computer();
+      return computer?.kind === "hosted" ? computer.id : null;
+    },
     (id) => {
       if (id === false) return;
       if (id === null) {
@@ -1150,7 +1310,7 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
       let live = true;
-      void Promise.resolve(props.commands.command("computer_capabilities"))
+      void Promise.resolve(ports.workspace.commands.command("computer_capabilities"))
         .then((answer) => {
           if (live && answer && typeof answer === "object") setComputerCapability(answer);
         })
@@ -1163,18 +1323,21 @@ export default function ChatView(props: ChatViewProps) {
       };
     },
   );
-  const resolvedComputerCapability = (): ComputerCapability | null =>
-    props.computerCapability !== undefined ? props.computerCapability : computerCapability();
+  const resolvedComputerCapability = (): ComputerCapability | null => {
+    const shared = ports.workspace.computerCapability();
+    return shared !== undefined ? shared : computerCapability();
+  };
   // A Hosted Computer runs on a Worker only when the Space supports Compute; a
   // process-local Hosted Computer has no Worker for the pause to stop.
   const hostedComputer = (): boolean =>
-    props.computer?.kind === "hosted" && computerComputeSupported(resolvedComputerCapability());
+    ports.session.computer()?.kind === "hosted" &&
+    computerComputeSupported(resolvedComputerCapability());
   // Whether this Computer bills its running time: only a Worker-backed Hosted
   // Computer at a rate above zero spends Deployment credit and the owner's
   // quota. The Compute pause has its own banner gate, so a pause alone does not
   // make it billed.
   const billedComputer = (): boolean => {
-    const computer = props.computer;
+    const computer = ports.session.computer();
     if (computer === null || computer.kind !== "hosted") return false;
     const capability = resolvedComputerCapability();
     return (
@@ -1185,9 +1348,9 @@ export default function ChatView(props: ChatViewProps) {
   // there. A viewer of another User's billed Computer pays nothing for it, so
   // the viewer's own monthly amount never stands in for the owner's limit.
   const ownsBilledComputer = (): boolean =>
-    billedComputer() && props.computer?.owner === props.account.id;
+    billedComputer() && ports.session.computer()?.owner === ports.workspace.account().id;
   const viewerIsAdmin = (): boolean =>
-    props.account.role === "owner" || props.account.role === "admin";
+    ports.workspace.account().role === "owner" || ports.workspace.account().role === "admin";
   // Compute has its own Deployment switch, independent of the Model pause. The
   // quota read refreshes every round while the capability read can still hold
   // the state from when the Computer was opened, so either may name the pause.
@@ -1211,7 +1374,7 @@ export default function ChatView(props: ChatViewProps) {
   }>({ thinking: null, preference: null, allowPersonalProviders: null });
   let thinkingRequest = 0;
   createEffect(
-    () => props.spaceSettings,
+    () => ports.workspace.spaceSettings(),
     (settings) => {
       if (!settings) return;
       setSpaceDefault({
@@ -1222,12 +1385,15 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => props.models?.find((model) => model.is_default)?.id ?? "",
+    () => ports.workspace.models()?.find((model) => model.is_default)?.id ?? "",
     (_defaultModelId, previousDefaultModelId) => {
       // When the shell already read `space_settings` during workspace boot,
       // adopt it on mount without issuing a duplicate RPC; only re-read when
       // the default Model changes afterwards.
-      if (previousDefaultModelId === undefined && untrack(() => props.spaceSettings != null)) {
+      if (
+        previousDefaultModelId === undefined &&
+        untrack(() => ports.workspace.spaceSettings() != null)
+      ) {
         return;
       }
       const request = ++thinkingRequest;
@@ -1238,8 +1404,8 @@ export default function ChatView(props: ChatViewProps) {
         preference: null,
         allowPersonalProviders: current.allowPersonalProviders,
       }));
-      if (typeof props.commands?.command !== "function") return;
-      void Promise.resolve(props.commands.command("space_settings"))
+      if (typeof ports.workspace.commands?.command !== "function") return;
+      void Promise.resolve(ports.workspace.commands.command("space_settings"))
         .then((answer) => {
           if (request === thinkingRequest) {
             setSpaceDefault({
@@ -1266,24 +1432,23 @@ export default function ChatView(props: ChatViewProps) {
 
   // The shell's live Space policy answers first after a SpaceUpdated event;
   // until it has one, this view's own policy read is the answer.
-  const allowPersonalProviders = (): boolean | null =>
-    props.allowPersonalProviders !== undefined
-      ? props.allowPersonalProviders
-      : spaceDefault().allowPersonalProviders;
+  const allowPersonalProviders = (): boolean | null => {
+    const shared = ports.workspace.allowPersonalProviders();
+    return shared !== undefined ? shared : spaceDefault().allowPersonalProviders;
+  };
   const personalModelsAllowed = (): boolean => allowPersonalProviders() !== false;
   // The one reason worth naming for an unavailable Model: the Bot is pinned
   // to a Personal Model the Space turned off, so the reader can switch instead
   // of meeting a generic unavailable message.
-  const personalModelDisabled = (): boolean =>
-    Boolean(
-      props.bot &&
-        props.models &&
-        botPersonalModelDisabled(props.bot, props.models, personalModelsAllowed()),
-    );
+  const personalModelDisabled = (): boolean => {
+    const bot = ports.team.bot();
+    const models = ports.workspace.models();
+    return Boolean(bot && models && botPersonalModelDisabled(bot, models, personalModelsAllowed()));
+  };
 
   const activeModel = createMemo(() => {
-    const bot = props.bot;
-    const models = props.models;
+    const bot = ports.team.bot();
+    const models = ports.workspace.models();
     if (!bot || !models || models.length === 0) return undefined;
     return resolvedBotModel(bot, models);
   });
@@ -1293,15 +1458,15 @@ export default function ChatView(props: ChatViewProps) {
     return resolved ? (resolved.scope ?? "space") : null;
   });
 
-  // In a Group Chat `props.bot` is null; inspect the Models resolved by the
+  // In a Group Chat `ports.bot` is null; inspect the Models resolved by the
   // Group's Bot members (falling back to the Space default Model when the
   // Group has no Bot members) so Free Deployment Models and BYOK Spaces do not
   // trigger false Deployment credit or pause banners.
   const groupModelState = createMemo(() => {
-    const group = props.group;
-    const models = props.models;
+    const group = ports.team.group();
+    const models = ports.workspace.models();
     if (!group || !models) return null;
-    const botById = new Map((props.bots ?? []).map((bot) => [bot.id, bot]));
+    const botById = new Map((ports.team.bots() ?? []).map((bot) => [bot.id, bot]));
     const memberBots = group.members
       .filter((entry) => entry.member.kind === "bot")
       .map((entry) => botById.get(entry.member.id))
@@ -1325,7 +1490,7 @@ export default function ChatView(props: ChatViewProps) {
   });
 
   const hasDeploymentModels = createMemo(() =>
-    (props.models ?? []).some((model) => (model.scope ?? "space") === "deployment"),
+    (ports.workspace.models() ?? []).some((model) => (model.scope ?? "space") === "deployment"),
   );
 
   const deploymentCreditGate = createMemo(() =>
@@ -1341,22 +1506,22 @@ export default function ChatView(props: ChatViewProps) {
   // to read it instead of appending the reply to the root stream.
   createEffect(
     () => {
-      const focus = props.focusMessage;
-      if (!props.group || !focus) return null;
-      const message = props.messages.find((candidate) => candidate.id === focus);
+      const focus = ports.session.focusMessage();
+      if (!ports.team.group() || !focus) return null;
+      const message = ports.session.messages().find((candidate) => candidate.id === focus);
       return message?.thread_id && message.thread_id !== message.id ? message.thread_id : null;
     },
     (thread) => {
-      if (!thread || props.retiring) return;
+      if (!thread || ports.chrome.retiring()) return;
       untrack(() => openThread(thread));
     },
   );
 
   const streamMessages = (): Message[] => {
-    if (!props.group) return props.messages;
-    return props.messages.filter(
-      (message) => !message.thread_id || message.thread_id === message.id,
-    );
+    if (!ports.team.group()) return ports.session.messages();
+    return ports.session
+      .messages()
+      .filter((message) => !message.thread_id || message.thread_id === message.id);
   };
 
   const taskTitles = (): Record<string, string> => {
@@ -1364,7 +1529,7 @@ export default function ChatView(props: ChatViewProps) {
     for (const summary of summaries()) {
       if (summary.thread.preview) titles[summary.thread.id] = summary.thread.preview;
     }
-    for (const message of props.messages) {
+    for (const message of ports.session.messages()) {
       const line = message.text.split("\n")[0]?.trim() || cardSummary(message.card);
       if (line) titles[message.id] = line;
     }
@@ -1383,7 +1548,7 @@ export default function ChatView(props: ChatViewProps) {
   // Leaving the Chat stops its audio and hides the header entry; the next
   // Chat has its own registry, so its header never touches this one.
   createEffect(
-    () => props.retiring === true,
+    () => ports.chrome.retiring() === true,
     (retiring) => {
       if (retiring) {
         untrack(() => audioPlayback.pauseAll());
@@ -1391,7 +1556,7 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () => props.conversationId,
+    () => ports.session.conversationId(),
     (conversation, previous) => {
       if (previous === undefined || previous === conversation) return;
       untrack(() => audioPlayback.pauseAll());
@@ -1399,31 +1564,31 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const timeline = createMessageTimeline(
-    props,
+    source,
     status,
     streamMessages,
     () => {
       if (threadId() !== null) return null;
-      const overlay = recordedOverlay(props.conversationId);
+      const overlay = recordedOverlay(ports.session.conversationId());
       if (overlay && "thread" in overlay && overlay.thread) return null;
-      return props.focusMessage;
+      return ports.session.focusMessage();
     },
     () => foldController,
     () => voiceWaitKind(),
   );
   createEffect(
     () => {
-      const request = props.locate;
-      if (!request || props.retiring === true) return null;
+      const request = ports.session.locate();
+      if (!request || ports.chrome.retiring() === true) return null;
       if (request.request === handledLocate) return null;
-      if (request.chatId !== props.conversationId) return null;
-      if (props.sidebarOpen) return null;
+      if (request.chatId !== ports.session.conversationId()) return null;
+      if (ports.chrome.sidebarOpen()) return null;
       return request;
     },
     (request) => {
       if (!request) return;
       handledLocate = request.request;
-      props.onLocateHandled?.(request.request);
+      ports.session.onLocateHandled?.(request.request);
       void untrack(() => timeline.locate(request));
     },
   );
@@ -1431,57 +1596,61 @@ export default function ChatView(props: ChatViewProps) {
   function sendFromGroup(
     text: string,
     files: File[],
-    route?: Parameters<ChatViewProps["onSend"]>[2],
-    inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
-    options?: Parameters<ChatViewProps["onSend"]>[5],
+    route?: Parameters<ChatViewProps["session"]["onSend"]>[2],
+    inFlightMode?: Parameters<ChatViewProps["session"]["onSend"]>[3],
+    options?: Parameters<ChatViewProps["session"]["onSend"]>[5],
   ) {
-    return props.onSend(
+    return ports.session.onSend(
       text,
       files,
       route,
       inFlightMode,
       () => {
-        if (props.group) {
-          void loadThreads(props.group.id);
-        }
+        const group = ports.team.group();
+        if (group) void loadThreads(group.id);
       },
       options,
     );
   }
 
-  function sendFromView(...args: Parameters<ChatViewProps["onSend"]>) {
-    if (!props.group) return props.onSend(...args);
+  function sendFromView(...args: Parameters<ChatViewProps["session"]["onSend"]>) {
+    if (!ports.team.group()) return ports.session.onSend(...args);
     return sendFromGroup(args[0], args[1], args[2], args[3], args[5]);
   }
 
   const modelReadiness = createMemo<BotModelReadiness>(() => {
-    if (props.group || !props.bot || unavailable()) return "ready";
+    const group = ports.team.group();
+    const bot = ports.team.bot();
+    if (group || !bot || unavailable()) return "ready";
     // The Model list is still loading: the calm Chat stays and no onboarding
     // card flashes. Only the send gate below treats the Bot as not ready.
-    if (props.models === undefined) return "ready";
+    const models = ports.workspace.models();
+    if (models === undefined) return "ready";
     return botModelReadiness(
-      props.bot,
-      props.models,
-      props.providers ?? [],
+      bot,
+      models,
+      ports.workspace.providers() ?? [],
       personalModelsAllowed(),
       deploymentCreditGate(),
     );
   });
-  const modelsLoaded = createMemo(() => props.models !== undefined);
+  const modelsLoaded = createMemo(() => ports.workspace.models() !== undefined);
 
   const privateOwnBot = () => {
-    const bot = props.bot;
-    if (!bot || bot.owner !== props.account.id || bot.access.kind !== "owner_only") return false;
-    return !(props.groups ?? []).some((group) =>
+    const bot = ports.team.bot();
+    if (!bot || bot.owner !== ports.workspace.account().id || bot.access.kind !== "owner_only")
+      return false;
+    return !(ports.workspace.groups() ?? []).some((group) =>
       group.members.some((member) => member.member.kind === "bot" && member.member.id === bot.id),
     );
   };
 
   const canSwitchModel = createMemo(() => {
-    const bot = props.bot;
-    const models = props.models;
-    const providers = props.providers ?? [];
-    if (!bot || !models || bot.owner !== props.account.id || !props.onBotModel) return false;
+    const bot = ports.team.bot();
+    const models = ports.workspace.models();
+    const providers = ports.workspace.providers() ?? [];
+    if (!bot || !models || bot.owner !== ports.workspace.account().id || !ports.session.onBotModel)
+      return false;
     const allowPersonal = privateOwnBot() && personalModelsAllowed();
     const gate = deploymentCreditGate();
     return models.some(
@@ -1498,16 +1667,18 @@ export default function ChatView(props: ChatViewProps) {
   // and a ready alternative Model leaves the composer's capsule as the one
   // action.
   const emptyOnboarding = createMemo(() => {
-    if (!props.conversationLoaded || props.group != null || unavailable() || !props.bot) {
+    if (!ports.session.conversationLoaded() || ports.team.group() != null || unavailable()) {
       return null;
     }
+    const bot = ports.team.bot();
+    if (!bot) return null;
     const readiness = modelReadiness();
     if (readiness === "ready") return null;
     if (readiness === "model_unavailable" && canSwitchModel()) return null;
-    if (props.draft === "" && templateSuggestionsFrom(props.bot.starter_prompts) !== null) {
+    if (ports.session.draft() === "" && templateSuggestionsFrom(bot.starter_prompts) !== null) {
       return null;
     }
-    return { bot: props.bot, readiness };
+    return { bot, readiness };
   });
 
   const firstRunWelcome = () =>
@@ -1522,7 +1693,10 @@ export default function ChatView(props: ChatViewProps) {
     supportUrl?: string;
     supportLabel?: string;
   } | null>(() => {
-    if (firstRunWelcome() || (!props.conversationLoaded && modelReadiness() === "needs_setup")) {
+    if (
+      firstRunWelcome() ||
+      (!ports.session.conversationLoaded() && modelReadiness() === "needs_setup")
+    ) {
       return null;
     }
     const current = quotaStatus();
@@ -1540,7 +1714,7 @@ export default function ChatView(props: ChatViewProps) {
       groupModels !== null &&
       (groupModels.deploymentModels.length > 0 || groupUnresolvedDeployment);
     const activeIsFreeDeployment =
-      props.group != null
+      ports.team.group() != null
         ? groupModels !== null &&
           groupModels.deploymentModels.length > 0 &&
           groupModels.deploymentModels.every(isFreeDeploymentModel) &&
@@ -1549,8 +1723,8 @@ export default function ChatView(props: ChatViewProps) {
     const hosted = hostedComputer();
     const billed = billedComputer();
     const owned = ownsBilledComputer();
-    const ownsHosted = hosted && props.computer?.owner === props.account.id;
-    const billingUrl = props.billingUrl ?? undefined;
+    const ownsHosted = hosted && ports.session.computer()?.owner === ports.workspace.account().id;
+    const billingUrl = ports.workspace.billingUrl() ?? undefined;
     const creditActionKind = ():
       | "switch_model"
       | "connect_provider"
@@ -1558,12 +1732,12 @@ export default function ChatView(props: ChatViewProps) {
       | undefined => {
       if (modelReadiness() === "ready") return undefined;
       if (canSwitchModel()) return "switch_model";
-      if (viewerIsAdmin() && props.onOpenModelsSettings) return "connect_provider";
+      if (viewerIsAdmin() && ports.actions.onOpenModelsSettings) return "connect_provider";
       if (
         !viewerIsAdmin() &&
         privateOwnBot() &&
         personalModelsAllowed() &&
-        props.onOpenPersonalModelsSettings
+        ports.actions.onOpenPersonalModelsSettings
       ) {
         return "connect_personal";
       }
@@ -1587,12 +1761,12 @@ export default function ChatView(props: ChatViewProps) {
     if (scope === "personal" && !hosted) return null;
     const credit = current.deployment_credit;
     const deploymentScopeRelevant =
-      props.group != null
+      ports.team.group() != null
         ? groupDeploymentRelevant
         : scope === "deployment" || (scope === null && hasDeployment);
     const creditRelevant =
       credit !== undefined &&
-      (props.group != null
+      (ports.team.group() != null
         ? (billed && owned) || groupDeploymentRelevant
         : (billed && owned) ||
           scope === "deployment" ||
@@ -1716,8 +1890,9 @@ export default function ChatView(props: ChatViewProps) {
     // A Hosted Computer this viewer does not own still stops on its owner's
     // limit, Account credit, or Operator suspension. The banner stays generic
     // and never discloses another User's amounts.
-    if (hosted && !ownsHosted && props.computer?.draining_reason) {
-      const drain = quotaFailureOf(undefined, props.computer.draining_reason);
+    const computer = ports.session.computer();
+    if (hosted && !ownsHosted && computer?.draining_reason) {
+      const drain = quotaFailureOf(undefined, computer.draining_reason);
       if (drain === "compute_owner_limit") {
         return { key: "compute-owner-limit", text: t("chat.quotaBanner.computeOwnerLimit") };
       }
@@ -1779,13 +1954,14 @@ export default function ChatView(props: ChatViewProps) {
 
   const modelBlockedPlaceholder = (): string | undefined => {
     const readiness = modelReadiness();
-    if (readiness === "ready" || !props.bot) return undefined;
+    const bot = ports.team.bot();
+    if (readiness === "ready" || !bot) return undefined;
     if (hasModelChoice()) return undefined;
     return t(
       readiness === "needs_setup"
         ? "chat.placeholder.needsModel"
         : "chat.placeholder.modelUnavailable",
-      { name: props.bot.name },
+      { name: bot.name },
     );
   };
 
@@ -1812,7 +1988,7 @@ export default function ChatView(props: ChatViewProps) {
 
   function switchUnavailableModel() {
     if (modelPicker.open?.() === true) return;
-    (props.onBotSettings ?? props.onBot)();
+    (ports.actions.onBotSettings() ?? ports.actions.onBot)();
   }
 
   const modelChoice = {
@@ -1821,7 +1997,7 @@ export default function ChatView(props: ChatViewProps) {
   };
 
   const composer = createComposer(
-    props,
+    source,
     identity,
     timeline.joinFoot,
     sendFromView,
@@ -1829,7 +2005,7 @@ export default function ChatView(props: ChatViewProps) {
     // loading or its Model cannot run; only the press opens the chooser in
     // the one case above. A Group does not depend on that list. The Space's
     // own admission stays the final guard.
-    () => modelReadiness() !== "ready" || (!props.group && !modelsLoaded()),
+    () => modelReadiness() !== "ready" || (!ports.team.group() && !modelsLoaded()),
     undefined,
     modelChoice,
     () => modelBlockedPlaceholder() === undefined,
@@ -1837,14 +2013,14 @@ export default function ChatView(props: ChatViewProps) {
   // Setup replaces only an unused composer. An unconfirmed first send can
   // leave both the draft and the stream empty while Check status is needed.
   const hideComposer = () =>
-    props.group?.archived === true ||
+    ports.team.group()?.archived === true ||
     (firstRunWelcome() &&
-      props.draft === "" &&
+      ports.session.draft() === "" &&
       composer.attachments().length === 0 &&
       composer.quote() == null &&
       composer.unconfirmed() === null);
   const openedThread = () => {
-    return props.group && threadId() !== null ? threadId() : null;
+    return ports.team.group() && threadId() !== null ? threadId() : null;
   };
   // A single Chat shows a known upload failure beside the draft it will retry,
   // so the top Banner stays for errors the composer does not own. A lost
@@ -1861,9 +2037,9 @@ export default function ChatView(props: ChatViewProps) {
   );
   const composerOwnsError = () =>
     composer.uploading() ||
-    (!props.group && composer.sendFailure() === "upload") ||
+    (!ports.team.group() && composer.sendFailure() === "upload") ||
     composer.sendFailure() === "file_too_large" ||
-    (props.error != null && composer.dismissedError() === props.error) ||
+    (ports.workspace.error() != null && composer.dismissedError() === ports.workspace.error()) ||
     (openedThread() !== null && threadOwnsError());
   const [exportBusy, setExportBusy] = createSignal(false);
   const [exportStatus, setExportStatus] = createSignal<string | null>(null);
@@ -1873,7 +2049,7 @@ export default function ChatView(props: ChatViewProps) {
     exportGeneration += 1;
   });
   createEffect(
-    () => props.conversationId,
+    () => ports.session.conversationId(),
     () => {
       exportGeneration += 1;
       setExportBusy(false);
@@ -1882,7 +2058,7 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   async function exportActiveGroup(): Promise<void> {
-    const group = props.group;
+    const group = ports.team.group();
     if (!group || exportBusy()) return;
     const current = ++exportGeneration;
     setExportBusy(true);
@@ -1892,7 +2068,7 @@ export default function ChatView(props: ChatViewProps) {
     const exportFileName = `${group.name.trim() || "group"}.md`;
     try {
       const result = await exportConversation(groupId, exportFileName);
-      if (current !== exportGeneration || props.conversationId !== groupId) return;
+      if (current !== exportGeneration || ports.session.conversationId() !== groupId) return;
       if (!result.ok) {
         setExportError(result.error ?? t("chat.export.failed"));
       } else if (result.saved && !result.canceled) {
@@ -1911,7 +2087,7 @@ export default function ChatView(props: ChatViewProps) {
   let readinessConversation: string | null = null;
   let lastReadiness: BotModelReadiness = "ready";
   createEffect(
-    () => [props.conversationId, modelReadiness()] as const,
+    () => [ports.session.conversationId(), modelReadiness()] as const,
     ([conversationId, current]) => {
       if (readinessConversation !== conversationId) {
         readinessConversation = conversationId;
@@ -1924,7 +2100,7 @@ export default function ChatView(props: ChatViewProps) {
       if (becameReady) {
         setJustConnected(true);
         queueMicrotask(() => {
-          if (!props.retiring && !document.querySelector('[role="dialog"], dialog')) {
+          if (!ports.chrome.retiring() && !document.querySelector('[role="dialog"], dialog')) {
             composer.focus();
           }
         });
@@ -1935,7 +2111,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   let messagesWhenConnected = 0;
   createEffect(
-    () => [justConnected(), props.messages.length] as const,
+    () => [justConnected(), ports.session.messages().length] as const,
     ([connected, count]) => {
       if (!connected) {
         messagesWhenConnected = count;
@@ -1948,7 +2124,7 @@ export default function ChatView(props: ChatViewProps) {
   // A view the page is retiring takes its overlays with it, so a hidden Chat
   // never keeps a viewer, Thread, or member sheet over the surface that replaced it.
   createEffect(
-    () => (props.retiring ? props.conversationId : null),
+    () => (ports.chrome.retiring() ? ports.session.conversationId() : null),
     (conversationId) => {
       if (conversationId === null) return;
       threadUploadAbort.abort();
@@ -1979,7 +2155,7 @@ export default function ChatView(props: ChatViewProps) {
       else overlayStack.push(next);
       currentOverlay = next;
       setOpenPage(page);
-      if (compactThread() && recordedOverlay(props.conversationId)?.kind === "page") {
+      if (compactThread() && recordedOverlay(ports.session.conversationId())?.kind === "page") {
         history.replaceState({ ...(history.state ?? {}), nehaOverlay: next }, "");
       }
       return;
@@ -2024,16 +2200,18 @@ export default function ChatView(props: ChatViewProps) {
       const at = overlayStack.length - 1;
       if (at >= 0) overlayStack[at] = { kind: "thread", thread };
       setThreadId(thread);
-      if (compactThread() && recordedOverlay(props.conversationId)?.kind === "thread") {
+      if (compactThread() && recordedOverlay(ports.session.conversationId())?.kind === "thread") {
         history.replaceState(
           { ...(history.state ?? {}), nehaOverlay: { kind: "thread", thread } },
           "",
         );
       }
-      if (props.group) void loadThreads(props.group.id);
+      const group = ports.team.group();
+      if (group) void loadThreads(group.id);
       return;
     }
-    if (props.group) void loadThreads(props.group.id);
+    const group = ports.team.group();
+    if (group) void loadThreads(group.id);
     openOverlay({ kind: "thread", thread });
   }
 
@@ -2043,7 +2221,7 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function openCanvas() {
-    if (!props.group || props.retiring || canvasOpen()) return;
+    if (!ports.team.group() || ports.chrome.retiring() || canvasOpen()) return;
     openOverlay({ kind: "canvas" });
   }
 
@@ -2052,24 +2230,26 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function chooseGroupView(view: GroupView) {
-    if (!props.group) return;
+    if (!ports.team.group()) return;
     if (view === "canvas") {
       openCanvas();
       return;
     }
     const next: GroupMainView =
       view === "threads" ? "threads" : view === "board" ? "board" : "stream";
-    writeGroupViewPreference(props.account.id, props.group.id, next);
+    const group = ports.team.group();
+    if (!group) return;
+    writeGroupViewPreference(ports.workspace.account().id, group.id, next);
     if (next === groupView()) return;
     setGroupView(next);
     if (threadId() !== null) closeThread();
   }
 
   async function restoreArchivedGroup(): Promise<string | null> {
-    if (restoringGroup() || !props.onRestoreGroup) return null;
+    if (restoringGroup() || !ports.team.onRestoreGroup) return null;
     setRestoringGroup(true);
     setRestoreGroupError(null);
-    const refused = await props.onRestoreGroup();
+    const refused = await ports.team.onRestoreGroup();
     setRestoringGroup(false);
     if (refused !== null) setRestoreGroupError(refused);
     return refused;
@@ -2081,7 +2261,7 @@ export default function ChatView(props: ChatViewProps) {
     )?.thread.reply_count ?? 0;
 
   const groupBoardRequestEntries = createMemo(() =>
-    props.group ? taskRequestEntries(props.attentionEntries ?? [], tasks()) : {},
+    ports.team.group() ? taskRequestEntries(ports.workspace.attentionEntries() ?? [], tasks()) : {},
   );
   const groupBoardDependentsByTask = createMemo(() => {
     const counts: Record<string, number> = {};
@@ -2095,14 +2275,16 @@ export default function ChatView(props: ChatViewProps) {
   });
 
   const hasTrackTargetsFromChat = () =>
-    !props.group &&
-    (props.onCreateBoard !== undefined ||
-      (props.groups ?? []).some(
-        (known) => known.archived !== true && canPostGroup(known, props.account),
+    !ports.team.group() &&
+    (ports.team.onCreateBoard !== undefined ||
+      (ports.workspace.groups() ?? []).some(
+        (known) => known.archived !== true && canPostGroup(known, ports.workspace.account()),
       ) ||
-      (props.boards ?? []).some(
+      (ports.workspace.boards() ?? []).some(
         (known) =>
-          known.standalone !== false && !known.archived && canPostBoard(known, props.account),
+          known.standalone !== false &&
+          !known.archived &&
+          canPostBoard(known, ports.workspace.account()),
       ));
 
   function openGroupAction(action: GroupAction) {
@@ -2116,28 +2298,30 @@ export default function ChatView(props: ChatViewProps) {
   // One process list and one coding-conversation layer per Chat surface: the
   // header summary and menu, message entries, directory, and reader all read
   // these rows instead of subscribing again.
-  const processList = createProcessList(props.commands, () => ({
-    chat: props.conversationId,
+  const processList = createProcessList(ports.workspace.commands, () => ({
+    chat: ports.session.conversationId(),
   }));
   const codingOptions = createMemo(() =>
     codingDirectoryOptions({
-      chat: props.conversationId,
-      group: props.group != null,
-      bot: props.bot,
-      bots: props.bots,
-      computers: props.computers,
-      messages: props.messages,
+      chat: ports.session.conversationId(),
+      group: ports.team.group() != null,
+      bot: ports.team.bot(),
+      bots: ports.team.bots(),
+      computers: ports.session.computers(),
+      messages: ports.session.messages(),
       summaries: summaries(),
       tasks: tasks(),
     }),
   );
-  const hostCodingScope = (): CodingScope => ({ chat: props.conversationId });
+  const hostCodingScope = (): CodingScope => ({ chat: ports.session.conversationId() });
   const codingOriginLoaded = (origin: string) =>
-    props.messages.some(
-      (message) =>
-        message.id === origin &&
-        (!props.group || !message.thread_id || message.thread_id === message.id),
-    );
+    ports.session
+      .messages()
+      .some(
+        (message) =>
+          message.id === origin &&
+          (!ports.team.group() || !message.thread_id || message.thread_id === message.id),
+      );
   function focusChatControl(): HTMLElement | undefined {
     const root = chatSection;
     if (!root) return undefined;
@@ -2175,7 +2359,7 @@ export default function ChatView(props: ChatViewProps) {
     seq: number;
   } | null>(null);
   function returnToChatMessage(origin: string) {
-    if (props.group && groupView() !== "stream") setGroupView("stream");
+    if (ports.team.group() && groupView() !== "stream") setGroupView("stream");
     queueMicrotask(() => {
       const target = findChatMessage(origin);
       if (!target) {
@@ -2192,7 +2376,7 @@ export default function ChatView(props: ChatViewProps) {
     });
   }
   function returnToChatContainer(entry: CodingEntry, origin: string | null) {
-    if (props.group && entry.thread) {
+    if (ports.team.group() && entry.thread) {
       if (origin !== null) {
         setThreadLocateRequest({
           thread: entry.thread,
@@ -2215,7 +2399,7 @@ export default function ChatView(props: ChatViewProps) {
     options: codingOptions,
     hostScope: hostCodingScope,
     fallbackLabel: (entry) => {
-      if (!props.group) return t("chat.coding.backToChat");
+      if (!ports.team.group()) return t("chat.coding.backToChat");
       return threadId() !== null || (entry?.thread ?? null) !== null
         ? t("chat.coding.backToThread")
         : t("chat.coding.backToGroup");
@@ -2236,13 +2420,13 @@ export default function ChatView(props: ChatViewProps) {
     };
   };
   const botPicture = (botId: string): BotPicture | null =>
-    props.bots?.find((bot) => bot.id === botId)?.picture ?? null;
+    ports.team.bots()?.find((bot) => bot.id === botId)?.picture ?? null;
   const codingActionForMessage = (message: Message) => {
     const directory = coding.hostDirectory();
-    if (props.group) {
+    if (ports.team.group()) {
       const threadEntries = directory.byThread.get(message.id) ?? [];
       if (threadEntries.length > 0) {
-        const scope: CodingScope = { chat: props.conversationId, thread: message.id };
+        const scope: CodingScope = { chat: ports.session.conversationId(), thread: message.id };
         const title = codingOptions().topicTitle?.(message.id) ?? t("chat.coding.groupFallback");
         return codingMessageAction(threadEntries, title, () =>
           coding.openEntries(threadEntries, scope),
@@ -2251,7 +2435,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     const hits = directory.byOrigin.get(message.id) ?? [];
     if (hits.length === 0) return null;
-    const scope: CodingScope = { chat: props.conversationId, originMessage: message.id };
+    const scope: CodingScope = { chat: ports.session.conversationId(), originMessage: message.id };
     const title =
       codingOptions().messagePreview?.(message.id) ??
       (hits.length === 1
@@ -2269,7 +2453,7 @@ export default function ChatView(props: ChatViewProps) {
   let codingBarEl: HTMLDivElement | undefined;
   let lastCodingBarHeight = 0;
   createEffect(
-    () => (!props.group || !groupPhone()) && coding.hostDirectory().active.length > 0,
+    () => (!ports.team.group() || !groupPhone()) && coding.hostDirectory().active.length > 0,
     (visible, previous) => {
       if (visible) {
         queueMicrotask(() => {
@@ -2293,33 +2477,33 @@ export default function ChatView(props: ChatViewProps) {
 
   const [composerComposing, setComposerComposing] = createSignal(false);
   createEffect(
-    () => props.conversationId,
+    () => ports.session.conversationId(),
     () => {
       setComposerComposing(false);
     },
   );
   const latestBotMessageId = (): string | null => {
-    for (let index = props.messages.length - 1; index >= 0; index -= 1) {
-      const message = props.messages[index];
+    for (let index = ports.session.messages().length - 1; index >= 0; index -= 1) {
+      const message = ports.session.messages()[index];
       if (message?.author.kind === "bot") return message.id;
     }
     return null;
   };
   const vermilionMotion = createVermilionChatMotion(() => ({
-    conversationId: props.conversationId,
-    conversationLoaded: props.conversationLoaded,
+    conversationId: ports.session.conversationId(),
+    conversationLoaded: ports.session.conversationLoaded(),
     hasContent: timeline.hasContent(),
     emptyOnboarding: emptyOnboarding() !== null,
-    isGroup: Boolean(props.group),
-    botPictureEngine: props.bot?.picture?.engine ?? null,
+    isGroup: Boolean(ports.team.group()),
+    botPictureEngine: ports.team.bot()?.picture?.engine ?? null,
     unavailable: unavailable(),
-    retiring: props.retiring === true,
-    draft: props.draft,
+    retiring: ports.chrome.retiring() === true,
+    draft: ports.session.draft(),
     composing: composerComposing(),
-    submitting: props.submitting,
-    busy: props.busy,
-    stopping: props.stopping,
-    stoppedRunId: props.stopped?.run ?? null,
+    submitting: ports.session.submitting(),
+    busy: ports.session.busy(),
+    stopping: ports.session.stopping(),
+    stoppedRunId: ports.session.stopped()?.run ?? null,
     failed: status.failed(),
     questionWaiting: status.questionWaiting(),
     quietWait:
@@ -2331,22 +2515,25 @@ export default function ChatView(props: ChatViewProps) {
   // Group main stream's live strip. A new top-level Group root Message still
   // shows its Run in the main stream while its Thread stays closed.
   const streamActivities = createMemo(() => {
-    const all = props.activities ?? [];
-    if (!props.group || all.length === 0) return all;
+    const all = ports.session.activities() ?? [];
+    const group = ports.team.group();
+    if (!group || all.length === 0) return all;
     const openThread = threadId();
     const runThread = new Map<string, string>();
-    for (const summary of props.group.active_runs) {
+    for (const summary of group.active_runs) {
       if (summary.thread_id) runThread.set(summary.run, summary.thread_id);
     }
     const rootRuns = new Set<string>();
-    for (const message of props.messages) {
+    for (const message of ports.session.messages()) {
       if (message.thread_id && message.thread_id !== message.id) continue;
       if (message.run) rootRuns.add(message.run);
       for (const run of message.runs ?? []) rootRuns.add(run);
     }
     return all.filter((activity) => {
       const thread =
-        activity.threadId ?? runThread.get(activity.run) ?? props.runThreadOf?.(activity.run);
+        activity.threadId ??
+        runThread.get(activity.run) ??
+        ports.session.runThreadOf?.(activity.run);
       if (!thread) return true;
       if (openThread !== null && thread === openThread) return false;
       return activity.rootRun === true || rootRuns.has(activity.run);
@@ -2356,9 +2543,26 @@ export default function ChatView(props: ChatViewProps) {
   const streamContent = () => (
     <>
       <Show when={!unavailable()}>
-        <ChatScreen {...props} />
+        <ChatScreen
+          account={ports.workspace.account()}
+          computer={ports.session.computer()}
+          localComputerId={ports.session.localComputerId()}
+          screenOpen={ports.chrome.screenOpen()}
+          bot={ports.team.bot()}
+          onScreenToggle={ports.chrome.onScreenToggle}
+          claim={ports.session.claim()}
+          onClaimed={ports.session.onClaimed}
+          mobile={ports.chrome.mobile()}
+          conversationId={ports.session.conversationId()}
+          retiring={ports.chrome.retiring()}
+          vaultEntries={ports.session.vaultEntries()}
+          activity={ports.session.activity()}
+          activities={ports.session.activities()}
+          files={ports.session.files()}
+          commands={ports.workspace.commands}
+        />
       </Show>
-      <Show when={props.group && offscreenUnreadThreads().length > 0}>
+      <Show when={ports.team.group() && offscreenUnreadThreads().length > 0}>
         {(() => {
           const list = () => offscreenUnreadThreads();
           const single = () => (list().length === 1 ? list()[0] : null);
@@ -2395,83 +2599,85 @@ export default function ChatView(props: ChatViewProps) {
         })()}
       </Show>
       <MessageTimeline
-        {...props}
-        onSend={sendFromView}
-        activities={props.group ? streamActivities() : props.activities}
+        timeline={timeline}
         identity={identity}
         status={status}
-        timeline={timeline}
-        emptyOnboarding={emptyOnboarding()}
-        emptyAvatarCue={vermilionMotion.emptyCue()}
-        fold={foldController}
-        playback={audioPlayback}
-        deploymentCredit={quotaStatus()?.deployment_credit ?? null}
-        hasDeploymentModels={hasDeploymentModels()}
-        deploymentModelBlocked={activeDeploymentModelBlocked()}
-        quotaBannerShown={visibleQuotaBanner()?.key.startsWith("credit-") ?? false}
-        billingUrl={props.billingUrl ?? null}
-        billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
-        modelReadiness={modelReadiness()}
-        modelsLoaded={modelsLoaded()}
-        voiceActive={voiceActive()}
-        composerStop={composerStop() && !unavailable()}
-        justConnected={justConnected()}
-        activeThread={threadId()}
-        unreadThreads={props.unreadThreads}
-        waitingThreadIds={waitingThreadIds()}
-        unreadAfterSeq={props.openReadSeq ?? null}
-        privateOwnBot={privateOwnBot()}
-        allowPersonalProviders={allowPersonalProviders() === true}
-        personalModelDisabled={personalModelDisabled()}
-        canSwitchModel={canSwitchModel()}
-        threadSummaries={summaries()}
-        tasks={tasks()}
-        titles={taskTitles()}
-        waitingByThread={threadWaitingByThread()}
-        onOpenPage={showPage}
-        onSuggest={(text) => {
-          composer.edit(text);
-          composer.focus();
+        view={{
+          emptyOnboarding: emptyOnboarding(),
+          emptyAvatarCue: vermilionMotion.emptyCue(),
+          fold: foldController,
+          playback: audioPlayback,
+          deploymentCredit: quotaStatus()?.deployment_credit ?? null,
+          hasDeploymentModels: hasDeploymentModels(),
+          deploymentModelBlocked: activeDeploymentModelBlocked(),
+          quotaBannerShown: visibleQuotaBanner()?.key.startsWith("credit-") ?? false,
+          billingSupportUrl: quotaStatus()?.deployment_credit?.billing_support_url ?? null,
+          modelReadiness: modelReadiness(),
+          modelsLoaded: modelsLoaded(),
+          voiceActive: voiceActive(),
+          composerStop: composerStop() && !unavailable(),
+          justConnected: justConnected(),
+          activeThread: threadId(),
+          waitingThreadIds: waitingThreadIds(),
+          unreadAfterSeq: ports.session.openReadSeq() ?? null,
+          privateOwnBot: privateOwnBot(),
+          allowPersonalProviders: allowPersonalProviders() === true,
+          personalModelDisabled: personalModelDisabled(),
+          canSwitchModel: canSwitchModel(),
+          threadSummaries: summaries(),
+          tasks: tasks(),
+          titles: taskTitles(),
+          waitingByThread: threadWaitingByThread(),
+          liveTaskOf: ports.team.group() ? undefined : (taskId) => chatRefTasks()[taskId] ?? null,
+          canTrackFromChat: hasTrackTargetsFromChat(),
+          hideReply: ports.team.group()?.archived === true,
+          codingAction: codingActionForMessage,
+          codingThread,
+          activities: ports.team.group() ? streamActivities() : ports.session.activities(),
         }}
-        onPrompt={composer.appendPrompt}
-        onQuoteSelection={
-          !props.group && !unavailable() && props.onQuote ? composer.quoteSelection : undefined
-        }
-        onReply={(message) => {
-          if (props.group) openThread(message.thread_id ?? message.id, true);
-          else composer.replyTo(message);
+        actions={{
+          onSend: sendFromView,
+          onOpenPage: showPage,
+          onSuggest: (text) => {
+            composer.edit(text);
+            composer.focus();
+          },
+          onPrompt: composer.appendPrompt,
+          onQuoteSelection:
+            !ports.team.group() && !unavailable() && ports.session.onQuote
+              ? composer.quoteSelection
+              : undefined,
+          onReply: (message) => {
+            if (ports.team.group()) openThread(message.thread_id ?? message.id, true);
+            else composer.replyTo(message);
+          },
+          onOpenThread: openThread,
+          onPromoteTask: (root) => {
+            if (ports.team.group()) void quickPromoteGroupRoot(root);
+            else setTaskForm({ mode: "create-from-chat", root });
+          },
+          onEditTask: (task, options) =>
+            setTaskForm({
+              mode: "edit",
+              task,
+              ...(options?.thenSetReady ? { thenSetReady: true } : {}),
+            }),
+          onTaskChanged: () => {
+            const group = ports.team.group();
+            if (group) {
+              void loadTasks(group.id);
+              void loadThreads(group.id);
+            }
+          },
         }}
-        onOpenThread={openThread}
-        liveTaskOf={props.group ? undefined : (taskId) => chatRefTasks()[taskId] ?? null}
-        onPromoteTask={(root) => {
-          if (props.group) void quickPromoteGroupRoot(root);
-          else setTaskForm({ mode: "create-from-chat", root });
-        }}
-        canTrackFromChat={hasTrackTargetsFromChat()}
-        onEditTask={(task, options) =>
-          setTaskForm({
-            mode: "edit",
-            task,
-            ...(options?.thenSetReady ? { thenSetReady: true } : {}),
-          })
-        }
-        hideReply={props.group?.archived === true}
-        onTaskChanged={() => {
-          if (props.group) {
-            void loadTasks(props.group.id);
-            void loadThreads(props.group.id);
-          }
-        }}
-        codingAction={codingActionForMessage}
-        codingThread={codingThread}
       />
-      <Show when={props.digest}>
+      <Show when={ports.chrome.digest()}>
         {(digest) => (
           <DigestCard
             digest={digest()}
-            onToggle={() => props.onDigestToggle?.()}
-            onDismiss={() => props.onDigestDismiss?.()}
-            onOpenSheet={() => props.onDigestOpenSheet?.()}
+            onToggle={() => ports.chrome.onDigestToggle?.()}
+            onDismiss={() => ports.chrome.onDigestDismiss?.()}
+            onOpenSheet={() => ports.chrome.onDigestOpenSheet?.()}
             onOpenPage={showPage}
           />
         )}
@@ -2544,17 +2750,18 @@ export default function ChatView(props: ChatViewProps) {
 
   let quickPromotingRoot: string | null = null;
   async function quickPromoteGroupRoot(root: Message, threadMessages?: readonly Message[]) {
-    const group = props.group;
-    if (!group || group.archived === true || !canPostGroup(group, props.account)) return;
+    const group = ports.team.group();
+    if (!group || group.archived === true || !canPostGroup(group, ports.workspace.account()))
+      return;
     if (quickPromotingRoot === root.id) return;
     quickPromotingRoot = root.id;
     const groupId = group.id;
     setTasksError(null);
     try {
       const inferred = inferThreadTaskTitle(root, threadMessages, t("task.fromAttachment"));
-      const groupBots = assignableBots(group, props.bots ?? []);
+      const groupBots = assignableBots(group, ports.team.bots() ?? []);
       const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
-      await props.commands.command("task_promote", {
+      await ports.workspace.commands.command("task_promote", {
         message: root.id,
         state: "draft",
         ...(inferred !== "" ? { title: inferred } : {}),
@@ -2562,12 +2769,12 @@ export default function ChatView(props: ChatViewProps) {
         tags: [],
         needs: [],
       });
-      if (chatDisposed || props.group?.id !== groupId) return;
+      if (chatDisposed || ports.team.group()?.id !== groupId) return;
       void loadTasks(groupId);
       void loadThreads(groupId);
       if (threadId() !== root.id) openThread(root.id);
     } catch (reason) {
-      if (!chatDisposed && props.group?.id === groupId) setTasksError(messageFor(reason));
+      if (!chatDisposed && ports.team.group()?.id === groupId) setTasksError(messageFor(reason));
     } finally {
       if (quickPromotingRoot === root.id) quickPromotingRoot = null;
     }
@@ -2576,9 +2783,9 @@ export default function ChatView(props: ChatViewProps) {
   const settingReadyTasks = new Set<string>();
 
   async function setGroupTaskReady(task: TaskView) {
-    const group = props.group;
+    const group = ports.team.group();
     if (!group || group.archived === true || settingReadyTasks.has(task.task)) return;
-    const plan = planPlainGroupReady(group, task, props.bots ?? []);
+    const plan = planPlainGroupReady(group, task, ports.team.bots() ?? []);
     if (plan.kind === "no_assignee") {
       setTasksError(t("task.create.noAssignee"));
       return;
@@ -2594,18 +2801,18 @@ export default function ChatView(props: ChatViewProps) {
     setTasksError(null);
     try {
       if (plan.kind === "assign_sole") {
-        await props.commands.command("task_update", {
+        await ports.workspace.commands.command("task_update", {
           task: task.task,
           assignee: plan.botId,
         });
         updatedAssignee = true;
       }
-      await props.commands.command("task_set_state", { task: task.task, state: "ready" });
-      if (chatDisposed || props.group?.id !== groupId) return;
+      await ports.workspace.commands.command("task_set_state", { task: task.task, state: "ready" });
+      if (chatDisposed || ports.team.group()?.id !== groupId) return;
       void loadTasks(groupId);
       void loadThreads(groupId);
     } catch (reason) {
-      if (!chatDisposed && props.group?.id === groupId) {
+      if (!chatDisposed && ports.team.group()?.id === groupId) {
         if (updatedAssignee) void loadTasks(groupId);
         setTasksError(messageFor(reason));
       }
@@ -2617,11 +2824,11 @@ export default function ChatView(props: ChatViewProps) {
   function saveTask(result: TaskFormResult) {
     setTaskForm(null);
     if (result.board) {
-      props.onOpenBoardTask?.(result.board, result.task);
+      ports.team.onOpenBoardTask?.(result.board, result.task);
       return;
     }
-    if (result.group && !props.group) {
-      void props.onOpenTaskRef?.({
+    if (result.group && !ports.team.group()) {
+      void ports.actions.onOpenTaskRef?.({
         task: result.task,
         group: result.group,
         thread: result.message,
@@ -2630,9 +2837,10 @@ export default function ChatView(props: ChatViewProps) {
       });
       return;
     }
-    if (props.group) {
-      void loadTasks(props.group.id);
-      void loadThreads(props.group.id);
+    const group = ports.team.group();
+    if (group) {
+      void loadTasks(group.id);
+      void loadThreads(group.id);
     }
     if (result.message !== "") openThread(result.message);
   }
@@ -2647,7 +2855,7 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   createEffect(
-    () => [props.conversationId, props.retiring === true] as const,
+    () => [ports.session.conversationId(), ports.chrome.retiring() === true] as const,
     ([conversationId, retiring]) => restoreRecordedOverlay(conversationId, retiring),
   );
 
@@ -2662,7 +2870,7 @@ export default function ChatView(props: ChatViewProps) {
       if (previous === undefined || !compact || overlayClosing || overlayStack.length === 0) {
         return;
       }
-      const recorded = recordedOverlay(props.conversationId);
+      const recorded = recordedOverlay(ports.session.conversationId());
       let recordedAt = -1;
       if (recorded) {
         for (let index = overlayStack.length - 1; index >= 0; index -= 1) {
@@ -2680,9 +2888,9 @@ export default function ChatView(props: ChatViewProps) {
 
   onSettled(() => {
     const onPopState = () => {
-      if (props.retiring) return;
+      if (ports.chrome.retiring()) return;
       overlayClosing = false;
-      const next = recordedOverlay(props.conversationId);
+      const next = recordedOverlay(ports.session.conversationId());
       if (sameOverlay(next, currentOverlay)) return;
       const previous = currentOverlay;
       // A Canvas may sit over any conversation view, Thread, or reader. Back
@@ -2735,7 +2943,7 @@ export default function ChatView(props: ChatViewProps) {
       message: normalized === "connected" ? null : linkMessage(messageValue),
     });
     if (normalized === "connected") {
-      const refresh = props.onRefreshComputers;
+      const refresh = ports.workspace.onRefreshComputers;
       if (refresh) void Promise.resolve(refresh()).catch(() => {});
     }
   };
@@ -2791,19 +2999,19 @@ export default function ChatView(props: ChatViewProps) {
   // Once the server's refreshed Computer record says Online, forget the shell
   // transition: a later drop must earn the reconnect surface again.
   createEffect(
-    () => [localLink()?.phase, props.computer?.online === true] as const,
+    () => [localLink()?.phase, ports.session.computer()?.online === true] as const,
     ([phase, online]) => {
       if (online && phase === "connected") setLocalLink(null);
     },
   );
-  const isThisMachineComputer = (computer: ChatViewProps["computer"] | null | undefined) => {
+  const isThisMachineComputer = (computer: Computer | null | undefined) => {
     if (computer === null || computer === undefined || computer.kind !== "local") return false;
     if (!localSpacePage()) return false;
-    const id = props.localComputerId;
+    const id = ports.session.localComputerId();
     return (id !== null && id !== undefined && computer.id === id) || computer.space === true;
   };
   const localComputerOffline = createMemo(() => {
-    const computer = props.computer;
+    const computer = ports.session.computer();
     return computer !== null && !computer.online && isThisMachineComputer(computer);
   });
   const localLinkConnected = () =>
@@ -2814,15 +3022,15 @@ export default function ChatView(props: ChatViewProps) {
   // the same old failure until a new error replaces it.
   let dismissedOfflineError: string | null = null;
   const offlineErrorIsStale = () => {
-    const error = props.error;
+    const error = ports.workspace.error();
     if (!error || !failureLooksLikeOfflineComputer(error)) return false;
-    const computer = props.computer;
+    const computer = ports.session.computer();
     if (!computer || !isThisMachineComputer(computer)) return false;
     if (computer.name && !error.includes(computer.name)) return false;
     return computer.online === true || localLinkConnected();
   };
   const shownError = () => {
-    const error = props.error;
+    const error = ports.workspace.error();
     if (error === null || error === undefined) {
       dismissedOfflineError = null;
       return null;
@@ -2843,11 +3051,11 @@ export default function ChatView(props: ChatViewProps) {
   const [reloadingApp, setReloadingApp] = createSignal(false);
   const [reloadAppFailed, setReloadAppFailed] = createSignal(false);
   const canReloadFromBanner = () =>
-    !props.readFailed &&
+    !ports.workspace.readFailed() &&
     bannerError() !== null &&
-    (!props.conversationLoaded || props.syncError === true);
+    (!ports.session.conversationLoaded() || ports.workspace.syncError() === true);
   createEffect(
-    () => [props.conversationId, props.error, canReloadFromBanner()] as const,
+    () => [ports.session.conversationId(), ports.workspace.error(), canReloadFromBanner()] as const,
     () => {
       setReloadAppFailed(false);
     },
@@ -2856,7 +3064,7 @@ export default function ChatView(props: ChatViewProps) {
     if (reloadingApp()) return;
     setReloadingApp(true);
     setReloadAppFailed(false);
-    const started = await (props.onReloadApp ?? resetAndReloadApp)();
+    const started = await (ports.workspace.onReloadApp ?? resetAndReloadApp)();
     if (!started) {
       setReloadingApp(false);
       setReloadAppFailed(true);
@@ -2867,15 +3075,16 @@ export default function ChatView(props: ChatViewProps) {
   // Only a Chat failure that names this computer gets the reconnect surface;
   // a Provider error while this computer happens to be offline keeps its own
   // explanation, and an idle Chat stays quiet.
-  const thisComputerId = () => (localComputerOffline() ? (props.computer?.id ?? null) : null);
+  const thisComputerId = () =>
+    localComputerOffline() ? (ports.session.computer()?.id ?? null) : null;
   const chatBlockedByThisComputer = createMemo(() => {
     if (!localComputerOffline()) return false;
-    if (failureLooksLikeOfflineComputer(props.error)) return true;
-    const activity = props.activity;
+    if (failureLooksLikeOfflineComputer(ports.workspace.error())) return true;
+    const activity = ports.session.activity();
     return (
       activity !== null &&
       failureLooksLikeOfflineComputer(runFailure(activity)) &&
-      offlineFailureBelongsToComputer(activity, props.computer?.id, thisComputerId())
+      offlineFailureBelongsToComputer(activity, ports.session.computer()?.id, thisComputerId())
     );
   });
   const showReconnectBanner = () => chatBlockedByThisComputer() && canReconnectLocal();
@@ -2913,7 +3122,7 @@ export default function ChatView(props: ChatViewProps) {
           // The oldest shell has neither status read nor event; refresh the
           // Computer list so the Space's own record answers.
           setLocalLink(null);
-          const refresh = props.onRefreshComputers;
+          const refresh = ports.workspace.onRefreshComputers;
           if (refresh) void Promise.resolve(refresh()).catch(() => {});
         }
       }
@@ -2933,708 +3142,740 @@ export default function ChatView(props: ChatViewProps) {
   // full Chat width on 1280px–1475px viewports.
   createEffect(
     () =>
-      !props.mobile &&
+      !ports.chrome.mobile() &&
       (openedThread() !== null || (openPage() !== null && pageDockWide() && !canvasOpen())),
     (docked) => {
-      props.onDockedPaneChange?.(docked);
+      ports.chrome.onDockedPaneChange?.(docked);
     },
   );
 
   return (
-    <section
-      ref={chatSection}
-      style={
-        workspacePane.cssWidth()
-          ? { "--workspace-pane-width": workspacePane.cssWidth() }
-          : undefined
-      }
-      class={`chat${props.group ? " chat--group" : " chat--single"}${
-        firstRunWelcome() ? " chat--welcome" : ""
-      }${
-        threadId() !== null ? " chat--thread" : ""
-      }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
-        threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
-      }${pageDocked() ? " chat--page" : ""}${
-        workspacePane.willClose() ? " chat--pane-closing" : ""
-      }`}
-      aria-label={
-        props.group
-          ? t("group.aria", { name: status.title() })
-          : t("chat.aria", { name: status.title() })
-      }
-    >
-      <div
-        class="chat__conversation"
-        inert={threadId() !== null && threadWide() && !compactThread()}
-        aria-hidden={threadId() !== null && threadWide() && !compactThread() ? "true" : undefined}
+    <ChatViewProvider value={ports}>
+      <section
+        ref={chatSection}
+        style={
+          workspacePane.cssWidth()
+            ? { "--workspace-pane-width": workspacePane.cssWidth() }
+            : undefined
+        }
+        class={`chat${ports.team.group() ? " chat--group" : " chat--single"}${
+          firstRunWelcome() ? " chat--welcome" : ""
+        }${
+          threadId() !== null ? " chat--thread" : ""
+        }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
+          threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
+        }${pageDocked() ? " chat--page" : ""}${
+          workspacePane.willClose() ? " chat--pane-closing" : ""
+        }`}
+        aria-label={
+          ports.team.group()
+            ? t("group.aria", { name: status.title() })
+            : t("chat.aria", { name: status.title() })
+        }
       >
-        <ChatHeader
-          {...props}
-          status={status}
-          headerAvatarCue={vermilionMotion.headerCue()}
-          processList={processList}
-          codingAvailable={codingAvailable()}
-          codingRunning={codingRunningCount()}
-          onOpenCoding={() => coding.openHostDirectory()}
-          groupNotifications={groupNotifications}
-          groupView={groupView()}
-          onGroupView={chooseGroupView}
-          taskCount={activeTaskCount()}
-          hasThreads={hasGroupThreads()}
-          unreadThreadCount={unreadThreadList().length}
-          hasWaitingThread={hasWaitingGroupThread()}
-          canvasOpen={canvasOpen()}
-          onCanvasToggle={openCanvas}
-          onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
-          onJumpToWait={() => timeline.jumpToWait()}
-          canJumpToWait={() => timeline.hasWaitTarget()}
-          audioPlayback={audioPlayback}
-          firstRunWelcome={firstRunWelcome()}
-          narrowColumn={chatNarrow()}
-          onOpenMembers={openMembers}
-          onGroupAction={openGroupAction}
-          onExportGroup={props.group ? () => void exportActiveGroup() : undefined}
-          exportBusy={exportBusy()}
-        />
-        <Show when={props.group && groupPhone() && groupSwitchShown()}>
-          <div class="chat__group-views">
-            <SegmentedControl<GroupMainView>
-              class="chat__group-views-switch"
-              label={t("group.view.switch")}
-              value={groupView()}
-              items={mobileGroupViewItems()}
-              onChange={(next) => chooseGroupView(next)}
-            />
-          </div>
-        </Show>
-        <Show when={(!props.group || !groupPhone()) && coding.hostDirectory().active.length > 0}>
-          <div
-            class="chat__coding-bar"
-            ref={(element) => {
-              codingBarEl = element;
-            }}
+        <div
+          class="chat__conversation"
+          inert={threadId() !== null && threadWide() && !compactThread()}
+          aria-hidden={threadId() !== null && threadWide() && !compactThread() ? "true" : undefined}
+        >
+          <ChatHeader
+            status={status}
+            headerAvatarCue={vermilionMotion.headerCue()}
+            processList={processList}
+            codingAvailable={codingAvailable()}
+            codingRunning={codingRunningCount()}
+            onOpenCoding={() => coding.openHostDirectory()}
+            groupNotifications={groupNotifications}
+            groupView={groupView()}
+            onGroupView={chooseGroupView}
+            taskCount={activeTaskCount()}
+            hasThreads={hasGroupThreads()}
+            unreadThreadCount={unreadThreadList().length}
+            hasWaitingThread={hasWaitingGroupThread()}
+            canvasOpen={canvasOpen()}
+            onCanvasToggle={openCanvas}
+            onRestoreGroup={ports.team.onRestoreGroup ? restoreArchivedGroup : undefined}
+            onJumpToWait={() => timeline.jumpToWait()}
+            canJumpToWait={() => timeline.hasWaitTarget()}
+            audioPlayback={audioPlayback}
+            firstRunWelcome={firstRunWelcome()}
+            narrowColumn={chatNarrow()}
+            onOpenMembers={openMembers}
+            onGroupAction={openGroupAction}
+            onExportGroup={ports.team.group() ? () => void exportActiveGroup() : undefined}
+            exportBusy={exportBusy()}
+          />
+          <Show when={ports.team.group() && groupPhone() && groupSwitchShown()}>
+            <div class="chat__group-views">
+              <SegmentedControl<GroupMainView>
+                class="chat__group-views-switch"
+                label={t("group.view.switch")}
+                value={groupView()}
+                items={mobileGroupViewItems()}
+                onChange={(next) => chooseGroupView(next)}
+              />
+            </div>
+          </Show>
+          <Show
+            when={
+              (!ports.team.group() || !groupPhone()) && coding.hostDirectory().active.length > 0
+            }
           >
-            <CodingSummaryBar
-              entries={coding.hostDirectory().active}
-              onOpen={() => coding.openHostDirectory()}
-              onOpenEntry={(entry) => coding.openHostEntry(entry)}
-            />
-          </div>
-        </Show>
+            <div
+              class="chat__coding-bar"
+              ref={(element) => {
+                codingBarEl = element;
+              }}
+            >
+              <CodingSummaryBar
+                entries={coding.hostDirectory().active}
+                onOpen={() => coding.openHostDirectory()}
+                onOpenEntry={(entry) => coding.openHostEntry(entry)}
+              />
+            </div>
+          </Show>
 
-        <Show when={exportStatus()}>
-          {(said) => (
+          <Show when={exportStatus()}>
+            {(said) => (
+              <Banner
+                tone="info"
+                role="status"
+                class="banner--inchat"
+                data-group-export-status
+                onDismiss={() => setExportStatus(null)}
+              >
+                {said()}
+              </Banner>
+            )}
+          </Show>
+
+          <Show when={ports.team.group()?.archived === true}>
             <Banner
               tone="info"
               role="status"
               class="banner--inchat"
-              data-group-export-status
-              onDismiss={() => setExportStatus(null)}
-            >
-              {said()}
-            </Banner>
-          )}
-        </Show>
-
-        <Show when={props.group?.archived === true}>
-          <Banner
-            tone="info"
-            role="status"
-            class="banner--inchat"
-            action={
-              <Show when={canManageGroup(props.group, props.account) && props.onRestoreGroup}>
-                <Button
-                  size="sm"
-                  variant="quiet"
-                  disabled={restoringGroup()}
-                  onClick={() => void restoreArchivedGroup()}
-                >
-                  {t("group.archived.restore")}
-                </Button>
-              </Show>
-            }
-          >
-            {restoreGroupError() ?? t("group.archived.banner")}
-          </Banner>
-        </Show>
-        <Show
-          when={
-            !showReconnectBanner() &&
-            ((modelReadiness() !== "needs_setup" && (bannerError() || props.readFailed)) ||
-              groupNotifications.errorText() ||
-              exportError() ||
-              tasksError())
-          }
-        >
-          <Banner
-            tone="error"
-            class="banner--inchat"
-            onRetry={
-              props.readFailed
-                ? props.onRetryWorkspace
-                : canReloadFromBanner()
-                  ? () => void reloadFromBanner()
-                  : undefined
-            }
-            retryLabel={
-              props.readFailed
-                ? t("boot.retry")
-                : canReloadFromBanner()
-                  ? reloadingApp()
-                    ? t("outdated.reloading")
-                    : t("outdated.reload")
-                  : undefined
-            }
-            retryDisabled={canReloadFromBanner() && reloadingApp()}
-          >
-            {canReloadFromBanner() && reloadAppFailed()
-              ? t("outdated.failed")
-              : (bannerError() ??
-                (props.readFailed ? t("roster.readFailed") : null) ??
-                groupNotifications.errorText() ??
-                exportError() ??
-                tasksError())}
-          </Banner>
-        </Show>
-
-        <Show when={showReconnectBanner() && !localLinkConnected()}>
-          <Show
-            when={localLinkConnecting()}
-            fallback={
-              <Banner
-                tone="warning"
-                role="status"
-                class="banner--inchat"
-                retryLabel={t("chat.computerReconnect")}
-                retryDisabled={reconnectingLocal()}
-                onRetry={() => void reconnectLocalComputer()}
-              >
-                {offlineBannerText()}
-              </Banner>
-            }
-          >
-            <Banner tone="info" role="status" ariaLive="polite" class="banner--inchat">
-              {t("chat.computerConnecting")}
-            </Banner>
-          </Show>
-        </Show>
-
-        <Show when={visibleQuotaBanner()}>
-          {(banner) => (
-            <Banner
-              tone={banner().tone ?? "info"}
-              role="status"
-              class="banner--inchat chat__quota-banner"
-              onDismiss={() => setDismissedQuotaKey(banner().key)}
-              dismissLabel={t("chat.quotaBanner.dismiss")}
               action={
-                <>
-                  <Show when={banner().actionKind === "switch_model"}>
-                    <Button variant="quiet" size="sm" onClick={switchUnavailableModel}>
-                      {t("chat.quotaBanner.switchModel")}
-                    </Button>
-                  </Show>
-                  <Show when={banner().actionKind === "connect_provider"}>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      onClick={() => props.onOpenModelsSettings?.()}
-                    >
-                      {t("chat.quotaBanner.connectProvider")}
-                    </Button>
-                  </Show>
-                  <Show when={banner().actionKind === "connect_personal"}>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      onClick={() => props.onOpenPersonalModelsSettings?.()}
-                    >
-                      {t("chat.quotaBanner.connectPersonal")}
-                    </Button>
-                  </Show>
-                  <Show when={banner().billingUrl}>
-                    {(url) => (
-                      <Button variant="link" size="sm" href={url()}>
-                        {t("chat.quotaBanner.openBilling")}
-                      </Button>
-                    )}
-                  </Show>
-                  <Show when={banner().supportUrl}>
-                    {(url) => <CreditSupportLink href={url()} label={banner().supportLabel} />}
-                  </Show>
-                </>
-              }
-            >
-              <span class="chat__quota-text">{banner().text}</span>
-            </Banner>
-          )}
-        </Show>
-
-        <Show
-          when={props.group && groupView() === "threads" ? props.group : null}
-          fallback={
-            <Show
-              when={props.group && groupView() === "board" ? props.group : null}
-              fallback={
-                <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
-                  <section
-                    class="chat__view"
-                    id={props.retiring ? undefined : "group-stream-panel"}
-                    aria-label={t("group.view.region")}
+                <Show
+                  when={
+                    canManageGroup(ports.team.group(), ports.workspace.account()) &&
+                    ports.team.onRestoreGroup
+                  }
+                >
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    disabled={restoringGroup()}
+                    onClick={() => void restoreArchivedGroup()}
                   >
-                    {streamContent()}
-                  </section>
+                    {t("group.archived.restore")}
+                  </Button>
                 </Show>
               }
             >
-              {(group) => (
-                <section
-                  class="chat__view chat__group-board"
-                  id={props.retiring ? undefined : "group-board-panel"}
-                  aria-label={t("group.view.boardRegion")}
+              {restoreGroupError() ?? t("group.archived.banner")}
+            </Banner>
+          </Show>
+          <Show
+            when={
+              !showReconnectBanner() &&
+              ((modelReadiness() !== "needs_setup" &&
+                (bannerError() || ports.workspace.readFailed())) ||
+                groupNotifications.errorText() ||
+                exportError() ||
+                tasksError())
+            }
+          >
+            <Banner
+              tone="error"
+              class="banner--inchat"
+              onRetry={
+                ports.workspace.readFailed()
+                  ? ports.workspace.onRetryWorkspace
+                  : canReloadFromBanner()
+                    ? () => void reloadFromBanner()
+                    : undefined
+              }
+              retryLabel={
+                ports.workspace.readFailed()
+                  ? t("boot.retry")
+                  : canReloadFromBanner()
+                    ? reloadingApp()
+                      ? t("outdated.reloading")
+                      : t("outdated.reload")
+                    : undefined
+              }
+              retryDisabled={canReloadFromBanner() && reloadingApp()}
+            >
+              {canReloadFromBanner() && reloadAppFailed()
+                ? t("outdated.failed")
+                : (bannerError() ??
+                  (ports.workspace.readFailed() ? t("roster.readFailed") : null) ??
+                  groupNotifications.errorText() ??
+                  exportError() ??
+                  tasksError())}
+            </Banner>
+          </Show>
+
+          <Show when={showReconnectBanner() && !localLinkConnected()}>
+            <Show
+              when={localLinkConnecting()}
+              fallback={
+                <Banner
+                  tone="warning"
+                  role="status"
+                  class="banner--inchat"
+                  retryLabel={t("chat.computerReconnect")}
+                  retryDisabled={reconnectingLocal()}
+                  onRetry={() => void reconnectLocalComputer()}
                 >
-                  <div class="chat__group-board-bar">
-                    <Button
-                      ref={(element) => {
-                        boardFilterTrigger = element;
-                      }}
-                      variant={
-                        boardFilterOpen() || taskFilterActive(boardFilter()) ? "primary" : "quiet"
-                      }
-                      size="sm"
-                      icon="filter"
-                      ariaExpanded={boardFilterOpen()}
-                      onClick={() => setBoardFilterOpen((open) => !open)}
-                    >
-                      {taskFilterActive(boardFilter())
-                        ? t("task.filter.active")
-                        : t("task.filter.entry")}
-                    </Button>
-                    <Show when={canPostGroup(group(), props.account)}>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        icon="plus"
-                        onClick={() => setTaskForm({ mode: "create" })}
-                      >
-                        {t("task.create")}
+                  {offlineBannerText()}
+                </Banner>
+              }
+            >
+              <Banner tone="info" role="status" ariaLive="polite" class="banner--inchat">
+                {t("chat.computerConnecting")}
+              </Banner>
+            </Show>
+          </Show>
+
+          <Show when={visibleQuotaBanner()}>
+            {(banner) => (
+              <Banner
+                tone={banner().tone ?? "info"}
+                role="status"
+                class="banner--inchat chat__quota-banner"
+                onDismiss={() => setDismissedQuotaKey(banner().key)}
+                dismissLabel={t("chat.quotaBanner.dismiss")}
+                action={
+                  <>
+                    <Show when={banner().actionKind === "switch_model"}>
+                      <Button variant="quiet" size="sm" onClick={switchUnavailableModel}>
+                        {t("chat.quotaBanner.switchModel")}
                       </Button>
                     </Show>
-                  </div>
-                  <BoardTaskFilter
-                    tasks={tasks()}
-                    bots={props.bots ?? []}
-                    deletedBots={group().deleted_bots}
-                    filter={boardFilter()}
-                    open={boardFilterOpen()}
-                    onOpenChange={setBoardFilterOpen}
-                    onFilterChange={setBoardFilter}
-                    onFilterCleared={() =>
-                      focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
-                    }
-                    panelRef={(element) => {
-                      boardFilterPanel = element;
-                    }}
-                  />
-                  <div class="chat__group-board-lanes">
-                    <BoardTaskLanes
+                    <Show when={banner().actionKind === "connect_provider"}>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        onClick={() => ports.actions.onOpenModelsSettings?.()}
+                      >
+                        {t("chat.quotaBanner.connectProvider")}
+                      </Button>
+                    </Show>
+                    <Show when={banner().actionKind === "connect_personal"}>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        onClick={() => ports.actions.onOpenPersonalModelsSettings?.()}
+                      >
+                        {t("chat.quotaBanner.connectPersonal")}
+                      </Button>
+                    </Show>
+                    <Show when={banner().billingUrl}>
+                      {(url) => (
+                        <Button variant="link" size="sm" href={url()}>
+                          {t("chat.quotaBanner.openBilling")}
+                        </Button>
+                      )}
+                    </Show>
+                    <Show when={banner().supportUrl}>
+                      {(url) => <CreditSupportLink href={url()} label={banner().supportLabel} />}
+                    </Show>
+                  </>
+                }
+              >
+                <span class="chat__quota-text">{banner().text}</span>
+              </Banner>
+            )}
+          </Show>
+
+          <Show
+            when={ports.team.group() && groupView() === "threads" ? ports.team.group() : null}
+            fallback={
+              <Show
+                when={ports.team.group() && groupView() === "board" ? ports.team.group() : null}
+                fallback={
+                  <Show
+                    when={ports.team.group()}
+                    fallback={<div class="chat__view">{streamContent()}</div>}
+                  >
+                    <section
+                      class="chat__view"
+                      id={ports.chrome.retiring() ? undefined : "group-stream-panel"}
+                      aria-label={t("group.view.region")}
+                    >
+                      {streamContent()}
+                    </section>
+                  </Show>
+                }
+              >
+                {(group) => (
+                  <section
+                    class="chat__view chat__group-board"
+                    id={ports.chrome.retiring() ? undefined : "group-board-panel"}
+                    aria-label={t("group.view.boardRegion")}
+                  >
+                    <div class="chat__group-board-bar">
+                      <Button
+                        ref={(element) => {
+                          boardFilterTrigger = element;
+                        }}
+                        variant={
+                          boardFilterOpen() || taskFilterActive(boardFilter()) ? "primary" : "quiet"
+                        }
+                        size="sm"
+                        icon="filter"
+                        ariaExpanded={boardFilterOpen()}
+                        onClick={() => setBoardFilterOpen((open) => !open)}
+                      >
+                        {taskFilterActive(boardFilter())
+                          ? t("task.filter.active")
+                          : t("task.filter.entry")}
+                      </Button>
+                      <Show when={canPostGroup(group(), ports.workspace.account())}>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          icon="plus"
+                          onClick={() => setTaskForm({ mode: "create" })}
+                        >
+                          {t("task.create")}
+                        </Button>
+                      </Show>
+                    </div>
+                    <BoardTaskFilter
                       tasks={tasks()}
-                      titles={taskTitles()}
-                      bots={props.bots ?? []}
+                      bots={ports.team.bots() ?? []}
                       deletedBots={group().deleted_bots}
                       filter={boardFilter()}
-                      requestEntries={groupBoardRequestEntries()}
-                      dependentsByTask={groupBoardDependentsByTask()}
-                      threadReplyCountOf={threadReplyCountOf}
-                      threadUnreadOf={(task) =>
-                        Boolean(
-                          props.unreadThreads?.[task.thread] ??
-                            props.unreadThreads?.[task.root_message],
-                        )
-                      }
-                      activeDraftRunOf={(task) =>
-                        group().active_runs.some(
-                          (run) =>
-                            run.thread_id === task.thread || run.thread_id === task.root_message,
-                        )
-                      }
+                      open={boardFilterOpen()}
+                      onOpenChange={setBoardFilterOpen}
                       onFilterChange={setBoardFilter}
                       onFilterCleared={() =>
                         focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
                       }
-                      onOpen={(task) => openThread(task.thread, false, true)}
-                      account={props.account}
-                      commands={props.commands}
-                      permissionsOf={(task) =>
-                        taskPermissions({
-                          kind: "group",
-                          group: group(),
-                          task,
-                          account: props.account,
-                          botOwner: taskBotOwner(task, props.bots ?? []),
-                        })
-                      }
-                      onEdit={(task) => setTaskForm({ mode: "edit", task })}
-                      onSetReady={(task) => void setGroupTaskReady(task)}
-                      onTaskChanged={() => {
-                        void loadTasks(group().id);
-                        void loadThreads(group().id);
+                      panelRef={(element) => {
+                        boardFilterPanel = element;
                       }}
                     />
+                    <div class="chat__group-board-lanes">
+                      <BoardTaskLanes
+                        tasks={tasks()}
+                        titles={taskTitles()}
+                        bots={ports.team.bots() ?? []}
+                        deletedBots={group().deleted_bots}
+                        filter={boardFilter()}
+                        requestEntries={groupBoardRequestEntries()}
+                        dependentsByTask={groupBoardDependentsByTask()}
+                        threadReplyCountOf={threadReplyCountOf}
+                        threadUnreadOf={(task) =>
+                          Boolean(
+                            ports.session.unreadThreads()?.[task.thread] ??
+                              ports.session.unreadThreads()?.[task.root_message],
+                          )
+                        }
+                        activeDraftRunOf={(task) =>
+                          group().active_runs.some(
+                            (run) =>
+                              run.thread_id === task.thread || run.thread_id === task.root_message,
+                          )
+                        }
+                        onFilterChange={setBoardFilter}
+                        onFilterCleared={() =>
+                          focusTaskFilterAfterClear(boardFilterPanel, boardFilterTrigger)
+                        }
+                        onOpen={(task) => openThread(task.thread, false, true)}
+                        account={ports.workspace.account()}
+                        commands={ports.workspace.commands}
+                        permissionsOf={(task) =>
+                          taskPermissions({
+                            kind: "group",
+                            group: group(),
+                            task,
+                            account: ports.workspace.account(),
+                            botOwner: taskBotOwner(task, ports.team.bots() ?? []),
+                          })
+                        }
+                        onEdit={(task) => setTaskForm({ mode: "edit", task })}
+                        onSetReady={(task) => void setGroupTaskReady(task)}
+                        onTaskChanged={() => {
+                          void loadTasks(group().id);
+                          void loadThreads(group().id);
+                        }}
+                      />
+                    </div>
+                  </section>
+                )}
+              </Show>
+            }
+          >
+            {(group) => (
+              <section
+                class="chat__view"
+                id={ports.chrome.retiring() ? undefined : "group-threads-panel"}
+                aria-label={t("group.threads.region")}
+              >
+                <Loading fallback={null}>
+                  <GroupThreads
+                    group={group()}
+                    users={ports.workspace.users()}
+                    bots={ports.team.bots() ?? []}
+                    threads={threadView().threads}
+                    tasks={tasks()}
+                    loaded={threadView().loaded}
+                    loading={threadView().loading}
+                    error={threadView().error}
+                    onRetry={() => void loadThreads(group().id)}
+                    onOpen={openThread}
+                    waitingByThread={threadWaitingByThread()}
+                    codingThread={codingThread}
+                    activeThreadId={threadId()}
+                    accountId={ports.workspace.account().id}
+                    drafts={ports.session.threadDrafts()}
+                    unreadThreads={ports.session.unreadThreads()}
+                    onMarkAllRead={
+                      ports.session.onMarkAllThreadsRead()
+                        ? () => ports.session.onMarkAllThreadsRead()?.(group().id)
+                        : undefined
+                    }
+                  />
+                </Loading>
+              </section>
+            )}
+          </Show>
+
+          {/* Stream and Threads share the composer; Board owns its own surface
+            and the Canvas is a modal document. */}
+          <Show when={(groupView() === "stream" || groupView() === "threads") && !hideComposer()}>
+            <Show
+              when={unavailable()}
+              fallback={
+                <>
+                  <div
+                    class={`chat__group-composer${
+                      threadId() !== null && ports.team.group()
+                        ? " chat__group-composer--hidden"
+                        : ""
+                    }`}
+                    inert={threadId() !== null && ports.team.group() !== null}
+                  >
+                    <Composer
+                      identity={identity}
+                      status={status}
+                      composer={composer}
+                      submitting={ports.session.submitting()}
+                      modelPicker={modelPicker}
+                      onLocateQuote={timeline.locateQuote}
+                      modelChoice={modelChoice}
+                      modelBlockedPlaceholder={modelBlockedPlaceholder()}
+                      placeholder={
+                        groupView() === "threads" ? t("group.threads.newPlaceholder") : undefined
+                      }
+                      deploymentCredit={quotaStatus()?.deployment_credit ?? null}
+                      defaultThinking={spaceDefault().thinking}
+                      defaultThinkingPreference={spaceDefault().preference}
+                      allowPersonalProviders={personalModelsAllowed()}
+                      canAnswerAloud={canAnswerQuestionAloud()}
+                      onJumpToWait={(kind) => timeline.jumpToWait(kind)}
+                      canJumpToWait={(kind) => timeline.hasWaitTarget(kind)}
+                      waitInView={(kind) => timeline.waitInView(kind)}
+                      onVoiceActiveChange={(active) => setVoiceActive(active)}
+                      onComposerStopChange={(active) => setComposerStop(active)}
+                      onVoiceWaitChange={(kind) => setVoiceWaitKind(kind)}
+                      onComposingChange={(active) => setComposerComposing(active)}
+                    />
                   </div>
-                </section>
+                  <Show when={threadId() !== null && ports.team.group()}>
+                    <div class="chat__composer-stub" id="group-composer-stub">
+                      <Button
+                        variant="ghost"
+                        ariaLabel={
+                          ports.session.draft().trim() !== ""
+                            ? t(
+                                groupView() === "threads"
+                                  ? "group.composer.threadDraftAria"
+                                  : "group.composer.groupDraftAria",
+                              )
+                            : t(
+                                groupView() === "threads"
+                                  ? "group.composer.threadStubAria"
+                                  : "group.composer.groupAria",
+                              )
+                        }
+                        onClick={backToGroupComposer}
+                      >
+                        <Icon name="edit" size="sm" />
+                        <span>
+                          {ports.session.draft().trim() !== ""
+                            ? t(
+                                groupView() === "threads"
+                                  ? "group.composer.threadDraft"
+                                  : "group.composer.groupDraft",
+                              )
+                            : t(
+                                groupView() === "threads"
+                                  ? "group.composer.threadStub"
+                                  : "group.composer.writeGroup",
+                              )}
+                        </span>
+                        <Show when={ports.session.draft().trim() !== ""}>
+                          <span class="chat__composer-stub-preview">
+                            {ports.session.draft().trim().split("\n")[0]}
+                          </span>
+                        </Show>
+                        <Icon name="chevron-right" size="sm" />
+                      </Button>
+                    </div>
+                  </Show>
+                </>
+              }
+            >
+              <p class="chat__unavailable" role="status">
+                {t("chat.unavailable")}
+              </p>
+            </Show>
+          </Show>
+        </div>
+
+        <Show when={openedThread() !== null && !compactThread() && threadWide()}>
+          <ThreadPeekButton
+            label={t("group.thread.besideAria")}
+            tooltip={t("group.thread.beside")}
+            onClick={toggleThreadWide}
+          />
+        </Show>
+
+        <Show when={openedThread() !== null && !compactThread() && !threadWide()}>
+          <SplitResizer
+            edge="end"
+            mode="seam"
+            label={t("pane.thread")}
+            hint={t("pane.hint")}
+            controls="thread-pane"
+            width={workspacePane.width}
+            min={workspacePane.min}
+            max={workspacePane.max}
+            valueText={(width) => t("pane.width", { width })}
+            onPreview={workspacePane.preview}
+            onCommit={workspacePane.commit}
+            onReset={workspacePane.reset}
+            willClose={workspacePane.willClose}
+            onClose={closeThread}
+          />
+        </Show>
+
+        <Show when={openedThread()} keyed>
+          {(thread) => (
+            <Show when={ports.team.group()}>
+              {(group) => (
+                <Loading fallback={null}>
+                  <ThreadView
+                    group={group()}
+                    thread={thread}
+                    summaries={summaries()}
+                    tasks={tasks()}
+                    titles={taskTitles()}
+                    onEditTask={(task, options) =>
+                      setTaskForm({
+                        mode: "edit",
+                        task,
+                        ...(options?.thenSetReady ? { thenSetReady: true } : {}),
+                      })
+                    }
+                    onTaskChanged={() => {
+                      const group = ports.team.group();
+                      if (group) {
+                        void loadTasks(group.id);
+                        void loadThreads(group.id);
+                      }
+                    }}
+                    onClose={closeThread}
+                    onComposerErrorOwned={setThreadOwnsError}
+                    onOpenPage={showPage}
+                    openedFromBoard={openedThreadFromBoard()}
+                    onRestoreGroup={ports.team.onRestoreGroup ? restoreArchivedGroup : undefined}
+                    restoringGroup={restoringGroup()}
+                    restoreGroupError={restoreGroupError()}
+                    focusRequest={threadFocusRequest()}
+                    locateMessage={
+                      threadLocateRequest()?.thread === thread ? threadLocateRequest() : null
+                    }
+                    onLocateMessageHandled={(seq) =>
+                      setThreadLocateRequest((current) => (current?.seq === seq ? null : current))
+                    }
+                    threadComposerState={() => threadComposerSlot(thread)}
+                    onThreadComposerPublish={(field, value, base, options) =>
+                      publishThreadComposer(thread, field, value, base, options)
+                    }
+                    onThreadComposerRelease={releaseThreadComposerAttachments}
+                    threadUploadSignal={() => threadUploadAbort.signal}
+                    compact={compactThread()}
+                    wide={threadWide() && !compactThread()}
+                    onToggleWide={toggleThreadWide}
+                  />
+                </Loading>
               )}
             </Show>
-          }
-        >
-          {(group) => (
-            <section
-              class="chat__view"
-              id={props.retiring ? undefined : "group-threads-panel"}
-              aria-label={t("group.threads.region")}
-            >
-              <Loading fallback={null}>
-                <GroupThreads
-                  group={group()}
-                  users={props.users}
-                  bots={props.bots ?? []}
-                  threads={threadView().threads}
-                  tasks={tasks()}
-                  loaded={threadView().loaded}
-                  loading={threadView().loading}
-                  error={threadView().error}
-                  onRetry={() => void loadThreads(group().id)}
-                  onOpen={openThread}
-                  waitingByThread={threadWaitingByThread()}
-                  codingThread={codingThread}
-                  activeThreadId={threadId()}
-                  accountId={props.account.id}
-                  drafts={props.threadDrafts}
-                  unreadThreads={props.unreadThreads}
-                  onMarkAllRead={
-                    props.onMarkAllThreadsRead
-                      ? () => props.onMarkAllThreadsRead?.(group().id)
-                      : undefined
-                  }
-                />
-              </Loading>
-            </section>
           )}
         </Show>
 
-        {/* Stream and Threads share the composer; Board owns its own surface
-            and the Canvas is a modal document. */}
-        <Show when={(groupView() === "stream" || groupView() === "threads") && !hideComposer()}>
-          <Show
-            when={unavailable()}
-            fallback={
-              <>
-                <div
-                  class={`chat__group-composer${
-                    threadId() !== null && props.group ? " chat__group-composer--hidden" : ""
-                  }`}
-                  inert={threadId() !== null && props.group !== null}
-                >
-                  <Composer
-                    {...props}
-                    identity={identity}
-                    status={status}
-                    composer={composer}
-                    modelPicker={modelPicker}
-                    onLocateQuote={timeline.locateQuote}
-                    modelChoice={modelChoice}
-                    modelBlockedPlaceholder={modelBlockedPlaceholder()}
-                    placeholder={
-                      groupView() === "threads" ? t("group.threads.newPlaceholder") : undefined
-                    }
-                    deploymentCredit={quotaStatus()?.deployment_credit ?? null}
-                    defaultThinking={spaceDefault().thinking}
-                    defaultThinkingPreference={spaceDefault().preference}
-                    allowPersonalProviders={personalModelsAllowed()}
-                    canAnswerAloud={canAnswerQuestionAloud()}
-                    onJumpToWait={(kind) => timeline.jumpToWait(kind)}
-                    canJumpToWait={(kind) => timeline.hasWaitTarget(kind)}
-                    waitInView={(kind) => timeline.waitInView(kind)}
-                    onVoiceActiveChange={(active) => setVoiceActive(active)}
-                    onComposerStopChange={(active) => setComposerStop(active)}
-                    onVoiceWaitChange={(kind) => setVoiceWaitKind(kind)}
-                    onComposingChange={(active) => setComposerComposing(active)}
-                  />
-                </div>
-                <Show when={threadId() !== null && props.group}>
-                  <div class="chat__composer-stub" id="group-composer-stub">
-                    <Button
-                      variant="ghost"
-                      ariaLabel={
-                        props.draft.trim() !== ""
-                          ? t(
-                              groupView() === "threads"
-                                ? "group.composer.threadDraftAria"
-                                : "group.composer.groupDraftAria",
-                            )
-                          : t(
-                              groupView() === "threads"
-                                ? "group.composer.threadStubAria"
-                                : "group.composer.groupAria",
-                            )
-                      }
-                      onClick={backToGroupComposer}
-                    >
-                      <Icon name="edit" size="sm" />
-                      <span>
-                        {props.draft.trim() !== ""
-                          ? t(
-                              groupView() === "threads"
-                                ? "group.composer.threadDraft"
-                                : "group.composer.groupDraft",
-                            )
-                          : t(
-                              groupView() === "threads"
-                                ? "group.composer.threadStub"
-                                : "group.composer.writeGroup",
-                            )}
-                      </span>
-                      <Show when={props.draft.trim() !== ""}>
-                        <span class="chat__composer-stub-preview">
-                          {props.draft.trim().split("\n")[0]}
-                        </span>
-                      </Show>
-                      <Icon name="chevron-right" size="sm" />
-                    </Button>
-                  </div>
-                </Show>
-              </>
-            }
-          >
-            <p class="chat__unavailable" role="status">
-              {t("chat.unavailable")}
-            </p>
-          </Show>
+        <ChatOverlays
+          account={ports.workspace.account()}
+          users={ports.workspace.users()}
+          bots={ports.team.bots()}
+          computers={ports.session.computers()}
+          soloLocal={ports.workspace.soloLocal()}
+          group={ports.team.group()}
+          commands={ports.workspace.commands}
+          onChangeMember={ports.team.onChangeMember}
+          onChangeGrant={ports.team.onChangeGrant}
+          onChangeSubscription={ports.team.onChangeSubscription}
+          onOpenBotMemory={ports.team.onOpenBotMemory}
+          onOpenBotModel={ports.team.onOpenBotModel}
+          onGroupAction={ports.team.onGroupAction}
+          groupMembersRequest={ports.team.groupMembersRequest()}
+          onClearGroupMembersRequest={ports.team.onClearGroupMembersRequest}
+          membersOpen={membersOpen()}
+          groupAction={groupAction()}
+          onOpenMembersRequest={openMembers}
+          onOpenThreads={openThreadsFromMembers}
+          onCloseMembers={closeMembers}
+          onCloseGroupAction={closeGroupAction}
+        />
+        <CodingOverlays
+          state={coding}
+          commands={ports.workspace.commands}
+          group={ports.team.group() != null}
+          mobile={ports.chrome.mobile() === true}
+          botPicture={botPicture}
+          loading={processList.loading}
+          failure={processList.failure}
+          onRetry={processList.refresh}
+          onChanged={processList.refresh}
+          fallbackFocus={focusChatControl}
+        />
+        <Show when={codingNote()}>
+          {(text) => (
+            <div class="chat__coding-note" role="status">
+              {text()}
+            </div>
+          )}
         </Show>
-      </div>
 
-      <Show when={openedThread() !== null && !compactThread() && threadWide()}>
-        <ThreadPeekButton
-          label={t("group.thread.besideAria")}
-          tooltip={t("group.thread.beside")}
-          onClick={toggleThreadWide}
-        />
-      </Show>
-
-      <Show when={openedThread() !== null && !compactThread() && !threadWide()}>
-        <SplitResizer
-          edge="end"
-          mode="seam"
-          label={t("pane.thread")}
-          hint={t("pane.hint")}
-          controls="thread-pane"
-          width={workspacePane.width}
-          min={workspacePane.min}
-          max={workspacePane.max}
-          valueText={(width) => t("pane.width", { width })}
-          onPreview={workspacePane.preview}
-          onCommit={workspacePane.commit}
-          onReset={workspacePane.reset}
-          willClose={workspacePane.willClose}
-          onClose={closeThread}
-        />
-      </Show>
-
-      <Show when={openedThread()} keyed>
-        {(thread) => (
-          <Show when={props.group}>
-            {(group) => (
+        <Show when={taskForm()}>
+          {(form) => {
+            const current = () => form();
+            const sheetMode = () => {
+              const value = current().mode;
+              return value === "create-from-chat" ? "create" : value;
+            };
+            const task = () => {
+              const value = current();
+              return value.mode === "edit" ? value.task : undefined;
+            };
+            const thenSetReady = () => {
+              const value = current();
+              return value.mode === "edit" ? value.thenSetReady : undefined;
+            };
+            const rootMessage = () => {
+              const value = current();
+              return value.mode === "create-from-chat" ? value.root : undefined;
+            };
+            const fromChat = () => current().mode === "create-from-chat";
+            return (
               <Loading fallback={null}>
-                <ThreadView
-                  {...props}
-                  group={group()}
-                  thread={thread}
-                  summaries={summaries()}
+                <TaskFormSheet
+                  mode={sheetMode()}
+                  group={fromChat() ? undefined : (ports.team.group() ?? undefined)}
+                  overview={fromChat()}
+                  defaultState={current().mode === "edit" ? undefined : "draft"}
+                  account={ports.workspace.account()}
+                  groups={fromChat() ? ports.workspace.groups() : undefined}
+                  boards={ports.workspace.boards()}
+                  onCreateBoard={ports.team.onCreateBoard}
+                  sourceChat={
+                    fromChat() && !unavailable() ? ports.session.conversationId() : undefined
+                  }
+                  thenSetReady={thenSetReady()}
+                  onPartialUpdate={() => {
+                    const group = ports.team.group();
+                    if (group) void loadTasks(group.id);
+                  }}
+                  task={task()}
+                  rootMessage={rootMessage()}
                   tasks={tasks()}
                   titles={taskTitles()}
-                  onEditTask={(task, options) =>
-                    setTaskForm({
-                      mode: "edit",
-                      task,
-                      ...(options?.thenSetReady ? { thenSetReady: true } : {}),
-                    })
-                  }
-                  onTaskChanged={() => {
-                    if (props.group) {
-                      void loadTasks(props.group.id);
-                      void loadThreads(props.group.id);
-                    }
-                  }}
-                  onClose={closeThread}
-                  onComposerErrorOwned={setThreadOwnsError}
-                  onOpenPage={showPage}
-                  openedFromBoard={openedThreadFromBoard()}
-                  onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
-                  restoringGroup={restoringGroup()}
-                  restoreGroupError={restoreGroupError()}
-                  focusRequest={threadFocusRequest()}
-                  locateMessage={
-                    threadLocateRequest()?.thread === thread ? threadLocateRequest() : null
-                  }
-                  onLocateMessageHandled={(seq) =>
-                    setThreadLocateRequest((current) => (current?.seq === seq ? null : current))
-                  }
-                  threadComposerState={() => threadComposerSlot(thread)}
-                  onThreadComposerPublish={(field, value, base, options) =>
-                    publishThreadComposer(thread, field, value, base, options)
-                  }
-                  onThreadComposerRelease={releaseThreadComposerAttachments}
-                  threadUploadSignal={() => threadUploadAbort.signal}
-                  compact={compactThread()}
-                  mobile={props.mobile}
-                  wide={threadWide() && !compactThread()}
-                  onToggleWide={toggleThreadWide}
+                  bots={ports.team.bots() ?? []}
+                  commands={ports.workspace.commands}
+                  onClose={() => setTaskForm(null)}
+                  onSaved={saveTask}
                 />
               </Loading>
-            )}
-          </Show>
-        )}
-      </Show>
+            );
+          }}
+        </Show>
 
-      <ChatOverlays
-        {...props}
-        membersOpen={membersOpen()}
-        groupAction={groupAction()}
-        onOpenMembersRequest={openMembers}
-        onOpenThreads={openThreadsFromMembers}
-        onCloseMembers={closeMembers}
-        onCloseGroupAction={closeGroupAction}
-      />
-      <CodingOverlays
-        state={coding}
-        commands={props.commands}
-        group={props.group != null}
-        mobile={props.mobile === true}
-        botPicture={botPicture}
-        loading={processList.loading}
-        failure={processList.failure}
-        onRetry={processList.refresh}
-        onChanged={processList.refresh}
-        fallbackFocus={focusChatControl}
-      />
-      <Show when={codingNote()}>
-        {(text) => (
-          <div class="chat__coding-note" role="status">
-            {text()}
-          </div>
-        )}
-      </Show>
-
-      <Show when={taskForm()}>
-        {(form) => {
-          const current = () => form();
-          const sheetMode = () => {
-            const value = current().mode;
-            return value === "create-from-chat" ? "create" : value;
-          };
-          const task = () => {
-            const value = current();
-            return value.mode === "edit" ? value.task : undefined;
-          };
-          const thenSetReady = () => {
-            const value = current();
-            return value.mode === "edit" ? value.thenSetReady : undefined;
-          };
-          const rootMessage = () => {
-            const value = current();
-            return value.mode === "create-from-chat" ? value.root : undefined;
-          };
-          const fromChat = () => current().mode === "create-from-chat";
-          return (
-            <Loading fallback={null}>
-              <TaskFormSheet
-                mode={sheetMode()}
-                group={fromChat() ? undefined : (props.group ?? undefined)}
-                overview={fromChat()}
-                defaultState={current().mode === "edit" ? undefined : "draft"}
-                account={props.account}
-                groups={fromChat() ? props.groups : undefined}
-                boards={props.boards}
-                onCreateBoard={props.onCreateBoard}
-                sourceChat={fromChat() && !unavailable() ? props.conversationId : undefined}
-                thenSetReady={thenSetReady()}
-                onPartialUpdate={() => {
-                  if (props.group) void loadTasks(props.group.id);
-                }}
-                task={task()}
-                rootMessage={rootMessage()}
-                tasks={tasks()}
-                titles={taskTitles()}
-                bots={props.bots ?? []}
-                commands={props.commands}
-                onClose={() => setTaskForm(null)}
-                onSaved={saveTask}
-              />
-            </Loading>
-          );
-        }}
-      </Show>
-
-      {/* The Page viewer covers the Chat without unmounting it: closing returns
+        {/* The Page viewer covers the Chat without unmounting it: closing returns
           to the same scroll, draft, and panels. On a wide viewport it stands
           beside the Chat instead, which keeps its keyboard, so the reader may
           keep writing while the Page refreshes from the record. */}
-      <Show when={openPage() !== null && pageDocked()}>
-        <SplitResizer
-          edge="end"
-          mode="seam"
-          label={t("pane.page")}
-          hint={t("pane.hint")}
-          controls="page-viewer-pane"
-          width={workspacePane.width}
-          min={workspacePane.min}
-          max={workspacePane.max}
-          valueText={(width) => t("pane.width", { width })}
-          onPreview={workspacePane.preview}
-          onCommit={workspacePane.commit}
-          onReset={workspacePane.reset}
-          willClose={workspacePane.willClose}
-          onClose={closePage}
-        />
-      </Show>
+        <Show when={openPage() !== null && pageDocked()}>
+          <SplitResizer
+            edge="end"
+            mode="seam"
+            label={t("pane.page")}
+            hint={t("pane.hint")}
+            controls="page-viewer-pane"
+            width={workspacePane.width}
+            min={workspacePane.min}
+            max={workspacePane.max}
+            valueText={(width) => t("pane.width", { width })}
+            onPreview={workspacePane.preview}
+            onCommit={workspacePane.commit}
+            onReset={workspacePane.reset}
+            willClose={workspacePane.willClose}
+            onClose={closePage}
+          />
+        </Show>
 
-      <Show when={openPage()}>
-        {(page) => (
-          <Loading fallback={null}>
-            <PageViewer
-              page={page()}
-              commands={props.commands}
-              account={props.account}
-              users={props.users}
-              groups={props.groups ?? []}
-              boards={props.boards ?? []}
-              soloLocal={props.soloLocal}
-              publicPagesEnabled={props.publicPagesEnabled}
-              pageEvents={props.pageEvents}
-              docked={pageDocked()}
-              onClose={closePage}
-            />
-          </Loading>
-        )}
-      </Show>
+        <Show when={openPage()}>
+          {(page) => (
+            <Loading fallback={null}>
+              <PageViewer
+                page={page()}
+                commands={ports.workspace.commands}
+                account={ports.workspace.account()}
+                users={ports.workspace.users()}
+                groups={ports.workspace.groups() ?? []}
+                boards={ports.workspace.boards() ?? []}
+                soloLocal={ports.workspace.soloLocal()}
+                publicPagesEnabled={ports.workspace.publicPagesEnabled()}
+                pageEvents={ports.workspace.pageEvents()}
+                docked={pageDocked()}
+                onClose={closePage}
+              />
+            </Loading>
+          )}
+        </Show>
 
-      {/* The Canvas stays mounted per Group once opened so an accidental close
+        {/* The Canvas stays mounted per Group once opened so an accidental close
           keeps the unsaved draft; while never opened it keeps its chunk unloaded. */}
-      <Show when={props.group && canvasOpenedOnce() ? props.group : null}>
-        {(group) => (
-          <Loading fallback={null}>
-            <GroupCanvas
-              group={group()}
-              account={props.account}
-              users={props.users}
-              bots={props.bots ?? []}
-              commands={props.commands}
-              open={canvasOpen()}
-              onClose={closeCanvas}
-            />
-          </Loading>
-        )}
-      </Show>
-    </section>
+        <Show when={ports.team.group() && canvasOpenedOnce() ? ports.team.group() : null}>
+          {(group) => (
+            <Loading fallback={null}>
+              <GroupCanvas
+                group={group()}
+                account={ports.workspace.account()}
+                users={ports.workspace.users()}
+                bots={ports.team.bots() ?? []}
+                commands={ports.workspace.commands}
+                open={canvasOpen()}
+                onClose={closeCanvas}
+              />
+            </Loading>
+          )}
+        </Show>
+      </section>
+    </ChatViewProvider>
   );
 }

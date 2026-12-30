@@ -21,8 +21,18 @@ import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/voice";
 import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
 import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
+import {
+  type ChatFlatProps,
+  chatPortsFromFlat,
+  messageTimelineActionsFromFlat,
+  messageTimelineViewFromFlat,
+} from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
-import MessageTimeline from "./MessageTimeline";
+import MessageTimeline, {
+  type MessageTimelineActions,
+  type MessageTimelineView,
+} from "./MessageTimeline";
 import { createChatStatus } from "./status";
 import { createMessageTimeline } from "./useMessageTimeline";
 
@@ -80,13 +90,13 @@ interface TimelineOptions {
   commands?: Commands;
   files?: Record<string, FileSummary>;
   tasks?: TaskView[];
-  onQuoteSelection?: Parameters<typeof MessageTimeline>[0]["onQuoteSelection"];
+  onQuoteSelection?: MessageTimelineActions["onQuoteSelection"];
   onReply?: (message: Message) => void;
   onPromoteTask?: (message: Message) => void;
-  onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
-  onOpenThread?: Parameters<typeof MessageTimeline>[0]["onOpenThread"];
-  onSend?: Parameters<typeof MessageTimeline>[0]["onSend"];
-  unreadThreads?: Parameters<typeof MessageTimeline>[0]["unreadThreads"];
+  onOpenRun?: ChatFlatProps["onOpenRun"];
+  onOpenThread?: MessageTimelineActions["onOpenThread"];
+  onSend?: ChatFlatProps["onSend"];
+  unreadThreads?: ChatFlatProps["unreadThreads"];
   busy?: boolean;
   botUsable?: boolean;
   onOpenPage?: (page: string) => void;
@@ -100,9 +110,9 @@ interface TimelineOptions {
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
   threadSummaries?: ThreadSummary[];
-  codingThread?: Parameters<typeof MessageTimeline>[0]["codingThread"];
+  codingThread?: MessageTimelineView["codingThread"];
   questions?: Record<string, QuestionView>;
-  groupApprovals?: Parameters<typeof MessageTimeline>[0]["groupApprovals"];
+  groupApprovals?: ChatFlatProps["groupApprovals"];
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -254,7 +264,17 @@ function renderTimeline(options: TimelineOptions) {
       status,
       timeline,
     };
-    return <MessageTimeline {...(props as unknown as Parameters<typeof MessageTimeline>[0])} />;
+    return (
+      <ChatViewProvider value={chatPortsFromFlat(props)}>
+        <MessageTimeline
+          timeline={timeline}
+          identity={identity}
+          status={status}
+          view={messageTimelineViewFromFlat(props)}
+          actions={messageTimelineActionsFromFlat(props)}
+        />
+      </ChatViewProvider>
+    );
   });
 }
 

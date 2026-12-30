@@ -14,6 +14,8 @@ import type {
 import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import Composer from "./Composer";
+import { chatPortsFromFlat } from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { createChatStatus } from "./status";
@@ -212,34 +214,45 @@ function mount(
       identity,
       () => {},
     );
+    const flat = {
+      account,
+      get bot() {
+        return bot();
+      },
+      chat: null,
+      group: null as Group | null,
+      models,
+      providers,
+      vendors: [],
+      groups: [],
+      submitting: false,
+      get draft() {
+        return draft();
+      },
+      mobile: false,
+      busy: false,
+      canStop: false,
+      inFlightMode: "steer",
+      error: null,
+      onRefreshConversation: undefined,
+      onBotModel: undefined,
+      onOpenModelsSettings,
+      onOpenPersonalModelsSettings,
+      commands,
+      get retiring() {
+        return retiring();
+      },
+    };
     return (
-      <Composer
-        account={account}
-        bot={bot()}
-        chat={null}
-        group={null as Group | null}
-        models={models}
-        providers={providers}
-        vendors={[]}
-        groups={[]}
-        submitting={false}
-        draft={draft()}
-        mobile={false}
-        busy={false}
-        canStop={false}
-        inFlightMode="steer"
-        error={null}
-        onRefreshConversation={undefined}
-        onBotModel={undefined}
-        allowPersonalProviders={true}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
-        commands={commands}
-        retiring={retiring()}
-        identity={identity}
-        status={status}
-        composer={composer}
-      />
+      <ChatViewProvider value={chatPortsFromFlat(flat)}>
+        <Composer
+          identity={identity}
+          status={status}
+          composer={composer}
+          submitting={false}
+          allowPersonalProviders={true}
+        />
+      </ChatViewProvider>
     );
   });
   composerEl = view.container.querySelector<HTMLTextAreaElement>(".composer__input") ?? undefined;
