@@ -1,5 +1,14 @@
 import type { Component } from "solid-js";
 import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
+import type {
+  Account,
+  Bot,
+  Commands,
+  Computer,
+  FileSummary,
+  RunActivity,
+  VaultEntry,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
 import IconButton from "@/shared/ui/IconButton";
@@ -11,7 +20,6 @@ import {
   screenAvailable,
 } from "../preloadScreenPanel";
 import type { ScreenPanelProps } from "../ScreenPanel";
-import type { ChatViewProps } from "./props";
 
 // The frame buffer client is only needed once the reader opens a screen. Keep
 // it out of the first shell and its modulepreload list, where it would compete
@@ -19,24 +27,24 @@ import type { ChatViewProps } from "./props";
 // recoverable Screen failure, not a reactive halt.
 type ScreenPanelComponent = Component<ScreenPanelProps>;
 
-type ChatScreenProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "computer"
-  | "localComputerId"
-  | "screenOpen"
-  | "bot"
-  | "onScreenToggle"
-  | "claim"
-  | "onClaimed"
-  | "mobile"
-  | "conversationId"
-  | "retiring"
-  | "vaultEntries"
-  | "activity"
-  | "activities"
-  | "files"
-> & { commands?: ChatViewProps["commands"] };
+interface ChatScreenProps {
+  account: Account;
+  computer: Computer | null;
+  localComputerId?: string | null;
+  screenOpen: boolean;
+  bot: Bot | null;
+  onScreenToggle: () => void;
+  claim: boolean;
+  onClaimed: () => void;
+  mobile?: boolean;
+  conversationId: string;
+  retiring?: boolean;
+  vaultEntries?: VaultEntry[];
+  activity: RunActivity | null;
+  activities?: RunActivity[];
+  files: Record<string, FileSummary>;
+  commands?: Commands;
+}
 
 // The Screen panel is loaded on demand. While it loads, or when its chunk
 // fails, the Chat still shows a surface with the same room contract: a phone

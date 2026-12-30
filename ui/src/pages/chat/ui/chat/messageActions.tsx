@@ -22,7 +22,6 @@ import {
   stopSpeak,
   stopVoiceSession,
 } from "@/shared/voice";
-import type { ChatViewProps } from "./props";
 
 // The stable key of one Message action. The hover controls and the bubble's
 // context menu both read the same items, so the menu is only ever an
@@ -43,7 +42,7 @@ export interface MessageActionsSource {
   text?: string;
   onQuote?: () => void;
   summary?: RunSummary | null;
-  onOpenRun?: ChatViewProps["onOpenRun"];
+  onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // The Space's command surface, read for the voice capability. A Space that
   // predates speech synthesis never shows the read-aloud control.
   commands?: Commands;

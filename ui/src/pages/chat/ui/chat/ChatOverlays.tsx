@@ -1,29 +1,42 @@
 import { createEffect, Loading, lazy, Show } from "solid-js";
+import type {
+  Account,
+  Bot,
+  Commands,
+  Computer,
+  Group,
+  GroupPrincipal,
+  GroupRole,
+  User,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { GroupAction } from "../GroupActionDialog";
-import type { ChatViewProps } from "./props";
 
 const GroupActionDialog = lazy(() => import("../GroupActionDialog"));
 const GroupMembers = lazy(() => import("../GroupMembers"));
 
-type ChatOverlaysProps = Pick<
-  ChatViewProps,
-  | "account"
-  | "users"
-  | "bots"
-  | "computers"
-  | "soloLocal"
-  | "group"
-  | "commands"
-  | "onChangeMember"
-  | "onChangeGrant"
-  | "onChangeSubscription"
-  | "onOpenThreads"
-  | "onOpenBotMemory"
-  | "onOpenBotModel"
-  | "onGroupAction"
-> & {
+interface ChatOverlaysProps {
+  account: Account;
+  users: User[];
+  bots?: Bot[];
+  computers?: Computer[];
+  soloLocal?: boolean;
+  group?: Group | null;
+  commands: Commands;
+  onChangeMember?: (
+    member: Group["members"][number]["member"],
+    add: boolean,
+  ) => Promise<string | null>;
+  onChangeGrant?: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+  onChangeSubscription?: (
+    bot: string,
+    subscription: "mentions" | "new_threads",
+  ) => Promise<string | null>;
+  onOpenThreads?: () => void;
+  onOpenBotMemory?: (botId: string) => void;
+  onOpenBotModel?: (botId: string) => void;
+  onGroupAction?: (action: GroupAction) => Promise<string | null>;
   membersOpen: boolean;
   groupAction: GroupAction | null;
   groupMembersRequest?: GroupMembersRequest | null;
@@ -31,7 +44,7 @@ type ChatOverlaysProps = Pick<
   onClearGroupMembersRequest?: () => void;
   onCloseMembers: () => void;
   onCloseGroupAction: () => void;
-};
+}
 
 // The Chat's modal surfaces. They stay mounted over the same stream and
 // composer, so closing one returns to the draft, panels, and scroll it covered.

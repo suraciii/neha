@@ -20,6 +20,8 @@ import type {
   VoiceSessionWaitKind,
 } from "@/shared/voice";
 import Composer from "./Composer";
+import { chatPortsFromFlat } from "./chatPorts.testkit";
+import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
 import { createComposer } from "./useComposer";
@@ -223,41 +225,62 @@ function mount(
       identity,
       () => {},
     );
+    const flat = {
+      account,
+      get bot() {
+        return bot();
+      },
+      get chat() {
+        return chat();
+      },
+      get group() {
+        return group();
+      },
+      models,
+      providers,
+      vendors: [],
+      groups: [],
+      submitting: false,
+      get draft() {
+        return draft();
+      },
+      mobile: false,
+      get busy() {
+        return busy();
+      },
+      canStop: false,
+      inFlightMode: "steer",
+      error: null,
+      onRefreshConversation: undefined,
+      onBotModel: undefined,
+      onOpenModelsSettings,
+      onOpenPersonalModelsSettings,
+      commands,
+      get featureFlags() {
+        return featureFlags();
+      },
+      get screenOpen() {
+        return screenOpen();
+      },
+      onScreenToggle: options.onScreenToggle,
+      get retiring() {
+        return retiring();
+      },
+    };
     return (
-      <Composer
-        account={account}
-        bot={bot()}
-        chat={chat()}
-        group={group()}
-        models={models}
-        providers={providers}
-        vendors={[]}
-        groups={[]}
-        submitting={false}
-        draft={draft()}
-        mobile={false}
-        busy={busy()}
-        canStop={false}
-        inFlightMode="steer"
-        error={null}
-        onRefreshConversation={undefined}
-        onBotModel={undefined}
-        allowPersonalProviders={true}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
-        commands={commands}
-        featureFlags={featureFlags()}
-        waitInView={options.waitInView}
-        canJumpToWait={() => true}
-        onJumpToWait={options.onJumpToWait}
-        screenOpen={screenOpen()}
-        onScreenToggle={options.onScreenToggle}
-        retiring={retiring()}
-        modelBlockedPlaceholder={options.modelBlockedPlaceholder}
-        identity={identity}
-        status={status}
-        composer={composer}
-      />
+      <ChatViewProvider value={chatPortsFromFlat(flat)}>
+        <Composer
+          identity={identity}
+          status={status}
+          composer={composer}
+          submitting={false}
+          allowPersonalProviders={true}
+          waitInView={options.waitInView}
+          canJumpToWait={() => true}
+          onJumpToWait={options.onJumpToWait}
+          modelBlockedPlaceholder={options.modelBlockedPlaceholder}
+        />
+      </ChatViewProvider>
     );
   });
   return {
