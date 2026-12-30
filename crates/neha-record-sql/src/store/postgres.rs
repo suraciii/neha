@@ -2889,7 +2889,10 @@ mod tests {
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(store).await.unwrap();
+        let projected =
+            ProjectedStore::open_with_clock(store, std::sync::Arc::new(crate::store::SystemClock))
+                .await
+                .unwrap();
         let (events, fixture) = history_fixture_events();
         projected
             .append(AppendRequest::new(
@@ -3345,9 +3348,12 @@ mod tests {
 
         let space = Id::new();
         let record = open_record((*pool).clone(), space).await;
-        let store = crate::store::ProjectedStore::open(record.clone())
-            .await
-            .unwrap();
+        let store = crate::store::ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let user = Id::new();
         store
             .append(AppendRequest::new(
@@ -3517,6 +3523,41 @@ mod tests {
                 .unwrap();
         tx.commit().await.unwrap();
         assert!(draining, "the released lease is marked draining");
+    }
+
+    #[tokio::test]
+    async fn injected_clock_sets_the_settle_handoff_wakeup() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL injected-clock settle test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = open_record((*pool).clone(), space).await;
+        let manual = Arc::new(neha_record::clock::ManualClock::default());
+        let due = neha_record::clock::Clock::now(manual.as_ref());
+        let clock: Arc<dyn neha_record::clock::Clock> = manual;
+        let projected = crate::store::ProjectedStore::open_with_clock(record, clock)
+            .await
+            .unwrap();
+        projected.settle_handoff().await.unwrap();
+
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
+        let wake: Option<i64> =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            wake,
+            Some(due.as_microseconds()),
+            "settle_handoff publishes the wakeup at the injected clock instant"
+        );
     }
 
     #[tokio::test]
@@ -4113,8 +4154,13 @@ mod tests {
                 last_message_preview: None,
             },
         );
-        let store =
-            crate::store::ProjectedStore::from_state(Arc::new(record), state, Seq::ZERO).unwrap();
+        let store = crate::store::ProjectedStore::from_state_with_clock(
+            Arc::new(record),
+            state,
+            Seq::ZERO,
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .unwrap();
         let now = Timestamp::now();
         let day = 86_400_000_000;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 2 * day).unwrap();
@@ -4601,7 +4647,12 @@ mod tests {
             })
             .await
             .unwrap();
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         projected
             .append(AppendRequest::new(
                 Id::new(),
@@ -4687,7 +4738,12 @@ mod tests {
         drop(projected);
 
         // Passivating the cold Space must keep the archive deadline alive.
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         projected.prepare_passivation().await.unwrap();
         assert_eq!(
             crate::postgres::cluster::next_wakeup(&pool, space)
@@ -4765,7 +4821,12 @@ mod tests {
         let space = Id::new();
         let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let archives = projected.archives();
         let day = 86_400_000_000_i64;
         let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
@@ -5030,7 +5091,12 @@ mod tests {
         let space = Id::new();
         let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
         let computer = Id::new();
         let start = Timestamp::now();
@@ -5087,7 +5153,12 @@ mod tests {
         let space = Id::new();
         let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
         let computer = Id::new();
         record
@@ -5169,7 +5240,12 @@ mod tests {
         let chat = Id::new();
         let work = Id::new();
         let automation_due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         append_standing_setup(
             projected.as_ref(),
             owner,
@@ -5223,7 +5299,12 @@ mod tests {
         // deadline without waiting for an event.
         let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
-        let _projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let _projected = ProjectedStore::open_with_clock(
+            record.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             persisted_wakeup(&pool, space).await,
             Some(archive_due),
@@ -5255,7 +5336,12 @@ mod tests {
                 let record = open_record((*pool).clone(), space).await;
                 record.set_workspace_archive_idle_days(idle_days);
                 record.set_workspace_archive_enabled(enabled);
-                let projected = ProjectedStore::open(record.clone()).await.unwrap();
+                let projected = ProjectedStore::open_with_clock(
+                    record.clone(),
+                    std::sync::Arc::new(crate::store::SystemClock),
+                )
+                .await
+                .unwrap();
                 let computer = Id::new();
                 let now = Timestamp::now();
                 if restore {
@@ -5352,7 +5438,12 @@ mod tests {
                 let record = open_record((*pool).clone(), space).await;
                 record.set_workspace_archive_idle_days(idle_days);
                 record.set_workspace_archive_enabled(enabled);
-                let projected = ProjectedStore::open(record.clone()).await.unwrap();
+                let projected = ProjectedStore::open_with_clock(
+                    record.clone(),
+                    std::sync::Arc::new(crate::store::SystemClock),
+                )
+                .await
+                .unwrap();
                 let after_open = Timestamp::now();
                 let reopened = persisted_wakeup(&pool, space)
                     .await
@@ -7120,7 +7211,12 @@ mod runtime_read_tests {
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(pg.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            pg.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
 
         let owner = Id::new();
         let computer = Id::new();
@@ -7337,7 +7433,12 @@ mod runtime_read_tests {
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(pg.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            pg.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -7650,7 +7751,12 @@ mod runtime_read_tests {
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(pg.clone()).await.unwrap();
+        let projected = ProjectedStore::open_with_clock(
+            pg.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
 
         let owner = Id::new();
         let computer = Id::new();

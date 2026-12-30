@@ -454,6 +454,10 @@ pub struct SpaceOptions {
     /// Permits opening a Standalone or Cluster Space on SQLite in tests.
     #[cfg(any(test, feature = "test-support"))]
     pub allow_sqlite_cluster: bool,
+    /// Admits loopback Web Push delivery endpoints for a test Space with a
+    /// fake device beside it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub allow_loopback_push: bool,
     /// The clock unattended waits, expiry, presence, token lifetimes, and
     /// background backoff read.
     pub clock: Arc<dyn neha_record::clock::Clock>,
@@ -483,6 +487,8 @@ impl SpaceOptions {
             worker_space_url: None,
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster: false,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_loopback_push: false,
             clock: Arc::new(crate::clock::SystemClock),
             delegated: None,
         }
@@ -553,6 +559,8 @@ impl SpaceOptions {
             fail_archive_preload: false,
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_loopback_push: false,
             clock: Arc::new(crate::clock::SystemClock),
             delegated: None,
         })
@@ -795,6 +803,8 @@ impl SpaceServer {
             protected_ui_paths,
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_loopback_push,
             clock,
             worker_space_url,
             delegated,
@@ -1003,7 +1013,7 @@ impl SpaceServer {
                 let lease = record
                     .space_lease()
                     .expect("a PostgreSQL Store holds its lease");
-                let store = record.open_projected().await?;
+                let store = record.open_projected_with_clock(Arc::clone(&clock)).await?;
                 let ownership: Arc<dyn neha_record::ownership::OwnershipGuard> =
                     Arc::new(lease.clone());
                 let identity =
@@ -1023,7 +1033,7 @@ impl SpaceServer {
             neha_record_sql::postgres::Database::Sqlite => {
                 let record = Store::open_with_space(&home, space_id.as_deref()).await?;
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
-                let store = record.open_projected().await?;
+                let store = record.open_projected_with_clock(Arc::clone(&clock)).await?;
                 let identity = Identity::open(&home).await?;
                 postgres::OpenedSpace {
                     store,
@@ -1047,7 +1057,7 @@ impl SpaceServer {
         ) = {
             let record = Store::open_with_space(&home, space_id.as_deref()).await?;
             apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
-            let store = record.open_projected().await?;
+            let store = record.open_projected_with_clock(Arc::clone(&clock)).await?;
             let identity = Identity::open(&home).await?;
             (
                 store,
@@ -1158,6 +1168,10 @@ impl SpaceServer {
             kek,
         )
         .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        if allow_loopback_push {
+            push.set_address_policy_for_test(crate::push::AddressPolicy::with_loopback());
+        }
         let effective_flags =
             crate::seam::effective_flag_ruleset(deployment_flags.as_ref(), &space_config);
         let channel_weixin_enabled = effective_flags.is_enabled(

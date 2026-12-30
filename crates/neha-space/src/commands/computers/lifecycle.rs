@@ -264,14 +264,7 @@ async fn computer_grant(
         Author::User(account.id),
         json!({"computer": computer, "bot": bot}),
     );
-    if (!granted || settle_first_use)
-        && context
-            .core
-            .store
-            .schema_75_events_writable()
-            .await
-            .map_err(store_error)?
-    {
+    if !granted || settle_first_use {
         draft = draft.at_version(2);
     }
     let appended = append(

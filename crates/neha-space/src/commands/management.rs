@@ -2495,17 +2495,6 @@ pub(super) async fn invitation_card_landing(
     kind: &str,
     id: Id,
 ) -> Result<String, ApiError> {
-    if kind == super::landing::LANDING_KIND_BOT
-        && !plane
-            .store
-            .schema_75_events_writable()
-            .await
-            .map_err(super::store_error)?
-    {
-        return Err(ApiError::unavailable(
-            "this Space is mid-upgrade; finish migrate-schema --contract before creating Bot invitation Cards",
-        ));
-    }
     let state = plane
         .state
         .read()

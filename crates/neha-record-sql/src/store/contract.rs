@@ -6294,9 +6294,12 @@ async fn digest_watermarks_round_trip_forward_only_and_user_removal<F: ContractF
     first.rebuild_projections().await;
     // Remove the User through a live projection, as a command does: the
     // projection writer cascades the auxiliary row beside the record.
-    let projected = neha_record::store::ProjectedStore::open(first.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        first.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -6489,9 +6492,12 @@ async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user
         .await
         .unwrap();
     first.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(first.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        first.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -6600,9 +6606,12 @@ async fn read_watermarks_cap_ordinary_threads_and_cascade_permanent_deletes<F: C
         .await
         .unwrap();
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     let reader = fixture.store.reader();
 
     // Seed baseline + conversation marks + 1 old manually-unread thread + 2,005
@@ -12357,9 +12366,12 @@ async fn finished_run_preserves_decided_question_answer_app_context<F: ContractF
 
     // Append the finish batch through a live projection over the rows rebuilt
     // for the decide batch, matching two separate production appends.
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -12867,9 +12879,12 @@ async fn user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_
     let (oc, group, og, board) = (Id::new(), Id::new(), Id::new(), Id::new());
     append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
 
     // Real parents for the other User's Chat, another Group, and a standalone
     // Board whose Grants let both members post.
@@ -12988,9 +13003,12 @@ async fn backfill_memory_tombstones_excludes_solo_group_and_board_deleted_by_use
     let (solo_group, solo_board) = (Id::new(), Id::new());
     append_keyset_scope(&fixture, owner, bot, computer, chat, shared_group).await;
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
 
     projected
         .append(AppendRequest::new(
@@ -13174,9 +13192,12 @@ async fn user_removed_memories_survives_deep_history_cross_bot_deletions_and_rea
     let (oc, obc, group, board) = (Id::new(), Id::new(), Id::new(), Id::new());
     append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
     fixture.rebuild_projections().await;
-    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = neha_record::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
 
     // Real parents for the other Bot, the other User, the main Group's members,
     // and the standalone Board holding the Board-scope tombstone.
@@ -15669,9 +15690,12 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
 /// `State` after planned writes, without replaying `events`.
 async fn hydrate_matches_live_state_after_writes<F: ContractFixture>() {
     let fixture = F::open().await;
-    let projected = crate::store::ProjectedStore::open(fixture.store.backend())
-        .await
-        .unwrap();
+    let projected = crate::store::ProjectedStore::open_with_clock(
+        fixture.store.backend(),
+        std::sync::Arc::new(crate::store::SystemClock),
+    )
+    .await
+    .unwrap();
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();

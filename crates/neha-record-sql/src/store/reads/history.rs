@@ -897,16 +897,6 @@ pub(super) async fn read_conversation_window(
         .map_err(StoreError::from)
 }
 
-/// The six Run usage counters and their SQL aliases, for the all-time totals.
-const BOT_USAGE_TOTAL_SUMS: [(&str, &str, &str, &str); 6] = [
-    ("usage_uncached_input", "t_ui", "t_ui_hi", "t_ui_lo"),
-    ("usage_cache_read", "t_cr", "t_cr_hi", "t_cr_lo"),
-    ("usage_cache_write", "t_cw", "t_cw_hi", "t_cw_lo"),
-    ("usage_output", "t_out", "t_out_hi", "t_out_lo"),
-    ("usage_reasoning", "t_rsn", "t_rsn_hi", "t_rsn_lo"),
-    ("usage_web_search_requests", "t_web", "t_web_hi", "t_web_lo"),
-];
-
 /// The six Run usage counters restricted to the trailing 30 days.
 const BOT_USAGE_MONTH_SUMS: [(&str, &str, &str, &str); 6] = [
     (
@@ -1010,26 +1000,10 @@ fn decode_usage_sums(
 /// Aggregates Run token usage totals per Bot across all time, the trailing 30
 /// days, and the trailing 7 days.
 ///
-/// SQLite always reads the schema 69 summary tables. PostgreSQL reads them
-/// only once `min_reader_version` reaches 69, so a Schema-69 Pod serving an
-/// Expand-only database keeps the legacy all-time scan; the gate is read in
-/// the same transaction as the aggregation.
+/// All-time totals and `since` come from the schema 69 `bot_usage_totals`
+/// summary, plus the bounded trailing-30-day `runs` window for the week/month
+/// windows.
 pub(super) async fn read_bot_usages(
-    exec: &mut DbExec<'_>,
-    bot: Option<Id>,
-    now: Timestamp,
-) -> Result<HashMap<Id, BotUsage>, StoreError> {
-    if crate::store::usage_totals_readable(exec).await? {
-        read_bot_usages_from_totals(exec, bot, now).await
-    } else {
-        read_bot_usages_legacy(exec, bot, now).await
-    }
-}
-
-/// The schema 69 fast path: all-time totals and `since` from
-/// `bot_usage_totals`, plus the bounded trailing-30-day `runs` window for the
-/// week/month windows.
-async fn read_bot_usages_from_totals(
     exec: &mut DbExec<'_>,
     bot: Option<Id>,
     now: Timestamp,
@@ -1135,76 +1109,6 @@ async fn read_bot_usages_from_totals(
                 },
             );
         }
-    }
-    Ok(usages)
-}
-
-/// The pre-schema-69 aggregate: one all-time scan of started `runs`, with
-/// split-safe saturating sums over all time, the trailing 30 days, and the
-/// trailing 7 days.
-async fn read_bot_usages_legacy(
-    exec: &mut DbExec<'_>,
-    bot: Option<Id>,
-    now: Timestamp,
-) -> Result<HashMap<Id, BotUsage>, StoreError> {
-    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-    let now_micros = now.as_microseconds();
-    let thirty_days = now_micros.saturating_sub(30 * DAY_MICROS);
-    let seven_days = now_micros.saturating_sub(7 * DAY_MICROS);
-    let dialect = exec.dialect();
-    let mut q = exec.sql();
-    q.push("WITH bounds(now_at, cut_30, cut_7) AS (SELECT CAST(")
-        .bind(now_micros)
-        .push(" AS BIGINT), CAST(")
-        .bind(thirty_days)
-        .push(" AS BIGINT), CAST(")
-        .bind(seven_days)
-        .push(
-            " AS BIGINT)) SELECT bot_id, MIN(started_at) AS min_started, MAX(started_at) AS max_started, \
-             CAST(COALESCE(MAX(CASE WHEN ",
-        )
-        .push(NEGATIVE_RUN_USAGE)
-        .push(
-            " THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative",
-        );
-    for &(expr, pg, hi, lo) in BOT_USAGE_TOTAL_SUMS
-        .iter()
-        .chain(BOT_USAGE_MONTH_SUMS.iter())
-        .chain(BOT_USAGE_WEEK_SUMS.iter())
-    {
-        push_saturating_sum(&mut q, dialect, expr, pg, hi, lo);
-    }
-    q.push(" FROM runs CROSS JOIN bounds WHERE ")
-        .where_space()
-        .push("started_at IS NOT NULL");
-    if let Some(bot) = bot {
-        q.push(" AND bot_id = ").bind(bot);
-    }
-    q.push(" GROUP BY bot_id");
-
-    let mut usages = HashMap::new();
-    for row in exec.fetch_all(q).await? {
-        let bot_id = row
-            .get_str("bot_id")?
-            .parse::<Id>()
-            .map_err(|_| corrupt("invalid bot_id in runs"))?;
-        if row.get_i64("has_negative")? != 0 {
-            return Err(corrupt("negative usage count in runs"));
-        }
-        let min_started = Timestamp::from_microseconds(row.get_i64("min_started")?)
-            .ok_or_else(|| corrupt("invalid min started_at in runs"))?;
-        let _max_started = Timestamp::from_microseconds(row.get_i64("max_started")?)
-            .ok_or_else(|| corrupt("invalid max started_at in runs"))?;
-        usages.insert(
-            bot_id,
-            BotUsage {
-                total: decode_usage_sums(&row, dialect, &BOT_USAGE_TOTAL_SUMS)?,
-                last_30_days: decode_usage_sums(&row, dialect, &BOT_USAGE_MONTH_SUMS)?,
-                last_7_days: decode_usage_sums(&row, dialect, &BOT_USAGE_WEEK_SUMS)?,
-                since: Some(min_started),
-                ..BotUsage::default()
-            },
-        );
     }
     Ok(usages)
 }

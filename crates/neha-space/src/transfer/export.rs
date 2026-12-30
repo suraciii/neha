@@ -33,8 +33,9 @@ use super::format::{
     ExportMeta, ExportSource, ExportSummary, ExportTable, MAX_ARCHIVE_ENTRIES, MAX_BLOB_BYTES,
     MAX_IMPORT_ACCOUNTS, MAX_IMPORT_ACTIVE_RUNS, MAX_IMPORT_ROWS, MAX_IMPORT_SPACE_USERS,
     MAX_JSONL_LINE_BYTES, MAX_MANIFEST_BLOBS, MAX_PLUGIN_BLOB_BYTES, MAX_TABLE_ENTRY_BYTES,
-    PASSWORD_HASH_PLACEHOLDER, STRIPPED_TABLES, SpaceExportMeta, TransferError, blob_archive_path,
-    content_blob_path, hex_lower, is_sha256_hex, plugin_blob_path, sha256_hex, table_archive_path,
+    MIN_TRANSFER_READER_VERSION, PASSWORD_HASH_PLACEHOLDER, STRIPPED_TABLES, SpaceExportMeta,
+    TransferError, blob_archive_path, content_blob_path, hex_lower, is_sha256_hex,
+    plugin_blob_path, sha256_hex, table_archive_path,
 };
 use neha_record_sql::schema::SCHEMA_VERSION;
 use neha_record_sql::transfer::export::{SnapshotError, SnapshotSink, SqliteSnapshot};
@@ -865,9 +866,10 @@ fn resolve_export_meta(
             "source meta.min_reader_version is not an integer: {min_reader_raw:?}"
         ))
     })?;
-    if !(0..=SCHEMA_VERSION).contains(&min_reader_version) {
+    if !(MIN_TRANSFER_READER_VERSION..=SCHEMA_VERSION).contains(&min_reader_version) {
         return Err(TransferError::source(format!(
-            "source meta.min_reader_version {min_reader_version} is outside 0..={SCHEMA_VERSION}"
+            "source meta.min_reader_version {min_reader_version} is outside \
+             {MIN_TRANSFER_READER_VERSION}..={SCHEMA_VERSION}"
         )));
     }
     let used_bot_workspace_dirs = raw.used_bot_workspace_dirs.clone();
@@ -3361,73 +3363,66 @@ mod tests {
             .unwrap();
         }
         let out_dir = tempfile::tempdir().unwrap();
-        // Schema 78 retires projection_seq for current readers, while a rolling
-        // schema-77 reader still depends on it. An unfinished rebuild remains
-        // untrusted at every reader version.
-        for (case, refusals) in [
-            (
-                "missing legacy cursor",
-                &[
-                    "UPDATE meta SET value = '77' WHERE key = 'min_reader_version'",
-                    "DELETE FROM meta WHERE key = 'projection_seq'",
-                ][..],
-            ),
-            (
-                "stale legacy cursor",
-                &[
-                    "UPDATE meta SET value = '77' WHERE key = 'min_reader_version'",
-                    "UPDATE meta SET value = '6' WHERE key = 'projection_seq'",
-                ][..],
-            ),
-            (
-                "unfinished rebuild",
-                &["INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuild_cursor', '3')"][..],
-            ),
-        ] {
-            for refusal in refusals {
-                sqlx::query(*refusal).execute(&pool).await.unwrap();
-            }
-            let out = out_dir.path().join("refused.tar.gz");
-            let error = export_sqlite_snapshot(
-                &fixture.db_path,
-                &fixture.blobs_dir,
-                &meta_for(&fixture),
-                &out,
-            )
-            .await
-            .unwrap_err();
-            assert!(
-                matches!(&error, TransferError::InvalidSource(_)),
-                "{case}: unexpected error {error:?}"
-            );
-            let message = error.to_string();
-            assert!(
-                message.contains("not trusted") && message.contains("previous release"),
-                "{case}: {message}"
-            );
-            assert!(
-                !out.exists(),
-                "{case}: a refused export produced an archive"
-            );
-            assert_no_export_leftovers(out_dir.path());
-            sqlx::query(
-                "INSERT INTO meta (key, value) VALUES ('projection_seq', '6') \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )
+        // A pre-78 reader floor is refused before trust markers are read:
+        // current readers no longer carry the fallbacks that floor promised.
+        sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
             .execute(&pool)
             .await
             .unwrap();
-            sqlx::query("UPDATE meta SET value = '78' WHERE key = 'min_reader_version'")
-                .execute(&pool)
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        // Restored trust still exports normally; the stale schema-77 marker is
-        // ignored at 78 and the archive synthesizes its cursor from last_seq.
+        let pre_floor = out_dir.path().join("pre-floor.tar.gz");
+        let error = export_sqlite_snapshot(
+            &fixture.db_path,
+            &fixture.blobs_dir,
+            &meta_for(&fixture),
+            &pre_floor,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, TransferError::InvalidSource(_)),
+            "unexpected error {error:?}"
+        );
+        assert!(error.to_string().contains("min_reader_version"), "{error}");
+        assert!(!pre_floor.exists(), "a refused export produced an archive");
+        assert_no_export_leftovers(out_dir.path());
+        sqlx::query("UPDATE meta SET value = '78' WHERE key = 'min_reader_version'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // An unfinished rebuild remains untrusted at every supported reader
+        // version, including 78.
+        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuild_cursor', '3')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let unfinished = out_dir.path().join("unfinished.tar.gz");
+        let error = export_sqlite_snapshot(
+            &fixture.db_path,
+            &fixture.blobs_dir,
+            &meta_for(&fixture),
+            &unfinished,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, TransferError::InvalidSource(_)),
+            "unexpected error {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("not trusted") && message.contains("previous release"),
+            "{message}"
+        );
+        assert!(!unfinished.exists(), "a refused export produced an archive");
+        assert_no_export_leftovers(out_dir.path());
+        sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // At 78 the stale legacy markers are ignored and the archive
+        // synthesizes its cursor from last_seq.
         let out = out_dir.path().join("trusted.tar.gz");
         let summary = export_sqlite_snapshot(
             &fixture.db_path,
@@ -3803,8 +3798,8 @@ mod tests {
             assert_eq!(entries.len(), EXPORT_TABLES.len() + 2 + 1);
             assert!(!out_dir.path().join("pg-export.tar.gz.partial").exists());
 
-            // A stale compatibility marker refuses the export and leaves no
-            // archive or staging directory behind.
+            // A pre-78 reader floor refuses the export before trust markers
+            // are read, leaving no archive or staging directory behind.
             sqlx::query(
                 "UPDATE meta SET value = '77' WHERE space_id = $1::uuid AND key = 'min_reader_version'",
             )
@@ -3828,7 +3823,7 @@ mod tests {
                 matches!(error, TransferError::InvalidSource(_)),
                 "unexpected error {error:?}"
             );
-            assert!(error.to_string().contains("not trusted"), "{error}");
+            assert!(error.to_string().contains("min_reader_version"), "{error}");
             assert!(!refused.exists());
             let leftovers: Vec<_> = std::fs::read_dir(out_dir.path())
                 .unwrap()
@@ -3837,8 +3832,7 @@ mod tests {
                 .collect();
             assert!(leftovers.is_empty(), "leftover export files: {leftovers:?}");
 
-            // At 78 the same stale marker is ignored and export synthesizes the
-            // canonical cursor instead of copying the legacy value.
+            // At 78 an unfinished rebuild is still refused.
             sqlx::query(
                 "UPDATE meta SET value = '78' WHERE space_id = $1::uuid AND key = 'min_reader_version'",
             )
@@ -3846,6 +3840,33 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'rebuild_cursor', '3') \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            let unfinished = out_dir.path().join("pg-unfinished.tar.gz");
+            let error =
+                export_postgres_snapshot(pool.as_ref(), space_id, &blobs, &meta, &unfinished)
+                    .await
+                    .unwrap_err();
+            assert!(
+                matches!(error, TransferError::InvalidSource(_)),
+                "unexpected error {error:?}"
+            );
+            assert!(error.to_string().contains("not trusted"), "{error}");
+            assert!(!unfinished.exists());
+            sqlx::query("DELETE FROM meta WHERE space_id = $1::uuid AND key = 'rebuild_cursor'")
+                .bind(*space_id.as_uuid())
+                .execute(&admin)
+                .await
+                .unwrap();
+
+            // At 78 the stale legacy marker is ignored and export synthesizes
+            // the canonical cursor instead of copying the legacy value.
             let trusted = out_dir.path().join("pg-export-retired.tar.gz");
             let summary =
                 export_postgres_snapshot(pool.as_ref(), space_id, &blobs, &meta, &trusted)

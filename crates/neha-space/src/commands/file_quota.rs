@@ -9,43 +9,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use neha::file::MAX_FILE_BYTES;
 use neha_record::store::{ReadBackend, RecordBackend};
 
 use crate::error::ApiError;
 
 use super::store_error;
-
-// Older readers validate the size on every FileAdded, including socket catch-up.
-const PRE_75_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
-
-pub(super) async fn file_size_limit(store: &dyn RecordBackend) -> Result<u64, ApiError> {
-    if store
-        .schema_75_events_writable()
-        .await
-        .map_err(store_error)?
-    {
-        Ok(MAX_FILE_BYTES)
-    } else {
-        Ok(PRE_75_MAX_FILE_BYTES)
-    }
-}
-
-pub(super) fn upgrade_required() -> ApiError {
-    ApiError::unavailable(
-        "this Space is mid-upgrade; finish migrate-schema --contract before adding Files over 32 MiB",
-    )
-}
-
-pub(super) async fn check_file_reader(
-    store: &dyn RecordBackend,
-    size: u64,
-) -> Result<(), ApiError> {
-    if size > PRE_75_MAX_FILE_BYTES && file_size_limit(store).await? == PRE_75_MAX_FILE_BYTES {
-        return Err(upgrade_required());
-    }
-    Ok(())
-}
 
 /// The File quota shared by every write entry point of one Space runtime.
 #[derive(Debug)]
@@ -117,7 +85,6 @@ impl FileQuota {
         store: &dyn RecordBackend,
         requested: u64,
     ) -> Result<FileReservation, ApiError> {
-        check_file_reader(store, requested).await?;
         let (reservation, _) = self.reserve_capacity(store, requested, requested).await?;
         Ok(reservation)
     }

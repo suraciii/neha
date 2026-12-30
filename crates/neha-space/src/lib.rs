@@ -113,7 +113,7 @@ pub use space::{
     start_with_ui, start_with_ui_prepared, start_with_ui_public,
 };
 #[cfg(feature = "test-support")]
-pub use space::{start_with_clock, start_with_worker_config};
+pub use space::{start_with_clock, start_with_loopback_push, start_with_worker_config};
 
 /// What the integration tests need from inside the crate.
 #[cfg(feature = "test-support")]

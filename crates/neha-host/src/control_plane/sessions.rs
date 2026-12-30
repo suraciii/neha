@@ -82,6 +82,23 @@ impl<'a> HostSessions<'a> {
         self.store().authenticate(token_hash).await
     }
 
+    /// Resolves one derived Space credential into its live Account, Session,
+    /// and Membership.
+    ///
+    /// Unlike [`Self::resolve_space_credential`], this accepts only a derived
+    /// credential and never falls back to a root Host Session; callers that
+    /// already tried the root Session (the Push Relay cookie path) use it to
+    /// resolve the Space cookie on its own.
+    pub async fn resolve_space_session(
+        &self,
+        space: Id,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<ResolvedSpaceSession>, HostError> {
+        self.store()
+            .resolve_space_session_full(space, token_hash)
+            .await
+    }
+
     /// Resolves the live Account, Session, and Membership one Space credential
     /// names.
     ///

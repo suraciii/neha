@@ -11,7 +11,6 @@ mod downloads;
 mod error;
 mod external;
 mod invitations;
-mod push_relay;
 
 use neha_host_api::endpoints as ep;
 use std::sync::Arc;
@@ -103,7 +102,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .merge(downloads::router())
-        .merge(push_relay::router(Arc::clone(&hosting)))
+        .merge(super::push_relay::router(Arc::clone(&hosting)))
         .route(ep::CONFIG, get(config))
         .route(ep::SPACE_DOMAIN, get(verify_space_domain))
         .route(ep::LOGIN, post(login))
