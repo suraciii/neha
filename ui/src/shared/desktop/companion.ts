@@ -55,6 +55,11 @@ export interface CompanionDictationResult {
 export interface CompanionVoice {
   active: boolean;
   botId: string | null;
+  /** The Bot's name, including when the call belongs to another Space. */
+  botName?: string | null;
+  /** The Space that owns an active call; the Bar may be showing another Space. */
+  spaceKey?: string | null;
+  spaceLabel?: string | null;
   phase: string;
   muted: boolean;
   canVoice: boolean;

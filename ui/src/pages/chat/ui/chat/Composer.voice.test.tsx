@@ -12,6 +12,7 @@ import type {
   Model,
   Provider,
 } from "@/shared/api";
+import { COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
 import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type {
@@ -93,6 +94,7 @@ interface FakeSession {
   setMode: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>;
   setInputDevice: ReturnType<typeof vi.fn>;
+  stopWork: ReturnType<typeof vi.fn>;
   releaseScreenControl: ReturnType<typeof vi.fn>;
 }
 
@@ -115,6 +117,7 @@ function installVoiceSessions(): void {
       setMode: vi.fn(),
       setMuted: vi.fn(),
       setInputDevice: vi.fn(),
+      stopWork: vi.fn(),
       releaseScreenControl: vi.fn(),
     };
     opened.push({ session, options });
@@ -143,6 +146,7 @@ function mount(
     onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
     screenOpen?: boolean;
     onScreenToggle?: () => void;
+    onComposingChange?: (composing: boolean) => void;
   } = {},
 ) {
   const [draft, setDraft] = createSignal(options.draft ?? "");
@@ -278,6 +282,7 @@ function mount(
           waitInView={options.waitInView}
           canJumpToWait={() => true}
           onJumpToWait={options.onJumpToWait}
+          onComposingChange={options.onComposingChange}
           modelBlockedPlaceholder={options.modelBlockedPlaceholder}
         />
       </ChatViewProvider>
@@ -784,7 +789,7 @@ describe("the composer's voice conversation entry", () => {
     expect(screen.view.queryByRole("button", { name: "I'm done" })).toBeNull();
   });
 
-  it("clears Screen control on engine fallback or when the native flag retires, without hanging up", async () => {
+  it("keeps Screen control across engine fallback and native flag retirement until the Space releases it", async () => {
     const screen = mount({
       featureFlags: { voice_realtime: true, voice_live_talker: true },
       onScreenToggle: vi.fn(),
@@ -803,20 +808,66 @@ describe("the composer's voice conversation entry", () => {
     flush(() => callbacks.onScreenControl?.({ controlled: true, openScreen: false }));
     expect(screen.view.getByText(/You are controlling the Screen/)).toBeTruthy();
 
-    // A native fallback keeps the call alive and clears the controlled UI.
+    // A native fallback keeps the call and the controlled prompt; the Space
+    // owns the Screen lease and sends the authoritative ScreenControl frame.
     flush(() => callbacks.onEngineChanged?.({ engine: "cascade", reason: "flag_off" }));
-    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+    expect(screen.view.getByText(/You are controlling the Screen/)).toBeTruthy();
     expect(session.hangUp).not.toHaveBeenCalled();
 
     flush(() => callbacks.onEngineChanged?.({ engine: "native" }));
-    flush(() => callbacks.onScreenControl?.({ controlled: true, openScreen: false }));
     expect(screen.view.getByText(/You are controlling the Screen/)).toBeTruthy();
 
-    // Retiring the Labs flag also clears the controlled UI; the call stays.
+    // Retiring the Labs flag keeps the call and the prompt too.
     flush(() => screen.setFeatureFlags({ voice_realtime: true, voice_live_talker: false }));
-    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+    expect(screen.view.getByText(/You are controlling the Screen/)).toBeTruthy();
     expect(session.hangUp).not.toHaveBeenCalled();
     expect(screen.view.queryByRole("button", { name: "Hang up" })).not.toBeNull();
+
+    // Only the Space releasing control retires the prompt.
+    flush(() => callbacks.onScreenControl?.({ controlled: false, openScreen: false }));
+    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+  });
+
+  it("offers Stop while thinking or working and sends stopWork without hanging up", async () => {
+    const screen = mount();
+    const { session, options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+
+    flush(() => callbacks.onPhase?.("thinking"));
+    const stop = screen.view.getByRole("button", { name: "Stop" });
+    fireEvent.click(stop);
+    expect(session.stopWork).toHaveBeenCalledTimes(1);
+    expect(session.hangUp).not.toHaveBeenCalled();
+
+    flush(() => callbacks.onPhase?.("working"));
+    expect(screen.view.getByRole("button", { name: "Stop" })).toBeTruthy();
+    flush(() => callbacks.onPhase?.("listening"));
+    expect(screen.view.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("acknowledges a Companion start event after opening the Dock", async () => {
+    const screen = mount();
+    const handled = vi.fn();
+    flush(() =>
+      window.dispatchEvent(
+        new CustomEvent(COMPANION_START_VOICE_EVENT, {
+          detail: { botId: "b1", onHandled: handled },
+        }),
+      ),
+    );
+    await waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
+    expect(opened).toHaveLength(1);
+    expect(screen.view.getByRole("button", { name: "Hang up" })).toBeTruthy();
+  });
+
+  it("tracks IME composition on the Group composer field", () => {
+    const onComposingChange = vi.fn();
+    const screen = mount({ group: baseGroup, onComposingChange });
+    const input = screen.view.getByRole("combobox");
+    fireEvent.compositionStart(input);
+    expect(onComposingChange).toHaveBeenLastCalledWith(true);
+    fireEvent.compositionEnd(input);
+    expect(onComposingChange).toHaveBeenLastCalledWith(false);
   });
 
   it("hangs up an active voice conversation when voice_realtime turns off", async () => {
@@ -850,6 +901,7 @@ describe("the Android shell's voice call channel", () => {
         setMode: vi.fn(),
         setMuted: vi.fn(),
         setInputDevice: vi.fn(),
+        stopWork: vi.fn(),
         releaseScreenControl: vi.fn(),
       };
       opened.push({ session, options });

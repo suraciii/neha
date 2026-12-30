@@ -126,6 +126,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private String voiceCallOrigin;
     /** The live voice conversation the page reported, and what onPause defers for it. */
     private final VoiceCallLifecycle voiceCall = new VoiceCallLifecycle();
+    private final VoiceCallService.HangUpListener voiceCallHangUpListener = this::hangUpVoiceCall;
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -150,6 +151,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         registerPlugin(NehaSpacePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        VoiceCallService.setHangUpListener(voiceCallHangUpListener);
 
         deepLinks = new DeepLinkCoordinator(this);
         fileChooser = new FileChooserCoordinator(this);
@@ -282,6 +284,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         dismissErrorDialog();
         removeExportListener();
         removeVoiceCallListener();
+        VoiceCallService.clearHangUpListener(voiceCallHangUpListener);
         VoiceCallService.stop();
         if (directDownload != null) {
             directDownload.shutdown();
@@ -1010,7 +1013,6 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         final String dataString;
         final String mimeType;
         final String sharedText;
-        final boolean voiceCallHangUp;
         try {
             pushOrigin = intent.getStringExtra(PushNotifications.EXTRA_PUSH_ORIGIN);
             pushPath = intent.getStringExtra(PushNotifications.EXTRA_PUSH_PATH);
@@ -1020,18 +1022,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             sharedText = (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType))
                 ? intent.getStringExtra(Intent.EXTRA_TEXT)
                 : null;
-            voiceCallHangUp = VoiceCallService.isHangUp(intent);
         } catch (RuntimeException ignored) {
             // Defend against BadParcelableException or poisoned extras from external intents.
             return false;
-        }
-
-        // 0. The voice call notification's Hang up action, recognised by its
-        //    process-private token. A cold start still opens the saved Space
-        //    below, as any other launch would.
-        if (voiceCallHangUp) {
-            intent.removeExtra(VoiceCallService.EXTRA_HANG_UP);
-            hangUpVoiceCall();
         }
 
         // 1. UnifiedPush notification tap (internal extras; only trusted for saved Spaces).

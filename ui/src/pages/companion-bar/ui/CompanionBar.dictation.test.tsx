@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/desktop";
@@ -6,7 +7,9 @@ import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/
 const recorderState = vi.hoisted(() => ({
   createCalls: 0,
   cancelCalls: 0,
+  stopCalls: 0,
   startError: null as Error | null,
+  lastOnLevel: null as ((level: number) => void) | null,
   nextTake: {
     blob: new Blob(["opus-bytes"], { type: "audio/webm" }),
     durationMs: 1200,
@@ -21,13 +24,17 @@ vi.mock("@/shared/dictation", async (importOriginal) => {
     ...actual,
     openDictationAudioContext: () => null,
     closeDictationAudioContext: () => {},
-    createDictationRecorder: () => {
+    createDictationRecorder: (options: { onLevel?: (level: number) => void } | undefined) => {
       recorderState.createCalls += 1;
+      recorderState.lastOnLevel = options?.onLevel ?? null;
       return {
         start: async () => {
           if (recorderState.startError !== null) throw recorderState.startError;
         },
-        stop: async () => recorderState.nextTake,
+        stop: async () => {
+          recorderState.stopCalls += 1;
+          return recorderState.nextTake;
+        },
         cancel: async () => {
           recorderState.cancelCalls += 1;
         },
@@ -79,7 +86,9 @@ afterEach(() => {
   cleanup();
   recorderState.createCalls = 0;
   recorderState.cancelCalls = 0;
+  recorderState.stopCalls = 0;
   recorderState.startError = null;
+  recorderState.lastOnLevel = null;
   recorderState.nextTake = {
     blob: new Blob(["opus-bytes"], { type: "audio/webm" }),
     durationMs: 1200,
@@ -350,6 +359,107 @@ describe("CompanionBar in-bar dictation", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(recorderState.createCalls).toBe(createsBeforeQuickRelease);
     expect(second.queryByRole("button", { name: "Finish voice input" })).toBeNull();
+  });
+
+  it("finishes and transcribes a held recording on blur when speech was heard", async () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true });
+    await view.findByRole("button", { name: "Finish voice input" });
+    recorderState.lastOnLevel?.(0.2);
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(recorderState.stopCalls).toBe(1));
+    expect(recorderState.cancelCalls).toBe(0);
+    await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
+  });
+
+  it("disables in-bar dictation during a live call and retires a recording that was already running", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners = new Set<(state: CompanionState) => void>();
+    const push = (next: CompanionState) => {
+      for (const fn of listeners) fn(next);
+    };
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true });
+    await view.findByRole("button", { name: "Finish voice input" });
+    expect(recorderState.createCalls).toBe(1);
+
+    // A call starts elsewhere; the in-bar recording retires and the microphone
+    // control becomes disabled with an accessible explanation.
+    push(
+      baseState({
+        voice: {
+          active: true,
+          botId: "b1",
+          botName: "Grader",
+          phase: "listening",
+          muted: false,
+          canVoice: true,
+          canDictate: true,
+        },
+      }),
+    );
+    await waitFor(() => expect(recorderState.cancelCalls).toBe(1));
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Finish voice input" })).toBeNull(),
+    );
+    const mic = view.getByRole<HTMLButtonElement>("button", { name: "Voice input" });
+    expect(mic.disabled).toBe(true);
+    const describedBy = mic.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toContain(
+      "Voice input is unavailable during a call.",
+    );
+
+    const barInput = view.getByRole("textbox") as HTMLTextAreaElement;
+    const startsBeforeShortcut = actions.filter(
+      (action) => action.type === "setBarDictating" && action.active === true,
+    ).length;
+    const shortcut = new KeyboardEvent("keydown", {
+      key: "d",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    flush(() => barInput.dispatchEvent(shortcut));
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(recorderState.createCalls).toBe(1);
+    expect(
+      actions.filter((action) => action.type === "setBarDictating" && action.active === true),
+    ).toHaveLength(startsBeforeShortcut);
   });
 
   it("keeps the permission failure notice when a held shortcut is released", async () => {

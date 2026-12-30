@@ -38,6 +38,7 @@ export type VoiceDockSession = Pick<
   | "setMuted"
   | "setInputDevice"
   | "hangUp"
+  | "stopWork"
   | "releaseScreenControl"
 >;
 
@@ -281,6 +282,8 @@ export default function VoiceDock(props: VoiceDockProps) {
   const pausedWait = () => props.waiting !== null && props.waiting.kind !== "question";
   const questionWait = () => props.waiting?.kind === "question";
   const controlsDisabled = () => ended();
+  const stopWorkVisible = () =>
+    !ended() && (props.phase === "thinking" || props.phase === "working");
   const answerAloud = () => questionWait() && props.canAnswerAloud !== false;
   const talkDisabled = () =>
     props.muted ||
@@ -739,6 +742,16 @@ export default function VoiceDock(props: VoiceDockProps) {
                 )}
               </For>
             </MenuPanel>
+          </Show>
+          <Show when={stopWorkVisible()}>
+            <Button
+              variant="quiet"
+              size="sm"
+              class="voice-dock__stop"
+              onClick={() => props.session.stopWork()}
+            >
+              {t("chatActions.voiceDock.stop")}
+            </Button>
           </Show>
           <VoiceDockButton
             class="voice-dock__control voice-dock__keyboard"

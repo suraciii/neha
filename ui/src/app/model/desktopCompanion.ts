@@ -3,7 +3,7 @@
 // sent from the companion enters the Bot's real Chat via `message_send`, and
 // its live reply stream is projected back to the companion bar.
 
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ChatState, liveActionSummary } from "@/pages/chat";
 import type { Chat, Commands, InFlightMode, RecordEvent, VoiceModelOption } from "@/shared/api";
 import {
@@ -40,6 +40,11 @@ import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
 const MAX_COMPANION_HISTORY = 3;
+// The Companion may ask to start voice before the newly opened Chat's Composer
+// has mounted. Re-dispatch the start event until it acknowledges, bounded so a
+// Space without a listening Composer never retries forever.
+const COMPANION_START_RETRY_MS = 20;
+const COMPANION_START_TIMEOUT_MS = 500;
 
 export interface DesktopCompanionDeps {
   commands: Commands;
@@ -188,6 +193,46 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let sessionToken = {};
   let dictationSeq = 0;
   let dictationAbortController: AbortController | null = null;
+  const pendingCompanionStarts = new Set<() => void>();
+  onCleanup(() => {
+    for (const cancel of pendingCompanionStarts) cancel();
+    pendingCompanionStarts.clear();
+  });
+
+  function dispatchCompanionStart(eventName: string, botId: string): void {
+    let settled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cancel = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      settled = true;
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      pendingCompanionStarts.delete(cancel);
+    };
+    pendingCompanionStarts.add(cancel);
+    const attempt = () => {
+      if (settled) return;
+      attempts += 1;
+      window.dispatchEvent(new CustomEvent(eventName, { detail: { botId, onHandled: finish } }));
+      if (settled) return;
+      if (attempts * COMPANION_START_RETRY_MS >= COMPANION_START_TIMEOUT_MS) {
+        finish();
+        return;
+      }
+      timer = setTimeout(attempt, COMPANION_START_RETRY_MS);
+    };
+    attempt();
+  }
 
   function findChatForBot(botId: string): Chat | null {
     return deps.chatState.chats.find((chat) => chat.bot === botId) ?? null;
@@ -763,9 +808,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       void (async () => {
         const chat = await ensureChatForBot(command.botId);
         if (chat) await deps.openChat(chat, null);
-        // Let Solid mount the newly selected Chat's Composer before firing.
-        await Promise.resolve();
-        window.dispatchEvent(new CustomEvent(eventName, { detail: { botId: command.botId } }));
+        if (deps.shellState.account === null) return;
+        dispatchCompanionStart(eventName, command.botId);
       })();
       return;
     }
@@ -797,7 +841,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       awaitingRunId = false;
       pendingRunEvents = [];
       lastPromptSummary = "";
+      for (const cancel of pendingCompanionStarts) cancel();
+      pendingCompanionStarts.clear();
       abortActiveDictation();
+      stopVoiceSession();
       clearVoiceCallFailure();
       setReply(null);
       setHistory([]);

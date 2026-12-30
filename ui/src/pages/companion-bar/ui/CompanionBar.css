@@ -295,8 +295,13 @@
     white-space: nowrap;
   }
 
-  .companion-bar__call-phase {
+  .companion-bar__call-phase,
+  .companion-bar__call-space {
     color: var(--ink-3);
+  }
+
+  .companion-bar__call-space {
+    overflow-wrap: anywhere;
   }
 
   .companion-bar__call-actions {

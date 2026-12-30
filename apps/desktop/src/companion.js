@@ -80,6 +80,11 @@ const VALID_REPLY_STATUSES = new Set([
 const VALID_PENDING_KINDS = new Set(["approval", "question", "credential", "control_request"]);
 
 /**
+ * @typedef {{ active: boolean, botId: string | null, phase: string, muted: boolean, canVoice: boolean, canDictate: boolean }} CompanionVoiceFields
+ * @typedef {CompanionVoiceFields & { botName: string | null, spaceKey: string | null, spaceLabel: string }} CompanionVoiceCard
+ */
+
+/**
  * Whether this platform and launch mode run the desktop companion surface.
  *
  * Matches the tray/keepalive boundary in specs/client/desktop.md: macOS and
@@ -519,6 +524,9 @@ function createCompanionShell({ ctx, electron, lib }) {
   ctx.voiceSleepBlocker = voiceSleepBlocker;
   /** Spaces whose hidden view this shell keeps unthrottled for a live call. */
   const voiceKeepAliveSpaces = new Set();
+  /** The one Space the shell treats as holding the live voice call. */
+  /** @type {string | null} */
+  let voiceOwnerKey = null;
 
   function clearBarSubmitting() {
     if (barSubmitting === null) return false;
@@ -592,7 +600,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     return (
       !barPinned &&
       !picker.isActive() &&
-      activeSnapshot().voice?.active !== true &&
+      !activeVoiceCallState().active &&
       !hasActiveContextOrWork()
     );
   }
@@ -667,43 +675,38 @@ function createCompanionShell({ ctx, electron, lib }) {
   let lastTrayVoiceCallKey = "";
 
   /**
-   * Picks the live voice conversation to surface in the tray and to hang up:
-   * the active Space if it holds one, otherwise the first Space that does.
-   * @returns {{ active: boolean, spaceKey: string | null, botId: string | null, botName: string | null, phase: string, muted: boolean }}
+   * Picks the single live voice conversation to surface in the tray, the
+   * Companion Bar, and mute/hang-up routing. The most recently started call
+   * owns the microphone; preempted Spaces are stopped immediately.
+   * @returns {{ active: boolean, spaceKey: string | null, spaceLabel: string, botId: string | null, botName: string | null, phase: string, muted: boolean }}
    */
   function activeVoiceCallState() {
-    const preferred = activeSpaceKey();
-    const keys = [];
-    if (preferred) keys.push(preferred);
-    for (const key of snapshots.keys()) {
-      if (key !== preferred) keys.push(key);
-    }
-    for (const key of keys) {
-      const entry = ctx.spaces.get(key);
-      if (!entry?.view || entry.view.webContents?.isDestroyed?.()) continue;
-      const snapshot = snapshots.get(key);
-      if (!snapshot) continue;
-      const voice = snapshot.voice;
-      if (voice?.active !== true) continue;
-      const bot = voice.botId
-        ? (snapshot.bots.find((entry) => entry.id === voice.botId) ?? null)
-        : null;
+    const key = liveVoiceSpaceKeys()[0] ?? null;
+    if (key === null) {
       return {
-        active: true,
-        spaceKey: key,
-        botId: voice.botId ?? null,
-        botName: bot?.name ?? null,
-        phase: voice.phase,
-        muted: voice.muted === true,
+        active: false,
+        spaceKey: null,
+        spaceLabel: "",
+        botId: null,
+        botName: null,
+        phase: "idle",
+        muted: false,
       };
     }
+    const snapshot = snapshots.get(key);
+    const voice = snapshot?.voice ?? null;
+    const bot =
+      voice?.botId && snapshot
+        ? (snapshot.bots.find((entry) => entry.id === voice.botId) ?? null)
+        : null;
     return {
-      active: false,
-      spaceKey: null,
-      botId: null,
-      botName: null,
-      phase: "idle",
-      muted: false,
+      active: true,
+      spaceKey: key,
+      spaceLabel: ctx.labelFor(key),
+      botId: voice?.botId ?? null,
+      botName: bot?.name ?? null,
+      phase: voice?.phase ?? "idle",
+      muted: voice?.muted === true,
     };
   }
 
@@ -719,18 +722,17 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   /**
-   * The Spaces whose live views are currently running a voice call.
+   * The Space whose live view is running the shell's single active voice
+   * call. A preempted Space is excluded as soon as stopVoice is dispatched.
    * @returns {string[]}
    */
   function liveVoiceSpaceKeys() {
-    const keys = [];
-    for (const [key, snapshot] of snapshots) {
-      if (snapshot.voice?.active !== true) continue;
-      const entry = ctx.spaces.get(key);
-      if (!entry?.view || entry.view.webContents?.isDestroyed?.()) continue;
-      keys.push(key);
-    }
-    return keys;
+    if (voiceOwnerKey === null) return [];
+    const entry = ctx.spaces.get(voiceOwnerKey);
+    if (!entry?.view || entry.view.webContents?.isDestroyed?.()) return [];
+    const snapshot = snapshots.get(voiceOwnerKey);
+    if (snapshot?.voice?.active !== true) return [];
+    return [voiceOwnerKey];
   }
 
   /**
@@ -791,6 +793,28 @@ function createCompanionShell({ ctx, electron, lib }) {
       activeKey: key,
       localLabel: desktopMessages(ctx.effectiveLocale()).menuThisComputer,
     });
+    const call = activeVoiceCallState();
+    /** @type {CompanionVoiceFields | CompanionVoiceCard | null} */
+    let voice = snapshot.voice;
+    if (call.active) {
+      // Keep the call that owns the microphone visible from every Space: the
+      // card carries its Space name and keeps this Space's voice capabilities.
+      voice = {
+        active: true,
+        botId: call.botId,
+        phase: call.phase,
+        muted: call.muted,
+        canVoice: snapshot.voice?.canVoice === true,
+        canDictate: snapshot.voice?.canDictate === true,
+        botName: call.botName,
+        spaceKey: call.spaceKey,
+        spaceLabel: call.spaceLabel,
+      };
+    } else if (voice?.active === true) {
+      // A preempted Space may report its old active snapshot briefly after the
+      // shell stopped it; never resurface it as the live call.
+      voice = { ...voice, active: false, phase: "idle" };
+    }
     return {
       activeSpaceKey: key,
       spaceLabel: key ? ctx.labelFor(key) : "",
@@ -810,7 +834,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       reply: visibleReplyFor(snapshot),
       history: (snapshot.history ?? []).filter((turn) => turn.botId === activeBotId),
       dictation: snapshot.dictation ?? null,
-      voice: snapshot.voice,
+      voice,
       ...picker.stateView(),
       settings: companionSettingsView(),
       platform: process.platform,
@@ -866,6 +890,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   function forgetCompanionSnapshot(spaceKey) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
     const removed = snapshots.delete(spaceKey);
+    if (voiceOwnerKey === spaceKey) voiceOwnerKey = null;
     const cleared = barSubmitting?.spaceKey === spaceKey ? clearBarSubmitting() : false;
     if (removed || cleared) {
       broadcastCompanionState();
@@ -1561,8 +1586,29 @@ function createCompanionShell({ ctx, electron, lib }) {
    */
   function updateCompanionSnapshot(spaceKey, rawSnapshot) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
+    const callBefore = activeVoiceCallState();
+    const previous = snapshots.get(spaceKey);
+    const wasActive = previous?.voice?.active === true;
     const clean = sanitizeCompanionSnapshot(rawSnapshot);
     snapshots.set(spaceKey, clean);
+    const nowActive = clean.voice?.active === true;
+    if (nowActive) {
+      if (!wasActive) {
+        if (voiceOwnerKey !== spaceKey) {
+          // A call started from the Space page itself (not through the Bar)
+          // takes ownership; the previous owner is stopped first.
+          stopOtherVoiceSpaces(spaceKey);
+          voiceOwnerKey = spaceKey;
+        }
+      } else if (voiceOwnerKey === null) {
+        // The owner's snapshot was forgotten while this Space kept reporting a
+        // live call; adopt it instead of hiding a microphone in use.
+        stopOtherVoiceSpaces(spaceKey);
+        voiceOwnerKey = spaceKey;
+      }
+    } else if (voiceOwnerKey === spaceKey) {
+      voiceOwnerKey = null;
+    }
     if (barSubmitting !== null && barSubmitting.spaceKey === spaceKey) {
       const matchedRequest = clean.reply?.requestId === barSubmitting.requestId;
       const supersededByDifferentReply =
@@ -1582,7 +1628,15 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     syncTrayVoiceCall();
     syncVoiceKeepAlive();
-    if (spaceKey === activeSpaceKey()) {
+    const callAfter = activeVoiceCallState();
+    const callChanged =
+      callBefore.active !== callAfter.active ||
+      callBefore.spaceKey !== callAfter.spaceKey ||
+      callBefore.botId !== callAfter.botId ||
+      callBefore.botName !== callAfter.botName ||
+      callBefore.phase !== callAfter.phase ||
+      callBefore.muted !== callAfter.muted;
+    if (spaceKey === activeSpaceKey() || callChanged) {
       broadcastCompanionState();
     }
   }
@@ -1605,6 +1659,30 @@ function createCompanionShell({ ctx, electron, lib }) {
     return dispatchToSpace(activeSpaceKey(), command);
   }
 
+  /**
+   * @param {string | null} spaceKey
+   * @returns {boolean}
+   */
+  function stopVoiceInSpace(spaceKey) {
+    if (spaceKey === null) return false;
+    const snapshot = snapshots.get(spaceKey);
+    if (snapshot?.voice?.active !== true) return false;
+    return dispatchToSpace(spaceKey, { type: "stopVoice" });
+  }
+
+  /**
+   * Stops every other Space that still reports a live call. The caller then
+   * moves ownership to the new call and releases the preempted keep-alive.
+   * @param {string | null} keepKey
+   */
+  function stopOtherVoiceSpaces(keepKey) {
+    for (const [spaceKey, snapshot] of snapshots) {
+      if (spaceKey === keepKey) continue;
+      if (snapshot.voice?.active !== true) continue;
+      stopVoiceInSpace(spaceKey);
+    }
+  }
+
   /** @param {string} botId */
   function startVoiceInActiveSpace(botId) {
     const targetKey = activeSpaceKey();
@@ -1612,12 +1690,14 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (!entry?.view || entry.view.webContents?.isDestroyed?.()) {
       return false;
     }
-    for (const spaceKey of liveVoiceSpaceKeys()) {
-      if (spaceKey !== targetKey) {
-        dispatchToSpace(spaceKey, { type: "stopVoice" });
-      }
-    }
-    return dispatchToSpace(targetKey, { type: "startVoice", botId });
+    // Only one call may hold the microphone: stop any other Space first and
+    // release its background keep-alive before the new call starts.
+    stopOtherVoiceSpaces(targetKey);
+    voiceOwnerKey = targetKey;
+    syncVoiceKeepAlive();
+    const sent = dispatchToSpace(targetKey, { type: "startVoice", botId });
+    broadcastCompanionState();
+    return sent;
   }
 
   function openOrbContextMenu() {
@@ -2210,6 +2290,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @param {{ force?: boolean }} [options] */
   function destroyCompanion({ force = false } = {}) {
     removeDisplayListeners();
+    voiceOwnerKey = null;
     releaseVoiceKeepAlive();
     setBarDodging(false);
     barDragGrab = null;

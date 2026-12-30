@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ChatState, emptyChatState } from "@/pages/chat";
 import type { Commands } from "@/shared/api";
-import type { CompanionSnapshotPayload } from "@/shared/desktop";
+import { COMPANION_START_VOICE_EVENT, type CompanionSnapshotPayload } from "@/shared/desktop";
 import { parseScreenContextMessage } from "@/shared/lib/format";
 import { formatCompanionContextsPrompt, installDesktopCompanion } from "./desktopCompanion";
 import { emptyShellState, type ShellState } from "./store";
@@ -1815,6 +1815,156 @@ describe("desktop companion voice state and stopVoice", () => {
     }
   });
 
+  it("waits for the newly opened Chat's Composer to mount before firing startVoice", async () => {
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn(() => Promise.resolve({ ok: true })),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const commands = {
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+      connectionRevision: () => 0,
+      command: vi.fn(async () => ({})),
+    } as unknown as Commands;
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      featureFlags: { voice_realtime: true },
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+    const openChat = vi.fn(async () => {});
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat,
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+    const events: Array<{ botId?: string }> = [];
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
+      events.push(detail);
+      detail?.onHandled?.();
+    };
+    try {
+      flush();
+      relay.send?.({ type: "startVoice", botId: "b1" });
+      // The first dispatch happens before the newly opened Composer's listener
+      // exists; the bounded retry delivers it once the listener mounts.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      window.addEventListener(COMPANION_START_VOICE_EVENT, listener);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(openChat).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.botId).toBe("b1");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(events).toHaveLength(1);
+    } finally {
+      window.removeEventListener(COMPANION_START_VOICE_EVENT, listener);
+      dispose();
+    }
+  });
+
+  it("bounds the startVoice readiness wait when no Composer acknowledges", async () => {
+    vi.useFakeTimers();
+    try {
+      const relay: { send: ((command: unknown) => void) | null } = { send: null };
+      Object.defineProperty(window, "nehaDesktop", {
+        configurable: true,
+        value: {
+          openSpaces: vi.fn(),
+          reportCompanionSnapshot: vi.fn(() => Promise.resolve({ ok: true })),
+          onCompanionCommand: (cb: (command: unknown) => void) => {
+            relay.send = cb;
+            return () => {
+              relay.send = null;
+            };
+          },
+        },
+      });
+      const commands = {
+        supportsVoiceInput: () => true,
+        supportsVoiceSession: () => true,
+        connectionRevision: () => 0,
+        command: vi.fn(async () => ({})),
+      } as unknown as Commands;
+      const [chatState] = createStore<ChatState>({
+        ...emptyChatState(),
+        bots: [
+          { id: "b1", name: "Grader", primary: true, chat: "c1" },
+        ] as unknown as ChatState["bots"],
+        chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+      });
+      const [shellState] = createStore<ShellState>({
+        ...emptyShellState(),
+        featureFlags: { voice_realtime: true },
+        account: {
+          id: "u1",
+          display_name: "Teacher",
+          is_admin: true,
+          role: "owner",
+          created: 0,
+        } as unknown as NonNullable<ShellState["account"]>,
+      });
+      const dispose = createRoot((disposeRoot) => {
+        installDesktopCompanion({
+          commands,
+          chatState,
+          shellState,
+          inFlightMode: () => "queue",
+          openChat: async () => {},
+          openCompanionSettings: () => {},
+        });
+        return disposeRoot;
+      });
+      const dispatch = vi.spyOn(window, "dispatchEvent");
+      try {
+        flush();
+        relay.send?.({ type: "startVoice", botId: "b1" });
+        await vi.advanceTimersByTimeAsync(700);
+        const attempts = () =>
+          dispatch.mock.calls.filter(
+            ([event]) => (event as Event).type === COMPANION_START_VOICE_EVENT,
+          ).length;
+        const seen = attempts();
+        expect(seen).toBeGreaterThan(1);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(attempts()).toBe(seen);
+      } finally {
+        dispatch.mockRestore();
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("clears a sticky failed voice call summary on clearHistory and sign-out", () => {
     const received: CompanionSnapshotPayload[] = [];
     const relay: { send: ((command: unknown) => void) | null } = { send: null };
@@ -1841,6 +1991,10 @@ describe("desktop companion voice state and stopVoice", () => {
       chatId: null,
     });
     voiceTest.read = call;
+    let stops = 0;
+    voiceTest.stopVoice = () => {
+      stops += 1;
+    };
     let clears = 0;
     voiceTest.clearVoiceFailure = () => {
       clears += 1;
@@ -1905,6 +2059,7 @@ describe("desktop companion voice state and stopVoice", () => {
       });
       flush();
       expect(clears).toBe(2);
+      expect(stops).toBe(1);
       expect(call().phase).toBe("idle");
       expect(received.at(-1)?.signedIn).toBe(false);
     } finally {

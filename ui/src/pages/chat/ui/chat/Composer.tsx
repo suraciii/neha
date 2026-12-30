@@ -24,6 +24,7 @@ import {
   dictationVoiceChoice,
   formatDictationTime,
   insertDictationText,
+  SILENCE_PEAK_THRESHOLD,
   speechVoiceChoice,
   type VoiceSessionMode,
   voiceSessionMode,
@@ -284,6 +285,7 @@ export default function Composer(props: ComposerProps) {
   // A Cmd/Ctrl+D press is held until the D key comes up; releasing it ends
   // the same recording, so one press never leaves the microphone running.
   let dictationHold = false;
+  let dictationHeardSpeech = false;
   let suppressClick = false;
   let suppressClickTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -481,23 +483,11 @@ export default function Composer(props: ComposerProps) {
         },
         onReady: (ready) => {
           if (gone()) return;
-          untrack(() => {
-            setVoiceEngine(ready.engine);
-            if (ready.engine !== "native") {
-              setVoiceScreenControlled(false);
-              screenOpenRequested = false;
-            }
-          });
+          untrack(() => setVoiceEngine(ready.engine));
         },
         onEngineChanged: (change) => {
           if (gone()) return;
-          untrack(() => {
-            setVoiceEngine(change.engine);
-            if (change.engine !== "native") {
-              setVoiceScreenControlled(false);
-              screenOpenRequested = false;
-            }
-          });
+          untrack(() => setVoiceEngine(change.engine));
         },
         onScreenControl: (control) => {
           if (gone()) return;
@@ -629,6 +619,19 @@ export default function Composer(props: ComposerProps) {
     chatId: () => view.team.chat()?.id ?? view.team.bot()?.chat ?? undefined,
     onInsert: insertDictated,
   });
+
+  createEffect(
+    () => ({ phase: dictation.phase(), level: dictation.level() }),
+    ({ phase, level }) => {
+      if (phase === "idle" || phase === "failed" || phase === "starting") {
+        dictationHeardSpeech = false;
+        return;
+      }
+      if (phase === "recording" && level >= SILENCE_PEAK_THRESHOLD) {
+        dictationHeardSpeech = true;
+      }
+    },
+  );
 
   const dictating = () => {
     const current = dictation.phase();
@@ -795,11 +798,26 @@ export default function Composer(props: ComposerProps) {
     endDictationHold();
   }
 
+  function onShortcutKeyDown(event: KeyboardEvent) {
+    if (!dictationHold) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {
+      event.preventDefault();
+    }
+  }
+
   function onShortcutBlur() {
     if (!dictationHold) return;
     dictationHold = false;
     clearPress();
-    void dictation.cancel();
+    const current = dictation.phase();
+    if (current === "transcribing") return;
+    if (current === "recording" && (dictationHeardSpeech || dictation.partial().trim() !== "")) {
+      // The reader already said something before focus moved: finish and
+      // submit the take instead of discarding it.
+      void dictation.stop();
+    } else {
+      void dictation.cancel();
+    }
   }
 
   function onInputKeyDown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
@@ -848,22 +866,25 @@ export default function Composer(props: ComposerProps) {
     void dictation.cancel();
   };
   const onCompanionStartVoice = (event: Event) => {
-    const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
-    if (botId && view.team.bot()?.id !== botId) return;
+    const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
+    if (detail?.botId && view.team.bot()?.id !== detail.botId) return;
     openVoiceDock();
+    detail?.onHandled?.();
   };
   const onCompanionStartDictation = (event: Event) => {
-    const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
-    if (botId && view.team.bot()?.id !== botId) return;
+    const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
+    if (detail?.botId && view.team.bot()?.id !== detail.botId) return;
     if (!micDisabled() && voiceSupported() && !dictating()) {
       void dictation.start();
     }
+    detail?.onHandled?.();
   };
   const onVisibilityChange = () => {
     if (document.hidden) onWindowHidden();
   };
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("neha:window-hidden", onWindowHidden);
+  window.addEventListener("keydown", onShortcutKeyDown);
   window.addEventListener("keyup", onShortcutKeyUp);
   window.addEventListener("blur", onShortcutBlur);
   window.addEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
@@ -912,23 +933,6 @@ export default function Composer(props: ComposerProps) {
       if (!available) untrack(() => stopVoiceDock());
     },
   );
-  // Screen control belongs to the native engine and its Labs flag: a fallback
-  // or a retired flag clears the controlled prompt even before the next frame.
-  createEffect(
-    () => ({ engine: voiceDockEngine(), live: voiceLiveTalker() }),
-    (next, previous) => {
-      if (previous === undefined) return;
-      if (
-        (previous.live && !next.live) ||
-        (previous.engine === "native" && next.engine !== "native")
-      ) {
-        untrack(() => {
-          setVoiceScreenControlled(false);
-          screenOpenRequested = false;
-        });
-      }
-    },
-  );
   let wasRetiring: boolean | undefined;
   createEffect(
     () => view.chrome.retiring() === true,
@@ -953,6 +957,7 @@ export default function Composer(props: ComposerProps) {
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("neha:window-hidden", onWindowHidden);
+    window.removeEventListener("keydown", onShortcutKeyDown);
     window.removeEventListener("keyup", onShortcutKeyUp);
     window.removeEventListener("blur", onShortcutBlur);
     window.removeEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
@@ -1845,6 +1850,14 @@ export default function Composer(props: ComposerProps) {
                     aria-activedescendant={composer.activeMentionOptionId()}
                     onFocus={() => {
                       inputTouched = true;
+                    }}
+                    onCompositionStart={() => {
+                      composing = true;
+                      props.onComposingChange?.(true);
+                    }}
+                    onCompositionEnd={() => {
+                      composing = false;
+                      props.onComposingChange?.(false);
                     }}
                     onInput={(event) => {
                       inputTouched = true;

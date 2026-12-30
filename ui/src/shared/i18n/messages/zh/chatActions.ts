@@ -75,6 +75,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.openTitle": "开始语音对话，说完就会发送",
   "chatActions.voiceDock.close": "关闭语音对话",
   "chatActions.voiceDock.hangup": "挂断",
+  "chatActions.voiceDock.stop": "停止",
   "chatActions.voiceDock.mute": "麦克风静音",
   "chatActions.voiceDock.unmute": "取消静音",
   "chatActions.voiceDock.microphone": "选择麦克风",

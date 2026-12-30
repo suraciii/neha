@@ -8,6 +8,7 @@ import {
   setDictationVoiceChoice,
 } from "@/shared/dictation";
 import { ApiError, api, type VoiceModelOption } from "@/shared/http";
+import { claimAudioChannel } from "./coordinator";
 import {
   createStreamingDictation,
   type StreamingDictationOutcome,
@@ -150,9 +151,23 @@ export function createDictation(options: DictationOptions): DictationController 
       activeDictations.delete(activeToken);
     }
   };
+  let releaseAudioChannel: (() => void) | null = null;
+  const releaseDictationChannel = () => {
+    releaseAudioChannel?.();
+    releaseAudioChannel = null;
+  };
+  const claimDictationChannel = () => {
+    releaseDictationChannel();
+    releaseAudioChannel = claimAudioChannel("dictation", () => {
+      // Read-aloud, a file player, or a live call took the audio channel:
+      // discard this dictation instead of recording or transcribing alongside.
+      void cancel();
+    });
+  };
   const setPhase = (next: DictationPhase) => {
     currentPhase = next;
     setPhaseSignal(next);
+    if (next === "idle" || next === "failed") releaseDictationChannel();
     syncActive();
   };
   const setPending = (next: PendingTake | null) => {
@@ -407,6 +422,9 @@ export function createDictation(options: DictationOptions): DictationController 
       return;
     }
 
+    // Claiming the channel silences read-aloud and file audio before the
+    // microphone opens; another channel claiming later cancels this visit.
+    claimDictationChannel();
     // Priming happens synchronously in the gesture stack, before the config
     // read or any permission prompt can let the autoplay gesture expire.
     primedAudioContext = openDictationAudioContext();
@@ -464,6 +482,35 @@ export function createDictation(options: DictationOptions): DictationController 
         onPcm: (pcm) => {
           if (!isCurrent(activeGeneration) || phase() !== "recording") return;
           streaming?.sendPcm(pcm);
+        },
+        onInterrupted: (failure) => {
+          if (!isCurrent(activeGeneration) || recorder !== activeRecorder) return;
+          if (phase() !== "recording") return;
+          if (failure === null) {
+            // The microphone track ended (for example it was unplugged):
+            // finish the take through the normal stop path so usable speech
+            // still transcribes and a silent take gets its calm notice.
+            void stop();
+            return;
+          }
+          void (async () => {
+            if (recorder === activeRecorder) recorder = null;
+            clearElapsedTimer();
+            stopStreaming(false);
+            selectedProvider = undefined;
+            selectedModel = undefined;
+            setPartialSignal("");
+            setLevel(0);
+            setLocked(false);
+            setPhase("failed");
+            setFailure({ kind: "recording", retryable: true });
+            notify("notice");
+            try {
+              await activeRecorder.cancel();
+            } catch {
+              // Releasing an interrupted recorder is best effort.
+            }
+          })();
         },
       });
     } catch {
@@ -658,6 +705,7 @@ export function createDictation(options: DictationOptions): DictationController 
     if (disposed) return;
     disposed = true;
     activeDictations.delete(activeToken);
+    releaseDictationChannel();
     generation += 1;
     clearElapsedTimer();
     pendingStop = false;
