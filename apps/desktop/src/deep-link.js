@@ -94,6 +94,14 @@ module.exports = function createDeepLink({ ctx, electron, lib }) {
       origin = selection.originKey(ctx.localOrigin ?? ctx.localUrl ?? "");
     } catch (error) {
       ctx.log("the Local Space could not open in the browser:", ctx.navigationError(error));
+      if (
+        /** @type {{ spaceRefused?: unknown }} */ (error)?.spaceRefused === true ||
+        ctx.localSpaceRecovery?.spaceRefused === true
+      ) {
+        ctx.showMainWindow();
+        await ctx.showLocalRecovery();
+        return { ok: false, spaceRefused: true };
+      }
       return { ok: false, message: copy.openInBrowserStartFailed };
     }
     if (origin === null) {
@@ -233,7 +241,9 @@ module.exports = function createDeepLink({ ctx, electron, lib }) {
     void Promise.resolve()
       .then(() => ctx.openLocalSpaceInBrowser())
       .then((result) => {
-        if (result?.ok === false) reportOpenInBrowserFailure(result);
+        if (result?.ok === false && result.spaceRefused !== true) {
+          reportOpenInBrowserFailure(result);
+        }
       })
       .catch((error) => {
         ctx.log("the Local Space could not open in the browser:", ctx.navigationError(error));

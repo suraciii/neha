@@ -2824,9 +2824,17 @@ function createWindows({ ctx, electron, lib }) {
     }
     const next = selection.nextAfterRemoval(ctx.model);
     if (next)
-      void ctx
-        .showSpace(next)
-        .catch((error) => ctx.logLoadError("cannot open that Space", next, error));
+      void ctx.showSpace(next).catch(async (error) => {
+        if (
+          next === selection.LOCAL_KEY &&
+          (error?.spaceRefused === true || ctx.localSpaceRecovery?.spaceRefused === true)
+        ) {
+          ctx.showMainWindow();
+          await ctx.showLocalRecovery();
+        } else {
+          ctx.logLoadError("cannot open that Space", next, error);
+        }
+      });
     else void ctx.showLauncher();
   }
 

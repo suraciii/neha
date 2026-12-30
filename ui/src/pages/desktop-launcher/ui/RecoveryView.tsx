@@ -12,6 +12,7 @@ import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import PageHeader from "@/shared/ui/PageHeader";
 import "./DesktopLauncher.css";
@@ -35,6 +36,7 @@ export default function RecoveryView() {
   const [pending, setPending] = createSignal<Pending>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [hasRemote, setHasRemote] = createSignal(false);
+  const [restoreArmed, setRestoreArmed] = createSignal(false);
   let focused = false;
   let disposed = false;
   let pollTimer: number | undefined;
@@ -43,6 +45,10 @@ export default function RecoveryView() {
   const backupAvailable = () => status()?.backupAvailable === true;
   const ready = () => status() !== null && status()?.refused === false;
   const restoreBlocked = () => status()?.hostBackupMissing === true;
+  const startFailed = () => status()?.error === "local_recovery.start_failed";
+  const installPending = () => status()?.error === "local_recovery.install_pending";
+  const canRestore = () =>
+    backupAvailable() && status()?.refused === true && !startFailed() && !installPending();
   const showSwitch = () =>
     typeof bridge?.errorOpenLauncher === "function" && (backupAvailable() ? hasRemote() : true);
   const shellError = () => {
@@ -134,6 +140,7 @@ export default function RecoveryView() {
       setActionError(t("desktop.recovery.failed"));
     } finally {
       setPending(null);
+      setRestoreArmed(false);
     }
   }
 
@@ -250,7 +257,7 @@ export default function RecoveryView() {
             </Show>
             <div class="recovery__actions">
               <Show
-                when={backupAvailable() && status()?.refused === true}
+                when={canRestore()}
                 fallback={
                   <Button
                     ref={focusPrimaryOnce}
@@ -263,17 +270,28 @@ export default function RecoveryView() {
                   </Button>
                 }
               >
-                <Button
-                  ref={focusPrimaryOnce}
-                  variant="primary"
-                  loading={pending() === "restore" || status()?.restoring === true}
+                <InlineConfirm
+                  armed={restoreArmed()}
+                  label={
+                    status()?.restoring === true
+                      ? t("desktop.recovery.restoring")
+                      : t("desktop.recovery.restore")
+                  }
+                  confirmLabel={
+                    pending() === "restore" || status()?.restoring === true
+                      ? t("desktop.recovery.restoring")
+                      : t("desktop.recovery.restoreConfirm")
+                  }
+                  hint={t("desktop.recovery.restoreHint")}
+                  tone="neutral"
+                  actionVariant="primary"
+                  actionRef={focusPrimaryOnce}
                   disabled={busy() || restoreBlocked()}
-                  onClick={() => void restore()}
-                >
-                  {status()?.restoring === true
-                    ? t("desktop.recovery.restoring")
-                    : t("desktop.recovery.restore")}
-                </Button>
+                  working={busy()}
+                  onArm={() => setRestoreArmed(true)}
+                  onCancel={() => setRestoreArmed(false)}
+                  onConfirm={restore}
+                />
               </Show>
               <Button
                 variant="quiet"

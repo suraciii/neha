@@ -238,3 +238,32 @@ test("a refused Local Space opens recovery instead of a blank launcher", async (
   assert.equal(answer.code, "local.start_failed");
   assert.deepEqual(calls, ["stop-controller", "stop-space", "recovery"]);
 });
+
+test("a recovery page retry keeps the refusal inline instead of reloading the page", async (t) => {
+  const main = createTestShell(t);
+  const handlers = register(main);
+  const recoveryPage = fakePage("neha://ui/desktop.html?recovery=1&locale=en-US", 41, 1);
+  main.ctx.launcherView = { webContents: recoveryPage.webContents };
+  const calls = [];
+  main.ctx.showLocalRecovery = () => calls.push("recovery");
+  main.ctx.showLauncher = () => calls.push("launcher");
+  main.ctx.stopController = async () => {
+    calls.push("stop-controller");
+  };
+  main.ctx.stopSpace = async () => {
+    calls.push("stop-space");
+  };
+  main.ctx.openLocalSpace = async () => {
+    main.ctx.localSpaceRecovery = {
+      spaceRefused: true,
+      spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      reason: "previous projection rebuild did not finish",
+    };
+    throw new Error("the local Space refused to open its saved data");
+  };
+
+  const answer = await handlers.get(CHANNELS.chooseLocal)(recoveryPage);
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, "local.start_failed");
+  assert.deepEqual(calls, ["stop-controller", "stop-space"]);
+});

@@ -570,3 +570,41 @@ test("a delayed older picker add cannot overwrite or cancel the newer browser wa
   assert.deepEqual(await ctx.waitRemoteLogin(), { status: "idle" });
   assert.deepEqual(added, []);
 });
+
+test("closing the picker onto a refused Local Space opens the recovery page", async (t) => {
+  const app = createTestShell(t);
+  const ctx = app.ctx;
+  const calls = [];
+  ctx.pickerOpen = true;
+  ctx.pickerView = { webContents: { isDestroyed: () => false } };
+  ctx.pickerGeneration = 0;
+  ctx.pickerAnchor = null;
+  ctx.activeKey = null;
+  ctx.rootActive = false;
+  ctx.errorTarget = null;
+  ctx.model = require("../src/selection").withLocal(require("../src/selection").emptyModel(), {
+    localComputer: false,
+  });
+  ctx.removeView = () => {};
+  ctx.showSpace = async (key) => {
+    calls.push(["space", key]);
+    ctx.localSpaceRecovery = {
+      spaceRefused: true,
+      spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      reason: "previous projection rebuild did not finish",
+    };
+    const error = new Error("the local Space refused to open its saved data");
+    error.spaceRefused = true;
+    throw error;
+  };
+  ctx.showMainWindow = () => calls.push("main");
+  ctx.showLocalRecovery = () => {
+    calls.push("recovery");
+    return Promise.resolve();
+  };
+
+  ctx.closePicker();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [["space", "local"], "main", "recovery"]);
+});

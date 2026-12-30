@@ -25,6 +25,8 @@ export default function InlineConfirm(props: {
   actionSize?: ButtonSize;
   /** Extra page-level class for the resting trigger, never a raw `btn--*` token. */
   actionClass?: string;
+  /** Receives the resting trigger, for a page whose primary action takes focus once. */
+  actionRef?: (element: HTMLButtonElement) => void;
   hiddenTrigger?: boolean;
   onArm: () => void;
   onCancel: () => void;
@@ -144,6 +146,7 @@ export default function InlineConfirm(props: {
         <Button
           ref={(element) => {
             trigger = element;
+            props.actionRef?.(element);
           }}
           variant={props.actionVariant}
           size={props.actionSize}

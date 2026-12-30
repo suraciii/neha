@@ -39,6 +39,18 @@ describe("desktop error messages", () => {
     expect(desktopErrorMessage(null, "spaces.add.failed")).toBe(t("spaces.add.failed"));
   });
 
+  it("leaves the context-dependent local start failure to the caller's copy", () => {
+    expect(desktopErrorMessage({ code: "local.start_failed" }, "desktop.error.local")).toBe(
+      t("desktop.error.local"),
+    );
+    expect(
+      desktopErrorMessage({ code: "local.start_failed" }, "desktop.recovery.retryFailed"),
+    ).toBe(t("desktop.recovery.retryFailed"));
+    expect(
+      desktopErrorMessage({ code: "local_recovery.install_pending" }, "desktop.recovery.failed"),
+    ).toBe(t("desktop.recovery.installPending"));
+  });
+
   it("treats prototype-member names as unknown codes on both sides", () => {
     for (const code of ["toString", "constructor", "__proto__", "hasOwnProperty"]) {
       expect(desktopErrorMessage({ code }, "spaces.add.failed")).toBe(t("spaces.add.failed"));

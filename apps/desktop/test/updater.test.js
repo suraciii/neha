@@ -587,6 +587,59 @@ test("update backup writes a manifest naming its files, data root, and versions"
   ]);
 });
 
+test("update backup skips Space import staging directories", async (t) => {
+  const h = harness(t, { cleanup: async () => {} });
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
+  const staging = path.join(h.spaceHome, "spaces", "space-1.import-abc123", "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.mkdirSync(staging, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "space database");
+  fs.writeFileSync(path.join(staging, "neha.sqlite3"), "half-imported database");
+
+  const { updater } = h.make("0.2.1");
+  await updater.check({ manual: true });
+  const answer = await updater.install();
+  assert.equal(answer.ok, true);
+  const backup = path.join(h.userData, "space-db-backup");
+  assert.deepEqual(fs.readdirSync(path.join(backup, "spaces")), ["space-1"]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(backup, "backup-meta.json"), "utf8"));
+  assert.deepEqual(manifest.files, ["spaces/space-1/neha.sqlite3"]);
+});
+
+test("an update skips the backup while a Local Space awaits recovery and keeps the healthy backup", async (t) => {
+  const h = harness(t, { cleanup: async () => {} });
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "refused live database");
+  const backup = path.join(h.userData, "space-db-backup");
+  const previous = path.join(h.userData, "space-db-backup.old");
+  fs.mkdirSync(backup, { recursive: true });
+  fs.mkdirSync(previous, { recursive: true });
+  fs.writeFileSync(path.join(backup, "healthy.sqlite3"), "healthy backup");
+  fs.writeFileSync(path.join(previous, "older.sqlite3"), "older backup");
+  const copies = [];
+  const trackedFs = {
+    ...fs,
+    copyFileSync(from, to) {
+      copies.push([String(from), String(to)]);
+      return fs.copyFileSync(from, to);
+    },
+  };
+  const { updater, fake } = h.make("0.2.1", {
+    deps: { fs: trackedFs, shouldBackupDatabase: () => false },
+  });
+  await updater.check({ manual: true });
+  const answer = await updater.install();
+  assert.equal(answer.ok, true);
+  assert.deepEqual(copies, []);
+  assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
+  assert.deepEqual(fs.readdirSync(backup), ["healthy.sqlite3"]);
+  assert.deepEqual(fs.readdirSync(previous), ["older.sqlite3"]);
+  assert.equal(fs.readFileSync(path.join(backup, "healthy.sqlite3"), "utf8"), "healthy backup");
+  assert.match(h.logs.join("\n"), /pre-update Space database backup was skipped/);
+  assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
+});
+
 test("running local services require confirmation and name a remote session", async (t) => {
   const h = harness(t, {
     localState: () => ({ spaceRunning: true, computerRunning: true, remoteSession: true }),
