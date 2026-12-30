@@ -823,6 +823,15 @@ pub(crate) const V78_SCHEMA: &[&str] =
 pub(crate) const V79_SCHEMA: &[&str] =
     &["ALTER TABLE computer_workspace_archives ADD COLUMN IF NOT EXISTS multipart_upload_id TEXT"];
 
+/// The additive schema 80 `space_settings.limits_json` column, also used by
+/// `--expand` and convergence.
+///
+/// The column is nullable: a schema 79 writer never names it, and the write
+/// side gates `SpaceLimitsUpdated` on `min_reader_version` reaching schema 80
+/// so older readers never replay that Authority event.
+pub(crate) const V80_SCHEMA: &[&str] =
+    &["ALTER TABLE space_settings ADD COLUMN IF NOT EXISTS limits_json TEXT"];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1039,6 +1048,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V79_SCHEMA {
+        push(statement);
+    }
+    for statement in V80_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

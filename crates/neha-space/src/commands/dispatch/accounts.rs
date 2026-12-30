@@ -75,6 +75,18 @@ pub(super) async fn dispatch(
             )
             .await
         }
+        CommandCall::SpaceLimitsUpdate(input) => {
+            space_limits_update(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                input.max_concurrent_runs_per_bot,
+                input.max_concurrent_subagents,
+                input.automations_concurrent,
+            )
+            .await
+        }
         CommandCall::SpaceQuotasUpdate {
             hosted_computers_per_user,
             hosted_computers_per_space,

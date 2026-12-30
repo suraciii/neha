@@ -357,6 +357,7 @@ export function createAppReads(inputs: AppReadsInputs) {
         deployment: resolved,
         automationsPaused: space.automations_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
+        spaceLimits: space.limits ?? null,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
       });

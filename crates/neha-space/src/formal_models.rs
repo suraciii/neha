@@ -2465,6 +2465,11 @@ struct ConcurrencyState {
     chat_bot1: ConcRunPhase,
     /// Board Tasks: indices 0, 1 on Board 0 (Container 1); index 2 on Board 1 (Container 2).
     tasks: [ConcTaskSlot; 3],
+    /// The Space's current dynamic `max_concurrent_runs_per_bot` (1 or 2).
+    ///
+    /// Raising wakes queued lanes; lowering never changes an already Running
+    /// Run's phase, matching the runtime's gentle non-interrupting decrease.
+    limit: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2502,6 +2507,10 @@ enum ConcurrencyAction {
     TaskRunFinishes {
         task: u8,
     },
+    /// Changes the Space's dynamic per-Bot Main concurrency limit.
+    SetConcurrencyLimit {
+        limit: u8,
+    },
 }
 
 #[derive(Default)]
@@ -2521,6 +2530,12 @@ struct ConcurrencyCoverage {
     both_boards_claimed_by_same_bot: usize,
     same_board_parallel_bots: usize,
     same_board_parallel_same_bot: usize,
+    /// A lower limit landed while Runs stayed Running (never interrupted).
+    limit_lowered_with_active: usize,
+    /// A higher limit landed while queued/resumable work waited (a wake).
+    limit_raised_with_queued: usize,
+    /// A start was deferred because an older queued lane had priority.
+    fifo_blocked_start: usize,
 }
 
 impl ConcurrencyState {
@@ -2529,6 +2544,7 @@ impl ConcurrencyState {
             chat_bot0: [ConcRunPhase::Queued, ConcRunPhase::Queued],
             chat_bot1: ConcRunPhase::Queued,
             tasks: [ConcTaskSlot::Ready; 3],
+            limit: CONC_MAX_RUNS_PER_BOT as u8,
         }
     }
 
@@ -2617,7 +2633,53 @@ impl ConcurrencyState {
         (0..4).filter(|&lane| !self.lane_idle(bot, lane)).count()
     }
 
+    /// Whether `bot` has queued/resumable Main work on `lane` that could start
+    /// once a concurrency slot is free.
+    fn lane_can_start_now(&self, bot: usize, lane: usize) -> bool {
+        if self.executing_for_bot(bot) >= usize::from(self.limit) {
+            return false;
+        }
+        match lane {
+            0 => match bot {
+                0 => {
+                    self.executing_in_lane(0, 0) == 0
+                        && self.chat_bot0.iter().any(|phase| {
+                            matches!(phase, ConcRunPhase::Queued | ConcRunPhase::Resumable)
+                        })
+                }
+                1 => {
+                    self.executing_in_lane(1, 0) == 0
+                        && matches!(
+                            self.chat_bot1,
+                            ConcRunPhase::Queued | ConcRunPhase::Resumable
+                        )
+                }
+                _ => false,
+            },
+            1..=3 => match self.tasks[lane - 1] {
+                ConcTaskSlot::Claimed {
+                    bot: b,
+                    phase: ConcRunPhase::Queued | ConcRunPhase::Resumable,
+                } => usize::from(b) == bot && self.executing_in_lane(bot, lane) == 0,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Enforces strict cross-lane FIFO: no later lane starts while an earlier
+    /// lane (lower sequence) for the same Bot can start now.
+    fn fifo_blocks_start(&self, bot: usize, lane: usize) -> bool {
+        (0..lane).any(|earlier| self.lane_can_start_now(bot, earlier))
+    }
+
     fn check_invariants(&self, coverage: &mut ConcurrencyCoverage) -> Result<(), String> {
+        if !(1..=CONC_MAX_RUNS_PER_BOT as u8).contains(&self.limit) {
+            return Err(format!(
+                "dynamic concurrency limit out of range: {}",
+                self.limit
+            ));
+        }
         for bot in 0..CONC_BOTS {
             let mut total_executing = 0usize;
             for lane in 0..4 {
@@ -2636,7 +2698,7 @@ impl ConcurrencyState {
                      cap={CONC_MAX_RUNS_PER_BOT}"
                 ));
             }
-            if total_executing == CONC_MAX_RUNS_PER_BOT {
+            if total_executing == usize::from(self.limit) {
                 coverage.concurrent_runs_at_cap += 1;
                 if self.waiting_for_bot(bot) > 0 {
                     coverage.waiting_while_at_cap += 1;
@@ -2695,8 +2757,10 @@ impl ConcurrencyState {
                     }
                     if bot0_chat_exec > 0 {
                         coverage.lane_blocked_start += 1;
-                    } else if bot0_exec >= CONC_MAX_RUNS_PER_BOT {
+                    } else if bot0_exec >= usize::from(self.limit) {
                         coverage.cap_blocked_start += 1;
+                    } else if self.fifo_blocks_start(0, 0) {
+                        coverage.fifo_blocked_start += 1;
                     } else {
                         let mut next = *self;
                         next.chat_bot0[slot] = ConcRunPhase::Running;
@@ -2715,8 +2779,10 @@ impl ConcurrencyState {
                 ConcRunPhase::Resumable => {
                     if bot0_chat_exec > 0 {
                         coverage.lane_blocked_start += 1;
-                    } else if bot0_exec >= CONC_MAX_RUNS_PER_BOT {
+                    } else if bot0_exec >= usize::from(self.limit) {
                         coverage.cap_blocked_start += 1;
+                    } else if self.fifo_blocks_start(0, 0) {
+                        coverage.fifo_blocked_start += 1;
                     } else {
                         let mut next = *self;
                         next.chat_bot0[slot] = ConcRunPhase::Running;
@@ -2768,8 +2834,10 @@ impl ConcurrencyState {
         let bot1_exec = self.executing_for_bot(1);
         match self.chat_bot1 {
             ConcRunPhase::Queued | ConcRunPhase::Resumable => {
-                if bot1_exec >= CONC_MAX_RUNS_PER_BOT {
+                if bot1_exec >= usize::from(self.limit) {
                     coverage.cap_blocked_start += 1;
+                } else if self.fifo_blocks_start(1, 0) {
+                    coverage.fifo_blocked_start += 1;
                 } else {
                     let mut next = *self;
                     next.chat_bot1 = ConcRunPhase::Running;
@@ -2821,13 +2889,13 @@ impl ConcurrencyState {
             let mut all_at_cap = true;
             for (bot, &load) in loads.iter().enumerate() {
                 let lane_is_idle = self.lane_idle(bot, task_lane);
-                if load < CONC_MAX_RUNS_PER_BOT {
+                if load < usize::from(self.limit) {
                     all_at_cap = false;
                 }
                 if !lane_is_idle {
                     continue;
                 }
-                if load >= CONC_MAX_RUNS_PER_BOT {
+                if load >= usize::from(self.limit) {
                     coverage.claim_blocked_by_cap += 1;
                     continue;
                 }
@@ -2845,8 +2913,8 @@ impl ConcurrencyState {
                     return Err(format!("attempted to double-claim task {task_idx}"));
                 }
                 if !self.lane_idle(chosen_bot, task_lane)
-                    || self.executing_for_bot(chosen_bot) >= CONC_MAX_RUNS_PER_BOT
-                    || chosen_load >= CONC_MAX_RUNS_PER_BOT
+                    || self.executing_for_bot(chosen_bot) >= usize::from(self.limit)
+                    || chosen_load >= usize::from(self.limit)
                 {
                     return Err(format!(
                         "ineligible claimant chosen: bot={chosen_bot} board={board_container} \
@@ -2908,8 +2976,10 @@ impl ConcurrencyState {
                 ConcRunPhase::Queued | ConcRunPhase::Resumable => {
                     if self.executing_in_lane(b, task_lane) > 0 {
                         coverage.lane_blocked_start += 1;
-                    } else if self.executing_for_bot(b) >= CONC_MAX_RUNS_PER_BOT {
+                    } else if self.executing_for_bot(b) >= usize::from(self.limit) {
                         coverage.cap_blocked_start += 1;
+                    } else if self.fifo_blocks_start(b, task_lane) {
+                        coverage.fifo_blocked_start += 1;
                     } else {
                         let mut next = *self;
                         next.tasks[task_idx] = ConcTaskSlot::Claimed {
@@ -2966,11 +3036,47 @@ impl ConcurrencyState {
             }
         }
 
+        // 5. Dynamic Space concurrency-limit updates. Lowering changes only the
+        //    limit (never an active Run's phase), while raising creates fresh
+        //    start transitions for queued lanes.
+        let has_queued = self
+            .chat_bot0
+            .iter()
+            .any(|phase| matches!(phase, ConcRunPhase::Queued | ConcRunPhase::Resumable))
+            || matches!(
+                self.chat_bot1,
+                ConcRunPhase::Queued | ConcRunPhase::Resumable
+            )
+            || self.tasks.iter().any(|task| {
+                matches!(
+                    task,
+                    ConcTaskSlot::Claimed {
+                        phase: ConcRunPhase::Queued | ConcRunPhase::Resumable,
+                        ..
+                    }
+                )
+            });
+        let active = self.executing_for_bot(0) + self.executing_for_bot(1);
+        for limit in 1..=CONC_MAX_RUNS_PER_BOT as u8 {
+            if limit == self.limit {
+                continue;
+            }
+            if limit < self.limit && active > 0 {
+                coverage.limit_lowered_with_active += 1;
+            }
+            if limit > self.limit && has_queued {
+                coverage.limit_raised_with_queued += 1;
+            }
+            let mut next = *self;
+            next.limit = limit;
+            nexts.push((ConcurrencyAction::SetConcurrencyLimit { limit }, next));
+        }
+
         coverage.transitions += nexts.len();
         Ok(())
     }
 
-    /// Lossless 21-bit encoding for fast BFS state indexing.
+    /// Lossless 23-bit encoding for fast BFS state indexing.
     #[inline]
     fn pack(&self) -> u64 {
         let mut bits = 0u64;
@@ -2993,6 +3099,7 @@ impl ConcurrencyState {
         for task in self.tasks {
             push!(task.encode(), 4);
         }
+        push!(self.limit, 2);
         debug_assert!(shift <= 64);
         bits
     }
@@ -3124,7 +3231,8 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
          tie_bot_id={} blocked_cap={} all_at_cap={} at_cap={} \
          cap_blocked_start={} lane_blocked_start={} waiting_at_cap={} \
          waiting_freed_same_lane={} both_boards_same_bot={} same_board_parallel_bots={} \
-         same_board_parallel_same_bot={}",
+         same_board_parallel_same_bot={} limit_lowered_with_active={} \
+         limit_raised_with_queued={} fifo_blocked_start={}",
         states.len(),
         coverage.transitions,
         coverage.claims_made,
@@ -3141,6 +3249,9 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
         coverage.both_boards_claimed_by_same_bot,
         coverage.same_board_parallel_bots,
         coverage.same_board_parallel_same_bot,
+        coverage.limit_lowered_with_active,
+        coverage.limit_raised_with_queued,
+        coverage.fifo_blocked_start,
     );
     assert!(
         states.len() > 1_000,
@@ -3174,6 +3285,15 @@ fn per_conversation_concurrency_and_board_claiming_exhaustive_bfs() {
             "same_board_parallel_same_bot",
             coverage.same_board_parallel_same_bot,
         ),
+        (
+            "limit_lowered_with_active",
+            coverage.limit_lowered_with_active,
+        ),
+        (
+            "limit_raised_with_queued",
+            coverage.limit_raised_with_queued,
+        ),
+        ("fifo_blocked_start", coverage.fifo_blocked_start),
     ] {
         assert!(count > 0, "the concurrency model never exercised {name}");
     }

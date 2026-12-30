@@ -373,6 +373,82 @@ pub struct SpaceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub solo_local: Option<bool>,
+    /// The Space's resolved concurrency limits and, for administrators, live
+    /// occupancy. Absent on answers from an older Space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limits: Option<SpaceLimitsView>,
+}
+
+/// Where a resolved concurrency limit came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceLimitSource {
+    /// The built-in default.
+    Default,
+    /// The deployment's `config.toml` baseline.
+    Config,
+    /// An override stored in the Space Record.
+    Space,
+}
+
+/// One resolved concurrency limit and its bounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceLimitEntry {
+    /// The effective value after applying the Space override and ceiling.
+    pub value: u32,
+    /// The built-in default for this limit.
+    pub default: u32,
+    /// The effective upper bound (Operator ceiling, or the hard maximum).
+    pub ceiling: u32,
+    /// Where the effective value came from.
+    pub source: SpaceLimitSource,
+    /// Whether the stored value was clamped by the Operator ceiling.
+    pub clamped: bool,
+}
+
+/// Space-wide live concurrency occupancy, returned only to administrators.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceConcurrencyUsage {
+    /// Main-lane Runs currently running.
+    pub running_main: u32,
+    /// Main-lane Runs currently queued.
+    pub queued_main: u32,
+    /// Subagent Runs currently running.
+    pub running_subagents: u32,
+    /// Subagent Runs currently queued.
+    pub queued_subagents: u32,
+    /// Automation Runs currently active (queued, running, or waiting).
+    pub active_automations: u32,
+}
+
+/// The Space's three hot-reloadable concurrency limits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceLimitsView {
+    /// The per-Bot Main-lane run limit.
+    pub max_concurrent_runs_per_bot: SpaceLimitEntry,
+    /// The per-Bot Subagent limit.
+    pub max_concurrent_subagents: SpaceLimitEntry,
+    /// The Space-wide Automation limit.
+    pub automations_concurrent: SpaceLimitEntry,
+    /// Live Space-wide occupancy; absent for Members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub usage: Option<SpaceConcurrencyUsage>,
+}
+
+/// The result of updating the Space's concurrency limits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceLimitsUpdateResult {
+    /// The resolved limits after the update.
+    pub limits: SpaceLimitsView,
+    /// Whether any active work currently exceeds the new lower limit.
+    pub active_above_limit: bool,
 }
 
 /// What a Space reports about itself and the Computers it supports.

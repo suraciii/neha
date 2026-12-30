@@ -4806,6 +4806,7 @@ fn cli_exposes_every_user_facing_command_call() {
             FeatureFlags,
             LabsSet(_),
             SpaceUpdate { .. },
+            SpaceLimitsUpdate(_),
             SpaceQuotasUpdate { .. },
             UserSetRole { .. },
             UserTransfer { .. },

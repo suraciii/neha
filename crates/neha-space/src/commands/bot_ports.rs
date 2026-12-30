@@ -510,7 +510,7 @@ impl BotHost for CommandPlane {
                 self.locks.groups(),
                 &self.runs,
                 chat,
-                self.automation.limits.max_concurrent_runs_per_bot,
+                self.effective_max_concurrent_runs_per_bot(),
             )
             .await
             .map_err(|error| error.to_string())
@@ -525,7 +525,7 @@ impl BotHost for CommandPlane {
                 self.locks.groups(),
                 &self.runs,
                 bot,
-                self.automation.limits.max_concurrent_runs_per_bot,
+                self.effective_max_concurrent_runs_per_bot(),
             )
             .await
             .map_err(|error| error.to_string())
@@ -561,7 +561,7 @@ impl BotHost for CommandPlane {
                 let locks = Arc::clone(&self.locks);
                 let runs = Arc::clone(&self.runs);
                 let closed = Arc::clone(&self.closed);
-                let max_concurrent_runs = self.automation.limits.max_concurrent_runs_per_bot;
+                let max_concurrent_runs = self.effective_max_concurrent_runs_per_bot();
                 tokio::spawn(crate::commands::command_root(async move {
                     if closed.load(std::sync::atomic::Ordering::SeqCst) {
                         return;

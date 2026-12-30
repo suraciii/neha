@@ -1042,6 +1042,10 @@ pub struct State {
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub desktop_quotas: Option<(u32, u32)>,
+    /// The Space's concurrency overrides, when an Admin set them. `None` reads
+    /// the configured baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_limits: Option<neha::config::SpaceLimitsOverride>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.
@@ -1835,6 +1839,9 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::SpaceUpdated(data) => users::apply_space_updated(state, event, data)?,
             EventData::SpaceQuotasUpdated(data) => {
                 users::apply_space_quotas_updated(state, event, data)?
+            }
+            EventData::SpaceLimitsUpdated(data) => {
+                users::apply_space_limits_updated(state, event, data)?
             }
             EventData::SpaceReviewModel(data) => {
                 users::apply_space_review_model(state, event, data)?

@@ -314,6 +314,7 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated
         | EventKind::SpaceQuotasUpdated
+        | EventKind::SpaceLimitsUpdated
         | EventKind::SpaceReviewModel
         | EventKind::BotAccessChanged
         | EventKind::BotDeleted

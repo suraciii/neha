@@ -300,6 +300,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "labs_set",
   "space_update",
   "space_quotas_update",
+  "space_limits_update",
   "control_release",
   "vault_set",
   "notification_mute",
@@ -947,13 +948,18 @@ export class Commands {
           return;
         }
         if (this.following) this.following.frameSent = false;
-        // The client names only the two push opt-ins it reads; the Space's
+        // The client names only the four push opt-ins it reads; the Space's
         // hello advertises the rest of the protocol vocabulary, and it
         // tolerates capability strings it does not know.
         const hello: ClientFrame = {
           type: "hello",
           version: PROTOCOL_VERSION,
-          capabilities: ["background_processes", "computer_changes", "read_state_v1"],
+          capabilities: [
+            "background_processes",
+            "computer_changes",
+            "read_state_v1",
+            "space_limits",
+          ],
         };
         const release = pageRelease();
         if (release !== null) hello.release = release;

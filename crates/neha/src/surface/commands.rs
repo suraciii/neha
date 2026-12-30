@@ -1493,6 +1493,9 @@ pub enum CommandCall {
         #[serde(alias = "desktops_per_space")]
         hosted_computers_per_space: u32,
     },
+    /// Changes the Space's concurrency limits. Only the Space Owner or an Admin
+    /// may.
+    SpaceLimitsUpdate(SpaceLimitsUpdate),
     /// Changes a User's role.
     UserSetRole {
         /// The User.
@@ -1546,4 +1549,114 @@ pub enum CommandCall {
 
 const fn default_read_mark_unread() -> bool {
     true
+}
+
+/// The arguments of `space_limits_update`.
+///
+/// Each field is a three-state patch: omitted keeps the Space's current
+/// override, `null` clears it back to the configured baseline, and a number
+/// sets it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceLimitsUpdate {
+    /// The per-Bot Main-lane run limit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_space_limit_patch",
+        skip_serializing_if = "SpaceLimitPatch::is_keep"
+    )]
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    pub max_concurrent_runs_per_bot: SpaceLimitPatch,
+    /// The per-Bot Subagent limit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_space_limit_patch",
+        skip_serializing_if = "SpaceLimitPatch::is_keep"
+    )]
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    pub max_concurrent_subagents: SpaceLimitPatch,
+    /// The Space-wide Automation limit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_space_limit_patch",
+        skip_serializing_if = "SpaceLimitPatch::is_keep"
+    )]
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    pub automations_concurrent: SpaceLimitPatch,
+}
+
+/// One three-state update to a Space concurrency limit.
+///
+/// `Keep` leaves the current override untouched (the field was omitted),
+/// `Reset` clears the override so the configured baseline applies (JSON `null`),
+/// and `Set(value)` stores an explicit Space override.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpaceLimitPatch {
+    /// Leave the current value unchanged.
+    #[default]
+    Keep,
+    /// Clear the Space override and inherit the configured baseline.
+    Reset,
+    /// Set an explicit Space override.
+    Set(u32),
+}
+
+impl SpaceLimitPatch {
+    /// Returns whether this patch leaves the current value unchanged.
+    #[must_use]
+    pub const fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+
+    /// Returns whether this patch resets the override.
+    #[must_use]
+    pub const fn is_reset(&self) -> bool {
+        matches!(self, Self::Reset)
+    }
+
+    /// Returns the value this patch sets, when it sets one.
+    #[must_use]
+    pub const fn value(&self) -> Option<u32> {
+        match self {
+            Self::Set(value) => Some(*value),
+            Self::Keep | Self::Reset => None,
+        }
+    }
+
+    /// Applies this patch to the currently stored override value.
+    #[must_use]
+    pub const fn apply(&self, current: Option<u32>) -> Option<u32> {
+        match self {
+            Self::Keep => current,
+            Self::Reset => None,
+            Self::Set(value) => Some(*value),
+        }
+    }
+}
+
+impl Serialize for SpaceLimitPatch {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Set(value) => serializer.serialize_u32(*value),
+            Self::Keep | Self::Reset => serializer.serialize_none(),
+        }
+    }
+}
+
+fn deserialize_space_limit_patch<'de, D>(deserializer: D) -> Result<SpaceLimitPatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u32>::deserialize(deserializer)?;
+    Ok(match value {
+        None => SpaceLimitPatch::Reset,
+        Some(value) => SpaceLimitPatch::Set(value),
+    })
 }

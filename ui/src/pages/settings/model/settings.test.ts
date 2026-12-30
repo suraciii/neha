@@ -14,6 +14,7 @@ import {
   type Rule,
   type SpaceBootstrap,
   type SpaceInvitation,
+  type SpaceLimitsView,
   type SpaceMember,
   type SshUpgradeJob,
   type UsageSummaryResult,
@@ -812,6 +813,81 @@ describe("Desktop quotas", () => {
     });
 
     expect(await settings.setDesktopQuotas(3, 5)).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(refusal.message);
+  });
+});
+
+const sampleSpaceLimits: SpaceLimitsView = {
+  max_concurrent_runs_per_bot: {
+    value: 3,
+    default: 3,
+    ceiling: 64,
+    source: "default",
+    clamped: false,
+  },
+  max_concurrent_subagents: {
+    value: 4,
+    default: 4,
+    ceiling: 64,
+    source: "default",
+    clamped: false,
+  },
+  automations_concurrent: {
+    value: 3,
+    default: 3,
+    ceiling: 100,
+    source: "default",
+    clamped: false,
+  },
+};
+
+describe("Space concurrency limits", () => {
+  it("saves a limit patch and stores the resolved limits view", async () => {
+    const updated: SpaceLimitsView = {
+      ...sampleSpaceLimits,
+      max_concurrent_runs_per_bot: {
+        value: 5,
+        default: 3,
+        ceiling: 64,
+        source: "space",
+        clamped: false,
+      },
+    };
+    const { settings, state, command } = harness(account, config, (name) => {
+      if (name === "space_limits_update") {
+        return { limits: updated, active_above_limit: true };
+      }
+      return undefined;
+    });
+
+    expect(await settings.setSpaceLimits({ max_concurrent_runs_per_bot: 5 })).toEqual({
+      ok: true,
+      activeAboveLimit: true,
+    });
+    expect(command).toHaveBeenCalledWith("space_limits_update", {
+      max_concurrent_runs_per_bot: 5,
+    });
+    expect(state.spaceLimits).toEqual(updated);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("keeps the Space's platform-limit refusal as the dialog error", async () => {
+    const refusal = new ApiError(
+      400,
+      "invalid_argument",
+      "max_concurrent_runs_per_bot cannot exceed the platform limit of 5",
+    );
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "space_limits_update") throw refusal;
+      return undefined;
+    });
+
+    expect(await settings.setSpaceLimits({ max_concurrent_runs_per_bot: 6 })).toEqual({
+      ok: false,
+      activeAboveLimit: false,
+    });
     expect(state.managing).toBe(false);
     expect(state.manageError).toBe(refusal.message);
   });
@@ -1771,5 +1847,53 @@ describe("Unified Computers and Usage workbench reads", () => {
     h.setSection("preferences");
     flush();
     await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(3));
+  });
+
+  it("refreshes the Space limits and policies whenever Preferences opens", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    let limits = sampleSpaceLimits;
+    const h = harness(
+      account,
+      config,
+      (name) => {
+        if (name === "space_settings") {
+          return {
+            your_spaces_url: null,
+            welcome_bot: true,
+            automations_paused: false,
+            allow_personal_providers: true,
+            hosted: false,
+            limits,
+          };
+        }
+        return undefined;
+      },
+      undefined,
+      { reactiveRoute: true },
+    );
+    const policyReads = () =>
+      h.command.mock.calls.filter(([called]) => called === "space_settings").length;
+    h.setOpen(true);
+    h.setSection("models");
+    flush();
+    await vi.waitFor(() => expect(h.state.spaceSettingsLoaded).toBe(true));
+    await vi.waitFor(() => expect(h.state.spaceLimits).toEqual(sampleSpaceLimits));
+    const before = policyReads();
+
+    limits = {
+      ...sampleSpaceLimits,
+      max_concurrent_runs_per_bot: {
+        value: 4,
+        default: 3,
+        ceiling: 64,
+        source: "space",
+        clamped: false,
+      },
+    };
+    h.setSection("preferences");
+    flush();
+    await vi.waitFor(() => expect(policyReads()).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(h.state.spaceLimits?.max_concurrent_runs_per_bot.value).toBe(4));
   });
 });

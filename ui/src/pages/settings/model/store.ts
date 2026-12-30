@@ -6,6 +6,7 @@ import type {
   ApprovalMode,
   CatalogStatus,
   CatalogVendor,
+  CommandArgs,
   ComputerCapability,
   DeploymentConfig,
   EffectiveReviewModel,
@@ -14,6 +15,7 @@ import type {
   Rule,
   Session,
   SpaceInvitation,
+  SpaceLimitsView,
   SpaceMember,
   SpaceQuotaGetResult,
   ThinkingLevel,
@@ -112,6 +114,9 @@ export interface SettingsState {
   // The Space's explicit review Model choice, when one was recorded. A choice
   // whose Model no longer resolves is still reported here.
   reviewModelConfigured: string | null;
+  // The Space's resolved concurrency limits and live occupancy. Null until the
+  // policy read answers, or for an older Space that does not report limits.
+  spaceLimits: SpaceLimitsView | null;
   // The Model Auto review actually uses and where the choice came from; null
   // when none is usable or an older Space did not report it.
   reviewModelEffective: EffectiveReviewModel | null;
@@ -144,6 +149,15 @@ export interface SettingsState {
   manageError: unknown | null;
 }
 
+/** The three-state concurrency limit patch: omitted keeps, null resets, a number sets. */
+export type SpaceLimitsPatch = CommandArgs<"space_limits_update">;
+
+/** What a concurrency limit write answered. */
+export interface SpaceLimitsSaveResult {
+  ok: boolean;
+  activeAboveLimit: boolean;
+}
+
 export function emptySettingsState(): SettingsState {
   return {
     deployment: null,
@@ -173,6 +187,7 @@ export function emptySettingsState(): SettingsState {
     approvalMode: "standard",
     autoReviewAvailable: null,
     reviewModelConfigured: null,
+    spaceLimits: null,
     reviewModelEffective: null,
     approvalExceptions: [],
     rules: [],

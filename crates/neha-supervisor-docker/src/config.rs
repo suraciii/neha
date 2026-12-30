@@ -158,15 +158,18 @@ pub struct AdmissionSettings {
 /// Parses an optional positive integer Worker limit.
 ///
 /// `NEHA_MAX_ACTIVE_WORKERS` and `NEHA_MAX_QUEUE_SIZE` accept a positive
-/// whole number; `None` keeps the mode's default. Zero, negative, fractional,
-/// empty, and non-numeric values are refused with the setting's name so a
-/// startup refusal names the offending value.
+/// whole number; `None`, an unset variable, or a blank value keeps the mode's
+/// default. Zero, negative, fractional, and non-numeric values are refused
+/// with the setting's name so a startup refusal names the offending value.
 pub fn parse_worker_limit(value: Option<&str>, name: &str) -> Result<Option<usize>, ConfigError> {
     let Some(raw) = value else {
         return Ok(None);
     };
-    raw.trim()
-        .parse::<usize>()
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    raw.parse::<usize>()
         .ok()
         .filter(|limit| *limit > 0)
         .map(Some)
@@ -1046,19 +1049,22 @@ mod tests {
 
     #[test]
     fn worker_limits_are_optional_positive_integers() {
-        assert_eq!(
-            parse_worker_limit(None, "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
-            None
-        );
-        assert_eq!(
-            parse_worker_limit(Some(" 4 "), "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
-            Some(4)
-        );
-        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
-            let error = parse_worker_limit(Some(raw), "NEHA_MAX_ACTIVE_WORKERS").unwrap_err();
-            let message = error.to_string();
-            assert!(message.contains("NEHA_MAX_ACTIVE_WORKERS"), "{message}");
-            assert!(message.contains("positive integer"), "{message}");
+        for name in ["NEHA_MAX_ACTIVE_WORKERS", "NEHA_MAX_QUEUE_SIZE"] {
+            assert_eq!(parse_worker_limit(None, name).unwrap(), None);
+            assert_eq!(parse_worker_limit(Some(" 4 "), name).unwrap(), Some(4));
+            for blank in ["", "  "] {
+                assert_eq!(
+                    parse_worker_limit(Some(blank), name).unwrap(),
+                    None,
+                    "{name} blank compose passthrough means unset"
+                );
+            }
+            for raw in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
+                let error = parse_worker_limit(Some(raw), name).unwrap_err();
+                let message = error.to_string();
+                assert!(message.contains(name), "{message}");
+                assert!(message.contains("positive integer"), "{message}");
+            }
         }
     }
 

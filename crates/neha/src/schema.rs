@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 79;
+pub const SCHEMA_VERSION: i64 = 80;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -179,6 +179,18 @@ pub const COMMAND_ACTOR_SCHEMA_VERSION: i64 = 78;
 /// would overwrite the archived row without knowing the pending upload.
 pub const WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION: i64 = 79;
 
+/// Space schema version that added the nullable `space_settings.limits_json`
+/// column.
+///
+/// `limits_json` stores the Space Owner/Admin's optional concurrency overrides
+/// (`max_concurrent_runs_per_bot`, `max_concurrent_subagents`,
+/// `automations_concurrent`). The column is additive and nullable so a schema
+/// 79 reader keeps its explicit column lists during a mixed-version rollout;
+/// writers must wait for `min_reader_version` to reach this version before
+/// emitting `SpaceLimitsUpdated`, because an older reader would treat that
+/// Authority event as `UpgradeRequired`.
+pub const SPACE_LIMITS_SCHEMA_VERSION: i64 = 80;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -197,6 +209,7 @@ const _: () = assert!(MEMORY_TOMBSTONES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_FACTS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMMAND_ACTOR_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(SPACE_LIMITS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

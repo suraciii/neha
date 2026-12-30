@@ -483,7 +483,7 @@ async fn message_send_inner(
                     *position = position.saturating_add(1);
                     *busy_elsewhere = (*position == 1
                         && context.core.runs.executing_main_count(*bot, Some(*run))
-                            >= context.core.config.limits.max_concurrent_runs_per_bot as usize)
+                            >= context.core.effective_max_concurrent_runs_per_bot() as usize)
                         .then_some(true);
                 }
             }
@@ -1995,7 +1995,7 @@ async fn plan_send(
                     .runs
                     .executing_main_count(*bot, Some(*run))
                     .saturating_sub(yielded_for_bot)
-                    >= context.core.config.limits.max_concurrent_runs_per_bot as usize)
+                    >= context.core.effective_max_concurrent_runs_per_bot() as usize)
                 .then_some(true);
             targets.push(DispatchTarget::Queued {
                 bot: *bot,

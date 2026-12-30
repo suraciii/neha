@@ -3822,6 +3822,39 @@ const app: Record<AppKey, string> = {
   "settings.sections": "设置分区",
   "settings.solo.computers": "电脑",
   "settings.solo.usage": "用量",
+  "settings.concurrency.automations.hint":
+    "范围 1–{max}（默认 {default}）。整个 Space 共享；达到上限时本次触发会被跳过，不会排队。",
+  "settings.concurrency.automations.label": "Space 并行自动化",
+  "settings.concurrency.automations.relation":
+    "同一 Bot 同时执行的自动化仍受「单 Bot 并行会话」上限约束；分布在不同 Bot 上的自动化可同时运行。",
+  "settings.concurrency.ceiling": "上限 {ceiling}",
+  "settings.concurrency.change": "修改",
+  "settings.concurrency.clamped": "受部署上限限制，当前按 {effective} 生效",
+  "settings.concurrency.invalid": "请输入 1–{max} 的整数。",
+  "settings.concurrency.note":
+    "控制同一时刻最多同时处理多少任务。同一对话或话题内始终依次处理，并行上限适用于跨对话、跨话题和看板任务。",
+  "settings.concurrency.reset": "恢复默认",
+  "settings.concurrency.runs.hint":
+    "范围 1–{max}（默认 {default}；推荐 2–6）。等待审批或提问时不占用名额。",
+  "settings.concurrency.runs.label": "单 Bot 并行会话",
+  "settings.concurrency.savedActiveAboveLimit":
+    "已保存；进行中的处理会继续完成，新上限将应用于后续请求。",
+  "settings.concurrency.source.config": "部署配置",
+  "settings.concurrency.source.default": "默认",
+  "settings.concurrency.source.space": "已自定义",
+  "settings.concurrency.spaceGroup": "Space",
+  "settings.concurrency.subagents.hint":
+    "范围 1–{max}（默认 {default}）。独立于主会话名额，与主会话共同计入模型调用。",
+  "settings.concurrency.subagents.label": "单 Bot 并行子智能体",
+  "settings.concurrency.summary": "单 Bot {runs} · 子智能体 {subagents} · 自动化 {automations}",
+  "settings.concurrency.title": "并行上限",
+  "settings.concurrency.usage.automations": "当前 {count} 运行中",
+  "settings.concurrency.usage.runs": "当前 {running} 运行中",
+  "settings.concurrency.usage.runsQueued": "当前 {running} 运行中 · {queued} 排队",
+  "settings.concurrency.usage.subagents": "当前 {running} 运行中",
+  "settings.concurrency.usage.subagentsQueued": "当前 {running} 运行中 · {queued} 排队",
+  "settings.concurrency.warning":
+    "较高的并行上限会同时消耗更多模型额度与机器资源，也更可能触发提供商限流。",
   "settings.sending.choices": "Bot 正在工作时",
   "settings.sending.error": "设置未保存。",
   "settings.sending.queue": "稍后排队",

@@ -2587,3 +2587,278 @@ async fn same_bot_runs_sibling_group_threads_concurrently_and_wakes_parked_threa
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+fn space_limits_update_call(
+    max_concurrent_runs_per_bot: neha::surface::SpaceLimitPatch,
+    max_concurrent_subagents: neha::surface::SpaceLimitPatch,
+    automations_concurrent: neha::surface::SpaceLimitPatch,
+) -> CommandCall {
+    CommandCall::SpaceLimitsUpdate(neha::surface::SpaceLimitsUpdate {
+        max_concurrent_runs_per_bot,
+        max_concurrent_subagents,
+        automations_concurrent,
+    })
+}
+
+fn group_root_message(group: Id, bot: Id, text: &str) -> CommandCall {
+    CommandCall::MessageSend(MessageSend {
+        chat: group,
+        text: text.to_owned(),
+        file: None,
+        files: Vec::new(),
+        cwd: None,
+        cwd_writable: None,
+        mentions: vec![bot],
+        all_bots: false,
+        reply_to: None,
+        in_flight_mode: None,
+        app_context: Vec::new(),
+        locale: None,
+    })
+}
+
+async fn group_with_bot(socket: &mut Socket, bot: Id) -> Id {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "Concurrency".to_owned(),
+            users: Vec::new(),
+            bots: vec![bot],
+            public: false,
+        }),
+    )
+    .await;
+    id_of(&created["group"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn raising_space_concurrency_limit_wakes_a_parked_main_run() {
+    use neha::surface::SpaceLimitPatch;
+
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) =
+        gated_provider(vec![hold("first answer"), hold("second answer")]).await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = group_with_bot(&mut socket, bot).await;
+
+    let first = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "first"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, first, "running").await;
+    wait_for_requests(&recorded, 1).await;
+    let second = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "second"),
+        )
+        .await,
+    );
+    assert_eq!(show_run(&mut socket, second).await["status"], "queued");
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        space_limits_update_call(
+            SpaceLimitPatch::Set(2),
+            SpaceLimitPatch::Keep,
+            SpaceLimitPatch::Keep,
+        ),
+    )
+    .await;
+    assert_eq!(
+        updated["limits"]["max_concurrent_runs_per_bot"]["value"],
+        json!(2)
+    );
+    assert_eq!(
+        updated["limits"]["max_concurrent_runs_per_bot"]["source"],
+        json!("space")
+    );
+    wait_status(&mut socket, second, "running").await;
+    wait_for_requests(&recorded, 2).await;
+
+    gates[0].open();
+    gates[1].open();
+    assert_eq!(
+        wait_run(&mut socket, first).await["status"],
+        json!("succeeded")
+    );
+    assert_eq!(
+        wait_run(&mut socket, second).await["status"],
+        json!("succeeded")
+    );
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lowering_space_concurrency_limit_keeps_active_runs_and_queues_new_work() {
+    use neha::surface::SpaceLimitPatch;
+
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 2\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold("first answer"),
+        hold("second answer"),
+        hold("third answer"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = group_with_bot(&mut socket, bot).await;
+
+    let first = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "first"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, first, "running").await;
+    wait_for_requests(&recorded, 1).await;
+    let second = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "second"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, second, "running").await;
+    wait_for_requests(&recorded, 2).await;
+    let third = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "third"),
+        )
+        .await,
+    );
+    assert_eq!(show_run(&mut socket, third).await["status"], "queued");
+
+    let lowered = command(
+        &mut socket,
+        Id::new(),
+        space_limits_update_call(
+            SpaceLimitPatch::Set(1),
+            SpaceLimitPatch::Keep,
+            SpaceLimitPatch::Keep,
+        ),
+    )
+    .await;
+    assert_eq!(lowered["active_above_limit"], json!(true));
+    assert_eq!(show_run(&mut socket, first).await["status"], "running");
+    assert_eq!(show_run(&mut socket, second).await["status"], "running");
+    assert_eq!(show_run(&mut socket, third).await["status"], "queued");
+
+    // Finishing one active Run leaves one active Run against the new limit of
+    // one, so the queued third Run must stay queued.
+    gates[0].open();
+    assert_eq!(
+        wait_run(&mut socket, first).await["status"],
+        json!("succeeded")
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(show_run(&mut socket, third).await["status"], "queued");
+
+    // Finishing the second active Run finally frees the slot.
+    gates[1].open();
+    assert_eq!(
+        wait_run(&mut socket, second).await["status"],
+        json!("succeeded")
+    );
+    wait_status(&mut socket, third, "running").await;
+    wait_for_requests(&recorded, 3).await;
+    gates[2].open();
+    assert_eq!(
+        wait_run(&mut socket, third).await["status"],
+        json!("succeeded")
+    );
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn freed_main_slot_wakes_the_earliest_queued_lane_only() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold("active answer"),
+        hold("older queued answer"),
+        hold("younger queued answer"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = group_with_bot(&mut socket, bot).await;
+
+    let active = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "active"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, active, "running").await;
+    wait_for_requests(&recorded, 1).await;
+    let older = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "older"),
+        )
+        .await,
+    );
+    let younger = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "younger"),
+        )
+        .await,
+    );
+    assert_eq!(show_run(&mut socket, older).await["status"], "queued");
+    assert_eq!(show_run(&mut socket, younger).await["status"], "queued");
+
+    gates[0].open();
+    assert_eq!(
+        wait_run(&mut socket, active).await["status"],
+        json!("succeeded")
+    );
+    wait_status(&mut socket, older, "running").await;
+    wait_for_requests(&recorded, 2).await;
+    assert_eq!(
+        show_run(&mut socket, younger).await["status"],
+        "queued",
+        "the younger lane must not steal the single freed slot"
+    );
+
+    gates[1].open();
+    assert_eq!(
+        wait_run(&mut socket, older).await["status"],
+        json!("succeeded")
+    );
+    wait_status(&mut socket, younger, "running").await;
+    wait_for_requests(&recorded, 3).await;
+    gates[2].open();
+    assert_eq!(
+        wait_run(&mut socket, younger).await["status"],
+        json!("succeeded")
+    );
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

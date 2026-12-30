@@ -48,11 +48,172 @@ async fn the_socket_requires_a_token_and_answers_hello() {
                 neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
                 neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
                 neha::surface::READ_STATE_CAPABILITY.to_owned(),
+                neha::surface::SPACE_LIMITS_CAPABILITY.to_owned(),
             ],
             release: None,
         }
     );
     socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_limits_events_are_gated_by_the_new_client_capability() {
+    let (_dir, running, invite) = running().await;
+    let (mut writer, token) = admin(&running, &invite).await;
+    let mut capable =
+        open_socket_with(&running, &token, &[neha::surface::SPACE_LIMITS_CAPABILITY]).await;
+    let mut legacy = open_socket_with(&running, &token, &[]).await;
+    for socket in [&mut capable, &mut legacy] {
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Subscribe {
+                    id: Id::new(),
+                    cursor: None,
+                    tail: true,
+                    limit: Some(100),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            next_frame(socket, None).await,
+            ServerFrame::Snapshot { .. }
+        ));
+    }
+
+    let result = command(
+        &mut writer,
+        Id::new(),
+        CommandCall::SpaceLimitsUpdate(neha::surface::SpaceLimitsUpdate {
+            max_concurrent_runs_per_bot: neha::surface::SpaceLimitPatch::Set(2),
+            max_concurrent_subagents: neha::surface::SpaceLimitPatch::Keep,
+            automations_concurrent: neha::surface::SpaceLimitPatch::Keep,
+        }),
+    )
+    .await;
+    assert_eq!(result["limits"]["max_concurrent_runs_per_bot"]["value"], 2);
+
+    let event = next_live_event(&mut capable, EventKind::SpaceLimitsUpdated).await;
+    assert_eq!(event.data["max_concurrent_runs_per_bot"], 2);
+    let unexpected = tokio::time::timeout(Duration::from_millis(300), legacy.next()).await;
+    assert!(
+        unexpected.is_err(),
+        "a client without space_limits must not receive the new event: {unexpected:?}"
+    );
+
+    // History catch-up applies the same capability filter.
+    let mut legacy_history = open_socket_with(&running, &token, &[]).await;
+    let legacy_events = subscribe_events(&mut legacy_history, Seq::ZERO).await;
+    assert!(
+        legacy_events
+            .iter()
+            .all(|event| event.kind != EventKind::SpaceLimitsUpdated),
+        "legacy snapshot must omit SpaceLimitsUpdated"
+    );
+    let mut capable_history =
+        open_socket_with(&running, &token, &[neha::surface::SPACE_LIMITS_CAPABILITY]).await;
+    let capable_events = subscribe_events(&mut capable_history, Seq::ZERO).await;
+    assert!(
+        capable_events
+            .iter()
+            .any(|event| event.kind == EventKind::SpaceLimitsUpdated),
+        "capable snapshot must include SpaceLimitsUpdated"
+    );
+
+    legacy.close(None).await.unwrap();
+    legacy_history.close(None).await.unwrap();
+    capable.close(None).await.unwrap();
+    capable_history.close(None).await.unwrap();
+    writer.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_subscription_keeps_an_earlier_visible_event_when_space_limits_arrives_first() {
+    let (_dir, running, invite) = running().await;
+    let (mut writer, token) = admin(&running, &invite).await;
+    let owner = *running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .users
+        .keys()
+        .next()
+        .expect("the Space has an Admin");
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let mut legacy = open_socket_with(&running, &token, &[]).await;
+    legacy
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, .. } = next_frame(&mut legacy, None).await else {
+        panic!("a tail subscription starts with a snapshot");
+    };
+    assert_eq!(cursor, before);
+
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "legacy-limits-reordered",
+            vec![
+                EventDraft::new(EventKind::InvitationChanged, Author::User(owner), json!({})),
+                EventDraft::new(
+                    EventKind::SpaceLimitsUpdated,
+                    Author::User(owner),
+                    json!({"max_concurrent_runs_per_bot": 4}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(appended.events.len(), 2);
+    neha_space::test_support::server::broadcast(&running, &[appended.events[1].clone()]);
+    neha_space::test_support::server::broadcast(&running, &[appended.events[0].clone()]);
+
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = Vec::new();
+        loop {
+            match next_frame(&mut legacy, None).await {
+                ServerFrame::Event { event } => seen.push(event.kind),
+                ServerFrame::Snapshot { events, .. } => {
+                    seen.extend(events.into_iter().map(|event| event.kind));
+                }
+                ServerFrame::Heartbeat { .. } => {}
+                other => panic!("expected an event, got {other:?}"),
+            }
+            if seen.contains(&EventKind::InvitationChanged) {
+                return seen;
+            }
+        }
+    })
+    .await
+    .expect("the legacy client catches up to the earlier visible event");
+    assert!(
+        seen.contains(&EventKind::InvitationChanged),
+        "a later SpaceLimitsUpdated must not hide an earlier visible event: {seen:?}"
+    );
+    assert!(
+        !seen.contains(&EventKind::SpaceLimitsUpdated),
+        "the legacy client must never receive the gated event: {seen:?}"
+    );
+
+    legacy.close(None).await.unwrap();
+    writer.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -452,6 +613,7 @@ async fn the_socket_checks_the_protocol_window() {
                 neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
                 neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
                 neha::surface::READ_STATE_CAPABILITY.to_owned(),
+                neha::surface::SPACE_LIMITS_CAPABILITY.to_owned(),
             ],
             release: None,
         }

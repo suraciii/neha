@@ -1102,3 +1102,52 @@ fn an_automation_shell_check_can_end_silently_on_no_reply() {
         "an Automation Run addressed by a steer still answers"
     );
 }
+
+#[tokio::test]
+async fn automation_admission_reads_hot_space_limits_and_operator_ceilings() {
+    use neha::config::{SpaceLimitCeilings, SpaceLimitsOverride};
+
+    let mut harness = AutomationHarness::new();
+    let work = harness.insert_work(daily("09:00"));
+    for seq in 1..=3 {
+        let mut run = run_view(
+            work.work,
+            harness.bot,
+            harness.chat,
+            harness.user,
+            RunStatus::Running,
+        );
+        run.id = Id::new();
+        run.seq = Seq::from_i64(seq).unwrap();
+        harness.state.write().unwrap().runs.insert(run.id, run);
+    }
+    let ops = harness.ops();
+    assert!(matches!(
+        ops.admission(&work, false, None, false).await.unwrap(),
+        Admission::Skip(AutomationSkipReason::Throttled, None)
+    ));
+
+    // Raising the Space override takes effect on the next admission check.
+    harness.state.write().unwrap().space_limits = Some(SpaceLimitsOverride {
+        automations_concurrent: Some(4),
+        ..SpaceLimitsOverride::default()
+    });
+    assert!(matches!(
+        ops.admission(&work, false, None, false).await.unwrap(),
+        Admission::Ready
+    ));
+
+    // An Operator ceiling clamps the stored override at runtime.
+    harness.control = AutomationControl::with_ceilings(
+        LimitsConfig::default(),
+        SpaceLimitCeilings {
+            automations_concurrent: Some(2),
+            ..SpaceLimitCeilings::default()
+        },
+    );
+    let ops = harness.ops();
+    assert!(matches!(
+        ops.admission(&work, false, None, false).await.unwrap(),
+        Admission::Skip(AutomationSkipReason::Throttled, None)
+    ));
+}

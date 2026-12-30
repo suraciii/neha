@@ -3699,3 +3699,70 @@ require_email = false
     .unwrap_err();
     assert!(err.to_string().contains("allowed_email_domains"), "{err}");
 }
+
+#[test]
+fn concurrency_ceilings_read_optional_env_and_refuse_bad_values() {
+    for value in ["", "   "] {
+        let (_dir, home) = home_with("");
+        let config =
+            load_with_limits_env(&home, &[("NEHA_CEILING_CONCURRENT_RUNS_PER_BOT", value)])
+                .unwrap();
+        assert!(config.ceilings.is_empty(), "blank env means unset");
+        assert!(
+            config
+                .runtime(DeploymentPolicy::default())
+                .ceilings
+                .is_empty()
+        );
+    }
+    let (_dir, home) = home_with("");
+    let config = load_with_limits_env(
+        &home,
+        &[
+            ("NEHA_CEILING_CONCURRENT_RUNS_PER_BOT", "5"),
+            ("NEHA_CEILING_CONCURRENT_SUBAGENTS", "6"),
+            ("NEHA_CEILING_AUTOMATIONS_CONCURRENT", "10"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(config.ceilings.max_concurrent_runs_per_bot, Some(5));
+    assert_eq!(config.ceilings.max_concurrent_subagents, Some(6));
+    assert_eq!(config.ceilings.automations_concurrent, Some(10));
+    let runtime = config.runtime(DeploymentPolicy::default());
+    assert_eq!(runtime.ceilings.max_concurrent_runs_per_bot, Some(5));
+
+    for (name, value) in [
+        ("NEHA_CEILING_CONCURRENT_RUNS_PER_BOT", "0"),
+        ("NEHA_CEILING_CONCURRENT_RUNS_PER_BOT", "65"),
+        ("NEHA_CEILING_CONCURRENT_RUNS_PER_BOT", "many"),
+        ("NEHA_CEILING_CONCURRENT_SUBAGENTS", "0"),
+        ("NEHA_CEILING_CONCURRENT_SUBAGENTS", "65"),
+        ("NEHA_CEILING_AUTOMATIONS_CONCURRENT", "0"),
+        ("NEHA_CEILING_AUTOMATIONS_CONCURRENT", "101"),
+        ("NEHA_CEILING_AUTOMATIONS_CONCURRENT", "-1"),
+    ] {
+        let (_dir, home) = home_with("");
+        let error = load_with_limits_env(&home, &[(name, value)]).unwrap_err();
+        assert!(error.to_string().contains(name), "{name}={value}: {error}");
+    }
+}
+
+#[test]
+fn a_config_baseline_above_a_ceiling_starts_and_clamps_at_runtime() {
+    let (_dir, home) =
+        home_with("[limits]\nmax_concurrent_runs_per_bot = 8\nmax_concurrent_subagents = 8\n");
+    let config = load_with_limits_env(
+        &home,
+        &[
+            ("NEHA_CEILING_CONCURRENT_RUNS_PER_BOT", "5"),
+            ("NEHA_CEILING_CONCURRENT_SUBAGENTS", "4"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(config.limits.max_concurrent_runs_per_bot, 8);
+    let runtime = config.runtime(DeploymentPolicy::default());
+    assert_eq!(runtime.limits.max_concurrent_runs_per_bot, 8);
+    let resolved = runtime.limits.resolve_concurrency(None, &runtime.ceilings);
+    assert_eq!(resolved.max_concurrent_runs_per_bot, 5);
+    assert_eq!(resolved.max_concurrent_subagents, 4);
+}

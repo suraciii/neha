@@ -247,7 +247,13 @@ Personal Models, whether all Automations are paused, and the review Model.
 [--pause-automations true|false]` changes only the policies it names; the
 Space Owner or an Admin may. `neha space quotas` shows the Hosted Computer
 limits and `neha space quotas set --per-user <n> --per-space <n>` changes
-both. `neha space review-model [set <model-id> | clear]` shows, chooses, or
+both. `neha space limits [--json]` shows the Space's concurrency limits with
+their bounds, provenance, and live occupancy for an Admin;
+`neha space limits set [--max-concurrent-runs <n|default>]
+[--max-concurrent-subagents <n|default>] [--automations-concurrent <n|default>]`
+changes only the named limits, with `default` clearing a Space override, and
+takes effect without restarting the Space.
+`neha space review-model [set <model-id> | clear]` shows, chooses, or
 clears the Model the Space's Auto review calls.
 `neha logout [--all]` ends the Host Session and removes the unified credential;
 every Space it admitted loses access. The retired `neha space members`,
@@ -287,7 +293,7 @@ A hosted Space's File objects live in the deployment store under
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 20); an
+A deployment migrates `host.db` in place to the current schema (version 24); an
 older binary refuses the newer database by design. The old flat single-Space
 home is not migrated: archive it and start with an empty root.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the

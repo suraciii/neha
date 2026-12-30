@@ -649,6 +649,7 @@ fn message_and_run_events_are_presentation() {
     assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
     assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
     assert_eq!(EventKind::SpaceQuotasUpdated.class(), EventClass::Authority);
+    assert_eq!(EventKind::SpaceLimitsUpdated.class(), EventClass::Authority);
     assert_eq!(
         EventKind::UserPrimaryBotSet.class(),
         EventClass::Presentation
@@ -2977,6 +2978,49 @@ fn space_quotas_updated_decodes_canonical_and_legacy_desktop_field_names() {
 }
 
 #[test]
+fn space_limits_updated_decodes_optional_overrides_and_rejects_unknown_fields() {
+    let decoded = EventKind::SpaceLimitsUpdated
+        .decode(&serde_json::json!({
+            "max_concurrent_runs_per_bot": 4,
+            "automations_concurrent": 5,
+        }))
+        .unwrap();
+    assert_eq!(
+        decoded,
+        EventData::SpaceLimitsUpdated(super::SpaceLimitsUpdated {
+            max_concurrent_runs_per_bot: Some(4),
+            max_concurrent_subagents: None,
+            automations_concurrent: Some(5),
+        })
+    );
+    assert!(
+        EventKind::SpaceLimitsUpdated
+            .decode(&serde_json::json!({}))
+            .is_ok()
+    );
+    assert!(
+        EventKind::SpaceLimitsUpdated
+            .decode(&serde_json::json!({"max_concurrent_runs_per_bot": 0}))
+            .is_err()
+    );
+    assert!(
+        EventKind::SpaceLimitsUpdated
+            .decode(&serde_json::json!({"max_concurrent_runs_per_bot": 4, "extra": 1}))
+            .is_err()
+    );
+    assert!(
+        EventKind::SpaceLimitsUpdated
+            .validate_author(Author::User(Id::new()), None)
+            .is_ok()
+    );
+    assert!(
+        EventKind::SpaceLimitsUpdated
+            .validate_author(Author::Bot(Id::new()), None)
+            .is_err()
+    );
+}
+
+#[test]
 fn a_step_keeps_the_calls_it_did_not_run() {
     let run = Id::new();
     let skipped = SkippedCall {
@@ -3798,6 +3842,7 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::InvitationChanged
         | EventKind::SpaceUpdated
         | EventKind::SpaceQuotasUpdated
+        | EventKind::SpaceLimitsUpdated
         | EventKind::SpaceReviewModel
         | EventKind::ProviderAdded
         | EventKind::ProviderUpdated

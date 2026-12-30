@@ -7,6 +7,7 @@ import type {
   InFlightMode,
   LabFlagView,
   NotificationScope,
+  SpaceLimitsView,
 } from "@/shared/api";
 import {
   acceleratorFromKeyEvent,
@@ -43,6 +44,9 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchRow from "@/shared/ui/SwitchRow";
+import type { PreferencesFocusAnchor } from "../../model/route";
+import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store";
+import ConcurrencyLimitsFold from "./ConcurrencyLimitsFold";
 import DevicePushSetting, { type DevicePushSettingController } from "./DevicePushSetting";
 import LabsGroup, { type LabsFlagsStatus } from "./LabsGroup";
 import SpaceNameEditor from "./SpaceNameEditor";
@@ -84,7 +88,7 @@ function nativeLabel(value: Locale): string {
   return SUPPORTED_LOCALES.find((item) => item.value === value)?.nativeLabel ?? value;
 }
 
-export type PreferencesFocusAnchor = "notifications" | "space-labs" | "labs" | "companion";
+export type { PreferencesFocusAnchor } from "../../model/route";
 
 export interface PreferencesSectionProps {
   shown: boolean;
@@ -94,6 +98,9 @@ export interface PreferencesSectionProps {
   onNote: (key: MessageKey | null) => void;
   soloLocal?: boolean;
   memberCount?: number;
+  spaceLimits?: SpaceLimitsView | null;
+  canEditSpaceLimits?: boolean;
+  onSetSpaceLimits?: (patch: SpaceLimitsPatch) => Promise<SpaceLimitsSaveResult>;
   labs?: readonly LabFlagView[];
   flagsStatus?: LabsFlagsStatus;
   labCopy?: Readonly<Record<string, LabCopyEntry>>;
@@ -124,6 +131,8 @@ export interface PreferencesSectionProps {
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   /** The folded group a deep link inside Preferences lands on. */
   focusAnchor?: PreferencesFocusAnchor | null;
+  /** A monotonic request number so repeating the same anchor re-triggers it. */
+  focusAnchorRequest?: number;
   /** Optional reload callback override for tests; defaults to resetAndReloadApp. */
   onReloadApp?: () => Promise<boolean>;
 }
@@ -131,6 +140,7 @@ export interface PreferencesSectionProps {
 export default function PreferencesSection(props: PreferencesSectionProps) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
+  const [concurrencyOpen, setConcurrencyOpen] = createSignal(false);
   const [reloadingApp, setReloadingApp] = createSignal(false);
   const [reloadFailed, setReloadFailed] = createSignal(false);
   const [polish, setPolish] = createSignal(dictationPolishEnabled());
@@ -152,6 +162,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
       setReloadFailed(false);
       if (!shown) {
         setSendingOpen(false);
+        setConcurrencyOpen(false);
         setRecordingShortcut(false);
         setShortcutFeedback(null);
         return;
@@ -512,7 +523,37 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
             <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
           </Show>
         </Disclosure>
+        <Show when={props.soloLocal ? props.spaceLimits : null}>
+          {(limits) => concurrencyFold(limits)}
+        </Show>
       </div>
+    );
+  }
+
+  function concurrencyFold(limits: () => SpaceLimitsView) {
+    return (
+      <ConcurrencyLimitsFold
+        limits={limits()}
+        open={concurrencyOpen()}
+        onToggle={setConcurrencyOpen}
+        canEdit={props.canEditSpaceLimits === true && props.onSetSpaceLimits !== undefined}
+        busy={props.busy}
+        onNote={props.onNote}
+        onSetSpaceLimits={props.onSetSpaceLimits}
+      />
+    );
+  }
+
+  function spaceConcurrencyGroup() {
+    return (
+      <Show when={!props.soloLocal ? props.spaceLimits : null}>
+        {(limits) => (
+          <div class="settings-group">
+            <h3 class="settings-group__title">{t("settings.concurrency.spaceGroup")}</h3>
+            {concurrencyFold(limits)}
+          </div>
+        )}
+      </Show>
     );
   }
 
@@ -722,6 +763,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         </div>
         {notificationsGroup()}
         {syncedGroup()}
+        {spaceConcurrencyGroup()}
         {voiceGroup()}
         {labsGroup()}
         {spaceLabsGroup()}
@@ -832,6 +874,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         </Show>
         {notificationsGroup()}
         {syncedGroup()}
+        {spaceConcurrencyGroup()}
         {voiceGroup()}
         {labsGroup()}
         {spaceLabsGroup()}
@@ -848,6 +891,12 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   function scrollToAnchor(anchor: PreferencesFocusAnchor): boolean {
     if (!section) return false;
+    if (anchor === "concurrency") {
+      const target = section.querySelector<HTMLElement>('[data-preferences-anchor="concurrency"]');
+      if (!target) return false;
+      target.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      return true;
+    }
     if (anchor === "notifications" || anchor === "companion") {
       const target = section.querySelector<HTMLElement>(`[data-preferences-anchor="${anchor}"]`);
       if (!target) return false;
@@ -866,6 +915,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   const anchorReady = (): boolean => {
     const anchor = props.focusAnchor ?? null;
+    if (anchor === "concurrency") return props.spaceLimits != null;
     if (anchor === "companion") return companionEnabled();
     if (anchor === "space-labs") return !props.soloLocal && visibleSpaceLabs().length > 0;
     if (anchor === "labs") {
@@ -874,7 +924,15 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     return anchor !== null;
   };
 
-  let scrolledFor: PreferencesFocusAnchor | null = null;
+  let scrolledFor: string | null = null;
+
+  createEffect(
+    () =>
+      [props.shown, props.focusAnchor === "concurrency", props.focusAnchorRequest ?? 0] as const,
+    ([shown, focus]) => {
+      if (shown && focus) setConcurrencyOpen(true);
+    },
+  );
 
   // A deep link into the folded Notifications or Space Labs panes lands on its
   // group inside Preferences. Only the pane scrolls; the route keeps history.
@@ -884,18 +942,25 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     () => ({
       shown: props.shown,
       anchor: props.focusAnchor ?? null,
+      request: props.focusAnchorRequest ?? 0,
       ready: anchorReady(),
     }),
-    ({ shown, anchor, ready }) => {
+    ({ shown, anchor, request, ready }) => {
       if (!shown || anchor === null) {
         scrolledFor = null;
         return;
       }
-      if (!ready || scrolledFor === anchor) return;
+      const key = `${anchor}:${request}`;
+      if (!ready || scrolledFor === key) return;
       queueMicrotask(() => {
-        if (!props.shown || (props.focusAnchor ?? null) !== anchor || scrolledFor === anchor)
+        if (
+          !props.shown ||
+          (props.focusAnchor ?? null) !== anchor ||
+          (props.focusAnchorRequest ?? 0) !== request ||
+          scrolledFor === key
+        )
           return;
-        if (scrollToAnchor(anchor)) scrolledFor = anchor;
+        if (scrollToAnchor(anchor)) scrolledFor = key;
       });
     },
   );

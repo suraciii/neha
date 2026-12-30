@@ -4,9 +4,10 @@ use super::{
     BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatCoatsId, CatEarsId,
     ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial, MIN_PROTOCOL_VERSION,
     McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant,
-    ProviderProtocol, QuestionAnswer, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingOption, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, WebSearchProviderKind,
-    WebSearchTestResult, parse_client_frame, protocol_version_supported,
+    ProviderProtocol, QuestionAnswer, ServerFrame, SpaceLimitPatch, SpaceLimitsUpdate, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingOption, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate, WebSearchProviderKind, WebSearchTestResult, parse_client_frame,
+    protocol_version_supported,
 };
 use crate::id::Id;
 use crate::record::QuestionFieldAnswer;
@@ -37,6 +38,96 @@ fn process_session_requests_reject_unknown_fields() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn space_limits_update_accepts_three_state_patches_and_rejects_unknown_fields() {
+    let keep: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "space_limits_update",
+        "args": {},
+    }))
+    .unwrap();
+    let expected_keep = CommandCall::SpaceLimitsUpdate(SpaceLimitsUpdate {
+        max_concurrent_runs_per_bot: SpaceLimitPatch::Keep,
+        max_concurrent_subagents: SpaceLimitPatch::Keep,
+        automations_concurrent: SpaceLimitPatch::Keep,
+    });
+    assert_eq!(keep, expected_keep);
+    assert_eq!(
+        serde_json::to_value(&keep).unwrap(),
+        serde_json::json!({"name": "space_limits_update", "args": {}}),
+    );
+
+    let mixed: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "space_limits_update",
+        "args": {
+            "max_concurrent_runs_per_bot": 4,
+            "max_concurrent_subagents": null,
+            "automations_concurrent": 7,
+        },
+    }))
+    .unwrap();
+    assert_eq!(
+        mixed,
+        CommandCall::SpaceLimitsUpdate(SpaceLimitsUpdate {
+            max_concurrent_runs_per_bot: SpaceLimitPatch::Set(4),
+            max_concurrent_subagents: SpaceLimitPatch::Reset,
+            automations_concurrent: SpaceLimitPatch::Set(7),
+        }),
+    );
+    assert_eq!(
+        serde_json::to_value(&mixed).unwrap(),
+        serde_json::json!({
+            "name": "space_limits_update",
+            "args": {
+                "max_concurrent_runs_per_bot": 4,
+                "max_concurrent_subagents": null,
+                "automations_concurrent": 7,
+            },
+        }),
+    );
+
+    let reset_one: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "space_limits_update",
+        "args": {"max_concurrent_runs_per_bot": null},
+    }))
+    .unwrap();
+    assert_eq!(
+        reset_one,
+        CommandCall::SpaceLimitsUpdate(SpaceLimitsUpdate {
+            max_concurrent_runs_per_bot: SpaceLimitPatch::Reset,
+            max_concurrent_subagents: SpaceLimitPatch::Keep,
+            automations_concurrent: SpaceLimitPatch::Keep,
+        }),
+    );
+
+    for invalid in [
+        serde_json::json!({
+            "name": "space_limits_update",
+            "args": {"max_concurrent_runs_per_bot": "4"},
+        }),
+        serde_json::json!({
+            "name": "space_limits_update",
+            "args": {"max_concurrent_runs_per_bot": -1},
+        }),
+        serde_json::json!({
+            "name": "space_limits_update",
+            "args": {"max_concurrent_runs_per_bot": 1.5},
+        }),
+        serde_json::json!({
+            "name": "space_limits_update",
+            "args": {"max_concurrent_runs_per_bot": 4, "run_max_actions": 5000},
+        }),
+        serde_json::json!({
+            "name": "space_limits_update",
+            "args": {"max_concurrent_runs_per_bot": 4, "max_concurrent_run_per_bot": 6},
+        }),
+    ] {
+        assert!(
+            serde_json::from_value::<CommandCall>(invalid.clone()).is_err(),
+            "an invalid or unknown field is refused: {invalid}"
+        );
+    }
 }
 
 #[test]

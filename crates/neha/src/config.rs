@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::deployment::DeploymentMode;
@@ -57,6 +57,129 @@ impl Default for ApprovalsConfig {
             review_timeout: Duration::from_secs(10),
         }
     }
+}
+
+/// The built-in defaults for the three user-adjustable Space concurrency
+/// limits.
+pub const DEFAULT_MAX_CONCURRENT_RUNS_PER_BOT: u32 = 3;
+/// The built-in default for how many Subagents one Bot runs at once.
+pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: u32 = 4;
+/// The built-in default for how many Automations one Space runs at once.
+pub const DEFAULT_AUTOMATIONS_CONCURRENT: u32 = 3;
+
+/// The legal hard range for `max_concurrent_runs_per_bot`.
+pub const MAX_CONCURRENT_RUNS_PER_BOT_RANGE: std::ops::RangeInclusive<u32> = 1..=64;
+/// The legal hard range for `max_concurrent_subagents`.
+pub const MAX_CONCURRENT_SUBAGENTS_RANGE: std::ops::RangeInclusive<u32> = 1..=64;
+/// The legal hard range for `automations_concurrent`.
+pub const AUTOMATIONS_CONCURRENT_RANGE: std::ops::RangeInclusive<u32> = 1..=100;
+
+/// The hard upper bounds used when no Operator ceiling is configured.
+pub const MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX: u32 = 64;
+/// The hard upper bound for `max_concurrent_subagents` when no ceiling is set.
+pub const MAX_CONCURRENT_SUBAGENTS_HARD_MAX: u32 = 64;
+/// The hard upper bound for `automations_concurrent` when no ceiling is set.
+pub const AUTOMATIONS_CONCURRENT_HARD_MAX: u32 = 100;
+
+/// A Space's stored concurrency overrides.
+///
+/// Each field is `None` when the Space inherits the configured baseline for
+/// that limit. An empty override clears every Space-level custom value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceLimitsOverride {
+    /// How many Main-lane Runs one Bot may execute concurrently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_runs_per_bot: Option<u32>,
+    /// How many Subagents one Bot may run at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_subagents: Option<u32>,
+    /// How many Automation runs one Space may run at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automations_concurrent: Option<u32>,
+}
+
+impl SpaceLimitsOverride {
+    /// Returns whether this override sets no field.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.max_concurrent_runs_per_bot.is_none()
+            && self.max_concurrent_subagents.is_none()
+            && self.automations_concurrent.is_none()
+    }
+
+    /// Returns whether every set field fits its hard range.
+    #[must_use]
+    pub fn is_in_range(&self) -> bool {
+        self.max_concurrent_runs_per_bot
+            .is_none_or(|value| MAX_CONCURRENT_RUNS_PER_BOT_RANGE.contains(&value))
+            && self
+                .max_concurrent_subagents
+                .is_none_or(|value| MAX_CONCURRENT_SUBAGENTS_RANGE.contains(&value))
+            && self
+                .automations_concurrent
+                .is_none_or(|value| AUTOMATIONS_CONCURRENT_RANGE.contains(&value))
+    }
+}
+
+/// The optional Operator ceilings for the user-adjustable concurrency limits.
+///
+/// A `None` field leaves that limit bounded only by its hard maximum. A
+/// configured ceiling clamps both the effective value and the values a Space
+/// Owner or Admin may write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceLimitCeilings {
+    /// The Operator ceiling for `max_concurrent_runs_per_bot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_runs_per_bot: Option<u32>,
+    /// The Operator ceiling for `max_concurrent_subagents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_subagents: Option<u32>,
+    /// The Operator ceiling for `automations_concurrent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automations_concurrent: Option<u32>,
+}
+
+impl SpaceLimitCeilings {
+    /// Returns whether no Operator ceiling is configured.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.max_concurrent_runs_per_bot.is_none()
+            && self.max_concurrent_subagents.is_none()
+            && self.automations_concurrent.is_none()
+    }
+
+    /// Returns the effective ceiling for each limit, falling back to the hard
+    /// maximum and never exceeding it.
+    #[must_use]
+    pub fn effective(&self) -> ResolvedConcurrencyLimits {
+        ResolvedConcurrencyLimits {
+            max_concurrent_runs_per_bot: self
+                .max_concurrent_runs_per_bot
+                .unwrap_or(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX)
+                .min(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX),
+            max_concurrent_subagents: self
+                .max_concurrent_subagents
+                .unwrap_or(MAX_CONCURRENT_SUBAGENTS_HARD_MAX)
+                .min(MAX_CONCURRENT_SUBAGENTS_HARD_MAX),
+            automations_concurrent: self
+                .automations_concurrent
+                .unwrap_or(AUTOMATIONS_CONCURRENT_HARD_MAX)
+                .min(AUTOMATIONS_CONCURRENT_HARD_MAX),
+        }
+    }
+}
+
+/// The effective values of the three user-adjustable concurrency limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedConcurrencyLimits {
+    /// Effective `max_concurrent_runs_per_bot`.
+    pub max_concurrent_runs_per_bot: u32,
+    /// Effective `max_concurrent_subagents`.
+    pub max_concurrent_subagents: u32,
+    /// Effective `automations_concurrent`.
+    pub automations_concurrent: u32,
 }
 
 /// Limits for unattended work and for each Run.
@@ -113,18 +236,66 @@ impl Default for LimitsConfig {
             run_wall_clock: Duration::from_secs(24 * 60 * 60),
             run_max_actions: 2_000,
             automations_per_bot: 50,
-            automations_concurrent: 3,
+            automations_concurrent: DEFAULT_AUTOMATIONS_CONCURRENT,
             automations_per_hour: 60,
             automation_wall_clock: Duration::from_secs(60 * 60),
             automation_max_actions: 200,
             automation_auto_pause_failures: 5,
             max_thread_handoffs: 8,
-            max_concurrent_runs_per_bot: 3,
-            max_concurrent_subagents: 4,
+            max_concurrent_runs_per_bot: DEFAULT_MAX_CONCURRENT_RUNS_PER_BOT,
+            max_concurrent_subagents: DEFAULT_MAX_CONCURRENT_SUBAGENTS,
             max_subagent_depth: 1,
             max_subagent_deliveries: 8,
             subagent_wall_clock: Duration::from_secs(30 * 60),
             subagent_max_actions: 100,
+        }
+    }
+}
+
+impl LimitsConfig {
+    /// Resolves the effective concurrency limits from a Space override and the
+    /// optional Operator ceilings.
+    ///
+    /// This is the single authority for the three hot-reloadable limits:
+    /// `min(space_override.unwrap_or(baseline), ceiling.unwrap_or(hard_max))`.
+    #[must_use]
+    pub fn resolve_concurrency(
+        &self,
+        space_override: Option<&SpaceLimitsOverride>,
+        ceilings: &SpaceLimitCeilings,
+    ) -> ResolvedConcurrencyLimits {
+        let ceilings = ceilings.effective();
+        let resolve = |baseline: u32, stored: Option<u32>, ceiling: u32| {
+            let raw = stored.unwrap_or(baseline);
+            raw.min(ceiling)
+        };
+        ResolvedConcurrencyLimits {
+            max_concurrent_runs_per_bot: resolve(
+                self.max_concurrent_runs_per_bot,
+                space_override.and_then(|limits| limits.max_concurrent_runs_per_bot),
+                ceilings.max_concurrent_runs_per_bot,
+            ),
+            max_concurrent_subagents: resolve(
+                self.max_concurrent_subagents,
+                space_override.and_then(|limits| limits.max_concurrent_subagents),
+                ceilings.max_concurrent_subagents,
+            ),
+            automations_concurrent: resolve(
+                self.automations_concurrent,
+                space_override.and_then(|limits| limits.automations_concurrent),
+                ceilings.automations_concurrent,
+            ),
+        }
+    }
+
+    /// Returns a copy with the three resolved concurrency limits applied.
+    #[must_use]
+    pub fn with_resolved_concurrency(self, resolved: ResolvedConcurrencyLimits) -> Self {
+        Self {
+            max_concurrent_runs_per_bot: resolved.max_concurrent_runs_per_bot,
+            max_concurrent_subagents: resolved.max_concurrent_subagents,
+            automations_concurrent: resolved.automations_concurrent,
+            ..self
         }
     }
 }
@@ -1462,5 +1633,102 @@ mod tests {
             "https://pages.example.com",
             "team.pages.example.com"
         ));
+    }
+    #[test]
+    fn concurrency_resolution_prefers_space_override_then_ceiling() {
+        use super::{LimitsConfig, SpaceLimitCeilings, SpaceLimitsOverride};
+        let base = LimitsConfig {
+            max_concurrent_runs_per_bot: 6,
+            max_concurrent_subagents: 8,
+            automations_concurrent: 5,
+            ..LimitsConfig::default()
+        };
+        let resolved = base.resolve_concurrency(None, &SpaceLimitCeilings::default());
+        assert_eq!(resolved.max_concurrent_runs_per_bot, 6);
+        assert_eq!(resolved.max_concurrent_subagents, 8);
+        assert_eq!(resolved.automations_concurrent, 5);
+
+        let only_runs = SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: Some(2),
+            ..SpaceLimitsOverride::default()
+        };
+        let resolved = base.resolve_concurrency(Some(&only_runs), &SpaceLimitCeilings::default());
+        assert_eq!(resolved.max_concurrent_runs_per_bot, 2);
+        assert_eq!(resolved.max_concurrent_subagents, 8);
+        assert_eq!(resolved.automations_concurrent, 5);
+
+        let ceilings = SpaceLimitCeilings {
+            max_concurrent_runs_per_bot: Some(4),
+            max_concurrent_subagents: Some(3),
+            automations_concurrent: Some(10),
+        };
+        let overrides = SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: Some(9),
+            max_concurrent_subagents: None,
+            automations_concurrent: Some(2),
+        };
+        let resolved = base.resolve_concurrency(Some(&overrides), &ceilings);
+        assert_eq!(
+            resolved.max_concurrent_runs_per_bot, 4,
+            "an override above the ceiling clamps"
+        );
+        assert_eq!(
+            resolved.max_concurrent_subagents, 3,
+            "a baseline above the ceiling clamps"
+        );
+        assert_eq!(
+            resolved.automations_concurrent, 2,
+            "an override below the ceiling stands"
+        );
+
+        let defaults = LimitsConfig::default();
+        let resolved = defaults.resolve_concurrency(None, &SpaceLimitCeilings::default());
+        assert_eq!(
+            (
+                resolved.max_concurrent_runs_per_bot,
+                resolved.max_concurrent_subagents,
+                resolved.automations_concurrent
+            ),
+            (3, 4, 3),
+            "built-in defaults stay 3 / 4 / 3"
+        );
+        let cloned = defaults.with_resolved_concurrency(resolved);
+        assert_eq!(cloned.max_concurrent_runs_per_bot, 3);
+        assert_eq!(cloned.run_max_actions, defaults.run_max_actions);
+    }
+
+    #[test]
+    fn space_limits_override_round_trips_and_rejects_unknown_fields() {
+        use super::SpaceLimitsOverride;
+        let empty = SpaceLimitsOverride::default();
+        assert!(empty.is_empty());
+        assert_eq!(serde_json::to_value(empty).unwrap(), serde_json::json!({}));
+        let set = SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: Some(4),
+            max_concurrent_subagents: None,
+            automations_concurrent: Some(2),
+        };
+        assert!(!set.is_empty());
+        assert!(set.is_in_range());
+        assert_eq!(
+            serde_json::to_value(set).unwrap(),
+            serde_json::json!({
+                "max_concurrent_runs_per_bot": 4,
+                "automations_concurrent": 2,
+            })
+        );
+        assert!(
+            serde_json::from_value::<SpaceLimitsOverride>(
+                serde_json::json!({"max_concurrent_runs_per_bot": 4, "extra": true})
+            )
+            .is_err()
+        );
+        assert!(
+            !SpaceLimitsOverride {
+                max_concurrent_runs_per_bot: Some(0),
+                ..SpaceLimitsOverride::default()
+            }
+            .is_in_range()
+        );
     }
 }

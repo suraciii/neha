@@ -1114,7 +1114,7 @@ pub(in crate::commands) async fn task_promote(
             context.core.state,
             context.core.runs,
             group,
-            context.core.config.limits.max_concurrent_runs_per_bot,
+            context.core.effective_max_concurrent_runs_per_bot(),
         )
         .await?;
     }

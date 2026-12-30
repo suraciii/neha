@@ -1323,9 +1323,12 @@ impl SpaceServer {
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                automation: std::sync::Arc::new(neha_bot::automation::AutomationControl::new(
-                    space_config.limits,
-                )),
+                automation: std::sync::Arc::new(
+                    neha_bot::automation::AutomationControl::with_ceilings(
+                        space_config.limits,
+                        space_config.ceilings,
+                    ),
+                ),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 oauth: match shared.as_ref() {
@@ -1693,7 +1696,7 @@ impl SpaceServer {
                 &self.state,
                 self.locks.groups(),
                 &self.runs,
-                self.automation.limits.max_concurrent_runs_per_bot,
+                self.effective_max_concurrent_runs_per_bot(),
             )
             .await
             {

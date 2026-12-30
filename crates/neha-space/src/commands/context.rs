@@ -328,6 +328,30 @@ pub struct CommandContext<'a> {
     management: Option<LockGuard<'a>>,
 }
 
+impl<'a> Core<'a> {
+    /// Returns the Space's effective limits with the hot concurrency overrides
+    /// and Operator ceilings applied.
+    pub(crate) fn effective_limits(&self) -> neha::config::LimitsConfig {
+        match self.state.read() {
+            Ok(state) => neha_bot::concurrency::effective_limits(
+                &state,
+                &self.config.limits,
+                &self.config.ceilings,
+            ),
+            Err(_) => self.config.limits.with_resolved_concurrency(
+                self.config
+                    .limits
+                    .resolve_concurrency(None, &self.config.ceilings),
+            ),
+        }
+    }
+
+    /// The effective per-Bot Main-lane run limit.
+    pub(crate) fn effective_max_concurrent_runs_per_bot(&self) -> u32 {
+        self.effective_limits().max_concurrent_runs_per_bot
+    }
+}
+
 impl<'a> CommandContext<'a> {
     /// Starts building the context one command uses for `connection` from the
     /// handles `plane` owns.
@@ -429,6 +453,11 @@ impl<'a> CommandContext<'a> {
     /// The configuration values this running Space uses.
     pub fn config(&self) -> &'a SpaceConfig {
         self.core.config
+    }
+
+    /// The effective per-Bot Main-lane run limit.
+    pub(crate) fn effective_max_concurrent_runs_per_bot(&self) -> u32 {
+        self.core.effective_max_concurrent_runs_per_bot()
     }
 
     /// Accounts, device tokens, and pairings.

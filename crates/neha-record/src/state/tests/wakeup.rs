@@ -1917,6 +1917,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::UserTransferred
             | EventKind::InvitationChanged
             | EventKind::SpaceQuotasUpdated
+            | EventKind::SpaceLimitsUpdated
             | EventKind::ProviderAdded
             | EventKind::ProviderUpdated
             | EventKind::ProviderModelsUpdated

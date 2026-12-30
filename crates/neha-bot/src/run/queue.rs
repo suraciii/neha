@@ -2117,33 +2117,43 @@ impl RunQueue {
     /// Wakes the other Main `(bot, chat, thread)` lanes that hold queued or
     /// resumable work, after a Main Run releases a per-Bot concurrency slot.
     pub fn wake_queued_mains(&self, deps: &RunDeps, bot: Id, except: Option<(Id, Option<Id>)>) {
-        let mut parked_running = Vec::new();
-        let mut lanes: Vec<(Id, Option<Id>)> = deps
+        // Strict global FIFO fairness: each lane is ordered by the `seq` of
+        // its earliest executable Run (queued or parked resumable), so a lane
+        // with a smaller UUID cannot jump ahead of an older queued lane. Only
+        // as many lanes as there are free per-Bot concurrency slots wake; the
+        // remaining lanes wake when the next slot frees. Runs that cannot
+        // start now (an offline Local Automation, a ProcessEvent deferred
+        // behind a Waiting ProcessEvent) never consume a wake slot, and
+        // confirmed startable queued lanes take precedence over parked
+        // resumable Running lanes whose readiness needs SQL wait rows.
+        let (mut wake_lanes, limit) = deps
             .plane
             .state
             .read()
             .ok()
             .map(|state| {
-                state
+                let candidates = state
                     .runs
                     .values()
-                    .filter(|run| {
-                        run.bot == bot
-                            && run.subagent.is_none()
-                            && Some((run.chat, run.thread_id)) != except
-                            && (run.status == RunStatus::Queued
-                                || (run.status == RunStatus::Running
-                                    && !self.has_active_run(run.id)))
-                    })
-                    .map(|run| {
-                        if run.status == RunStatus::Running {
-                            parked_running.push(run.id);
-                        }
-                        (run.chat, run.thread_id)
-                    })
-                    .collect()
+                    .map(|run| (run.id, (run.chat, run.thread_id)));
+                let lanes = collect_main_wake_lanes(
+                    &state,
+                    deps.plane.links.as_ref(),
+                    bot,
+                    except,
+                    candidates,
+                    &|run| self.has_active_run(run),
+                );
+                let limit = deps
+                    .plane
+                    .automation
+                    .effective_limits(&state)
+                    .max_concurrent_runs_per_bot as usize;
+                (lanes, limit)
             })
             .unwrap_or_default();
+        let available_slots = limit.saturating_sub(self.executing_main_count(bot, None));
+        let parked_running = std::mem::take(&mut wake_lanes.parked_runs);
         if !parked_running.is_empty()
             && let Ok(mut state) = deps.plane.state.write()
         {
@@ -2158,9 +2168,7 @@ impl RunQueue {
                 }
             }
         }
-        lanes.sort_unstable();
-        lanes.dedup();
-        for (chat, thread) in lanes {
+        for (chat, thread) in selected_main_wake_lanes(wake_lanes, available_slots) {
             self.wake_main(deps, bot, chat, thread);
         }
         self.wake_mains_from_projection(deps, bot, except, true);
@@ -2206,32 +2214,35 @@ impl RunQueue {
             if *deps.plane.runs.stop.borrow() || deps.is_closed() || candidates.is_empty() {
                 return;
             }
-            let mut lanes = {
+            let (wake_lanes, limit) = {
                 let Ok(state) = deps.plane.state.read() else {
                     return;
                 };
-                candidates
-                    .into_iter()
-                    .filter(|entry| Some((entry.chat, entry.thread)) != except)
-                    .filter(|entry| {
-                        state.runs.get(&entry.run).is_some_and(|run| {
-                            run.bot == bot
-                                && run.subagent.is_none()
-                                && if queued_only {
-                                    run.status == RunStatus::Queued
-                                        || (run.status == RunStatus::Running
-                                            && !deps.plane.runs.has_active_run(entry.run))
-                                } else {
-                                    run.status.is_active()
-                                }
-                        })
-                    })
-                    .map(|entry| (entry.chat, entry.thread))
-                    .collect::<Vec<_>>()
+                let lanes = collect_main_wake_lanes(
+                    &state,
+                    deps.plane.links.as_ref(),
+                    bot,
+                    except,
+                    candidates
+                        .into_iter()
+                        .map(|entry| (entry.run, (entry.chat, entry.thread))),
+                    &|run| deps.plane.runs.has_active_run(run),
+                );
+                let limit = deps
+                    .plane
+                    .automation
+                    .effective_limits(&state)
+                    .max_concurrent_runs_per_bot as usize;
+                (lanes, limit)
             };
-            lanes.sort_unstable();
-            lanes.dedup();
-            for (chat, thread) in lanes {
+            let selected = if queued_only {
+                let available =
+                    limit.saturating_sub(deps.plane.runs.executing_main_count(bot, None));
+                selected_main_wake_lanes(wake_lanes, available)
+            } else {
+                selected_main_wake_lanes(wake_lanes, usize::MAX)
+            };
+            for (chat, thread) in selected {
                 deps.plane.runs.wake_main(&deps, bot, chat, thread);
             }
         }));
@@ -3712,7 +3723,7 @@ impl PumpTurn<'_> {
             let Ok(resume_waits) = read_lane_wait_rows(deps, &[run.id]).await else {
                 return PumpFlow::Continue;
             };
-            let (still_startable, thread_busy) = deps
+            let (still_startable, thread_busy, max_main) = deps
                 .plane
                 .state
                 .read()
@@ -3740,16 +3751,27 @@ impl PumpTurn<'_> {
                             .runs
                             .active_run_for_thread(&state, bot, run.chat, run.thread_id)
                             .is_some_and(|active| active != run.id);
-                    (startable, busy)
+                    let max_main = deps
+                        .plane
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_runs_per_bot as usize;
+                    (startable, busy, max_main)
                 })
-                .unwrap_or((false, false));
+                .unwrap_or((
+                    false,
+                    false,
+                    deps.plane
+                        .automation
+                        .resolved_base_limits()
+                        .max_concurrent_runs_per_bot as usize,
+                ));
             if !still_startable {
                 return PumpFlow::Continue;
             }
             if thread_busy
                 || (lane.is_main()
-                    && deps.plane.runs.executing_main_count(bot, Some(run.id))
-                        >= deps.plane.automation.limits.max_concurrent_runs_per_bot as usize)
+                    && deps.plane.runs.executing_main_count(bot, Some(run.id)) >= max_main)
             {
                 // Either a lane-migrated Run still executes in this Thread or
                 // the Bot reached its per-Bot Main concurrency limit; park
@@ -3919,16 +3941,32 @@ impl PumpTurn<'_> {
             }
         }
         if lane.is_main() {
-            let thread_busy = deps.plane.state.read().ok().is_some_and(|state| {
-                deps.plane
-                    .runs
-                    .active_run_for_thread(&state, bot, run.chat, run.thread_id)
-                    .is_some_and(|active| active != run.id)
-            });
-            if thread_busy
-                || deps.plane.runs.executing_main_count(bot, Some(run.id))
-                    >= deps.plane.automation.limits.max_concurrent_runs_per_bot as usize
-            {
+            let (thread_busy, max_main) = deps
+                .plane
+                .state
+                .read()
+                .ok()
+                .map(|state| {
+                    let busy = deps
+                        .plane
+                        .runs
+                        .active_run_for_thread(&state, bot, run.chat, run.thread_id)
+                        .is_some_and(|active| active != run.id);
+                    let max_main = deps
+                        .plane
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_runs_per_bot as usize;
+                    (busy, max_main)
+                })
+                .unwrap_or((
+                    false,
+                    deps.plane
+                        .automation
+                        .resolved_base_limits()
+                        .max_concurrent_runs_per_bot as usize,
+                ));
+            if thread_busy || deps.plane.runs.executing_main_count(bot, Some(run.id)) >= max_main {
                 // Another Run holds this Thread or the last Main concurrency
                 // slot; keep this Run queued until it finishes or waits.
                 drop(admit);
@@ -3969,7 +4007,12 @@ impl PumpTurn<'_> {
                         })
                     })
                     .count();
-                active >= deps.plane.automation.limits.max_concurrent_subagents as usize
+                active
+                    >= deps
+                        .plane
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_subagents as usize
             } else {
                 false
             };
@@ -5621,6 +5664,163 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
     for bot in deps.plane.host.resume_if_free(run).await {
         deps.plane.runs.enqueue_deps(deps, bot);
     }
+}
+
+/// Orders Main wake lanes by each lane's earliest executable Run `seq`.
+///
+/// Ties break deterministically by `(chat, thread)` UUID, but the primary key
+/// is always submission order so a smaller UUID cannot starve an older lane.
+fn lanes_by_earliest_seq(
+    runs: impl IntoIterator<Item = ((Id, Option<Id>), neha::seq::Seq)>,
+) -> Vec<(neha::seq::Seq, (Id, Option<Id>))> {
+    let mut earliest = std::collections::BTreeMap::<(Id, Option<Id>), neha::seq::Seq>::new();
+    for (lane, seq) in runs {
+        earliest
+            .entry(lane)
+            .and_modify(|current| *current = (*current).min(seq))
+            .or_insert(seq);
+    }
+    let mut ordered: Vec<(neha::seq::Seq, (Id, Option<Id>))> = earliest
+        .into_iter()
+        .map(|(lane, seq)| (seq, lane))
+        .collect();
+    ordered.sort_unstable();
+    ordered
+}
+
+/// Main wake lanes split into confirmed queued work and parked resumable Runs.
+#[derive(Default)]
+struct MainWakeLanes {
+    /// Lanes with at least one currently startable queued Run, ordered by
+    /// earliest Run `seq`.
+    confirmed: Vec<(Seq, (Id, Option<Id>))>,
+    /// Lanes whose only candidate is a parked resumable Running Run, ordered
+    /// by earliest Run `seq`.
+    parked: Vec<(Seq, (Id, Option<Id>))>,
+    /// Parked Running Runs seen while collecting, for activity stamping.
+    parked_runs: Vec<Id>,
+}
+
+/// One Main lane `(chat, thread)`.
+type MainWakeLane = (Id, Option<Id>);
+
+/// Queued Main Runs per lane, collected for one wake pass.
+type MainLaneQueuedRuns = std::collections::BTreeMap<MainWakeLane, Vec<(Seq, Id)>>;
+
+/// Collects the Main lanes a wake pass may wake now.
+///
+/// Queued Runs that cannot start now (`queued_run_can_start` false, or a
+/// ProcessEvent deferred behind a Waiting ProcessEvent in the same container)
+/// and Waiting Runs are excluded so they never consume a wake slot. A lane
+/// with startable queued work is confirmed; a lane with only a parked
+/// resumable Running Run is unconfirmed because its SQL wait rows decide
+/// whether it can resume.
+fn collect_main_wake_lanes(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    bot: Id,
+    except: Option<(Id, Option<Id>)>,
+    candidate_runs: impl IntoIterator<Item = (Id, (Id, Option<Id>))>,
+    is_active_run: &dyn Fn(Id) -> bool,
+) -> MainWakeLanes {
+    let mut occupied = std::collections::BTreeSet::new();
+    for run in state.runs.values() {
+        if run.bot == bot
+            && run.subagent.is_none()
+            && run.status == RunStatus::Running
+            && is_active_run(run.id)
+        {
+            occupied.insert((run.chat, run.thread_id));
+        }
+    }
+    let mut queued_by_lane = MainLaneQueuedRuns::new();
+    let mut parked = Vec::new();
+    let mut parked_runs = Vec::new();
+    for (run_id, lane) in candidate_runs {
+        if Some(lane) == except || occupied.contains(&lane) {
+            continue;
+        }
+        let Some(run) = state.runs.get(&run_id) else {
+            continue;
+        };
+        if run.bot != bot || run.subagent.is_some() {
+            continue;
+        }
+        match run.status {
+            RunStatus::Queued => {
+                queued_by_lane
+                    .entry(lane)
+                    .or_default()
+                    .push((run.seq, run.id));
+            }
+            RunStatus::Running if !is_active_run(run.id) => {
+                parked.push((lane, run.seq));
+                parked_runs.push(run.id);
+            }
+            _ => {}
+        }
+    }
+    let mut confirmed = Vec::new();
+    for (lane, mut runs) in queued_by_lane {
+        runs.sort_unstable();
+        let Some((earliest_seq, earliest_id)) = runs.first().copied() else {
+            continue;
+        };
+        let Some(earliest) = state.runs.get(&earliest_id) else {
+            continue;
+        };
+        let deferred_process_event = earliest.origin == RunOrigin::ProcessEvent
+            && waiting_process_event_in_container(state, earliest);
+        let startable_seq = if deferred_process_event {
+            // `next_queued` falls back to another startable queued Run in the
+            // same lane when the earliest ProcessEvent is deferred.
+            runs.iter().skip(1).find_map(|(seq, id)| {
+                let run = state.runs.get(id)?;
+                let deferred = run.origin == RunOrigin::ProcessEvent
+                    && waiting_process_event_in_container(state, run);
+                (!deferred && queued_run_can_start(state, links, run, bot)).then_some(*seq)
+            })
+        } else if queued_run_can_start(state, links, earliest, bot) {
+            Some(earliest_seq)
+        } else {
+            None
+        };
+        if let Some(seq) = startable_seq {
+            confirmed.push((lane, seq));
+        }
+    }
+    let mut confirmed_lanes = lanes_by_earliest_seq(confirmed);
+    let mut confirmed_seq: std::collections::HashMap<(Id, Option<Id>), Seq> = confirmed_lanes
+        .iter()
+        .map(|(seq, lane)| (*lane, *seq))
+        .collect();
+    let mut parked_only = Vec::new();
+    for (lane, seq) in parked {
+        if let Some(current) = confirmed_seq.get_mut(&lane) {
+            *current = (*current).min(seq);
+        } else {
+            parked_only.push((lane, seq));
+        }
+    }
+    for (seq, lane) in &mut confirmed_lanes {
+        *seq = confirmed_seq[lane];
+    }
+    confirmed_lanes.sort_unstable();
+    MainWakeLanes {
+        confirmed: confirmed_lanes,
+        parked: lanes_by_earliest_seq(parked_only),
+        parked_runs,
+    }
+}
+
+/// Picks the lanes to wake in priority order: confirmed queued lanes first,
+/// then parked resumable lanes with any remaining slots.
+fn selected_main_wake_lanes(lanes: MainWakeLanes, available_slots: usize) -> Vec<(Id, Option<Id>)> {
+    let mut ordered = lanes.confirmed;
+    let remaining = available_slots.saturating_sub(ordered.len());
+    ordered.extend(lanes.parked.into_iter().take(remaining));
+    ordered.truncate(available_slots);
+    ordered.into_iter().map(|(_, lane)| lane).collect()
 }
 
 #[cfg(test)]
@@ -7450,6 +7650,7 @@ mod delivery_guard_tests {
 #[cfg(test)]
 mod background_compaction_tests {
     use super::*;
+    use crate::run::queue::tests::FakeLinks;
     use neha_record::clock::ManualClock;
 
     #[tokio::test]
@@ -7654,5 +7855,265 @@ mod background_compaction_tests {
             "settled idle lane entry was removed"
         );
         queue.shutdown().await;
+    }
+    #[test]
+    fn offline_automation_lane_does_not_hide_a_later_user_lane() {
+        let bot = Id::new();
+        let acting = Id::new();
+        let computer = Id::new();
+        let automation_lane: (Id, Option<Id>) = (Id::new(), None);
+        let user_lane: (Id, Option<Id>) = (Id::new(), None);
+        let mut state = neha_record::state::State::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer, "owner": acting, "kind": "local", "online": false,
+                "workspace": "workspaces/local", "name": "Laptop",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        let automation = queued_or_running_run(
+            bot,
+            automation_lane.0,
+            acting,
+            10,
+            RunStatus::Queued,
+            RunOrigin::Automation,
+            computer,
+        );
+        let user = queued_or_running_run(
+            bot,
+            user_lane.0,
+            acting,
+            20,
+            RunStatus::Queued,
+            RunOrigin::User,
+            computer,
+        );
+        state.runs.insert(automation.id, automation);
+        state.runs.insert(user.id, user);
+        let links = FakeLinks::new();
+        let candidates = state
+            .runs
+            .values()
+            .map(|run| (run.id, (run.chat, run.thread_id)));
+        let lanes = collect_main_wake_lanes(&state, &links, bot, None, candidates, &|_| false);
+        assert!(
+            lanes.confirmed.iter().all(|(_, lane)| *lane == user_lane),
+            "the offline Automation lane must not consume a wake slot"
+        );
+        assert_eq!(
+            selected_main_wake_lanes(lanes, 1),
+            vec![user_lane],
+            "the runnable User lane wakes even though it has a later seq"
+        );
+    }
+
+    #[test]
+    fn delayed_process_event_lane_does_not_starve_a_later_user_lane() {
+        let bot = Id::new();
+        let acting = Id::new();
+        let computer = Id::new();
+        let process_lane: (Id, Option<Id>) = (Id::new(), None);
+        let user_lane: (Id, Option<Id>) = (Id::new(), None);
+        let mut state = neha_record::state::State::default();
+        let waiting = queued_or_running_run(
+            bot,
+            process_lane.0,
+            acting,
+            5,
+            RunStatus::Waiting,
+            RunOrigin::ProcessEvent,
+            computer,
+        );
+        let deferred = queued_or_running_run(
+            bot,
+            process_lane.0,
+            acting,
+            10,
+            RunStatus::Queued,
+            RunOrigin::ProcessEvent,
+            computer,
+        );
+        let user = queued_or_running_run(
+            bot,
+            user_lane.0,
+            acting,
+            20,
+            RunStatus::Queued,
+            RunOrigin::User,
+            computer,
+        );
+        state.runs.insert(waiting.id, waiting);
+        state.runs.insert(deferred.id, deferred);
+        state.runs.insert(user.id, user);
+        let links = FakeLinks::new();
+        let candidates = state
+            .runs
+            .values()
+            .map(|run| (run.id, (run.chat, run.thread_id)));
+        let lanes = collect_main_wake_lanes(&state, &links, bot, None, candidates, &|_| false);
+        assert_eq!(
+            selected_main_wake_lanes(lanes, 1),
+            vec![user_lane],
+            "a deferred ProcessEvent lane must not starve a runnable User lane"
+        );
+    }
+
+    #[test]
+    fn waiting_runs_do_not_take_a_projection_wake_slot() {
+        let bot = Id::new();
+        let acting = Id::new();
+        let computer = Id::new();
+        let waiting_lane: (Id, Option<Id>) = (Id::new(), None);
+        let user_lane: (Id, Option<Id>) = (Id::new(), None);
+        let mut state = neha_record::state::State::default();
+        let waiting = queued_or_running_run(
+            bot,
+            waiting_lane.0,
+            acting,
+            10,
+            RunStatus::Waiting,
+            RunOrigin::User,
+            computer,
+        );
+        let user = queued_or_running_run(
+            bot,
+            user_lane.0,
+            acting,
+            20,
+            RunStatus::Queued,
+            RunOrigin::User,
+            computer,
+        );
+        state.runs.insert(waiting.id, waiting.clone());
+        state.runs.insert(user.id, user.clone());
+        let links = FakeLinks::new();
+        let lanes = collect_main_wake_lanes(
+            &state,
+            &links,
+            bot,
+            None,
+            [(waiting.id, waiting_lane), (user.id, user_lane)],
+            &|_| false,
+        );
+        assert_eq!(
+            selected_main_wake_lanes(lanes, 1),
+            vec![user_lane],
+            "a Waiting Run must not consume the projection wake slot"
+        );
+    }
+
+    #[test]
+    fn confirmed_queued_lane_wins_the_slot_over_an_earlier_parked_running_lane() {
+        let bot = Id::new();
+        let acting = Id::new();
+        let computer = Id::new();
+        let parked_lane: (Id, Option<Id>) = (Id::new(), None);
+        let queued_lane: (Id, Option<Id>) = (Id::new(), None);
+        let mut state = neha_record::state::State::default();
+        let parked = queued_or_running_run(
+            bot,
+            parked_lane.0,
+            acting,
+            10,
+            RunStatus::Running,
+            RunOrigin::User,
+            computer,
+        );
+        let queued = queued_or_running_run(
+            bot,
+            queued_lane.0,
+            acting,
+            20,
+            RunStatus::Queued,
+            RunOrigin::User,
+            computer,
+        );
+        state.runs.insert(parked.id, parked);
+        state.runs.insert(queued.id, queued);
+        let links = FakeLinks::new();
+        let candidates = state
+            .runs
+            .values()
+            .map(|run| (run.id, (run.chat, run.thread_id)));
+        let lanes = collect_main_wake_lanes(&state, &links, bot, None, candidates, &|_| false);
+        assert_eq!(
+            selected_main_wake_lanes(lanes, 1),
+            vec![queued_lane],
+            "an unconfirmed parked Running lane must not crowd a startable queued lane"
+        );
+    }
+
+    fn queued_or_running_run(
+        bot: Id,
+        chat: Id,
+        acting: Id,
+        seq: i64,
+        status: RunStatus,
+        origin: RunOrigin,
+        computer: Id,
+    ) -> neha_record::state::RunView {
+        let mut run: neha_record::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": seq.to_string(),
+            "status": status,
+            "origin": origin,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": null,
+        }))
+        .unwrap();
+        run.computer = Some(computer);
+        run
+    }
+
+    #[test]
+    fn main_wake_lanes_order_by_earliest_seq_not_uuid() {
+        let large_uuid: Id = "01900000-0000-7000-8000-0000000000ff".parse().unwrap();
+        let small_uuid: Id = "01900000-0000-7000-8000-000000000001".parse().unwrap();
+        assert!(large_uuid > small_uuid);
+        let mut later_gap = Id::new();
+        while later_gap <= large_uuid {
+            later_gap = Id::new();
+        }
+        let ordered = lanes_by_earliest_seq([
+            // The larger UUID lane submitted first, and also has a later run.
+            ((large_uuid, None), neha::seq::Seq::from_i64(10).unwrap()),
+            ((large_uuid, None), neha::seq::Seq::from_i64(30).unwrap()),
+            // The smaller UUID lane submitted later.
+            ((small_uuid, None), neha::seq::Seq::from_i64(20).unwrap()),
+            (
+                (later_gap, Some(large_uuid)),
+                neha::seq::Seq::from_i64(25).unwrap(),
+            ),
+        ]);
+        let ordered_lanes: Vec<(Id, Option<Id>)> =
+            ordered.into_iter().map(|(_, lane)| lane).collect();
+        assert_eq!(
+            ordered_lanes,
+            vec![
+                (large_uuid, None),
+                (small_uuid, None),
+                (later_gap, Some(large_uuid))
+            ],
+            "seq order wins over UUID order, ties and duplicates fold to the earliest run"
+        );
     }
 }

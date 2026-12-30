@@ -12,7 +12,8 @@ use super::{CommandContext, CommandContextBuilder, Locks, LoopCall, McpToolsCach
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::{
-    CatalogConfig, DeploymentMode, LimitsConfig, SecurityPolicy, SpaceConfig, Storage,
+    CatalogConfig, DeploymentMode, LimitsConfig, SecurityPolicy, SpaceConfig, SpaceLimitCeilings,
+    Storage,
 };
 use crate::home::{Home, HomeLock};
 use crate::identity::PairingAttempts;
@@ -71,6 +72,7 @@ pub(crate) struct TestSpaceBuilder {
     directory: Arc<dyn crate::seam::SpaceDirectory>,
     deployment: DeploymentMode,
     limits: LimitsConfig,
+    ceilings: SpaceLimitCeilings,
     live_runs: bool,
     security: Option<SecurityPolicy>,
 }
@@ -86,6 +88,7 @@ impl Default for TestSpaceBuilder {
             directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
             deployment: DeploymentMode::Local,
             limits: LimitsConfig::default(),
+            ceilings: SpaceLimitCeilings::default(),
             live_runs: false,
             security: None,
         }
@@ -153,6 +156,14 @@ impl TestSpaceBuilder {
         self
     }
 
+    /// Applies custom Operator ceilings to both the Space config and
+    /// [`AutomationControl`].
+    #[cfg(test)]
+    pub(crate) fn ceilings(mut self, ceilings: SpaceLimitCeilings) -> Self {
+        self.ceilings = ceilings;
+        self
+    }
+
     /// Leaves `plane.runs` unstopped so background Run pumps execute queued
     /// Runs. Only tests that wire a scripted/live model provider should opt in;
     /// providerless tests keep `plane.runs` stopped by default so queued Runs
@@ -189,6 +200,7 @@ impl TestSpaceBuilder {
             directory: directory_seam,
             deployment,
             limits,
+            ceilings,
             live_runs,
             security,
         } = self;
@@ -233,6 +245,7 @@ impl TestSpaceBuilder {
         crate::metrics::install_mcp_telemetry();
         let mut config = SpaceConfig {
             limits,
+            ceilings,
             ..SpaceConfig::default()
         };
         if let Some(security) = security {
@@ -286,7 +299,7 @@ impl TestSpaceBuilder {
             ),
             temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
             expiry: Expiry::with_clock(clock, std::time::Duration::from_secs(30 * 60)),
-            automation: Arc::new(AutomationControl::new(limits)),
+            automation: Arc::new(AutomationControl::with_ceilings(limits, ceilings)),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             catalog: Arc::new(catalog),

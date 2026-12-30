@@ -79,9 +79,10 @@ pub use space::{
     FeatureFlagsResult, LabFlagView, LabsSetResult, NotificationListResult, NotificationMuteEntry,
     NotificationMuteResult, PreferenceApprovalModeSetResult, PreferenceListResult,
     PreferenceSetResult, PresenceReportResult, ReadMarkAllThreadsResult, ReadMarkResult,
-    ReadStateListResult, RelevantPreview, ReviewModelSource, SpaceInfoComputers, SpaceInfoResult,
-    SpaceInfoSsh, SpaceQuotasUpdateResult, SpaceReviewModelSetResult, SpaceSettings,
-    SpaceUpdateResult, ThreadReadWatermark, UnreadThreadSummary, UserRoleResult,
+    ReadStateListResult, RelevantPreview, ReviewModelSource, SpaceConcurrencyUsage,
+    SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh, SpaceLimitEntry, SpaceLimitSource,
+    SpaceLimitsUpdateResult, SpaceLimitsView, SpaceQuotasUpdateResult, SpaceReviewModelSetResult,
+    SpaceSettings, SpaceUpdateResult, ThreadReadWatermark, UnreadThreadSummary, UserRoleResult,
 };
 
 /// Writes the command-to-result list through `$callback`.
@@ -314,6 +315,7 @@ macro_rules! with_command_results {
             "feature_flags" => $crate::responses::FeatureFlagsResult,
             "labs_set" => $crate::responses::LabsSetResult,
             "space_update" => $crate::responses::SpaceUpdateResult,
+            "space_limits_update" => $crate::responses::SpaceLimitsUpdateResult,
             "space_quotas_update" => $crate::responses::SpaceQuotasUpdateResult,
             "user_set_role" => $crate::responses::UserRoleResult,
             "user_transfer" => $crate::responses::UserRoleResult,

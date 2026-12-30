@@ -134,6 +134,9 @@ pub struct SpaceSettingsDto {
     pub web_search: Option<neha::surface::StoredWebSearchConfig>,
     #[serde(default)]
     pub desktop_quotas: Option<(u32, u32)>,
+    /// The Space's concurrency overrides, when an Admin set them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<neha::config::SpaceLimitsOverride>,
     #[serde(default)]
     pub user_order: Vec<Id>,
     #[serde(default)]

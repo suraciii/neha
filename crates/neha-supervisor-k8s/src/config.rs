@@ -154,7 +154,8 @@ impl Config {
     /// `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` is optional; when set it must be
     /// a positive number of seconds and is forwarded to every Worker.
     /// `NEHA_MAX_ACTIVE_WORKERS` and `NEHA_MAX_QUEUE_SIZE` are optional
-    /// positive whole numbers; zero or a non-number refuses startup.
+    /// positive whole numbers; absent or blank leaves them unset, and zero or
+    /// a non-number refuses startup.
     /// `NEHA_WORKER_EGRESS_PROXY` and `NEHA_WORKER_NO_PROXY` are optional Worker
     /// proxy settings; blank means unset, and a malformed value refuses startup.
     /// `NEHA_WORKER_KARPENTER_PROTECT` and `NEHA_WORKER_LOCAL_STORAGE_HOLD` are
@@ -821,7 +822,15 @@ fn parse_worker_injection(
 
 /// Reads one optional positive whole-number environment variable.
 fn env_optional_positive_usize(name: &str) -> Result<Option<usize>, String> {
-    match std::env::var(name) {
+    optional_positive_usize(name, std::env::var(name))
+}
+
+fn optional_positive_usize(
+    name: &str,
+    value: Result<String, std::env::VarError>,
+) -> Result<Option<usize>, String> {
+    match value {
+        Ok(raw) if raw.trim().is_empty() => Ok(None),
         Ok(raw) => parse_positive_usize(name, &raw).map(Some),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
@@ -1638,6 +1647,34 @@ mod tests {
                 .expect("an absent variable is optional"),
             None
         );
+        for name in [MAX_ACTIVE_WORKERS_ENV, MAX_QUEUE_SIZE_ENV] {
+            for blank in ["", "  "] {
+                assert_eq!(
+                    optional_positive_usize(name, Ok(blank.to_owned()))
+                        .expect("a blank variable is optional"),
+                    None,
+                    "{name} blank means unset"
+                );
+            }
+            assert_eq!(
+                optional_positive_usize(name, Ok(" 3 ".to_owned())).unwrap(),
+                Some(3)
+            );
+            assert!(optional_positive_usize(name, Ok("0".to_owned())).is_err());
+            assert_eq!(
+                optional_positive_usize(name, Err(std::env::VarError::NotPresent)).unwrap(),
+                None
+            );
+            assert!(
+                optional_positive_usize(
+                    name,
+                    Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                        "secret-\u{fffd}"
+                    )))
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

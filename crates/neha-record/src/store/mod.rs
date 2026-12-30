@@ -876,6 +876,12 @@ pub trait RecordBackend:
         Box::pin(async { Ok(true) })
     }
 
+    /// Whether every reader understands schema 80 Space concurrency-limit
+    /// writes (`min_reader_version >= 80`).
+    fn space_limits_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn put_secret(
         &self,
         name: String,

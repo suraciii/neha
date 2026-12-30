@@ -374,6 +374,20 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Returns the Space's effective limits with the hot concurrency overrides
+    /// and Operator ceilings applied.
+    pub(crate) fn effective_limits(&self) -> neha::config::LimitsConfig {
+        match self.state.read() {
+            Ok(state) => self.automation.effective_limits(&state),
+            Err(_) => self.automation.resolved_base_limits(),
+        }
+    }
+
+    /// The effective per-Bot Main-lane run limit.
+    pub(crate) fn effective_max_concurrent_runs_per_bot(&self) -> u32 {
+        self.effective_limits().max_concurrent_runs_per_bot
+    }
+
     /// Builds the shared Automation operation seam.
     pub(crate) fn automation_ops(&self) -> AutomationOps<'_> {
         AutomationOps {

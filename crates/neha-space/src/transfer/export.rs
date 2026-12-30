@@ -1887,8 +1887,8 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO space_settings (singleton, standing_work_paused, user_order_json, \
-             computer_order_json, group_order_json, updated_seq) \
-             VALUES ('singleton', 0, '[]', '[]', '[]', 7)",
+             computer_order_json, group_order_json, limits_json, updated_seq) \
+             VALUES ('singleton', 0, '[]', '[]', '[]', '{\"max_concurrent_runs_per_bot\":4}', 7)",
         )
         .execute(&mut conn)
         .await

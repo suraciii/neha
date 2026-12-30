@@ -8,6 +8,7 @@ import type {
   ComputerCapability,
   DeploymentConfig,
   SpaceInvitation,
+  SpaceLimitsView,
   SpaceMember,
   SpaceSettings,
 } from "@/shared/api";
@@ -314,5 +315,76 @@ describe("createAppReads shared settings reads", () => {
     await reads.sharedSettingsReads.refreshPeople();
     expect(reads.soloLocal()).toBe(true);
     expect(spaceInvitations).not.toHaveBeenCalled();
+  });
+
+  it("syncs the Space limits view from space_settings and clears it when an older Space omits limits", async () => {
+    const { reads, settingsState, command } = setup();
+    const limits: SpaceLimitsView = {
+      max_concurrent_runs_per_bot: {
+        value: 5,
+        default: 3,
+        ceiling: 64,
+        source: "space",
+        clamped: false,
+      },
+      max_concurrent_subagents: {
+        value: 4,
+        default: 4,
+        ceiling: 64,
+        source: "default",
+        clamped: false,
+      },
+      automations_concurrent: {
+        value: 7,
+        default: 3,
+        ceiling: 10,
+        source: "config",
+        clamped: false,
+      },
+      usage: {
+        running_main: 2,
+        queued_main: 1,
+        running_subagents: 0,
+        queued_subagents: 0,
+        active_automations: 1,
+      },
+    };
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        return {
+          your_spaces_url: null,
+          welcome_bot: true,
+          automations_paused: false,
+          allow_personal_providers: true,
+          default_thinking: "medium",
+          hosted: false,
+          limits,
+        };
+      }
+      if (name === "computer_capabilities") return sampleCapability;
+      if (name === "provider_list" || name === "model_list") return [];
+      throw new Error(`unexpected command ${name}`);
+    });
+
+    expect(await reads.sharedSettingsReads.refreshSpacePolicies()).toBe(true);
+    expect(settingsState.spaceLimits).toEqual(limits);
+
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        return {
+          your_spaces_url: null,
+          welcome_bot: true,
+          automations_paused: false,
+          allow_personal_providers: true,
+          default_thinking: "medium",
+          hosted: false,
+        };
+      }
+      if (name === "computer_capabilities") return sampleCapability;
+      if (name === "provider_list" || name === "model_list") return [];
+      throw new Error(`unexpected command ${name}`);
+    });
+    expect(await reads.sharedSettingsReads.refreshSpacePolicies()).toBe(true);
+    expect(settingsState.spaceLimits).toBeNull();
   });
 });

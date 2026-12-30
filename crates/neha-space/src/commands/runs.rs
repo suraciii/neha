@@ -348,7 +348,7 @@ pub(crate) async fn run_stop(
                         context.core.locks.groups(),
                         context.core.runs,
                         active.chat,
-                        context.core.config.limits.max_concurrent_runs_per_bot,
+                        context.core.effective_max_concurrent_runs_per_bot(),
                     )
                     .await
                 {
@@ -360,7 +360,7 @@ pub(crate) async fn run_stop(
                     context.core.locks.groups(),
                     context.core.runs,
                     target.bot,
-                    context.core.config.limits.max_concurrent_runs_per_bot,
+                    context.core.effective_max_concurrent_runs_per_bot(),
                 )
                 .await
                 {
@@ -905,7 +905,7 @@ pub(crate) async fn run_show(
             .core
             .runs
             .executing_main_count(selected.bot, Some(selected.id))
-            >= context.core.config.limits.max_concurrent_runs_per_bot as usize;
+            >= context.core.effective_max_concurrent_runs_per_bot() as usize;
     Ok(run_outcome(show_run_value(
         &selected,
         position,

@@ -59,7 +59,12 @@ import {
 import { canonicalSettingsSection, effectiveSettingsSection, type SettingsSection } from "./route";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
-import type { SettingsState, SharedSettingsReads } from "./store";
+import type {
+  SettingsState,
+  SharedSettingsReads,
+  SpaceLimitsPatch,
+  SpaceLimitsSaveResult,
+} from "./store";
 
 // What the shell hands the page: its transport, the settings store it shares
 // with the shell's Bot panel, the account and the shell lists the handlers
@@ -277,6 +282,7 @@ export function createSettings(deps: SettingsDeps) {
         deployment,
         automationsPaused: space.automations_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
+        spaceLimits: space.limits ?? null,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
       });
@@ -1464,6 +1470,20 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function setSpaceLimits(input: SpaceLimitsPatch): Promise<SpaceLimitsSaveResult> {
+    const fail = beginWrite();
+    try {
+      const result = await commands.command("space_limits_update", input);
+      patch({ spaceLimits: result.limits, managing: false });
+      return { ok: true, activeAboveLimit: result.active_above_limit };
+    } catch (reason) {
+      // Keep the editor open with its draft; the dialog banner shows the
+      // Space's actionable platform-limit sentence.
+      fail(invalidArgumentReason(reason) ?? reason);
+      return { ok: false, activeAboveLimit: false };
+    }
+  }
+
   async function stopComputer(computer: string): Promise<boolean> {
     return await writeComputerChange(() => commands.command("computer_stop", { computer }));
   }
@@ -1658,7 +1678,12 @@ export function createSettings(deps: SettingsDeps) {
   createEffect(
     () => deps.open() && canonicalSection() === "preferences",
     (shown, previous) => {
-      if (shown && previous !== true) void deps.loadMutes();
+      if (shown && previous !== true) {
+        void deps.loadMutes();
+        // Concurrency occupancy and limits move while the dialog is closed, so
+        // opening Preferences reads the Space policies again.
+        void refreshSpacePolicies();
+      }
     },
   );
 
@@ -1792,6 +1817,7 @@ export function createSettings(deps: SettingsDeps) {
     updateSshComputer,
     renameComputer,
     setDesktopQuotas,
+    setSpaceLimits,
     refreshAdminComputers,
     stopAdminComputer,
     wakeComputer,

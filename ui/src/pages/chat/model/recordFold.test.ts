@@ -1303,6 +1303,25 @@ describe("Space policy events", () => {
     expect(world.updateSettings).toHaveBeenCalledWith({ automationsPaused: true });
   });
 
+  it("refreshes the shared Space reads on a SpaceLimitsUpdated event", () => {
+    const world = policyHost();
+    handleRecordEvent(world.host, {
+      seq: "8",
+      kind: "neha.space.limits_updated",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        max_concurrent_runs_per_bot: 4,
+        max_concurrent_subagents: null,
+        automations_concurrent: null,
+      },
+    } as unknown as RecordEvent);
+    expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
+    expect(world.updateSpacePolicy).not.toHaveBeenCalled();
+    expect(world.applySpacePaused).not.toHaveBeenCalled();
+  });
+
   it("folds legacy neha.run.waiting reason 'takeover' as a normalized control_request wait", () => {
     const draft = emptyChatState();
     const rememberAnswerable = vi.fn();

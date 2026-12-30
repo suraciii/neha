@@ -14,6 +14,7 @@ import type {
   Model,
   Provider,
   Session,
+  SpaceLimitsView,
   SpaceMember,
   User,
   WebSearchSettingsView,
@@ -22,7 +23,11 @@ import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
-import type { SettingsSection } from "../model/route";
+import {
+  clearPreferencesAnchorRequest,
+  requestPreferencesAnchor,
+  type SettingsSection,
+} from "../model/route";
 import type { AdminComputer } from "../model/store";
 import SettingsDialog, {
   type SettingsDialogActions,
@@ -184,6 +189,7 @@ function defaults(): Props {
       approvalMode: "standard",
       autoReviewAvailable: null,
       reviewModelConfigured: null,
+      spaceLimits: null,
       reviewModelEffective: null,
       approvalExceptions: [],
       rules: [],
@@ -207,6 +213,7 @@ function defaults(): Props {
       onCreate: async () => true,
       onRename: async () => true,
       onSetDesktopQuotas: async () => true,
+      onSetSpaceLimits: async () => ({ ok: true, activeAboveLimit: false }),
       onStopAdminComputer: async () => true,
       onRefreshComputers: async () => {},
       onRefreshAdminComputers: async () => {},
@@ -386,6 +393,49 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
+  it("expands the concurrency fold when a one-shot Preferences anchor request arrives", async () => {
+    clearPreferencesAnchorRequest();
+    const limits: SpaceLimitsView = {
+      max_concurrent_runs_per_bot: {
+        value: 3,
+        default: 3,
+        ceiling: 64,
+        source: "default",
+        clamped: false,
+      },
+      max_concurrent_subagents: {
+        value: 4,
+        default: 4,
+        ceiling: 64,
+        source: "default",
+        clamped: false,
+      },
+      automations_concurrent: {
+        value: 3,
+        default: 3,
+        ceiling: 100,
+        source: "default",
+        clamped: false,
+      },
+    };
+    try {
+      const view = renderDialog("preferences", { state: { spaceLimits: limits } });
+      flush(() => requestPreferencesAnchor("concurrency"));
+      const summary = (await screen.findByText("Concurrency limits")).closest("summary");
+      await waitFor(() => expect(summary?.getAttribute("aria-expanded")).toBe("true"));
+      expect(screen.getByRole("button", { name: "Change" })).toBeTruthy();
+
+      // Collapsing the fold and requesting the same anchor again expands it.
+      if (!summary) throw new Error("no concurrency summary");
+      flush(() => fireEvent.click(summary));
+      await waitFor(() => expect(summary.getAttribute("aria-expanded")).toBe("false"));
+      flush(() => requestPreferencesAnchor("concurrency"));
+      await waitFor(() => expect(summary.getAttribute("aria-expanded")).toBe("true"));
+    } finally {
+      clearPreferencesAnchorRequest();
+    }
+  });
+
   it("keeps Invitations inside Members in a Hosted Space", () => {
     const view = renderDialog("members", {
       state: {

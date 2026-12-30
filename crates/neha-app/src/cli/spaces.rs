@@ -7,12 +7,13 @@ use crate::host::{self, HostCredential};
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::surface::CommandCall;
+use neha::surface::{CommandCall, SpaceLimitPatch, SpaceLimitsUpdate};
 use neha_host::{SpaceStatus, SpaceView};
 use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
 use neha_space_api::responses::{
-    ComputerCapability, PreferenceListResult, SpaceInfoResult, SpaceQuotasUpdateResult,
-    SpaceReviewModelSetResult, SpaceSettings, SpaceUpdateResult,
+    ComputerCapability, PreferenceListResult, SpaceInfoResult, SpaceLimitEntry,
+    SpaceLimitsUpdateResult, SpaceLimitsView, SpaceQuotasUpdateResult, SpaceReviewModelSetResult,
+    SpaceSettings, SpaceUpdateResult,
 };
 
 use crate::client::{self, Credential};
@@ -129,6 +130,14 @@ pub(super) enum SpaceCommand {
         #[command(subcommand)]
         command: Option<SpaceQuotasCommand>,
     },
+    /// Show the Space's concurrency limits, or change them.
+    Limits {
+        #[command(subcommand)]
+        command: Option<SpaceLimitsCommand>,
+        /// Print the answer as JSON.
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Show the Model the Space's Auto review calls.
     ReviewModel {
         #[command(subcommand)]
@@ -177,6 +186,48 @@ pub(super) enum SpaceQuotasCommand {
         )]
         per_space: u32,
     },
+}
+
+/// Changes the Space's concurrency limits; only the Space Owner or an Admin
+/// may.
+#[derive(Subcommand)]
+pub(super) enum SpaceLimitsCommand {
+    /// Change one or more Space concurrency limits; `default` clears the
+    /// Space override and inherits the configured baseline.
+    #[command(group(
+        clap::ArgGroup::new("space_limits_change")
+            .args([
+                "max_concurrent_runs",
+                "max_concurrent_subagents",
+                "automations_concurrent"
+            ])
+            .required(true)
+            .multiple(true)
+    ))]
+    Set {
+        /// Per-Bot Main-lane concurrent Runs: 1-64, or `default`.
+        #[arg(long, value_name = "N|default", value_parser = parse_space_limit_patch)]
+        max_concurrent_runs: Option<SpaceLimitPatch>,
+        /// Per-Bot concurrent Subagents: 1-64, or `default`.
+        #[arg(long, value_name = "N|default", value_parser = parse_space_limit_patch)]
+        max_concurrent_subagents: Option<SpaceLimitPatch>,
+        /// Space-wide concurrent Automations: 1-100, or `default`.
+        #[arg(long, value_name = "N|default", value_parser = parse_space_limit_patch)]
+        automations_concurrent: Option<SpaceLimitPatch>,
+    },
+}
+
+fn parse_space_limit_patch(text: &str) -> Result<SpaceLimitPatch, String> {
+    if text == "default" {
+        return Ok(SpaceLimitPatch::Reset);
+    }
+    let value = text
+        .parse::<u32>()
+        .map_err(|_| format!("expected a positive integer or `default`, got {text:?}"))?;
+    if value == 0 {
+        return Err("expected an integer of at least 1 or `default`".to_owned());
+    }
+    Ok(SpaceLimitPatch::Set(value))
 }
 
 /// Changes the Model the Space's Auto review calls; only the Space Owner or
@@ -242,6 +293,7 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         }
         SpaceCommand::Settings { command } => settings(command).await,
         SpaceCommand::Quotas { command } => quotas(command).await,
+        SpaceCommand::Limits { command, json } => limits(command, json).await,
         SpaceCommand::ReviewModel { command } => review_model(command).await,
     }
 }
@@ -398,6 +450,123 @@ fn write_desktop_limit_ceilings(
     }
     if let Some(max) = per_space {
         writeln!(output, "  Platform limit per Space: {max}")?;
+    }
+    Ok(())
+}
+
+/// Shows the Space's concurrency limits, or changes them.
+async fn limits(command: Option<SpaceLimitsCommand>, json: bool) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        None => {
+            let space: SpaceSettings =
+                client::command_typed(&credential, CommandCall::SpaceSettings).await?;
+            let Some(limits) = space.limits else {
+                bail!("this Space does not report concurrency limits");
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&limits)?);
+                return Ok(());
+            }
+            let mut output = std::io::stdout().lock();
+            write_space_limits(&mut output, &limits)
+        }
+        Some(SpaceLimitsCommand::Set {
+            max_concurrent_runs,
+            max_concurrent_subagents,
+            automations_concurrent,
+        }) => {
+            let result: SpaceLimitsUpdateResult = client::command_typed(
+                &credential,
+                CommandCall::SpaceLimitsUpdate(SpaceLimitsUpdate {
+                    max_concurrent_runs_per_bot: max_concurrent_runs.unwrap_or_default(),
+                    max_concurrent_subagents: max_concurrent_subagents.unwrap_or_default(),
+                    automations_concurrent: automations_concurrent.unwrap_or_default(),
+                }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
+            let mut output = std::io::stdout().lock();
+            writeln!(output, "Concurrency limits saved.")?;
+            write_space_limits(&mut output, &result.limits)?;
+            if result.active_above_limit {
+                writeln!(
+                    output,
+                    "  Active work above the new limit will finish; the new limit applies to later requests."
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn space_limit_source_label(entry: &SpaceLimitEntry) -> &'static str {
+    use neha_space_api::responses::SpaceLimitSource;
+    match entry.source {
+        SpaceLimitSource::Default => "default",
+        SpaceLimitSource::Config => "config",
+        SpaceLimitSource::Space => "space",
+    }
+}
+
+/// Writes one concurrency limit line with its bounds and provenance.
+fn write_space_limit_entry(
+    output: &mut impl Write,
+    label: &str,
+    entry: &SpaceLimitEntry,
+    hard_max: u32,
+) -> Result<()> {
+    write!(
+        output,
+        "  {label}: {} (default {}, source {}",
+        entry.value,
+        entry.default,
+        space_limit_source_label(entry)
+    )?;
+    if entry.ceiling < hard_max {
+        write!(output, ", platform limit {}", entry.ceiling)?;
+    }
+    if entry.clamped {
+        write!(output, ", clamped by platform limit")?;
+    }
+    writeln!(output, ")")?;
+    Ok(())
+}
+
+/// Writes the Space's concurrency limits and, when present, live occupancy.
+pub(super) fn write_space_limits(output: &mut impl Write, limits: &SpaceLimitsView) -> Result<()> {
+    writeln!(output, "Concurrency limits:")?;
+    write_space_limit_entry(
+        output,
+        "max concurrent runs per bot",
+        &limits.max_concurrent_runs_per_bot,
+        neha::config::MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX,
+    )?;
+    write_space_limit_entry(
+        output,
+        "max concurrent subagents",
+        &limits.max_concurrent_subagents,
+        neha::config::MAX_CONCURRENT_SUBAGENTS_HARD_MAX,
+    )?;
+    write_space_limit_entry(
+        output,
+        "max concurrent automations",
+        &limits.automations_concurrent,
+        neha::config::AUTOMATIONS_CONCURRENT_HARD_MAX,
+    )?;
+    if let Some(usage) = &limits.usage {
+        writeln!(
+            output,
+            "  active: {} running main, {} queued main; {} running subagents, {} queued subagents; {} active automations",
+            usage.running_main,
+            usage.queued_main,
+            usage.running_subagents,
+            usage.queued_subagents,
+            usage.active_automations
+        )?;
     }
     Ok(())
 }
@@ -1148,11 +1317,13 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        SpaceCommand, SpaceQuotasCommand, SpaceReviewModelCommand, SpaceSettingsCommand,
-        confirm_space_delete, confirm_space_leave, confirm_space_name, write_review_model,
-        write_space_info, write_space_quotas, write_space_settings,
+        SpaceCommand, SpaceLimitsCommand, SpaceQuotasCommand, SpaceReviewModelCommand,
+        SpaceSettingsCommand, confirm_space_delete, confirm_space_leave, confirm_space_name,
+        write_review_model, write_space_info, write_space_limits, write_space_quotas,
+        write_space_settings,
     };
     use crate::cli::{Cli, Top};
+    use neha::surface::SpaceLimitPatch;
     use neha_space_api::responses::{
         ComputerCapability, EffectiveReviewModel, PreferenceListResult, ReviewModelSource,
         SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh, SpaceQuotasUpdateResult,
@@ -1967,6 +2138,134 @@ mod tests {
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "  review model: follow automatic\n  review model effective: none\n"
+        );
+    }
+    #[test]
+    fn space_limits_parse_read_and_set_flags() {
+        let limits = |arguments: &[&str]| {
+            let mut argv = vec!["neha", "space", "limits"];
+            argv.extend(arguments.iter().copied());
+            let Top::Space { command } = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("`neha space limits` is a Space command");
+            };
+            command
+        };
+        assert!(matches!(
+            limits(&[]),
+            SpaceCommand::Limits {
+                command: None,
+                json: false
+            }
+        ));
+        assert!(matches!(
+            limits(&["--json"]),
+            SpaceCommand::Limits {
+                command: None,
+                json: true
+            }
+        ));
+        match limits(&[
+            "set",
+            "--max-concurrent-runs",
+            "4",
+            "--max-concurrent-subagents",
+            "default",
+            "--automations-concurrent",
+            "5",
+            "--json",
+        ]) {
+            SpaceCommand::Limits {
+                command:
+                    Some(SpaceLimitsCommand::Set {
+                        max_concurrent_runs,
+                        max_concurrent_subagents,
+                        automations_concurrent,
+                    }),
+                json: true,
+            } => {
+                assert_eq!(max_concurrent_runs, Some(SpaceLimitPatch::Set(4)));
+                assert_eq!(max_concurrent_subagents, Some(SpaceLimitPatch::Reset));
+                assert_eq!(automations_concurrent, Some(SpaceLimitPatch::Set(5)));
+            }
+            _ => panic!("all concurrency limit flags parse"),
+        }
+        match limits(&["set", "--automations-concurrent", "7"]) {
+            SpaceCommand::Limits {
+                command:
+                    Some(SpaceLimitsCommand::Set {
+                        max_concurrent_runs,
+                        max_concurrent_subagents,
+                        automations_concurrent,
+                    }),
+                json: false,
+            } => {
+                assert_eq!(max_concurrent_runs, None);
+                assert_eq!(max_concurrent_subagents, None);
+                assert_eq!(automations_concurrent, Some(SpaceLimitPatch::Set(7)));
+            }
+            _ => panic!("a single concurrency limit flag parses as a patch"),
+        }
+        for refused in [
+            vec!["set"],
+            vec!["set", "--max-concurrent-runs", "0"],
+            vec!["set", "--max-concurrent-runs", "many"],
+        ] {
+            let mut argv = vec!["neha", "space", "limits"];
+            argv.extend(refused.iter().copied());
+            assert!(
+                Cli::try_parse_from(argv).is_err(),
+                "{refused:?} must not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn space_limits_output_lists_bounds_and_usage() {
+        use neha_space_api::responses::{
+            SpaceConcurrencyUsage, SpaceLimitEntry, SpaceLimitSource, SpaceLimitsView,
+        };
+        let entry = |value: u32, source: SpaceLimitSource| SpaceLimitEntry {
+            value,
+            default: 3,
+            ceiling: 5,
+            source,
+            clamped: false,
+        };
+        let view = SpaceLimitsView {
+            max_concurrent_runs_per_bot: entry(4, SpaceLimitSource::Space),
+            max_concurrent_subagents: entry(4, SpaceLimitSource::Default),
+            automations_concurrent: entry(3, SpaceLimitSource::Config),
+            usage: Some(SpaceConcurrencyUsage {
+                running_main: 2,
+                queued_main: 1,
+                running_subagents: 1,
+                queued_subagents: 0,
+                active_automations: 1,
+            }),
+        };
+        let mut output = Vec::new();
+        write_space_limits(&mut output, &view).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("max concurrent runs per bot: 4"));
+        assert!(text.contains("source space"));
+        assert!(text.contains("platform limit 5"));
+        assert!(text.contains("2 running main, 1 queued main"));
+
+        let clamped = SpaceLimitsView {
+            max_concurrent_runs_per_bot: SpaceLimitEntry {
+                clamped: true,
+                ..view.max_concurrent_runs_per_bot.clone()
+            },
+            usage: None,
+            ..view
+        };
+        let mut output = Vec::new();
+        write_space_limits(&mut output, &clamped).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("clamped by platform limit"), "{text}");
+        assert!(
+            !text.contains("active:"),
+            "a member view without usage omits live occupancy: {text}"
         );
     }
 }

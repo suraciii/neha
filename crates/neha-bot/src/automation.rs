@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::error::BotError;
 use crate::expiry::Expiry;
 use crate::ports::{BotHost, BotLinksPort, BotQuotaPort};
-use neha::config::LimitsConfig;
+use neha::config::{LimitsConfig, SpaceLimitCeilings};
 use neha_record::state::{AutomationView, RunStatus};
 use neha_record::store::read::AutomationBaselineRequest;
 use neha_record::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
@@ -95,6 +95,8 @@ impl AutomationAppend for Arc<ProjectedStore> {
 pub struct AutomationControl {
     /// The configured numerical limits.
     pub limits: LimitsConfig,
+    /// Optional Operator ceilings for the hot-reloadable concurrency limits.
+    ceilings: SpaceLimitCeilings,
     /// Serializes create, update, remove, Run now, and scheduler decisions.
     pub lock: tokio::sync::Mutex<()>,
     /// The host that publishes committed Automation events.
@@ -107,11 +109,39 @@ impl AutomationControl {
     /// A control built without a host publishes no events; tests use that
     /// when they read the record directly instead of observing the fanout.
     pub fn new(limits: LimitsConfig) -> Self {
+        Self::with_ceilings(limits, SpaceLimitCeilings::default())
+    }
+
+    /// Builds the control from a Space's baseline limits and Operator ceilings.
+    pub fn with_ceilings(limits: LimitsConfig, ceilings: SpaceLimitCeilings) -> Self {
         Self {
             limits,
+            ceilings,
             lock: tokio::sync::Mutex::new(()),
             host: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Returns the effective limits after applying the Space's hot overrides
+    /// and the Operator ceilings.
+    #[must_use]
+    pub fn effective_limits(&self, state: &neha_record::state::State) -> LimitsConfig {
+        crate::concurrency::effective_limits(state, &self.limits, &self.ceilings)
+    }
+
+    /// Returns the Operator ceilings this Space runs under.
+    #[must_use]
+    pub fn ceilings(&self) -> &SpaceLimitCeilings {
+        &self.ceilings
+    }
+
+    /// Returns the baseline limits after applying the Operator ceilings,
+    /// without consulting the Space Record. Used only when Hot state is
+    /// poisoned, so a fail-closed read still respects an Operator ceiling.
+    #[must_use]
+    pub fn resolved_base_limits(&self) -> LimitsConfig {
+        let resolved = self.limits.resolve_concurrency(None, &self.ceilings);
+        self.limits.with_resolved_concurrency(resolved)
     }
 
     /// Installs the host once the composition root has built its handle.
@@ -977,8 +1007,9 @@ impl<'a> AutomationOps<'a> {
             if check_active && work_has_active {
                 return Ok(Admission::Skip(AutomationSkipReason::Active, None));
             }
-            if active_count >= self.control.limits.automations_concurrent as usize
-                || admitted_in_hour >= self.control.limits.automations_per_hour as usize
+            let limits = self.control.effective_limits(&state);
+            if active_count >= limits.automations_concurrent as usize
+                || admitted_in_hour >= limits.automations_per_hour as usize
             {
                 return Ok(Admission::Skip(AutomationSkipReason::Throttled, None));
             }

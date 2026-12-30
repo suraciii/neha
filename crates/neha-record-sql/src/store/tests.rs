@@ -90,6 +90,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"hosted_computers_per_user": 1, "hosted_computers_per_space": 2}),
         ),
+        EventKind::SpaceLimitsUpdated => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"max_concurrent_runs_per_bot": 4}),
+        ),
         EventKind::SpaceReviewModel => EventDraft::new(
             kind,
             Author::User(user),

@@ -11,7 +11,7 @@ pub(super) async fn schedule_ready(context: &BoardEnv<'_>, group: Id) -> Result<
         context.core.locks.groups(),
         context.core.runs,
         group,
-        context.core.config.limits.max_concurrent_runs_per_bot,
+        context.core.effective_max_concurrent_runs_per_bot(),
     )
     .await
 }
@@ -175,7 +175,7 @@ pub(crate) async fn schedule_freed_bots(
             context.locks.groups(),
             context.runs,
             bot,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.effective_max_concurrent_runs_per_bot(),
         )
         .await
         {

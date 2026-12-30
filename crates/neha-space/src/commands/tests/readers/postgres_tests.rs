@@ -1039,3 +1039,49 @@ async fn bot_workspace_dir_reservations_postgres() {
     assert_bot_workspace_dir_reservations(&fixture).await;
     fixture.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_limits_update_waits_for_schema_80_readers() {
+    use neha::surface::{CommandCall, SpaceLimitPatch, SpaceLimitsUpdate};
+
+    let Some(fixture) = PgFixture::postgres_isolated().await else {
+        return;
+    };
+    let admin = neha_record_sql::postgres::test_admin_pool(&fixture.pg.url, &fixture.pg.schema)
+        .await
+        .unwrap();
+    let owner = owner(&fixture).await;
+    let raise = CommandCall::SpaceLimitsUpdate(SpaceLimitsUpdate {
+        max_concurrent_runs_per_bot: SpaceLimitPatch::Set(4),
+        max_concurrent_subagents: SpaceLimitPatch::Keep,
+        automations_concurrent: SpaceLimitPatch::Keep,
+    });
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 79")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let error = match fixture.command(&owner, raise.clone()).await {
+        Ok(_) => panic!("a schema 79 PostgreSQL reader floor refuses limit writes"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), ErrorCode::Unavailable);
+    assert!(
+        error.message().contains("migrate-schema --contract"),
+        "{error:?}"
+    );
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 80")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let updated = fixture.command_ok(&owner, raise).await;
+    assert_eq!(updated["limits"]["max_concurrent_runs_per_bot"]["value"], 4);
+    assert_eq!(
+        updated["limits"]["max_concurrent_runs_per_bot"]["source"],
+        "space"
+    );
+
+    admin.close().await;
+    fixture.shutdown_and_drop_schema().await;
+}

@@ -1,9 +1,17 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Model } from "@/shared/api";
 import { automationsOf, space } from "@/test/fakeSpace";
-import { desktop, element, openChat, record, useView } from "@/test/view";
+import {
+  desktop,
+  element,
+  openChat,
+  openSettingsSection,
+  record,
+  renderApp,
+  useView,
+} from "@/test/view";
 import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -98,5 +106,37 @@ describe("live policies in App", () => {
     if (!runNow) throw new Error("no Run now");
     expect(runNow.disabled).toBe(true);
     expect(page.textContent).toContain("Run now is off while all Automations are paused.");
+  });
+
+  it("refreshes open Preferences when another client updates the Space concurrency limits", async () => {
+    const view = renderApp();
+    await openSettingsSection(view, "Preferences", "preferences");
+    const dialog = within(view.baseElement);
+    const summary = await waitFor(() => {
+      const label = dialog.getByText("Concurrency limits");
+      const trigger = label.closest("summary");
+      if (!trigger) throw new Error("no concurrency summary");
+      return trigger;
+    });
+    expect(summary.textContent).toContain("3 runs · 4 subagents · 3 automations");
+
+    space.spaceLimits = {
+      ...space.spaceLimits,
+      max_concurrent_runs_per_bot: {
+        value: 7,
+        default: 3,
+        ceiling: 64,
+        source: "space",
+        clamped: false,
+      },
+    };
+    record("neha.space.limits_updated", {
+      max_concurrent_runs_per_bot: 7,
+      max_concurrent_subagents: null,
+      automations_concurrent: null,
+    });
+    await waitFor(() =>
+      expect(summary.textContent).toContain("7 runs · 4 subagents · 3 automations"),
+    );
   });
 });

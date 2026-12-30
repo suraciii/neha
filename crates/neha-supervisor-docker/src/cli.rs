@@ -605,6 +605,8 @@ fn backtrace_frames() -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::directive_filter;
+    use super::{Cli, config};
+    use clap::Parser as _;
 
     #[test]
     fn a_directive_list_is_accepted_or_refused_as_a_whole() {
@@ -614,5 +616,20 @@ mod tests {
         assert!(directive_filter("info,").is_err());
         assert!(directive_filter("=debug").is_err());
         assert!(directive_filter("[span=debug").is_err());
+    }
+
+    #[test]
+    fn blank_worker_limit_flags_mean_unset() {
+        for (flag, blank) in [("--max-active-workers", ""), ("--max-queue-size", "  ")] {
+            let cli =
+                Cli::try_parse_from(["neha-supervisor-docker", "--token", "secret", flag, blank])
+                    .unwrap();
+            let configured = config(cli.supervisor).unwrap();
+            match flag {
+                "--max-active-workers" => assert_eq!(configured.max_active_workers, None),
+                "--max-queue-size" => assert_eq!(configured.max_queue_size, None),
+                _ => unreachable!(),
+            }
+        }
     }
 }

@@ -1042,7 +1042,7 @@ async fn schedule_stopped_work(context: &CommandContext<'_>, mut work: StoppedWo
             context.locks().groups(),
             context.runs(),
             container,
-            context.config().limits.max_concurrent_runs_per_bot,
+            context.effective_max_concurrent_runs_per_bot(),
         )
         .await
         {
