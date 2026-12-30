@@ -252,7 +252,9 @@ export interface ShellContext {
   allViews: () => WebContentsView[];
   applyWindowTitle: () => void;
   attach: (view: WebContentsView | null | undefined) => void;
+  clearActiveSpace: (key: string) => boolean;
   clearSpaceCookies: (origin: string, onlyName?: string | null) => Promise<boolean>;
+  clearRootReturnKey: (key: string) => void;
   closePicker: () => void;
   createView: (
     url: string,
@@ -305,6 +307,7 @@ export interface ShellContext {
   retryLoadError: () => Promise<boolean>;
   setSpaceVoiceActive: (spaceKey: string, active: boolean) => boolean;
   setOnline: (entry: SpaceEntry, online: boolean) => void;
+  setPickerLocale: (locale: unknown) => "en-US" | "zh-CN" | null;
   settleEntry: (entry: SpaceEntry, url: string) => void;
   showLauncher: () => void;
   showLocalRecovery: () => void;
@@ -336,10 +339,13 @@ export interface ShellContext {
   killTree: (child: SpaceChild | null | undefined, signal?: NodeJS.Signals) => void;
   localSpaceTransitionsPending: () => boolean;
   localRecoveryState: () => LocalRecoveryStatus;
+  resetLocalSpaceAddress: () => void;
   openLocalSpace: () => Promise<void>;
   recoverLocalSpaceAfterAbortedInstall: () => void;
   restoreLocalSpaceBackup: (confirmation?: unknown) => Promise<{ ok: boolean; code?: string }>;
   restartLocalSpace: () => Promise<boolean>;
+  setLocalSpaceNeedsStart: (needsStart: boolean) => void;
+  setLocalSpaceRecovery: (state: LocalSpaceRefusalState | null) => void;
   spaceEnv: () => NodeJS.ProcessEnv;
   startSpace: () => Promise<{
     child: import("node:child_process").ChildProcess;
@@ -497,6 +503,8 @@ export interface ShellContext {
   hostedComputerWorkspace: (key: string) => string;
   labelFor: (key: string | null) => string;
   localComputerWorkspace: () => string;
+  loadSavedModel: () => SavedModel;
+  loadSavedState: () => SavedModel;
   log: (...args: unknown[]) => void;
   logLoadError: (message: string, origin: unknown, error: unknown) => void;
   navigationError: (error: unknown) => string;
@@ -599,6 +607,7 @@ export interface ShellContext {
   }[];
   desktopUpdateMenuItems: () => { label: string; enabled: boolean; click?: () => void }[];
   downloadUpdateFromMenu: () => Promise<void>;
+  destroyTray: () => void;
   installMenu: () => void;
   installTray: () => void;
   installUpdateFromMenu: () => Promise<void>;

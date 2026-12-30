@@ -282,7 +282,7 @@ function createLocalSpaceRecovery({ ctx, lib }) {
     const target = current && current.spaceRefused === true ? current : fallback;
     if (target !== null) {
       target.error = code;
-      ctx.localSpaceRecovery = target;
+      ctx.setLocalSpaceRecovery(target);
     }
     return { ok: false, code };
   }
@@ -575,10 +575,8 @@ function createLocalSpaceRecovery({ ctx, lib }) {
         return failed(snapshot, "local_recovery.restore_failed");
       }
       dropBarrier();
-      ctx.localUrl = null;
-      ctx.localOrigin = null;
-      ctx.localListening = undefined;
-      ctx.localSpaceNeedsStart = false;
+      ctx.resetLocalSpaceAddress();
+      ctx.setLocalSpaceNeedsStart(false);
       // A quit that waited for the copy owns the next start; the app is exiting.
       if (ctx.quitting) return { ok: true };
       // An update took over while the copy ran. The restored data stays in
@@ -595,7 +593,7 @@ function createLocalSpaceRecovery({ ctx, lib }) {
         ctx.log("the Local Space did not open after restoring its backup:", messageOf(error));
         return failed(snapshot, code);
       }
-      ctx.localSpaceRecovery = null;
+      ctx.setLocalSpaceRecovery(null);
       return { ok: true };
     } finally {
       dropBarrier();

@@ -2054,6 +2054,29 @@ function createWindows({ ctx, electron, lib }) {
     ctx.maybeCapture();
   }
 
+  /**
+   * Clears the active Space when `key` is the Space on screen.
+   *
+   * A Space whose view closed, was dropped by the catalog, or was removed can
+   * no longer be the active one. Returns whether `key` was active so the
+   * caller can show the next surface instead of leaving a dead view.
+   * @param {string} key
+   * @returns {boolean}
+   */
+  function clearActiveSpace(key) {
+    if (ctx.activeKey !== key) return false;
+    ctx.activeKey = null;
+    return true;
+  }
+
+  /**
+   * Forgets the Space the root view returns to when that Space is gone.
+   * @param {string} key
+   */
+  function clearRootReturnKey(key) {
+    if (ctx.rootReturnKey === key) ctx.rootReturnKey = null;
+  }
+
   // ---------------------------------------------------------------------- space ---
 
   /**
@@ -2780,7 +2803,7 @@ function createWindows({ ctx, electron, lib }) {
     const savedLocale = validLocale(ctx.model?.locale);
     const safeLocale = validLocale(locale);
     if (savedLocale === null && safeLocale !== null) {
-      ctx.pickerLocale = safeLocale;
+      setPickerLocale(safeLocale);
     }
     const effectivePickerLocale = savedLocale ?? safeLocale ?? ctx.pickerLocale;
     const existingPicker = ctx.pickerView;
@@ -2809,6 +2832,17 @@ function createWindows({ ctx, electron, lib }) {
     if (!ctx.pickerOpen || !ctx.liveView(picker)) return;
     ctx.layout();
     picker.webContents.focus();
+  }
+
+  /**
+   * Records the language the picker was opened with when the User follows
+   * the system language. `null` clears the remembered fallback.
+   * @param {unknown} locale
+   * @returns {"en-US" | "zh-CN" | null}
+   */
+  function setPickerLocale(locale) {
+    ctx.pickerLocale = validLocale(locale);
+    return ctx.pickerLocale;
   }
 
   function closePicker() {
@@ -2846,6 +2880,8 @@ function createWindows({ ctx, electron, lib }) {
     applyWindowTitle,
     attach,
     clearSpaceCookies,
+    clearActiveSpace,
+    clearRootReturnKey,
     closePicker,
     createView,
     createWindow,
@@ -2869,6 +2905,7 @@ function createWindows({ ctx, electron, lib }) {
     retryLoadError,
     setSpaceVoiceActive,
     setOnline,
+    setPickerLocale,
     settleEntry,
     showLauncher,
     showLocalRecovery,
