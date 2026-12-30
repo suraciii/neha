@@ -2031,7 +2031,10 @@ pub enum ModelError {
     #[error("the Provider cut the reply at its output limit")]
     Truncated {
         /// The usage it reported.
-        usage: Usage,
+        ///
+        /// Boxed so the variant keeps `Result<_, ModelError>` under the
+        /// `result_large_err` lint threshold.
+        usage: Box<Usage>,
         /// Exact call cost natively reported by the Provider, if any.
         reported_cost_micro_usd: Option<u64>,
         /// The plain text generated before the limit; incomplete tool-call
@@ -2047,6 +2050,13 @@ pub enum ModelError {
         partial_reasoning: Option<String>,
         /// Whether the truncated reply included a partial tool call.
         truncated_tool_call: bool,
+        /// The tool whose call was cut off at the output limit, when the
+        /// protocol already received its name.
+        ///
+        /// It is consumed once by the Run's in-memory truncation retry to
+        /// tailor its hint, and is never written to the record, logged, or
+        /// copied into a failure detail.
+        truncated_tool_name: Option<String>,
     },
     /// The provider filtered the reply.
     #[error("the Provider filtered the reply")]
@@ -2183,11 +2193,11 @@ impl ModelError {
         match self {
             Self::Empty { usage, .. }
             | Self::StreamEnded { usage, .. }
-            | Self::Truncated { usage, .. }
             | Self::Filtered { usage, .. }
             | Self::ProviderStream { usage, .. }
             | Self::Protocol { usage, .. }
             | Self::Retried { usage, .. } => Some(*usage),
+            Self::Truncated { usage, .. } => Some(**usage),
             _ => None,
         }
     }

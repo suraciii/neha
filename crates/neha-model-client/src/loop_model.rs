@@ -242,6 +242,19 @@ fn truncated_tool_call(error: &ModelError) -> bool {
     }
 }
 
+/// Returns the name of the tool whose call a truncated reply cut off, when the
+/// protocol received it before the output limit.
+fn truncated_tool_name(error: &ModelError) -> Option<String> {
+    match error {
+        ModelError::Truncated {
+            truncated_tool_name,
+            ..
+        } => truncated_tool_name.clone(),
+        ModelError::Retried { source, .. } => truncated_tool_name(source),
+        _ => None,
+    }
+}
+
 /// Returns the plain-text reasoning a truncated reply had produced, if the
 /// Provider reported any, with the caller's API key stripped the same way a
 /// failure detail is cleaned. A text that still names the key is dropped.
@@ -411,10 +424,11 @@ impl neha::model::Model for SpaceModel<'_> {
                         detail,
                         partial_text: truncated_text(&error),
                         error_code,
-                        usage: failure_usage,
+                        usage: Box::new(failure_usage),
                         context_too_large: error.context_too_large(),
                         budget_exceeded: error.is_budget_exceeded(),
                         truncated_tool_call: truncated_tool_call(&error),
+                        truncated_tool_name: truncated_tool_name(&error),
                         partial_reasoning: truncated_reasoning(&error, &key_secrets),
                     });
                 }
@@ -897,11 +911,12 @@ mod tests {
         let cases: Vec<(ModelError, Option<RunFailureCode>)> = vec![
             (
                 ModelError::Truncated {
-                    usage,
+                    usage: Box::new(usage),
                     reported_cost_micro_usd: None,
                     partial_text: Some("partial".to_owned()),
                     partial_reasoning: None,
                     truncated_tool_call: false,
+                    truncated_tool_name: None,
                 },
                 Some(RunFailureCode::Truncated),
             ),
@@ -1052,6 +1067,34 @@ mod tests {
     }
 
     #[test]
+    fn loop_model_retried_preserves_truncated_tool_name() {
+        use super::truncated_tool_name;
+        use crate::ModelError;
+        use neha::usage::Usage;
+
+        let truncated = ModelError::Truncated {
+            usage: Box::new(Usage::default()),
+            reported_cost_micro_usd: None,
+            partial_text: None,
+            partial_reasoning: None,
+            truncated_tool_call: true,
+            truncated_tool_name: Some("present_widget".to_owned()),
+        };
+        let retried = ModelError::Retried {
+            usage: Usage::default(),
+            source: Box::new(ModelError::Retried {
+                usage: Usage::default(),
+                source: Box::new(truncated),
+            }),
+        };
+        assert_eq!(
+            truncated_tool_name(&retried).as_deref(),
+            Some("present_widget")
+        );
+        assert_eq!(truncated_tool_name(&ModelError::ContextTooLarge), None);
+    }
+
+    #[test]
     fn truncated_reasoning_unwraps_retries_and_strips_the_key() {
         use super::truncated_reasoning;
         use crate::ModelError;
@@ -1059,11 +1102,12 @@ mod tests {
         use neha::usage::Usage;
 
         let truncated = |partial_reasoning: Option<&str>| ModelError::Truncated {
-            usage: Usage::default(),
+            usage: Box::new(Usage::default()),
             reported_cost_micro_usd: None,
             partial_text: None,
             partial_reasoning: partial_reasoning.map(str::to_owned),
             truncated_tool_call: false,
+            truncated_tool_name: None,
         };
         let retried = |source: ModelError| ModelError::Retried {
             usage: Usage::default(),

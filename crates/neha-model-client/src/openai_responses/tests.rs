@@ -1176,6 +1176,58 @@ async fn an_output_limit_keeps_generated_text_and_skips_partial_tool_arguments()
 }
 
 #[tokio::test]
+async fn openai_responses_truncation_captures_truncated_tool_name() {
+    let stream = sse(&[
+        json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_1",
+            "delta": "{\"path\":",
+        }),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call_1",
+                    "name": "write_file",
+                    "arguments": "{\"path\":",
+                }],
+                "usage": {"input_tokens": 10, "output_tokens": 3},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(responses_request(&base)).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            partial_text,
+            truncated_tool_call,
+            truncated_tool_name,
+            ..
+        }) => {
+            assert_eq!(partial_text, None);
+            assert!(truncated_tool_call);
+            assert_eq!(truncated_tool_name.as_deref(), Some("write_file"));
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
 async fn an_output_limit_with_only_partial_tool_arguments_keeps_no_text() {
     let stream = sse(&[
         json!({

@@ -1293,12 +1293,17 @@ async fn read_anthropic_stream(
                     .map(|block| block.thinking.as_str())
                     .collect();
                 let truncated_tool_call = blocks.values().any(|block| block.kind == "tool_use");
+                let truncated_tool_name = blocks
+                    .values()
+                    .find(|block| block.kind == "tool_use" && !block.name.trim().is_empty())
+                    .map(|block| block.name.trim().to_owned());
                 return Err(ModelError::Truncated {
-                    usage,
+                    usage: Box::new(usage),
                     reported_cost_micro_usd,
                     partial_text: super::partial_text(text),
                     partial_reasoning: super::partial_text(reasoning),
                     truncated_tool_call,
+                    truncated_tool_name,
                 });
             }
             "refusal" => {

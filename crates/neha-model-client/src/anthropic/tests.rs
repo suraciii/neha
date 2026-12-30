@@ -843,6 +843,52 @@ async fn a_max_tokens_stop_keeps_generated_text_and_skips_partial_tool_input() {
 }
 
 #[tokio::test]
+async fn anthropic_truncation_captures_truncated_tool_name() {
+    let stream = named_sse(&[
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "tool_use", "id": "toolu_1",
+                    "name": "present_widget", "input": {}}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": "{\"html\":\"<div"}}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"},
+                "usage": {"output_tokens": 3}}),
+        ),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(anthropic_request(&base)).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            truncated_tool_call,
+            truncated_tool_name,
+            ..
+        }) => {
+            assert!(truncated_tool_call);
+            assert_eq!(truncated_tool_name.as_deref(), Some("present_widget"));
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
 async fn a_max_tokens_stop_with_only_partial_tool_input_keeps_no_text() {
     let stream = named_sse(&[
         (
