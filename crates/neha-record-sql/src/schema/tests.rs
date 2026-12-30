@@ -138,6 +138,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert_bots_starter_prompts_shape(&mut connection).await;
     assert_web_search_shapes(&mut connection).await;
     assert_computer_update_policy_shape(&mut connection).await;
+    assert_computer_app_policy_shape(&mut connection).await;
     assert_usage_totals_shapes(&mut connection).await;
     assert_background_conversation_shape(&mut connection).await;
     assert_event_fact_shapes(&mut connection).await;
@@ -239,7 +240,11 @@ async fn assert_computer_update_policy_shape(connection: &mut SqliteConnection) 
         .iter()
         .position(|name| name == "update_policy")
         .expect("computers.update_policy exists");
-    assert_eq!(position, columns.len() - 1, "the column is added last");
+    assert_eq!(
+        position,
+        columns.len() - 3,
+        "only the schema 82 application policy columns follow update_policy"
+    );
     let shape: (i64, Option<String>) = sqlx::query_as(
         "SELECT \"notnull\", dflt_value FROM pragma_table_info('computers') WHERE name = \
          'update_policy'",
@@ -252,6 +257,39 @@ async fn assert_computer_update_policy_shape(connection: &mut SqliteConnection) 
         (0, None),
         "update_policy is nullable with no default"
     );
+}
+
+/// Schema 81 adds the application grant list and foreground policy last,
+/// both nullable with no default: old rows read as no grants and ask first.
+async fn assert_computer_app_policy_shape(connection: &mut SqliteConnection) {
+    let columns = computer_columns(connection).await;
+    let tail: Vec<&str> = columns[columns.len() - 2..]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        tail,
+        ["app_grants_json", "require_foreground_consent"],
+        "the schema 82 application policy columns are added last"
+    );
+    for (column, data_type) in [
+        ("app_grants_json", "TEXT"),
+        ("require_foreground_consent", "INTEGER"),
+    ] {
+        let shape: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('computers') \
+             WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            shape,
+            (data_type.to_owned(), 0, None),
+            "computers.{column} is nullable {data_type} with no default"
+        );
+    }
 }
 
 async fn table_columns(
@@ -439,7 +477,7 @@ async fn drop_schema_81_objects(connection: &mut SqliteConnection) {
 /// Removes the additive schema 78 object so a fresh database simulates a
 /// schema 77 source before a migration test.
 async fn drop_schema_78_objects(connection: &mut SqliteConnection) {
-    drop_schema_81_objects(connection).await;
+    drop_schema_82_objects(connection).await;
     sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
         .execute(&mut *connection)
         .await
@@ -449,7 +487,7 @@ async fn drop_schema_78_objects(connection: &mut SqliteConnection) {
 /// Removes the additive schema 79 object so a fresh database simulates a
 /// schema 78 source before a migration test.
 async fn drop_schema_79_objects(connection: &mut SqliteConnection) {
-    drop_schema_81_objects(connection).await;
+    drop_schema_82_objects(connection).await;
     sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id")
         .execute(&mut *connection)
         .await
@@ -459,17 +497,40 @@ async fn drop_schema_79_objects(connection: &mut SqliteConnection) {
 /// Removes the additive schema 80 object so a fresh database simulates a
 /// schema 79 source before a migration test.
 async fn drop_schema_80_objects(connection: &mut SqliteConnection) {
-    drop_schema_81_objects(connection).await;
+    drop_schema_82_objects(connection).await;
     sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
         .execute(&mut *connection)
         .await
         .unwrap();
 }
 
+/// Removes only the additive schema 82 application policy columns so a fresh
+/// database simulates a schema 81 source before a migration test.
+async fn drop_schema_82_columns(connection: &mut SqliteConnection) {
+    let columns = table_columns(connection, "computers").await;
+    for column in ["app_grants_json", "require_foreground_consent"] {
+        if columns.iter().any(|(name, ..)| name == column) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE computers DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+    }
+}
+
+/// Removes the additive schema 82 and 81 objects so a fresh database simulates
+/// a schema 80 source before a migration test.
+async fn drop_schema_82_objects(connection: &mut SqliteConnection) {
+    drop_schema_82_columns(connection).await;
+    drop_schema_81_objects(connection).await;
+}
+
 /// Removes the additive schema 77 objects so a fresh database simulates a
 /// schema 76 source before a migration test.
 async fn drop_schema_77_objects(connection: &mut SqliteConnection) {
-    drop_schema_81_objects(connection).await;
+    drop_schema_82_objects(connection).await;
     for statement in [
         "DROP TABLE run_steers",
         "ALTER TABLE tasks DROP COLUMN external_taint",
@@ -888,6 +949,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
     drop_schema_77_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut connection)
@@ -978,6 +1040,7 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
     drop_schema_77_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE bot_workspace_dir_reservations")
         .execute(&mut connection)
@@ -1229,6 +1292,14 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "ALTER TABLE computers DROP COLUMN update_policy",
         ),
         (
+            "computers.app_grants_json",
+            "ALTER TABLE computers DROP COLUMN app_grants_json",
+        ),
+        (
+            "computers.require_foreground_consent",
+            "ALTER TABLE computers DROP COLUMN require_foreground_consent",
+        ),
+        (
             "page_public_links_token",
             "DROP INDEX page_public_links_token",
         ),
@@ -1388,6 +1459,7 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .unwrap();
     drop_schema_79_objects(&mut opened).await;
     drop_schema_80_objects(&mut opened).await;
+    drop_schema_82_objects(&mut opened).await;
     drop_schema_78_objects(&mut opened).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut opened)
@@ -1434,6 +1506,17 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         !settings_columns.iter().any(|name| name == "limits_json"),
         "the rolled-back upgrade must not keep the additive schema 80 column"
     );
+    let computer_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('computers')")
+            .fetch_all(&mut opened)
+            .await
+            .unwrap();
+    for column in ["app_grants_json", "require_foreground_consent"] {
+        assert!(
+            !computer_columns.iter().any(|name| name == column),
+            "the rolled-back upgrade must not keep the additive schema 82 column {column}"
+        );
+    }
     assert!(
         index_exists(&mut opened, "approvals_bot").await,
         "the rolled-back upgrade keeps the schema 67 baseline index"
@@ -1649,6 +1732,7 @@ async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
     drop_schema_77_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE read_watermarks")
         .execute(&mut connection)
@@ -1686,6 +1770,7 @@ async fn upgrades_a_v74_database_to_v75_with_background_process_origin_run_id() 
     drop_schema_77_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("ALTER TABLE background_processes DROP COLUMN origin_run_id")
         .execute(&mut connection)
@@ -1719,6 +1804,7 @@ async fn upgrades_a_v75_database_to_v76_with_memory_tombstones() {
     drop_schema_77_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE memory_tombstones")
         .execute(&mut connection)
@@ -1778,6 +1864,7 @@ async fn upgrades_a_v76_database_to_v77_with_event_fact_columns_and_run_steers()
     }
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 76")
         .execute(&mut connection)
@@ -1840,6 +1927,7 @@ async fn upgrades_a_v78_database_to_v79_with_the_archive_multipart_upload_column
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-78 database prior to the archive multipart column.
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     let computer = Id::new();
     let pending_key = "spaces/s/workspaces/c/gen-2-pending.tar.gz";
@@ -1919,6 +2007,7 @@ async fn upgrades_a_v77_database_to_v78_backfilling_command_actors_from_legacy_m
     migrate(&mut connection).await.unwrap();
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     let owner = Id::new();
     let legacy_owned = Id::new();
@@ -2059,11 +2148,12 @@ async fn a_schema_79_sqlite_source_reads_hot_settings_without_limits_json() {
         .fetch_one(&mut connection)
         .await
         .unwrap();
-    drop_schema_81_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
         .execute(&mut connection)
         .await
         .unwrap();
+    drop_schema_82_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 79")
         .execute(&mut connection)
         .await
@@ -2123,6 +2213,7 @@ async fn upgrades_a_v79_database_to_v80_with_nullable_space_limits() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 79")
         .execute(&mut connection)
         .await
@@ -2155,12 +2246,176 @@ async fn upgrades_a_v79_database_to_v80_with_nullable_space_limits() {
 }
 
 #[tokio::test]
+async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO computers \
+         (computer_id, owner_id, kind, workspace, name, sharing, is_space) \
+         VALUES ('legacy-computer', 'owner', 'local', '/tmp', 'Laptop', 'shared', 0)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    drop_schema_82_columns(&mut connection).await;
+    sqlx::query("PRAGMA user_version = 81")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '81' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    for column in ["app_grants_json", "require_foreground_consent"] {
+        assert!(
+            !computer_columns(&mut connection)
+                .await
+                .iter()
+                .any(|name| name == column),
+            "a schema 81 source has no {column} column"
+        );
+    }
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert_computer_app_policy_shape(&mut connection).await;
+    let row: (Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT app_grants_json, require_foreground_consent FROM computers \
+         WHERE computer_id = 'legacy-computer'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (None, None),
+        "the upgrade preserves the Computer row and leaves the application policy unset"
+    );
+}
+
+#[tokio::test]
+async fn a_schema_81_sqlite_source_reads_hot_computers_without_app_policy_columns() {
+    use crate::store::sqlite::SqliteStore;
+    use crate::store::{AppendRequest, Store};
+    use neha_record::projection::HydratedProjectionTrust;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("space.db");
+    let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+    let projected = store.open_projected().await.unwrap();
+    let owner = Id::new();
+    let computer = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "pre81-source".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/pre81",
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    std::sync::Arc::try_unwrap(store)
+        .ok()
+        .expect("the projection released its record")
+        .close()
+        .await
+        .unwrap();
+
+    let mut connection =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+            .await
+            .unwrap();
+    let last_seq: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    drop_schema_82_columns(&mut connection).await;
+    sqlx::query("PRAGMA user_version = 81")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '81' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    for (key, value) in [
+        ("projection_seq", last_seq.as_str()),
+        (
+            "hot_state_manifest_version",
+            neha_record::projection::HOT_STATE_MANIFEST_VERSION,
+        ),
+        ("max_authority_kind_version", "34"),
+    ] {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    let metadata = SqliteStore::read_projection_metadata(&mut connection)
+        .await
+        .unwrap();
+    let row = &metadata
+        .hot_projections
+        .as_ref()
+        .expect("trusted hot projections")
+        .computers[0];
+    assert_eq!(row.computer_id, computer.to_string());
+    assert_eq!(
+        row.app_grants_json, None,
+        "schema 81 has no app_grants_json column and reads no grants"
+    );
+    assert_eq!(
+        row.require_foreground_consent, None,
+        "schema 81 has no require_foreground_consent column and reads the asking default"
+    );
+    match metadata.trust_and_hydrate() {
+        HydratedProjectionTrust::Trusted(state) => {
+            let view = &state.computers[&computer];
+            assert!(view.app_grants.is_empty());
+            assert_eq!(view.require_foreground_consent, None);
+        }
+        other => panic!(
+            "schema 81 source should hydrate: {}",
+            match other {
+                HydratedProjectionTrust::Fresh => "fresh".to_owned(),
+                HydratedProjectionTrust::Refuse(reason) => reason,
+                HydratedProjectionTrust::Trusted(_) => unreachable!(),
+            }
+        ),
+    }
+}
+
+#[tokio::test]
 async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     drop_schema_77_objects(&mut connection).await;
     drop_schema_79_objects(&mut connection).await;
     drop_schema_80_objects(&mut connection).await;
+    drop_schema_82_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     let base = 1_700_000_000_000_000_i64;
     let at = |seq: i64| base + seq;
@@ -3372,9 +3627,10 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
     );
 }
 
-/// Per-release SQLite upgrade fixture: an authentic schema 78 or 79 database
-/// written by the previous release upgrades on open, then opens and hydrates
-/// Hot `State` from the canonical tables at `last_seq` without replaying events.
+/// Per-release SQLite upgrade fixture: an authentic schema 79, 80, or 81
+/// database written by the previous release upgrades on open, then opens and
+/// hydrates Hot `State` from the canonical tables at `last_seq` without
+/// replaying events.
 #[tokio::test]
 async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
     use crate::store::{AppendRequest, Store};
@@ -3387,7 +3643,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             json!({"display_name": "Owner", "is_admin": true}),
         )
     };
-    for release in [78_i64, 79_i64] {
+    for release in [79_i64, 80_i64, 81_i64] {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
@@ -3501,6 +3757,11 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         if release < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
             statements.push("ALTER TABLE tasks DROP COLUMN state_reason".to_owned());
             statements.push("ALTER TABLE tasks DROP COLUMN state_history_json".to_owned());
+        }
+        if release < neha::schema::COMPUTER_APP_POLICY_SCHEMA_VERSION {
+            statements.push("ALTER TABLE computers DROP COLUMN app_grants_json".to_owned());
+            statements
+                .push("ALTER TABLE computers DROP COLUMN require_foreground_consent".to_owned());
         }
         if release < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
             statements.push("ALTER TABLE commands DROP COLUMN actor_id".to_owned());

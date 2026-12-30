@@ -229,6 +229,26 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"computer": Id::new(), "policy": "allow"}),
         ),
+        EventKind::ComputerAppGrantSet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "computer": Id::new(),
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": true,
+            }),
+        ),
+        EventKind::ComputerAppGrantRevoked => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"computer": Id::new(), "app_id": "com.example.notes"}),
+        ),
+        EventKind::ComputerAppForegroundPolicySet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"computer": Id::new(), "require_foreground_consent": false}),
+        ),
         EventKind::ChatCreated => EventDraft::new(
             kind,
             Author::User(user),

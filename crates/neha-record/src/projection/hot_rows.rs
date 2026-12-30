@@ -118,6 +118,8 @@ pub struct ComputerRow {
     pub execution_policy: Option<String>,
     pub screen_geometry: Option<String>,
     pub update_policy: Option<String>,
+    pub app_grants_json: Option<String>,
+    pub require_foreground_consent: Option<i64>,
 }
 projection_row!(
     ComputerRow,
@@ -134,7 +136,9 @@ projection_row!(
         ssh_json,
         execution_policy,
         screen_geometry,
-        update_policy
+        update_policy,
+        app_grants_json,
+        require_foreground_consent
     ]
 );
 
@@ -156,6 +160,12 @@ impl ComputerRow {
             execution_policy: view.execution_policy.as_ref().map(scalar_str).transpose()?,
             screen_geometry: view.screen_geometry.as_ref().map(scalar_str).transpose()?,
             update_policy: view.update_policy.as_ref().map(scalar_str).transpose()?,
+            app_grants_json: if view.app_grants.is_empty() {
+                None
+            } else {
+                Some(encode_json(&view.app_grants)?)
+            },
+            require_foreground_consent: view.require_foreground_consent.map(i64::from),
         })
     }
 }
@@ -1437,10 +1447,18 @@ impl ActiveRunEntryRow {
     pub const KIND_RUN_DENIED_CALLS: &'static str = "run_denied_calls";
     pub const KIND_SCREEN_RUN: &'static str = "screen_run";
     pub const KIND_APP_CONTROL_RUN: &'static str = "app_control_run";
+    pub const KIND_RUN_APP_ACCESS: &'static str = "run_app_access";
+    pub const KIND_RUN_APP_FOREGROUND: &'static str = "run_app_foreground";
 
     /// Authoritative `entry_key` for `KIND_ANSWER` rows (`[step, call]`).
     pub fn answer_key(step: u32, call: &str) -> String {
         serde_json::to_string(&(step, call)).expect("answer key serializes")
+    }
+
+    /// Authoritative `entry_key` for application Run-consent rows
+    /// (`[computer, app_id]`).
+    pub fn app_key(computer: Id, app_id: &str) -> String {
+        serde_json::to_string(&(computer, app_id)).expect("app key serializes")
     }
 
     pub fn from_payload(

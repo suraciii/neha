@@ -348,7 +348,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   // all my Bots", even in a shared container, as the Chat and Board surfaces do.
   function machineOwnerFirstUse(approval: Approval): boolean {
     return (
-      approval.reason === "first_use_local" &&
+      (approval.reason === "first_use_local" ||
+        approval.reason === "app_access" ||
+        approval.reason === "app_foreground") &&
       (computers() ?? []).some(
         (computer) => computer.id === approval.computer && computer.owner === props.account.id,
       )
@@ -413,6 +415,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     entry: AttentionEntry,
     approval: ApprovalAudienceView,
     allow: boolean,
+    lasting = false,
   ) {
     const key = attentionId(entry);
     setPending(key, true);
@@ -421,7 +424,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
       await props.commands.command("approval_decide", {
         approval: approval.approval,
         allow,
-        lasting: false,
+        lasting: allow && approval.can_last === true && lasting,
       });
       settle(key, entryTitle(entry));
       props.onChanged();
@@ -903,8 +906,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                       (approval() as ApprovalAudienceView).can_answer !== false
                                     }
                                     pending={pending()}
-                                    onDecide={(card, allow) =>
-                                      void decideAudience(entry, card, allow)
+                                    onDecide={(card, allow, _outgoingDraft, lasting) =>
+                                      void decideAudience(entry, card, allow, lasting === true)
                                     }
                                   />
                                 </Show>

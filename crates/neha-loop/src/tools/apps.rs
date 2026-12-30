@@ -824,6 +824,7 @@ pub(super) fn action(name: &str, arguments: &str) -> Result<Action, String> {
                 include_menus,
                 screenshot,
                 max_elements,
+                authorized_app_id: None,
             }
         }
         APP_ACT => {

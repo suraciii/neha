@@ -11,8 +11,8 @@ use std::borrow::Cow;
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{
-    ApprovalReason, ApprovalRequested, ApprovalScope, Caution, EventKind, OutgoingDraft,
-    PinnedMcpUrlApproval, SkippedCall,
+    ApprovalApp, ApprovalReason, ApprovalRequested, ApprovalScope, Caution, EventKind,
+    OutgoingDraft, PinnedMcpUrlApproval, SkippedCall,
 };
 use neha_loop::{LoopError, RecordedCall as LoopCall};
 use neha_record::state::{ApprovalView, SharedState};
@@ -307,6 +307,8 @@ pub(super) struct ApprovalCardDraft {
     /// The exact `http://` origin pinned by a one-time approval for a
     /// non-card Vault fill on an unencrypted page.
     pub(super) http_fill_origin: Option<String>,
+    /// The resolved application an AppAccess or AppForeground card asks about.
+    pub(super) app: Option<ApprovalApp>,
     /// The editable outgoing draft, when this card asks to send externally.
     pub(super) outgoing_draft: Option<OutgoingDraft>,
 }
@@ -351,6 +353,7 @@ impl ApprovalCardDraft {
             review_unavailable: false,
             review_failed: false,
             http_fill_origin: None,
+            app: None,
             outgoing_draft: None,
         }
     }
@@ -539,6 +542,7 @@ pub(super) async fn record_approval_requested(
         review_unavailable: draft.review_unavailable,
         review_failed: draft.review_failed,
         http_fill_origin: draft.http_fill_origin,
+        app: draft.app,
         outgoing_draft: draft.outgoing_draft,
     };
     let data = approval_requested_value(&requested, card.handoff)?;
@@ -785,6 +789,7 @@ mod tests {
             review_unavailable: false,
             review_failed: false,
             http_fill_origin: None,
+            app: None,
             outgoing_draft: None,
         }
     }
@@ -903,6 +908,27 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ApprovalRequested>(value).unwrap(),
             plain
+        );
+    }
+
+    #[test]
+    fn an_application_card_keeps_its_resolved_target_in_the_event() {
+        let mut requested = minimal_requested();
+        requested.reason = ApprovalReason::AppAccess;
+        requested.app = Some(neha::record::ApprovalApp {
+            app_id: "com.example.notes".to_owned(),
+            app_name: "Notes".to_owned(),
+            window_title: Some("Inbox".to_owned()),
+            also_allow_local: true,
+        });
+        let value = approval_requested_value(&requested, false).unwrap();
+        assert_eq!(value["reason"], json!("app_access"));
+        assert_eq!(value["app"]["app_id"], json!("com.example.notes"));
+        assert_eq!(value["app"]["window_title"], json!("Inbox"));
+        assert_eq!(value["app"]["also_allow_local"], json!(true));
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequested>(value).unwrap(),
+            requested
         );
     }
 

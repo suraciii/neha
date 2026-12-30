@@ -151,6 +151,8 @@ export default function ComputersWorkbench(props: ComputersWorkbenchProps) {
         onShare={props.onShare}
         onReset={props.onReset}
         onSetExecutionPolicy={props.onSetExecutionPolicy}
+        onSetAppForegroundPolicy={props.onSetAppForegroundPolicy}
+        onRevokeAppGrant={props.onRevokeAppGrant}
         onSetComputerUpdatePolicy={props.onSetComputerUpdatePolicy}
         onApplyComputerUpdate={props.onApplyComputerUpdate}
         onReadComputer={props.onReadComputer}

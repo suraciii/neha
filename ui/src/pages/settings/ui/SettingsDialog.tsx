@@ -328,6 +328,13 @@ export interface SettingsDialogActions {
   onReset: (computer: string) => Promise<boolean>;
   /** From createSettings().setComputerExecutionPolicy. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** From createSettings().setComputerAppForegroundPolicy; absent in older fixtures. */
+  onSetAppForegroundPolicy?: (
+    computer: Computer,
+    requireForegroundConsent: boolean,
+  ) => Promise<boolean>;
+  /** From createSettings().revokeComputerAppGrant; absent in older fixtures. */
+  onRevokeAppGrant?: (computer: Computer, appId: string) => Promise<boolean>;
   /** From createSettings().setComputerUpdatePolicy. */
   onSetComputerUpdatePolicy: (computer: Computer, policy: ComputerUpdatePolicy) => Promise<boolean>;
   /** From createSettings().applyComputerUpdate; null when the Space refused. */
@@ -1802,6 +1809,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onShare={props.actions.onShare}
                 onReset={props.actions.onReset}
                 onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
+                onSetAppForegroundPolicy={props.actions.onSetAppForegroundPolicy}
+                onRevokeAppGrant={props.actions.onRevokeAppGrant}
                 onSetComputerUpdatePolicy={props.actions.onSetComputerUpdatePolicy}
                 onApplyComputerUpdate={props.actions.onApplyComputerUpdate}
                 onReadComputer={props.actions.onReadComputer}

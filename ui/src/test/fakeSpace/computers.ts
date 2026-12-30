@@ -54,6 +54,11 @@ export function computersState() {
     }[],
     // The execution policies a Local Computer was asked to adopt.
     computerPolicies: [] as { computer: string; policy: LocalExecutionPolicy }[],
+    computerAppGrantRevokes: [] as { computer: string; app_id: string }[],
+    computerAppForegroundPolicies: [] as {
+      computer: string;
+      require_foreground_consent: boolean;
+    }[],
     // The SSH probes, creates, and updates the client sent, and the answer a
     // test makes every probe give; null answers from the inputs alone.
     sshProbes: [] as ComputerSshProbe[],
@@ -89,6 +94,8 @@ export function resetComputers(space: FakeSpace): void {
   space.computer.supports_local_control = false;
   space.computer.screen_viewers = undefined;
   space.computer.app_control = false;
+  space.computer.app_grants = [];
+  space.computer.require_foreground_consent = undefined;
   space.computer.permissions = [];
   space.computer.asleep = false;
   space.computer.starting = false;
@@ -108,6 +115,8 @@ export function resetComputers(space: FakeSpace): void {
   space.otherComputer.supports_local_control = false;
   space.otherComputer.screen_viewers = undefined;
   space.otherComputer.app_control = false;
+  space.otherComputer.app_grants = [];
+  space.otherComputer.require_foreground_consent = undefined;
   space.otherComputer.permissions = [];
   space.otherComputer.asleep = false;
   space.otherComputer.starting = false;
@@ -132,6 +141,8 @@ export function resetComputers(space: FakeSpace): void {
   space.hostedComputer.supports_local_control = false;
   space.hostedComputer.screen_viewers = undefined;
   space.hostedComputer.app_control = false;
+  space.hostedComputer.app_grants = [];
+  space.hostedComputer.require_foreground_consent = undefined;
   space.hostedComputer.permissions = [];
   space.hostedComputer.online = true;
   space.hostedComputer.asleep = false;
@@ -149,6 +160,8 @@ export function resetComputers(space: FakeSpace): void {
   space.computerDeletes = [];
   space.computerUpdates = [];
   space.computerPolicies = [];
+  space.computerAppGrantRevokes = [];
+  space.computerAppForegroundPolicies = [];
   space.sshProbes = [];
   space.sshCreates = [];
   space.sshUpdates = [];
@@ -539,6 +552,42 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         policy: asked.policy,
       });
       return { ...known } satisfies CommandResultMap["computer_execution_policy_set"];
+    }
+    case "computer_app_grant_revoke": {
+      const asked = args as { computer: string; app_id: string };
+      const known = space.computers.find((entry) => entry.id === asked.computer);
+      if (!known || known.owner !== space.account.id) {
+        throw refuseCommand("not_found", "no such Computer");
+      }
+      if (known.kind !== "local") {
+        throw refuseCommand("invalid_argument", "only a Local Computer has app grants");
+      }
+      space.computerAppGrantRevokes.push(asked);
+      known.app_grants = (known.app_grants ?? []).filter((grant) => grant.app_id !== asked.app_id);
+      emit("neha.computer.app_grant_revoked", {
+        computer: known.id,
+        app_id: asked.app_id,
+      });
+      ctx.onComputerChanged(known.id);
+      return { ...known } satisfies CommandResultMap["computer_app_grant_revoke"];
+    }
+    case "computer_app_foreground_policy_set": {
+      const asked = args as { computer: string; require_foreground_consent: boolean };
+      const known = space.computers.find((entry) => entry.id === asked.computer);
+      if (!known || known.owner !== space.account.id) {
+        throw refuseCommand("not_found", "no such Computer");
+      }
+      if (known.kind !== "local") {
+        throw refuseCommand("invalid_argument", "only a Local Computer has an app policy");
+      }
+      space.computerAppForegroundPolicies.push(asked);
+      known.require_foreground_consent = asked.require_foreground_consent;
+      emit("neha.computer.foreground_policy_set", {
+        computer: known.id,
+        require_foreground_consent: asked.require_foreground_consent,
+      });
+      ctx.onComputerChanged(known.id);
+      return { ...known } satisfies CommandResultMap["computer_app_foreground_policy_set"];
     }
     case "computer_mcp_config_get": {
       const asked = args as { computer: string };

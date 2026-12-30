@@ -60,6 +60,97 @@ const destructive: ApprovalAudienceView = {
 };
 
 describe("GroupApprovalCard", () => {
+  it("names the app on access and foreground cards without exposing the raw tool summary", () => {
+    for (const reason of ["app_access", "app_foreground"] as const) {
+      const app: ApprovalAudienceView = {
+        ...review,
+        reason,
+        tool: "app_act",
+        summary: "app_act: activate",
+        review_reason: undefined,
+        app: {
+          app_id: "com.apple.Safari",
+          app_name: "Safari",
+          window_title: "Release notes",
+          also_allow_local: false,
+        },
+      };
+      const view = render(() => (
+        <GroupApprovalCard approval={app} botName="Scout" waitingName="Ada" canAnswer />
+      ));
+      expect(view.getByRole("heading", { level: 2 }).textContent).toBe(
+        reason === "app_access" ? "Allow Safari" : "Bring Safari to the front",
+      );
+      expect(view.container.textContent).not.toContain("app_act: activate");
+      if (reason === "app_access") {
+        expect(view.getByRole("button", { name: "Allow once" })).toBeTruthy();
+        expect(view.getByRole("button", { name: "Deny" })).toBeTruthy();
+      } else {
+        expect(view.getByRole("button", { name: "Bring to front and continue" })).toBeTruthy();
+        expect(view.getByRole("button", { name: "I'll do it myself" })).toBeTruthy();
+      }
+      view.unmount();
+    }
+  });
+
+  it("lets the machine owner give a lasting app grant from a shared card", () => {
+    const decisions: Array<[boolean, boolean | undefined]> = [];
+    const lasting = {
+      app_grant: {
+        computer: "c1",
+        app_id: "com.apple.Safari",
+        app_name: "Safari",
+        allow_foreground: false,
+        also_allow_local: false,
+      },
+    } as unknown as ApprovalAudienceView["lasting_scope"];
+    for (const reason of ["app_access", "app_foreground"] as const) {
+      decisions.length = 0;
+      const app: ApprovalAudienceView = {
+        ...review,
+        reason,
+        tool: "app_act",
+        app: {
+          app_id: "com.apple.Safari",
+          app_name: "Safari",
+          window_title: "Release notes",
+          also_allow_local: false,
+        },
+        lasting_scope: lasting,
+        can_last: true,
+      };
+      const view = render(() => (
+        <GroupApprovalCard
+          approval={app}
+          botName="Scout"
+          waitingName="Ada"
+          canAnswer
+          onDecide={(_approval, allow, _draft, lastingAnswer) => {
+            decisions.push([allow, lastingAnswer]);
+          }}
+        />
+      ));
+      if (reason === "app_access") {
+        view.getByRole("button", { name: "Allow this app" }).click();
+        expect(decisions).toEqual([[true, true]]);
+        decisions.length = 0;
+        view.getByRole("button", { name: "Allow once" }).click();
+        expect(decisions).toEqual([[true, false]]);
+        view.getByRole("button", { name: "Deny" }).click();
+        expect(decisions.at(-1)).toEqual([false, undefined]);
+      } else {
+        view.getByRole("button", { name: "Bring to front and continue" }).click();
+        expect(decisions).toEqual([[true, false]]);
+        decisions.length = 0;
+        view.getByRole("button", { name: "Allow this app in front" }).click();
+        expect(decisions).toEqual([[true, true]]);
+        view.getByRole("button", { name: "I'll do it myself" }).click();
+        expect(decisions.at(-1)).toEqual([false, undefined]);
+      }
+      view.unmount();
+    }
+  });
+
   it("draws no L1 wait notice and distinguishes cover, owner, manager, and ordinary L3 notices", () => {
     const base: ApprovalAudienceView = { ...review, waiting_on: "u2", can_answer: true };
     const direct = render(() => (

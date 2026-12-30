@@ -255,6 +255,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         bot: Id::new(),
         computer: Id::new(),
         transfer_from: None,
+        app: None,
         chat: Id::new(),
         thread: None,
         subagent_title: None,

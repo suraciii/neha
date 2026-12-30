@@ -1218,6 +1218,22 @@ pub struct State {
     /// A consent on one Local Computer never reaches another: the same Run may
     /// name a second machine later.
     pub app_control_runs: HashSet<(Id, Id)>,
+    /// Applications a Run's User allowed on one Local Computer, by Run,
+    /// Computer, and canonical application id.
+    ///
+    /// A one-time or lasting application answer admits its Run; a lasting
+    /// answer's Computer grant covers later Runs. `RunFinished` drops the
+    /// Run's entries.
+    #[serde(default)]
+    pub run_app_access: HashSet<(Id, Id, String)>,
+    /// Applications a Run's User allowed to come to the foreground on one
+    /// Local Computer, by Run, Computer, and canonical application id.
+    ///
+    /// A foreground consent covers one Run only; a lasting foreground answer
+    /// records the Computer's grant instead. `RunFinished` drops the Run's
+    /// entries.
+    #[serde(default)]
+    pub run_app_foreground: HashSet<(Id, Id, String)>,
     /// Local Computer first-use consent within an individual run, when the
     /// machine owner answered in a Group and no lasting rule could be made.
     pub local_runs: HashSet<Id>,
@@ -1883,6 +1899,15 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::LocalExecutionPolicySet(data) => {
                 computers::apply_execution_policy_set(state, event, data)?
             }
+            EventData::ComputerAppGrantSet(data) => {
+                computers::apply_app_grant_set(state, event, data)?
+            }
+            EventData::ComputerAppGrantRevoked(data) => {
+                computers::apply_app_grant_revoked(state, event, data)?
+            }
+            EventData::ComputerAppForegroundPolicySet(data) => {
+                computers::apply_app_foreground_policy_set(state, event, data)?
+            }
             EventData::ChatCreated(data) => chats::apply_created(state, data)?,
             EventData::GroupCreated(data) => groups::apply_created(state, cold, event, data)?,
             EventData::GroupUpdated(data) => groups::apply_updated(state, event, data)?,
@@ -2305,6 +2330,7 @@ mod cold_state_tests {
             bot: Id::new(),
             computer: Id::new(),
             transfer_from: None,
+            app: None,
             chat: Id::new(),
             thread: None,
             subagent_title: None,

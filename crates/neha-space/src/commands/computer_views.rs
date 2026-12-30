@@ -88,6 +88,11 @@ pub(crate) fn viewed_computer_for(
         });
     }
 
+    if viewer != computer.owner || viewer != owner || computer.kind != "local" {
+        view.app_grants.clear();
+        view.require_foreground_consent = None;
+    }
+
     if viewer != computer.owner || viewer != owner {
         view.screen_viewers = None;
         // Update details belong to the Computer's owner. Another reader
@@ -141,9 +146,11 @@ pub(crate) fn viewed_computer(
     computer.missing_capabilities = None;
     computer.update_progress = None;
     // A non-Local Computer never has an update policy, whatever a damaged
-    // row says.
+    // row says. Application grants and foreground consent are Local-only too.
     if computer.kind != "local" {
         computer.update_policy = None;
+        computer.app_grants.clear();
+        computer.require_foreground_consent = None;
     }
     // An SSH Computer is reached by this process rather than through a
     // channel, so the pool holds whether its last attempt worked. There is no

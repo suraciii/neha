@@ -18,7 +18,8 @@ use neha_record_sql::postgres::schema::{
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
     v75_schema_present, v76_schema_present, v77_schema_present, v78_schema_present,
-    v79_schema_present, v80_schema_present, v81_schema_present, validate_runtime_role,
+    v79_schema_present, v80_schema_present, v81_schema_present, v82_schema_present,
+    validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use neha_record_sql::store::SqlError;
@@ -951,11 +952,12 @@ async fn verify_contract_objects_present(
         || !v79_schema_present(connection).await?
         || !v80_schema_present(connection).await?
         || !v81_schema_present(connection).await?
+        || !v82_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1177,6 +1179,7 @@ mod tests {
     use super::{
         ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
         read_version, v78_schema_present, v79_schema_present, v80_schema_present,
+        v81_schema_present, v82_schema_present,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_host::HOST_SCHEMA_VERSION;
@@ -1598,6 +1601,8 @@ mod tests {
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
             "ALTER TABLE computers DROP COLUMN update_policy",
+            "ALTER TABLE computers DROP COLUMN app_grants_json",
+            "ALTER TABLE computers DROP COLUMN require_foreground_consent",
             "DROP TABLE IF EXISTS memory_tombstones",
         ] {
             sqlx::query(statement)
@@ -1767,6 +1772,10 @@ mod tests {
         assert!(
             super::v68_schema_present(&mut transaction).await.unwrap(),
             "expand must add the schema 68 computers.update_policy column"
+        );
+        assert!(
+            super::v82_schema_present(&mut transaction).await.unwrap(),
+            "expand must add the schema 82 computers application policy columns"
         );
         assert!(
             super::v69_schema_present(&mut transaction).await.unwrap(),
@@ -3485,7 +3494,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expand_and_contract_preserve_space_limits_from_a_previous_writer() {
+    async fn offline_and_contract_preserve_space_limits_from_a_previous_writer() {
         use neha::id::Id;
 
         let Some(url) = test_database_url() else {
@@ -3532,13 +3541,17 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+        // A schema-79 source is below the rolling window (80 through 82), so
+        // it upgrades offline in one pass.
+        run_migrate_schema(&mut conn, SchemaMigration::Offline)
             .await
             .unwrap();
         assert!(super::v80_schema_present(&mut conn).await.unwrap());
+        assert!(super::v81_schema_present(&mut conn).await.unwrap());
+        assert!(super::v82_schema_present(&mut conn).await.unwrap());
 
-        // A schema-80 writer records limits while the N-1 writer can still
-        // insert rows that omit the column; expand and contract preserve both.
+        // A writer that still names no limits_json column leaves it NULL;
+        // contract preserves both rows.
         let limits = serde_json::json!({"max_concurrent_runs_per_bot": 5}).to_string();
         {
             let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
@@ -3612,6 +3625,150 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
+    /// `--expand` installs the nullable schema 82 application policy columns
+    /// without touching the rows an N-1 writer keeps inserting; `--contract`
+    /// preserves every value a schema-82 writer stored.
+    #[tokio::test]
+    async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer() {
+        use neha::id::Id;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+        for column in ["app_grants_json", "require_foreground_consent"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE computers DROP COLUMN {column}"
+            )))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = 80, min_reader_version = 80")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'space-app-policy-contract', 'Space App Policy', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // The schema-81 writer names no application policy columns, leaving
+        // both NULL.
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO computers \
+                 (space_id, computer_id, owner_id, kind, workspace, name, sharing, is_space) \
+                 VALUES ($1, 'pre81-computer', 'owner', 'local', '/tmp', 'Laptop', 'shared', 0)",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert!(super::v82_schema_present(&mut conn).await.unwrap());
+
+        // A schema-82 writer records grants and the foreground policy while
+        // the N-1 writer can still insert rows that omit the columns; expand
+        // and contract preserve both.
+        let grants = r#"[{"app_id":"com.example.notes","app_name":"Notes","allow_foreground":true,"granted_at":1700000000000000}]"#;
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE computers \
+                 SET app_grants_json = $2, require_foreground_consent = 0 \
+                 WHERE space_id = $1 AND computer_id = 'pre81-computer'",
+            )
+            .bind(*space.as_uuid())
+            .bind(grants)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            let stored: (Option<String>, Option<i32>) = sqlx::query_as(
+                "SELECT app_grants_json, require_foreground_consent FROM computers \
+                 WHERE space_id = $1 AND computer_id = 'pre81-computer'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                stored,
+                (Some(grants.to_owned()), Some(0)),
+                "expand keeps the previous writer's application policy"
+            );
+            tx.commit().await.unwrap();
+        }
+
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        let versions: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(
+            versions,
+            (
+                neha_record_sql::schema::SCHEMA_VERSION,
+                neha_record_sql::schema::SCHEMA_VERSION
+            )
+        );
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            let stored: (Option<String>, Option<i32>) = sqlx::query_as(
+                "SELECT app_grants_json, require_foreground_consent FROM computers \
+                 WHERE space_id = $1 AND computer_id = 'pre81-computer'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                stored,
+                (Some(grants.to_owned()), Some(0)),
+                "contract never rewrites or clears the application policy"
+            );
+            tx.commit().await.unwrap();
+        }
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
     /// `--expand` installs the nullable schema 78 `commands.actor_id` column
     /// without touching the rows an N-1 writer keeps inserting; `--contract`
     /// seeds each legacy receipt's actor from its `result["user"]` marker once
@@ -3638,6 +3795,14 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
+        for column in ["app_grants_json", "require_foreground_consent"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE computers DROP COLUMN {column}"
+            )))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
         sqlx::query("UPDATE neha_schema SET version = 77, min_reader_version = 77")
             .execute(&mut *conn)
             .await
@@ -3721,6 +3886,14 @@ mod tests {
         assert!(
             v80_schema_present(&mut conn).await.unwrap(),
             "offline migration installs the space limits column"
+        );
+        assert!(
+            v81_schema_present(&mut conn).await.unwrap(),
+            "offline migration installs the Task state columns"
+        );
+        assert!(
+            v82_schema_present(&mut conn).await.unwrap(),
+            "offline migration installs the application policy columns"
         );
         let actors = actor_map(read_command_actors(&mut conn, space).await);
         assert_eq!(
@@ -4288,6 +4461,8 @@ mod tests {
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
             "ALTER TABLE computers DROP COLUMN update_policy",
+            "ALTER TABLE computers DROP COLUMN app_grants_json",
+            "ALTER TABLE computers DROP COLUMN require_foreground_consent",
             "ALTER TABLE background_processes DROP COLUMN agent_tool",
             "ALTER TABLE background_processes DROP COLUMN agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
@@ -4307,7 +4482,7 @@ mod tests {
         assert!(
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error.to_string().contains(
-                    "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81 objects"
+                    "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82 objects"
                 )
                 && contract_error
                     .to_string()
@@ -4331,6 +4506,8 @@ mod tests {
         assert!(super::v76_schema_present(&mut conn).await.unwrap());
         assert!(super::v79_schema_present(&mut conn).await.unwrap());
         assert!(super::v80_schema_present(&mut conn).await.unwrap());
+        assert!(super::v81_schema_present(&mut conn).await.unwrap());
+        assert!(super::v82_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
@@ -4992,6 +5169,8 @@ mod tests {
             "DROP INDEX IF EXISTS background_processes_owner_key",
             "DROP INDEX IF EXISTS usage_records_bot_created",
             "ALTER TABLE computers DROP COLUMN IF EXISTS update_policy",
+            "ALTER TABLE computers DROP COLUMN IF EXISTS app_grants_json",
+            "ALTER TABLE computers DROP COLUMN IF EXISTS require_foreground_consent",
             "DROP TABLE IF EXISTS bot_usage_totals",
             "DROP TABLE IF EXISTS bot_usage_cost_totals",
             "DROP INDEX IF EXISTS runs_started_at",
@@ -6043,7 +6222,9 @@ mod tests {
             .expect_err("contract must refuse a schema 77 Space");
         assert!(
             matches!(contract_err, PostgresError::Config(_))
-                && contract_err.to_string().contains("Space 79 through 81")
+                && contract_err.to_string().contains(&format!(
+                    "Space {OLDEST_SUPPORTED_SPACE_VERSION} through {SCHEMA_VERSION}"
+                ))
                 && contract_err
                     .to_string()
                     .contains("migrate-schema --offline"),

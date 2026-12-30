@@ -2479,7 +2479,7 @@ mod wire_tests {
     #[test]
     fn the_channel_window_accepts_min_through_current() {
         assert_eq!(MIN_CHANNEL_VERSION, 27);
-        assert_eq!(CHANNEL_VERSION, 31);
+        assert_eq!(CHANNEL_VERSION, 32);
         assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         for version in MIN_CHANNEL_VERSION..=CHANNEL_VERSION {
             assert_eq!(
@@ -2549,7 +2549,10 @@ mod wire_tests {
         // Path 3: too old even for maintenance.
         assert_eq!(handshake_route(28, 28, 30), HandshakeRoute::TooOld);
         // Path 4: newer than this Space with no overlap.
-        assert_eq!(handshake_route(32, 32, 29), HandshakeRoute::SpaceOutdated);
+        assert_eq!(
+            handshake_route(CHANNEL_VERSION + 1, CHANNEL_VERSION + 1, 29),
+            HandshakeRoute::SpaceOutdated
+        );
         // With today's constants the maintenance path is unreachable.
         assert!(
             (0..=64).all(|version| {

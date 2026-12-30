@@ -23,6 +23,7 @@ use neha_ssh::SshProbeInput;
 
 use super::*;
 
+mod apps;
 mod auto_update;
 mod hosted;
 mod lifecycle;
@@ -35,6 +36,7 @@ mod tests;
 mod update;
 mod update_apply;
 
+pub(crate) use self::apps::{computer_app_foreground_policy_set, computer_app_grant_revoke};
 pub(crate) use self::auto_update::spawn as spawn_auto_update;
 pub(crate) use self::hosted::{
     DesktopUsage, computer_create, desktop_usage, discard_hosted_workspace, fresh_hosted,

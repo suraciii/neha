@@ -1,7 +1,9 @@
 # Computer use
 
 Operate a Local Computer's Screen with `app_windows`, `app_observe`, and
-`app_act`. Prefer a CLI, API, or file edit when it can finish the task.
+`app_act`. Prefer a CLI, API, or file edit when it can finish the task. Each
+new application needs the User's allow first. If the User declines `activate`,
+wait for them or use a background approach; do not retry `activate`.
 
 ## Disruption levels
 

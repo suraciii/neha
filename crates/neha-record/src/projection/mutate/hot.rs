@@ -1121,6 +1121,48 @@ fn collect_active_run_state(
             });
         }
     }
+    // Run-scoped application consents follow `app_control_runs`: each one is
+    // an active-run entry so a restart keeps the Run's answer.
+    for ((run, computer, app_id), inserted, _) in &delta.run_app_access.changes {
+        let entry_key = ActiveRunEntryRow::app_key(*computer, app_id);
+        if *inserted {
+            output.upsert(
+                &ActiveRunEntryRow {
+                    run_id: run.to_string(),
+                    entry_kind: ActiveRunEntryRow::KIND_RUN_APP_ACCESS.to_owned(),
+                    entry_key,
+                    data_json: "{}".to_owned(),
+                },
+                false,
+            )?;
+        } else {
+            output.delete(ProjectionMutation::ActiveRunEntryDelete {
+                run_id: *run,
+                entry_kind: ActiveRunEntryRow::KIND_RUN_APP_ACCESS,
+                entry_key,
+            });
+        }
+    }
+    for ((run, computer, app_id), inserted, _) in &delta.run_app_foreground.changes {
+        let entry_key = ActiveRunEntryRow::app_key(*computer, app_id);
+        if *inserted {
+            output.upsert(
+                &ActiveRunEntryRow {
+                    run_id: run.to_string(),
+                    entry_kind: ActiveRunEntryRow::KIND_RUN_APP_FOREGROUND.to_owned(),
+                    entry_key,
+                    data_json: "{}".to_owned(),
+                },
+                false,
+            )?;
+        } else {
+            output.delete(ProjectionMutation::ActiveRunEntryDelete {
+                run_id: *run,
+                entry_kind: ActiveRunEntryRow::KIND_RUN_APP_FOREGROUND,
+                entry_key,
+            });
+        }
+    }
 
     Ok(())
 }

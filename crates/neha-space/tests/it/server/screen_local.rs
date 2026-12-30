@@ -87,6 +87,63 @@ async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
     )
 }
 
+/// Seeds the live handles an app tool call resolves through the Space's
+/// per-application consent boundary.
+fn seed_local_app_target(
+    running: &Running,
+    computer: Id,
+    bot: Id,
+    app_name: &str,
+    bundle_id: &str,
+) {
+    running.test_fields().links.record_app_windows(
+        computer,
+        bot,
+        &json!([{
+            "app": "app-1",
+            "window_id": "w1",
+            "title": "Inbox",
+            "app_name": app_name,
+            "bundle_id": bundle_id,
+            "canonical_app_id": bundle_id.to_lowercase(),
+        }])
+        .to_string(),
+    );
+    running.test_fields().links.record_app_observe(
+        computer,
+        bot,
+        &format!(
+            "app: app-1 ({app_name})  window: w1  snapshot: obs-1\n- @obs-1:e1 AXButton \"OK\""
+        ),
+    );
+}
+
+/// Pre-authorizes one application for tests whose subject is another app
+/// boundary, such as screen control or a mid-batch Computer Grant revocation.
+fn grant_local_app(
+    running: &Running,
+    computer: Id,
+    app_name: &str,
+    bundle_id: &str,
+    allow_foreground: bool,
+) {
+    running
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .app_grants
+        .push(neha_record::state::ComputerAppGrantView {
+            app_id: bundle_id.to_lowercase(),
+            app_name: app_name.to_owned(),
+            allow_foreground,
+            granted_at: neha::time::Timestamp::UNIX_EPOCH,
+        });
+}
+
 // A viewer learns once what its daemon can receive: text input, the horizontal
 // wheel axis, Vault fill (only when controllable and accepting text), and the
 // platform it runs on.
@@ -1483,6 +1540,90 @@ async fn a_local_control_does_not_pause_a_bot_on_another_computer() {
     running.shutdown().await;
 }
 
+// An older daemon may still report a credential application in its window
+// inventory. The Space removes it before both the Model and ActionFinished can
+// carry the record, while preserving the JSON array shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn app_windows_filters_protected_apps_from_the_model_and_record() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) =
+        scripted_provider_recording(vec![tool("app_windows", json!({})), text("done")]).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (_bot, chat) = local_bot(&mut socket, computer, "Scout").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer,
+            policy: neha::record::LocalExecutionPolicy::Allow,
+        },
+    )
+    .await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    let run = run_of(&submit(&mut socket, chat, "list windows", None).await);
+    let (id, command) = next_screen_command(&mut device).await;
+    assert!(matches!(command, ScreenCommand::AppWindows { .. }));
+    reply_action(
+        &mut device,
+        id,
+        ActionStatus::Succeeded,
+        &json!([
+            {
+                "app": "app-1",
+                "window_id": "w1",
+                "app_name": "Notes",
+                "bundle_id": "com.apple.notes",
+                "canonical_app_id": "com.apple.notes",
+            },
+            {
+                "app": "app-2",
+                "window_id": "w2",
+                "app_name": "1Password",
+                "bundle_id": "com.1password.1password",
+                "canonical_app_id": "com.1password.1password",
+            },
+            {
+                "app": "app-3",
+                "window_id": "w3",
+                "app_name": "Keychain Access",
+            },
+            {
+                "app": "app-4",
+                "window_id": "w4",
+                "app_name": "Ordinary",
+                "bundle_id": "com.apple.keychainaccess",
+            },
+        ])
+        .to_string(),
+    )
+    .await;
+    let done = wait_run(&mut socket, run).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let output = done["actions"][0]["output"].as_str().unwrap();
+    let records: serde_json::Value = serde_json::from_str(output).unwrap();
+    let records = records.as_array().unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["app"], "app-1");
+    assert!(!output.contains("1Password") && !output.contains("Keychain Access"));
+    let model_context = {
+        let requests = recorded.lock().unwrap();
+        serde_json::to_string(&*requests).unwrap()
+    };
+    assert!(
+        !model_context.contains("1Password") && !model_context.contains("Keychain Access"),
+        "the Model must not receive protected window records: {model_context}"
+    );
+
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
 // A control-capable Local daemon opens the takeover tool to its owner in a
 // private Chat. Accepting the Card and claiming the screen binds the request;
 // I'm done releases the screen and resumes the run with the accepted instruction.
@@ -1819,6 +1960,7 @@ async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_con
     let (_bot, chat) = local_bot(&mut socket, computer, "Scout").await;
     let mut device = local_daemon(&running, &machine, computer, true, true).await;
     wait_online(&mut socket, computer).await;
+    seed_local_app_target(&running, computer, _bot, "Notes", "com.apple.notes");
 
     let run = run_of(&submit(&mut socket, chat, "click Save in Notes", None).await);
     let approval = approval_for_run(&mut socket, run).await;
@@ -1843,8 +1985,8 @@ async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_con
         );
     }
     assert_eq!(
-        approval["reason"], "first_use_local",
-        "the unified first-use card covers application control"
+        approval["reason"], "app_access",
+        "the first application answer also covers Local first use"
     );
     let approval_id = id_of(&approval["approval"]);
     decide_approval(&mut socket, approval_id, true, true).await;
@@ -1852,11 +1994,16 @@ async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_con
     let (id, command) = next_screen_command(&mut device).await;
     match command {
         ScreenCommand::AppObserve {
-            app, window, query, ..
+            app,
+            window,
+            query,
+            authorized_app_id,
+            ..
         } => {
             assert_eq!(app.as_deref(), Some("app-1"));
             assert_eq!(window.as_deref(), Some("w1"));
             assert!(query.is_none());
+            assert_eq!(authorized_app_id.as_deref(), Some("com.apple.notes"));
         }
         other => panic!("expected app_observe, got {other:?}"),
     }
@@ -1870,13 +2017,22 @@ async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_con
 
     let (id, command) = next_screen_command(&mut device).await;
     match &command {
-        ScreenCommand::AppAct { action, .. } => assert!(matches!(
+        ScreenCommand::AppAct {
             action,
-            neha::computer::AppAction::Click {
-                target: Some(target),
-                ..
-            } if target == "@obs-1:e4"
-        )),
+            authorized_app_id,
+            allow_foreground,
+            ..
+        } => {
+            assert!(matches!(
+                action,
+                neha::computer::AppAction::Click {
+                    target: Some(target),
+                    ..
+                } if target == "@obs-1:e4"
+            ));
+            assert_eq!(authorized_app_id.as_deref(), Some("com.apple.notes"));
+            assert!(!allow_foreground);
+        }
         other => panic!("expected app_act click, got {other:?}"),
     }
     reply_action(&mut device, id, ActionStatus::Succeeded, "done").await;
@@ -1944,10 +2100,11 @@ async fn a_failed_app_act_step_stops_the_batch_and_reports_progress() {
     let (_bot, chat) = local_bot(&mut socket, computer, "Scout").await;
     let mut device = local_daemon(&running, &machine, computer, true, true).await;
     wait_online(&mut socket, computer).await;
+    seed_local_app_target(&running, computer, _bot, "Notes", "com.apple.notes");
 
     let run = run_of(&submit(&mut socket, chat, "click Save", None).await);
     let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "first_use_local");
+    assert_eq!(approval["reason"], "app_access");
     decide_approval(&mut socket, id_of(&approval["approval"]), true, true).await;
 
     let (id, command) = next_screen_command(&mut device).await;
@@ -2505,10 +2662,10 @@ async fn hosted_bot_uses_granted_local_app_control_and_truthful_list_computers()
             json!({"name": "neha:doc", "reference": "computer-use"}),
         ),
         tool("app_windows", json!({})),
-        tool("app_observe", json!({"app": "WeChat"})),
+        tool("app_observe", json!({"app": "app-1"})),
         tool(
             "app_act",
-            json!({"app": "WeChat", "actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
+            json!({"app": "app-1", "actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
         ),
         text("all done"),
         // Turn 3 (shared Group): app_* tools stay hidden.
@@ -2552,6 +2709,20 @@ async fn hosted_bot_uses_granted_local_app_control_and_truthful_list_computers()
 
     let mut device = local_daemon(&running, &machine, local_computer, true, true).await;
     wait_online(&mut socket, local_computer).await;
+    seed_local_app_target(
+        &running,
+        local_computer,
+        bot,
+        "WeChat",
+        "com.tencent.xinwechat",
+    );
+    grant_local_app(
+        &running,
+        local_computer,
+        "WeChat",
+        "com.tencent.xinwechat",
+        false,
+    );
 
     let daemon_task = tokio::spawn(async move {
         // Expect the 3 app_* calls in Turn 2: app_windows, app_observe, app_act.
@@ -2566,7 +2737,7 @@ async fn hosted_bot_uses_granted_local_app_control_and_truthful_list_computers()
             &mut device,
             id,
             ActionStatus::Succeeded,
-            r#"[{"app":"WeChat","window_id":"w1","title":"WeChat"}]"#,
+            r#"[{"app":"app-1","window_id":"w1","title":"WeChat","app_name":"WeChat","bundle_id":"com.tencent.xinwechat","canonical_app_id":"com.tencent.xinwechat"}]"#,
         )
         .await;
 
@@ -2828,7 +2999,7 @@ async fn granted_local_app_control_respects_approval_screenshot_mid_batch_revoke
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         // Turn 1: `app_observe(screenshot: true)` returns a JPEG picture
         // through `RedactingRuntime::take_pictures()`.
-        tool("app_observe", json!({"app": "WeChat", "screenshot": true})),
+        tool("app_observe", json!({"app": "app-1", "screenshot": true})),
         text("saw screenshot"),
         // Turn 2 (`AskEvery` policy): two-step `app_act` raises an Approval
         // Card targeting the granted Local Computer; after approval & resume,
@@ -2836,7 +3007,7 @@ async fn granted_local_app_control_respects_approval_screenshot_mid_batch_revoke
         tool(
             "app_act",
             json!({
-                "app": "WeChat",
+                "app": "app-1",
                 "actions": [
                     {"kind": "click", "target": "@obs-1:e1"},
                     {"kind": "click", "target": "@obs-1:e2"}
@@ -2897,6 +3068,20 @@ async fn granted_local_app_control_respects_approval_screenshot_mid_batch_revoke
     .await;
     let mut device = local_daemon(&running, &machine, local_computer, true, true).await;
     wait_online(&mut socket, local_computer).await;
+    seed_local_app_target(
+        &running,
+        local_computer,
+        bot,
+        "WeChat",
+        "com.tencent.xinwechat",
+    );
+    grant_local_app(
+        &running,
+        local_computer,
+        "WeChat",
+        "com.tencent.xinwechat",
+        false,
+    );
 
     // Turn 1: `app_observe(screenshot: true)` executes on the granted Local
     // Computer and stores the returned JPEG through `RedactingRuntime::take_pictures`.
@@ -3044,7 +3229,7 @@ async fn granted_local_app_act_forwards_screen_generation_and_refuses_when_user_
         tool(
             "app_act",
             json!({
-                "app": "WeChat",
+                "app": "app-1",
                 "actions": [{"kind": "click", "target": "@obs-1:e1"}]
             }),
         ),
@@ -3054,7 +3239,7 @@ async fn granted_local_app_act_forwards_screen_generation_and_refuses_when_user_
         tool(
             "app_act",
             json!({
-                "app": "WeChat",
+                "app": "app-1",
                 "actions": [{"kind": "click", "target": "@obs-1:e1"}]
             }),
         ),
@@ -3106,6 +3291,20 @@ async fn granted_local_app_act_forwards_screen_generation_and_refuses_when_user_
     .await;
     let mut device = local_daemon(&running, &machine, local_computer, true, true).await;
     wait_online(&mut socket, local_computer).await;
+    seed_local_app_target(
+        &running,
+        local_computer,
+        hosted_bot,
+        "WeChat",
+        "com.tencent.xinwechat",
+    );
+    grant_local_app(
+        &running,
+        local_computer,
+        "WeChat",
+        "com.tencent.xinwechat",
+        false,
+    );
 
     // Turn 1: `app_act` on the granted Local Computer forwards `Some(screen_generation)`.
     let expected_gen = running

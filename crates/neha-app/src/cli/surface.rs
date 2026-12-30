@@ -117,7 +117,7 @@ pub(super) const COMPUTER_COMMAND_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Access & Control",
-        &["grant", "ungrant", "policy", "control", "admin"],
+        &["grant", "ungrant", "policy", "apps", "control", "admin"],
     ),
     ("Tools (MCP & Process)", &["mcp", "process"]),
 ];

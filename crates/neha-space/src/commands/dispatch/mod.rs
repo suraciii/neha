@@ -201,6 +201,8 @@ impl RouteCommand for CommandCall {
             | CommandCall::ComputerCreate(_)
             | CommandCall::ComputerUpdate(_)
             | CommandCall::ComputerExecutionPolicySet { .. }
+            | CommandCall::ComputerAppGrantRevoke { .. }
+            | CommandCall::ComputerAppForegroundPolicySet { .. }
             | CommandCall::ComputerSetUpdatePolicy { .. }
             | CommandCall::ComputerApplyUpdate { .. }
             | CommandCall::ComputerPermissionRequest { .. }
@@ -599,6 +601,8 @@ mod tests {
         ("computer_add", "computers"),
         ("computer_admin_inventory", "computers"),
         ("computer_admin_stop", "computers"),
+        ("computer_app_foreground_policy_set", "computers"),
+        ("computer_app_grant_revoke", "computers"),
         ("computer_apply_update", "computers"),
         ("computer_capabilities", "computers"),
         ("computer_create", "computers"),

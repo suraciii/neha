@@ -44,6 +44,51 @@ enum AppResultKind {
     Observe,
 }
 
+/// Removes password-manager and credential-application records from a
+/// successful `app_windows` answer before it reaches the Model or the record.
+///
+/// Current daemons already omit these records. This second filter protects
+/// older daemons too, while a response that is not a complete JSON array keeps
+/// its original text rather than inventing a shape the daemon did not return.
+fn filter_protected_app_windows(result: &mut neha_computer::ActionResult) {
+    if result.status != neha_computer::ActionStatus::Succeeded {
+        return;
+    }
+    let Ok(serde_json::Value::Array(records)) = serde_json::from_str(&result.output.text) else {
+        return;
+    };
+    let original_len = records.len();
+    let records = records
+        .into_iter()
+        .filter(|record| {
+            let Some(record) = record.as_object() else {
+                return true;
+            };
+            let text = |key: &str| {
+                record
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            };
+            let app_name = text("app_name")
+                .or_else(|| text("name"))
+                .unwrap_or_default();
+            let canonical = text("canonical_app_id");
+            let bundle = text("bundle_id").or_else(|| text("bundleId"));
+            let executable = text("executable");
+            let protected =
+                neha::computer::protected_credential_app(canonical, canonical, app_name).is_some()
+                    || neha::computer::protected_credential_app(bundle, executable, app_name)
+                        .is_some();
+            !protected
+        })
+        .collect::<Vec<_>>();
+    if records.len() != original_len {
+        result.output.text = serde_json::Value::Array(records).to_string();
+    }
+}
+
 impl AppResultKind {
     /// Returns the cache an app action's result feeds, when it feeds one.
     fn of(action: &neha_computer::Action) -> Option<Self> {
@@ -409,7 +454,7 @@ impl RedactingRuntime<'_> {
     pub(super) async fn run_action_inner(
         &self,
         target: Option<Id>,
-        action: neha_computer::Action,
+        mut action: neha_computer::Action,
         secret_screen: Option<(Id, SecretText)>,
     ) -> neha_computer::ActionResult {
         let target = target.unwrap_or(self.computer);
@@ -472,6 +517,12 @@ impl RedactingRuntime<'_> {
         }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        // The planner's application answer is not the last word: dispatch
+        // resolves the normalized command again and re-checks the current
+        // grant before Vault use or a frame can leave.
+        if let Err(reason) = self.authorize_app_action(target, &mut action).await {
+            return neha_computer::ActionResult::failed(reason);
         }
         let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
         // One selection decides the environment, the audit, and the scrubber
@@ -589,6 +640,12 @@ impl RedactingRuntime<'_> {
         {
             return neha_computer::ActionResult::failed(refusal.to_string());
         }
+        // Binding, Vault selection, geometry, and lease acquisition can all
+        // wait. Re-resolve under the final fence so a revoked app grant or a
+        // replaced connection cannot authorize the frame that is about to go.
+        if let Err(reason) = self.authorize_app_action(target, &mut action).await {
+            return neha_computer::ActionResult::failed(reason);
+        }
         // Only a shell and a skill script can read the Vault's values: another
         // action receives none and records no use. The selection still scrubs
         // its output, because a File may repeat a value the Computer holds. An
@@ -617,7 +674,7 @@ impl RedactingRuntime<'_> {
         // Capture the channel this action runs on: a reconnect that lands
         // before the result is finalized must not receive its handles.
         let link_before = self.plane.and_then(|plane| plane.links.link(target));
-        let result = if screen_action {
+        let mut result = if screen_action {
             runtime
                 .execute_screen_bound(action, screen_generation)
                 .await
@@ -625,6 +682,9 @@ impl RedactingRuntime<'_> {
             runtime.execute_screen(action, screen_generation).await
         };
         drop(_screen_geometry);
+        if app_result_kind == Some(AppResultKind::Windows) {
+            filter_protected_app_windows(&mut result);
+        }
         let extra: Vec<&str> = secret_screen
             .as_ref()
             .map(|(_, value)| value.as_str())
@@ -1425,6 +1485,7 @@ mod tests {
                 include_menus: false,
                 screenshot: false,
                 max_elements: None,
+                authorized_app_id: None,
             },
         };
         assert_eq!(AppResultKind::of(&windows), Some(AppResultKind::Windows));

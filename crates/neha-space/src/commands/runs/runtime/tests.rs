@@ -327,6 +327,8 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         supports_full_access: true,
         supports_cwd: true,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: neha::folder::PathStyle::Posix,
         sandboxed: Some(true),
@@ -3375,8 +3377,13 @@ async fn conversation_process_read_explains_missing_structured_data() {
 async fn conversation_process_read_degrades_on_old_computers_and_non_agent_sessions() {
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
     let groups = GroupLocks::default();
-    let (inner, mut outgoing, _link) =
-        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION - 1);
+    // One version below the coding-conversation floor: the older Computer
+    // must keep working through the stream-read fallback.
+    let (inner, mut outgoing, _link) = remote_runtime(
+        computer,
+        bot,
+        neha::computer::CODING_CONVERSATION_CHANNEL_VERSION - 1,
+    );
     let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     rt.plane = Some(&space.plane);
     let owner_key = neha_bot::process_events::owner_key(chat, None, owner);
@@ -4777,6 +4784,512 @@ async fn request_control_refuses_a_draining_computer() {
         runtime.standing_aside().is_none(),
         "a draining Computer creates no waiting takeover card"
     );
+}
+
+struct AppPolicyFixture {
+    space: TestSpace,
+    owner: Id,
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    inner: Arc<RunRuntime>,
+    outgoing: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame>>,
+    link: Arc<ComputerLink>,
+}
+
+async fn app_policy_fixture(
+    version: u32,
+    app_name: &str,
+    bundle_id: &str,
+    grant: Option<bool>,
+    require_foreground_consent: Option<bool>,
+) -> AppPolicyFixture {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (frames, outgoing) = tokio::sync::mpsc::channel(8);
+    let link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            available: Some(true),
+            local_viewing: true,
+            local_control: true,
+            apps: true,
+            has_app_driver: true,
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "granted".to_owned(),
+            }],
+            ..Default::default()
+        },
+        version,
+        None,
+    );
+    space.plane.links.record_app_windows(
+        computer,
+        bot,
+        &json!([{
+            "app": "app-1",
+            "window_id": "w1",
+            "title": "Inbox",
+            "app_name": app_name,
+            "bundle_id": bundle_id,
+            "canonical_app_id": bundle_id.to_lowercase(),
+        }])
+        .to_string(),
+    );
+    space.plane.links.record_app_observe(
+        computer,
+        bot,
+        &format!(
+            "app: app-1 ({app_name})  window: w1  snapshot: obs-1\n- @obs-1:e1 AXButton \"OK\""
+        ),
+    );
+    {
+        let mut state = space.state.write().unwrap();
+        state.insert_labs_override(
+            (
+                neha::flags::LabsScope::User,
+                Some(owner),
+                "local_app_control".to_owned(),
+            ),
+            neha_record::state::LabsOverrideRecord {
+                enabled: true,
+                updated_seq: 1,
+            },
+        );
+        state.insert_attended_run(run);
+        let computer = state.computers.get_mut(&computer).unwrap();
+        computer.require_foreground_consent = require_foreground_consent;
+        computer.app_grants = grant
+            .map(|allow_foreground| {
+                vec![neha_record::state::ComputerAppGrantView {
+                    app_id: bundle_id.to_lowercase(),
+                    app_name: app_name.to_owned(),
+                    allow_foreground,
+                    granted_at: neha::time::Timestamp::UNIX_EPOCH,
+                }]
+            })
+            .unwrap_or_default();
+    }
+    let inner = Arc::new(RunRuntime::Remote(RemoteRuntime::new(
+        Arc::clone(&link),
+        bot,
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_secs(5),
+    )));
+    AppPolicyFixture {
+        space,
+        owner,
+        computer,
+        bot,
+        chat,
+        run,
+        inner,
+        outgoing: tokio::sync::Mutex::new(outgoing),
+        link,
+    }
+}
+
+fn app_policy_runtime<'a>(
+    fixture: &'a AppPolicyFixture,
+    groups: &'a GroupLocks,
+) -> RedactingRuntime<'a> {
+    let mut runtime = runtime(
+        &fixture.space,
+        (
+            fixture.owner,
+            fixture.computer,
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+        ),
+        Arc::clone(&fixture.inner),
+        groups,
+    );
+    runtime.plane = Some(fixture.space.plane.as_ref());
+    runtime
+}
+
+fn app_observe_command(app: &str) -> neha::computer::ScreenCommand {
+    neha::computer::ScreenCommand::AppObserve {
+        app: Some(app.to_owned()),
+        window: None,
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: None,
+        authorized_app_id: None,
+    }
+}
+
+fn app_act_command(action: neha::computer::AppAction) -> neha::computer::ScreenCommand {
+    neha::computer::ScreenCommand::AppAct {
+        app: Some("app-1".to_owned()),
+        window: None,
+        action,
+        authorized_app_id: None,
+        allow_foreground: false,
+    }
+}
+
+fn app_type_secret_command() -> neha::computer::ScreenCommand {
+    neha::computer::ScreenCommand::AppTypeSecret {
+        target: "@obs-1:e1".to_owned(),
+        text: neha::computer::SecretText::from("secret"),
+        authorized_app_id: None,
+    }
+}
+
+async fn dispatch_app_command(
+    fixture: &AppPolicyFixture,
+    command: neha::computer::ScreenCommand,
+    response: &str,
+) -> (neha_computer::ActionResult, neha::computer::ScreenCommand) {
+    let groups = GroupLocks::default();
+    let runtime = app_policy_runtime(fixture, &groups);
+    let (result, frame) = tokio::join!(
+        runtime.run_action_inner(
+            Some(fixture.computer),
+            neha_computer::Action::Screen { command },
+            None,
+        ),
+        async {
+            let frame =
+                tokio::time::timeout(Duration::from_secs(2), fixture.outgoing.lock().await.recv())
+                    .await
+                    .expect("the action frame arrives")
+                    .expect("the channel stays open");
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                action: neha_computer::channel::WireAction::Screen { command: sent },
+                ..
+            } = frame
+            else {
+                panic!("expected a screen action frame, got {frame:?}");
+            };
+            fixture.link.deliver(id, answer(response));
+            sent
+        }
+    );
+    (result, frame)
+}
+
+#[tokio::test]
+async fn app_auth_fields_reach_only_daemons_with_the_capability() {
+    for (version, capable) in [(neha_computer::channel::CHANNEL_VERSION, true), (31, false)] {
+        let fixture =
+            app_policy_fixture(version, "Notes", "com.apple.notes", Some(true), Some(true)).await;
+        for command in [
+            app_observe_command("app-1"),
+            app_act_command(neha::computer::AppAction::Show),
+            app_act_command(neha::computer::AppAction::Activate),
+            app_type_secret_command(),
+        ] {
+            let expected_secret =
+                matches!(command, neha::computer::ScreenCommand::AppTypeSecret { .. });
+            let (result, sent) = dispatch_app_command(&fixture, command, "done").await;
+            assert_eq!(
+                result.status,
+                neha_computer::ActionStatus::Succeeded,
+                "{result:?}"
+            );
+            let activates = matches!(
+                &sent,
+                neha::computer::ScreenCommand::AppAct {
+                    action: neha::computer::AppAction::Activate,
+                    ..
+                }
+            );
+            let wire = serde_json::to_value(&sent).unwrap();
+            if !capable {
+                assert!(wire.get("authorized_app_id").is_none(), "{wire}");
+                assert!(wire.get("allow_foreground").is_none(), "{wire}");
+            }
+            match sent {
+                neha::computer::ScreenCommand::AppObserve {
+                    authorized_app_id, ..
+                }
+                | neha::computer::ScreenCommand::AppTypeSecret {
+                    authorized_app_id, ..
+                } => assert_eq!(
+                    authorized_app_id.as_deref(),
+                    capable.then_some("com.apple.notes"),
+                    "v{version} secret={expected_secret}"
+                ),
+                neha::computer::ScreenCommand::AppAct {
+                    authorized_app_id,
+                    allow_foreground,
+                    ..
+                } => {
+                    assert_eq!(
+                        authorized_app_id.as_deref(),
+                        capable.then_some("com.apple.notes"),
+                        "v{version}"
+                    );
+                    assert_eq!(
+                        allow_foreground,
+                        capable && activates,
+                        "v{version} activate={activates}"
+                    );
+                }
+                other => panic!("expected the app command, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn app_auth_refuses_unknown_protected_ungranted_and_foreground_targets() {
+    let groups = GroupLocks::default();
+
+    let unknown = app_policy_fixture(32, "Notes", "com.apple.notes", Some(false), Some(true)).await;
+    let runtime = app_policy_runtime(&unknown, &groups);
+    let mut action = neha_computer::Action::Screen {
+        command: app_observe_command("missing"),
+    };
+    assert_eq!(
+        runtime
+            .authorize_app_action(unknown.computer, &mut action)
+            .await
+            .unwrap_err(),
+        neha::computer::APP_TARGET_UNKNOWN_REFUSAL
+    );
+
+    let protected = app_policy_fixture(
+        32,
+        "1Password",
+        "com.1password.1password",
+        Some(true),
+        Some(false),
+    )
+    .await;
+    let runtime = app_policy_runtime(&protected, &groups);
+    let mut action = neha_computer::Action::Screen {
+        command: app_observe_command("app-1"),
+    };
+    assert_eq!(
+        runtime
+            .authorize_app_action(protected.computer, &mut action)
+            .await
+            .unwrap_err(),
+        neha::computer::PROTECTED_APP_REFUSAL
+    );
+
+    let ungranted = app_policy_fixture(32, "Notes", "com.apple.notes", None, Some(true)).await;
+    let runtime = app_policy_runtime(&ungranted, &groups);
+    for command in [app_observe_command("app-1"), app_type_secret_command()] {
+        let mut action = neha_computer::Action::Screen { command };
+        assert_eq!(
+            runtime
+                .authorize_app_action(ungranted.computer, &mut action)
+                .await
+                .unwrap_err(),
+            neha::computer::APP_NOT_GRANTED_REFUSAL
+        );
+    }
+
+    let foreground =
+        app_policy_fixture(32, "Notes", "com.apple.notes", Some(false), Some(true)).await;
+    let runtime = app_policy_runtime(&foreground, &groups);
+    let mut action = neha_computer::Action::Screen {
+        command: app_act_command(neha::computer::AppAction::Activate),
+    };
+    assert_eq!(
+        runtime
+            .authorize_app_action(foreground.computer, &mut action)
+            .await
+            .unwrap_err(),
+        neha::computer::FOREGROUND_REFUSAL
+    );
+}
+
+#[tokio::test]
+async fn app_auth_honors_run_consent_foreground_policy_and_show() {
+    let groups = GroupLocks::default();
+    let fixture = app_policy_fixture(32, "Notes", "com.apple.notes", None, Some(true)).await;
+    let runtime = app_policy_runtime(&fixture, &groups);
+
+    fixture.space.state.write().unwrap().insert_run_app_access((
+        fixture.run,
+        fixture.computer,
+        "com.apple.notes".to_owned(),
+    ));
+    let mut secret = neha_computer::Action::Screen {
+        command: app_type_secret_command(),
+    };
+    runtime
+        .authorize_app_action(fixture.computer, &mut secret)
+        .await
+        .unwrap();
+    assert!(matches!(
+        secret,
+        neha_computer::Action::Screen {
+            command: neha::computer::ScreenCommand::AppTypeSecret {
+                authorized_app_id: Some(app_id),
+                ..
+            }
+        } if app_id == "com.apple.notes"
+    ));
+
+    {
+        let mut state = fixture.space.state.write().unwrap();
+        state
+            .computers
+            .get_mut(&fixture.computer)
+            .unwrap()
+            .app_grants
+            .push(neha_record::state::ComputerAppGrantView {
+                app_id: "com.apple.notes".to_owned(),
+                app_name: "Notes".to_owned(),
+                allow_foreground: false,
+                granted_at: neha::time::Timestamp::UNIX_EPOCH,
+            });
+    }
+    let mut activate = neha_computer::Action::Screen {
+        command: app_act_command(neha::computer::AppAction::Activate),
+    };
+    assert_eq!(
+        runtime
+            .authorize_app_action(fixture.computer, &mut activate)
+            .await
+            .unwrap_err(),
+        neha::computer::FOREGROUND_REFUSAL
+    );
+
+    fixture
+        .space
+        .state
+        .write()
+        .unwrap()
+        .insert_run_app_foreground((fixture.run, fixture.computer, "com.apple.notes".to_owned()));
+    runtime
+        .authorize_app_action(fixture.computer, &mut activate)
+        .await
+        .unwrap();
+    assert!(matches!(
+        activate,
+        neha_computer::Action::Screen {
+            command: neha::computer::ScreenCommand::AppAct {
+                allow_foreground: true,
+                ..
+            }
+        }
+    ));
+
+    {
+        let mut state = fixture.space.state.write().unwrap();
+        state.run_app_foreground.clear();
+        state
+            .computers
+            .get_mut(&fixture.computer)
+            .unwrap()
+            .require_foreground_consent = Some(false);
+    }
+    runtime
+        .authorize_app_action(fixture.computer, &mut activate)
+        .await
+        .unwrap();
+    assert!(matches!(
+        activate,
+        neha_computer::Action::Screen {
+            command: neha::computer::ScreenCommand::AppAct {
+                allow_foreground: true,
+                ..
+            }
+        }
+    ));
+
+    let mut show = neha_computer::Action::Screen {
+        command: app_act_command(neha::computer::AppAction::Show),
+    };
+    runtime
+        .authorize_app_action(fixture.computer, &mut show)
+        .await
+        .unwrap();
+    assert!(matches!(
+        show,
+        neha_computer::Action::Screen {
+            command: neha::computer::ScreenCommand::AppAct {
+                allow_foreground: false,
+                ..
+            }
+        }
+    ));
+}
+
+#[tokio::test]
+async fn app_windows_filters_protected_records_before_returning_and_caching() {
+    let fixture = app_policy_fixture(32, "Notes", "com.apple.notes", None, Some(true)).await;
+    let protected = json!([
+        {
+            "app": "app-1",
+            "window_id": "w1",
+            "app_name": "Notes",
+            "bundle_id": "com.apple.notes",
+            "canonical_app_id": "com.apple.notes",
+        },
+        {
+            "app": "app-2",
+            "window_id": "w2",
+            "app_name": "1Password",
+            "bundle_id": "com.1password.1password",
+            "canonical_app_id": "com.1password.1password",
+        },
+        {
+            "app": "app-3",
+            "window_id": "w3",
+            "app_name": "Ordinary",
+            "bundle_id": "com.apple.keychainaccess",
+        },
+    ])
+    .to_string();
+    let (result, sent) = dispatch_app_command(
+        &fixture,
+        neha::computer::ScreenCommand::AppWindows { query: None },
+        &protected,
+    )
+    .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert!(matches!(
+        sent,
+        neha::computer::ScreenCommand::AppWindows { .. }
+    ));
+    let records: Value = serde_json::from_str(&result.output.text).unwrap();
+    let records = records.as_array().unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["app"], "app-1");
+    assert!(
+        fixture
+            .link
+            .resolve_command_target(
+                fixture.bot,
+                &neha::computer::ScreenCommand::AppObserve {
+                    app: Some("app-2".to_owned()),
+                    window: None,
+                    query: None,
+                    show_diff: false,
+                    include_menus: false,
+                    screenshot: false,
+                    max_elements: None,
+                    authorized_app_id: None,
+                },
+            )
+            .is_none(),
+        "a protected record must not enter the live handle cache"
+    );
+
+    let (malformed, _) = dispatch_app_command(
+        &fixture,
+        neha::computer::ScreenCommand::AppWindows { query: None },
+        "not a JSON array",
+    )
+    .await;
+    assert_eq!(malformed.output.text, "not a JSON array");
 }
 
 /// A live control-capable Local Computer still accepts `request_control` and

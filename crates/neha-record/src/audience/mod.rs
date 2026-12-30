@@ -413,6 +413,9 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::ComputerGrantAdded
         | EventKind::ComputerGrantRemoved
         | EventKind::LocalExecutionPolicySet
+        | EventKind::ComputerAppGrantSet
+        | EventKind::ComputerAppGrantRevoked
+        | EventKind::ComputerAppForegroundPolicySet
         | EventKind::ChatCreated
         | EventKind::GroupStateChanged
         | EventKind::RuleRemoved

@@ -96,8 +96,9 @@ pub(crate) fn valid_office_python(path: &str) -> bool {
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::computer::{
-    CODING_CONVERSATION_CAPABILITY, COMPUTER_MCP_CAPABILITY, ChannelCapabilities,
-    REMOTE_UPDATE_CAPABILITY, ResolvedAppTarget, classify_computer_build,
+    APP_AUTH_CAPABILITY, CODING_CONVERSATION_CAPABILITY, COMPUTER_MCP_CAPABILITY,
+    ChannelCapabilities, REMOTE_UPDATE_CAPABILITY, ResolvedAppTarget, ScreenCommand,
+    classify_computer_build,
 };
 use neha::id::Id;
 use neha::record::ScreenGeometry;
@@ -109,6 +110,7 @@ use neha_computer::{
     Action, ActionResult, ActionStatus, ComputerFeature, ComputerUpdateCapability,
     ComputerUpdateProgress, ComputerUpdateStatus, UpdateStage, UpdateUnavailableReason,
 };
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Why a request failed because its Computer left.
@@ -1051,6 +1053,19 @@ fn resolve_app_arguments(
         let title = (!meta_window.title.trim().is_empty()).then_some(meta_window.title.as_str());
         references.push(identity, Some((window, title)))?;
     }
+    // Legacy app commands name one observation ref at the top level, while
+    // the normalized app_act batch nests the same ref under `actions`. Both
+    // forms resolve through the observation cache; a non-ref target keeps the
+    // previous app/window-only behavior.
+    if let Some(target) = arguments
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .filter(|target| target.starts_with('@'))
+    {
+        let observation = observation_ref(target)?;
+        let resolved = meta.resolve_observation_ref(observation)?;
+        references.push(resolved.identity, resolved.window)?;
+    }
     if let Some(actions) = arguments
         .get("actions")
         .and_then(serde_json::Value::as_array)
@@ -1887,12 +1902,19 @@ impl ComputerLink {
             let app_name = json_text(&record, "app_name").or_else(|| json_text(&record, "name"));
             let bundle_id =
                 json_text(&record, "bundle_id").or_else(|| json_text(&record, "bundleId"));
+            // A current daemon reports the canonical identity it derived from
+            // the bundle id, executable, or name; an older daemon omits it and
+            // keeps the PR 1 derivation below.
+            let explicit_canonical = json_text(&record, "canonical_app_id")
+                .map(|canonical| canonical.trim().to_owned())
+                .filter(|canonical| !canonical.is_empty());
             if let Some(app_name) = app_name {
                 let existing = meta.apps.get(&app_ref).cloned();
                 let bundle_id =
                     bundle_id.or_else(|| existing.as_ref().and_then(|meta| meta.bundle_id.clone()));
-                let canonical_app_id =
-                    neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name);
+                let canonical_app_id = explicit_canonical.unwrap_or_else(|| {
+                    neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name)
+                });
                 meta.apps.insert(
                     app_ref.clone(),
                     AppIdentityMeta {
@@ -1901,12 +1923,14 @@ impl ComputerLink {
                         bundle_id,
                     },
                 );
-            } else if let Some(bundle_id) = bundle_id
-                && let Some(existing) = meta.apps.get_mut(&app_ref)
-            {
-                existing.canonical_app_id =
-                    neha::computer::canonical_app_id(Some(&bundle_id), &existing.app_name);
-                existing.bundle_id = Some(bundle_id);
+            } else if let Some(existing) = meta.apps.get_mut(&app_ref) {
+                if let Some(canonical) = explicit_canonical {
+                    existing.canonical_app_id = canonical;
+                } else if let Some(bundle_id) = bundle_id {
+                    existing.canonical_app_id =
+                        neha::computer::canonical_app_id(Some(&bundle_id), &existing.app_name);
+                    existing.bundle_id = Some(bundle_id);
+                }
             }
             if let Some(window_id) =
                 json_text(&record, "window_id").or_else(|| json_text(&record, "id"))
@@ -2003,6 +2027,38 @@ impl ComputerLink {
         let mut target = resolve_app_arguments(meta, arguments)?;
         target.has_activate = has_activate;
         Some(target)
+    }
+
+    /// Resolves the real application one normalized screen command targets.
+    ///
+    /// The approval planner resolves the Model's tool arguments, while dispatch
+    /// holds the normalized [`ScreenCommand`] that will actually reach the
+    /// daemon. Translating that command back into the same small argument shape
+    /// keeps both boundaries on the live handle cache's one target-resolution
+    /// rule, including observation refs and `activate` detection.
+    pub fn resolve_command_target(
+        &self,
+        bot: Id,
+        command: &ScreenCommand,
+    ) -> Option<ResolvedAppTarget> {
+        let arguments = match command {
+            ScreenCommand::AppObserve { app, window, .. } => {
+                json!({ "app": app, "window": window })
+            }
+            ScreenCommand::AppAct {
+                app,
+                window,
+                action,
+                ..
+            } => json!({
+                "app": app,
+                "window": window,
+                "actions": [serde_json::to_value(action).ok()?],
+            }),
+            ScreenCommand::AppTypeSecret { target, .. } => json!({ "target": target }),
+            _ => return None,
+        };
+        self.resolve_app_target(bot, &arguments)
     }
 
     fn update_permissions(
@@ -3499,6 +3555,17 @@ impl ComputerLinks {
     pub fn has_capability(&self, computer: Id, capability: &str) -> bool {
         self.link(computer)
             .is_some_and(|link| link.has_capability(capability))
+    }
+
+    /// Returns whether a live Computer's channel understands the
+    /// per-application authorization fields (`authorized_app_id` and
+    /// `allow_foreground`) on application commands.
+    ///
+    /// A Computer on an older channel omits the fields and keeps its previous
+    /// behavior; the Space's own pre-dispatch checks still apply.
+    #[must_use]
+    pub fn has_app_auth_capability(&self, computer: Id) -> bool {
+        self.has_capability(computer, APP_AUTH_CAPABILITY)
     }
 
     /// Reads one background session's coding conversation from its Computer.
@@ -5393,6 +5460,157 @@ mod tests {
     }
 
     #[test]
+    fn normalized_app_commands_resolve_their_real_target_and_activation() {
+        use neha::computer::{AppAction, ScreenCommand, SecretText};
+        use serde_json::json;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([{
+                "app": "app-1",
+                "window_id": "w1",
+                "title": "Inbox",
+                "app_name": "Notes",
+                "bundle_id": "com.apple.Notes",
+            }])
+            .to_string(),
+        );
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Notes)  window: w1  snapshot: obs-1\n- @obs-1:e4 AXButton \"Save\"",
+        );
+
+        let observe = link
+            .resolve_command_target(
+                bot,
+                &ScreenCommand::AppObserve {
+                    app: Some("app-1".to_owned()),
+                    window: None,
+                    query: None,
+                    show_diff: false,
+                    include_menus: false,
+                    screenshot: false,
+                    max_elements: None,
+                    authorized_app_id: None,
+                },
+            )
+            .expect("an observe command resolves its application");
+        assert_eq!(observe.canonical_app_id, "com.apple.notes");
+        assert!(!observe.has_activate);
+
+        let activate = link
+            .resolve_command_target(
+                bot,
+                &ScreenCommand::AppAct {
+                    app: Some("app-1".to_owned()),
+                    window: None,
+                    action: AppAction::Activate,
+                    authorized_app_id: None,
+                    allow_foreground: false,
+                },
+            )
+            .expect("an activation command resolves its observation target");
+        assert_eq!(activate.canonical_app_id, "com.apple.notes");
+        assert!(activate.has_activate);
+
+        let secret = link
+            .resolve_command_target(
+                bot,
+                &ScreenCommand::AppTypeSecret {
+                    target: "@obs-1:e4".to_owned(),
+                    text: SecretText::from("secret"),
+                    authorized_app_id: None,
+                },
+            )
+            .expect("a secret command resolves its observation target");
+        assert_eq!(secret.canonical_app_id, "com.apple.notes");
+        assert!(!secret.has_activate);
+    }
+
+    #[test]
+    fn app_windows_prefers_the_reported_canonical_identity_and_keeps_the_old_derivation() {
+        use serde_json::json;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _link = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([
+                {
+                    "app": "app-1",
+                    "window_id": "w1",
+                    "title": "Vault",
+                    "app_name": "1Password",
+                    "bundle_id": "com.1password.1password",
+                    "canonical_app_id": "1password"
+                },
+                {
+                    "app": "app-2",
+                    "window_id": "w2",
+                    "title": "Notes",
+                    "app_name": "Notes",
+                    "bundle_id": "com.apple.Notes"
+                }
+            ])
+            .to_string(),
+        );
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-1"}))
+            .expect("the explicit canonical identity resolves");
+        assert_eq!(target.app_name, "1Password");
+        assert_eq!(target.canonical_app_id, "1password");
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-2"}))
+            .expect("an older daemon's record still resolves");
+        assert_eq!(target.canonical_app_id, "com.apple.notes");
+
+        // A blank explicit field falls back to the old derivation too.
+        links.record_app_windows(
+            computer,
+            bot,
+            &json!([{
+                "app": "app-3",
+                "window_id": "w3",
+                "title": "Terminal",
+                "app_name": "Terminal",
+                "canonical_app_id": "   "
+            }])
+            .to_string(),
+        );
+        let target = links
+            .resolve_app_target(computer, bot, &json!({"app": "app-3"}))
+            .unwrap();
+        assert_eq!(target.canonical_app_id, "name:terminal");
+    }
+
+    #[test]
+    fn app_auth_capability_requires_channel_32_or_explicit_advertisement() {
+        let links = ComputerLinks::new();
+        let old = Id::new();
+        let (_link, _outgoing) = connect_full(&links, old, 31, HelloMetadata::default());
+        assert!(!links.has_app_auth_capability(old));
+        let current = Id::new();
+        let (_link, _outgoing) = connect_full(&links, current, 32, HelloMetadata::default());
+        assert!(links.has_app_auth_capability(current));
+        assert!(
+            !links.has_app_auth_capability(Id::new()),
+            "an offline Computer has no capability"
+        );
+    }
+
+    #[test]
     fn app_observe_headers_parse_legacy_forms_and_keep_known_titles() {
         use serde_json::json;
 
@@ -5924,6 +6142,8 @@ mod tests {
             supports_full_access: false,
             supports_cwd: false,
             execution_policy: None,
+            app_grants: Vec::new(),
+            require_foreground_consent: None,
             update_policy: None,
             path_style: Default::default(),
             sandboxed: None,

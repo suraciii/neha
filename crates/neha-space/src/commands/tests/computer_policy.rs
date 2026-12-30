@@ -717,3 +717,178 @@ async fn a_non_owner_cannot_rename_a_local_space_computer() {
         "This computer"
     );
 }
+
+#[tokio::test]
+async fn application_foreground_policy_is_owner_only_local_and_idempotent() {
+    let (space, owner, laptop, hosted) = setup().await;
+    let allowed = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerAppForegroundPolicySet {
+            computer: laptop,
+            require_foreground_consent: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(allowed.result["require_foreground_consent"], json!(false));
+    assert_eq!(allowed.events.len(), 1);
+
+    let repeated = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerAppForegroundPolicySet {
+            computer: laptop,
+            require_foreground_consent: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(repeated.events.is_empty());
+    assert_eq!(repeated.committed, None);
+    assert_eq!(
+        space
+            .plane
+            .store
+            .record()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::ComputerAppForegroundPolicySet)
+            .count(),
+        1
+    );
+
+    let member = account(false);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.users.insert(
+            member.id,
+            neha_record::state::UserView {
+                id: member.id,
+                display_name: "Bob".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    for command in [
+        CommandCall::ComputerAppForegroundPolicySet {
+            computer: laptop,
+            require_foreground_consent: true,
+        },
+        CommandCall::ComputerAppGrantRevoke {
+            computer: laptop,
+            app_id: "com.example.notes".to_owned(),
+        },
+    ] {
+        let error =
+            refused(execute(&space.context(), &member, &session(), Id::new(), command).await);
+        assert_eq!(error.code(), neha::error::ErrorCode::NotFound);
+    }
+
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::ComputerAppForegroundPolicySet {
+                computer: hosted,
+                require_foreground_consent: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn application_revoke_is_idempotent_and_the_owner_view_carries_the_grant() {
+    let (space, owner, laptop, _hosted) = setup().await;
+    space
+        .record(
+            Id::new(),
+            "app-grant-setup",
+            vec![EventDraft::new(
+                EventKind::ComputerAppGrantSet,
+                Author::User(owner.id),
+                json!({
+                    "computer": laptop,
+                    "app_id": "com.example.notes",
+                    "app_name": "Notes",
+                    "allow_foreground": false,
+                }),
+            )],
+            json!({"owner": owner.id}),
+        )
+        .await;
+
+    let listed = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerList,
+    )
+    .await
+    .unwrap();
+    let laptop_row = listed
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(laptop))
+        .unwrap();
+    assert_eq!(laptop_row["app_grants"][0]["app_id"], "com.example.notes");
+    assert_eq!(laptop_row["app_grants"][0]["app_name"], "Notes");
+
+    let revoked = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerAppGrantRevoke {
+            computer: laptop,
+            app_id: "com.example.notes".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(revoked.result.get("app_grants").is_none());
+    assert_eq!(revoked.events.len(), 1);
+
+    let repeated = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerAppGrantRevoke {
+            computer: laptop,
+            app_id: "com.example.notes".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(repeated.events.is_empty());
+    assert_eq!(repeated.committed, None);
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&laptop)
+            .unwrap()
+            .app_grants
+            .len(),
+        0
+    );
+}

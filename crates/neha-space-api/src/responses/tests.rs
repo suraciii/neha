@@ -275,6 +275,16 @@ fn every_command_variant_has_a_declared_result() {
                     .expect("the map answers computer_execution_policy_set");
                 "computer_execution_policy_set"
             }
+            CommandCall::ComputerAppGrantRevoke { .. } => {
+                result_type("computer_app_grant_revoke")
+                    .expect("the map answers computer_app_grant_revoke");
+                "computer_app_grant_revoke"
+            }
+            CommandCall::ComputerAppForegroundPolicySet { .. } => {
+                result_type("computer_app_foreground_policy_set")
+                    .expect("the map answers computer_app_foreground_policy_set");
+                "computer_app_foreground_policy_set"
+            }
             CommandCall::ComputerPermissionRequest { .. } => {
                 result_type("computer_permission_request")
                     .expect("the map answers computer_permission_request");
@@ -1568,7 +1578,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        228,
+        230,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

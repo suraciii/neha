@@ -1989,6 +1989,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         supports_full_access: false,
         supports_cwd: false,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         sandboxed: None,

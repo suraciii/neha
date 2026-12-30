@@ -544,6 +544,9 @@ describe("i18n", () => {
     // group chats it ignores.
     const outsideGroupChatKeys = new Set(["settings.channels.telegram.pair.instructions"]);
     for (const key of outsideGroupChatKeys) expect(english[key], key).toContain("Group chats");
+    // The computer-use approval contract ratified this exact reassurance. It
+    // describes not taking over input, not the retired Control request label.
+    const appAccessIntroKeys = new Set(["approval.appAccess.intro.background"]);
     for (const [key, value] of Object.entries(chinese)) {
       if (!diskSpaceKeys.has(key) && !spaceWordKeys.has(key)) {
         expect(value, key).not.toContain("空间");
@@ -552,7 +555,7 @@ describe("i18n", () => {
       // A Subagent is 子智能体, the Operator is 部署管理员, and the Board is 看板.
       expect(value, key).not.toMatch(/子任务|子代理|运维|候选名单/);
       // Take control / Control request uses 控制 rather than the retired 接管 wording.
-      expect(value, key).not.toContain("接管");
+      if (!appAccessIntroKeys.has(key)) expect(value, key).not.toContain("接管");
       // External coding agents are 智能体 rather than 该代理 (which collides with HTTP 代理).
       expect(value, key).not.toContain("该代理");
       // Guard retired Chinese translations so splits cannot creep back in.

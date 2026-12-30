@@ -744,6 +744,76 @@ fn web_fetch_gate(
     }
 }
 
+/// The refusal a resumed hard-boundary answer reads when replanning still
+/// waits for a card. The reason chooses the domain-specific wording; a different
+/// reason means the original answer cannot stand in for the new confirmation.
+fn replan_refusal(approval_reason: ApprovalReason, card_reason: ApprovalReason) -> String {
+    if card_reason != approval_reason {
+        return if matches!(
+            approval_reason,
+            ApprovalReason::AppAccess | ApprovalReason::AppForeground
+        ) {
+            approval::APP_APPROVAL_RECONFIRM.to_owned()
+        } else {
+            approval::COMPUTER_PERMISSION_RECONFIRM.to_owned()
+        };
+    }
+    match approval_reason {
+        ApprovalReason::ComputerPermission => {
+            approval::COMPUTER_PERMISSION_STILL_MISSING.to_owned()
+        }
+        ApprovalReason::AppAccess => approval::APP_ACCESS_STILL_MISSING.to_owned(),
+        ApprovalReason::AppForeground => approval::APP_FOREGROUND_STILL_MISSING.to_owned(),
+        _ => unreachable!("only hard-boundary reasons are replanned"),
+    }
+}
+
+/// The readable summary of one planned card.
+///
+/// Application consent is about one named application rather than a tool
+/// prefix or working directory. Other cards keep the shared deterministic
+/// summary, including resolved app targets and permission-guide sentences.
+fn approval_card_summary(
+    call: &LoopCall,
+    card: &approval::ApprovalCard,
+    style: neha::folder::PathStyle,
+) -> String {
+    if let Some(summary) = application_summary(card.reason, card.app.as_ref()) {
+        return summary;
+    }
+    approval_summary_with(call, card.cwd.as_deref(), style, card.app_context.as_ref())
+}
+
+/// The readable summary of one application-consent card, when it is one.
+fn application_summary(
+    reason: ApprovalReason,
+    app: Option<&neha::record::ApprovalApp>,
+) -> Option<String> {
+    use neha_record::approval_text::{clip_summary, sanitize_text};
+
+    let app = app?;
+    match reason {
+        ApprovalReason::AppAccess => {
+            let mut text = format!("允许操作 {}", sanitize_text(app.app_name.trim()));
+            if let Some(title) = app
+                .window_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+            {
+                text.push_str(" · ");
+                text.push_str(&sanitize_text(title));
+            }
+            Some(clip_summary(&text))
+        }
+        ApprovalReason::AppForeground => Some(clip_summary(&format!(
+            "需要将 {} 切到前台",
+            sanitize_text(app.app_name.trim())
+        ))),
+        _ => None,
+    }
+}
+
 /// Builds the one-time approval card draft for an ungrounded `web_fetch`.
 ///
 /// The card shares the URL outside the Chat, so it carries
@@ -1573,7 +1643,9 @@ impl Recorder for RunRecorder<'_, '_> {
         // unclaimed card that lets another lane write a second one.
         if claim.is_none()
             && let ApprovalPlan::Wait(card) = &plan
-            && card.reason == neha::record::ApprovalReason::FirstUseLocal
+            && (card.reason == neha::record::ApprovalReason::FirstUseLocal
+                || (card.reason == neha::record::ApprovalReason::AppAccess
+                    && card.app.as_ref().is_some_and(|app| app.also_allow_local)))
         {
             let claim_computer = match &card.lasting_scope {
                 Some(ApprovalScope::LocalComputer { computer }) => *computer,
@@ -1595,7 +1667,10 @@ impl Recorder for RunRecorder<'_, '_> {
         }
         let keep_claim = matches!(
             &plan,
-            ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal
+            ApprovalPlan::Wait(card)
+                if card.reason == neha::record::ApprovalReason::FirstUseLocal
+                    || (card.reason == neha::record::ApprovalReason::AppAccess
+                        && card.app.as_ref().is_some_and(|app| app.also_allow_local))
         );
         if !keep_claim {
             // Drop releases the claim on the Allow/Refuse/other-Wait paths.
@@ -1741,12 +1816,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 // settings it was made for, and a copy's card records the
                 // source end's settings as well, so dispatch compares both
                 // ends before moving bytes.
-                let summary = approval_summary_with(
-                    call,
-                    card.cwd.as_deref(),
-                    card.path_style,
-                    card.app_context.as_ref(),
-                );
+                let summary = approval_card_summary(call, &card, card.path_style);
                 let draft = ApprovalCardDraft {
                     ambiguous: card.ambiguous,
                     rule: card.rule,
@@ -1766,6 +1836,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     review_unavailable,
                     review_failed,
                     http_fill_origin: card.http_fill_origin.clone(),
+                    app: card.app.clone(),
                     outgoing_draft: card.outgoing_draft.clone(),
                     ..ApprovalCardDraft::new(
                         card.bot,
@@ -1883,16 +1954,19 @@ impl Recorder for RunRecorder<'_, '_> {
             }
             (run, bot, home)
         };
-        // A system-permission guide card is planned before the hard
-        // confirmation gates (a saved Vault blind fill, an explicit Ask rule,
-        // or an ambiguous form). The User's Allow only grants the operating
-        // system permission, so the action must pass the ordinary planner
-        // again before it can dispatch; otherwise allowing the permission card
-        // would skip a confirmation the User never saw. This runs after the
-        // card's Computer and Grant were revalidated, and the replan must name
-        // that same Computer: an old permission answer never authorizes
-        // another machine after the Bot moved or its Home changed.
-        if approval.reason == ApprovalReason::ComputerPermission {
+        // A system-permission or application-consent card is planned at a hard
+        // boundary. Its Allow records that consent, but the action must still
+        // pass the ordinary planner again before dispatch; otherwise the answer
+        // would skip a later confirmation the User never saw. This runs after
+        // the card's Computer and Grant were revalidated, and the replan must
+        // name that same Computer: an old answer never authorizes another
+        // machine after the Bot moved or its Home changed.
+        if matches!(
+            approval.reason,
+            ApprovalReason::ComputerPermission
+                | ApprovalReason::AppAccess
+                | ApprovalReason::AppForeground
+        ) {
             let plan = approval::plan_approval_async(&self.log, call).await?;
             // Read the current Home after the replan awaited: a Bot that moved
             // while the replan ran must not let the stale pre-replan Home pass
@@ -1937,13 +2011,10 @@ impl Recorder for RunRecorder<'_, '_> {
                             approval::COMPUTER_PERMISSION_TARGET_CHANGED.to_owned(),
                         ));
                     }
-                    Ok(neha_loop::Authorization::Refuse(
-                        if card.reason == ApprovalReason::ComputerPermission {
-                            approval::COMPUTER_PERMISSION_STILL_MISSING.to_owned()
-                        } else {
-                            approval::COMPUTER_PERMISSION_RECONFIRM.to_owned()
-                        },
-                    ))
+                    Ok(neha_loop::Authorization::Refuse(replan_refusal(
+                        approval.reason,
+                        card.reason,
+                    )))
                 }
             };
         }
@@ -3390,9 +3461,10 @@ mod tests {
 
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
-        an_unread_delivery_remains, apply_web_activity_taint, delivery_owes_the_user_an_answer,
-        document_refusal, percent_decode_url, retired_vault_refusal, space_served_without_approval,
-        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
+        an_unread_delivery_remains, application_summary, apply_web_activity_taint, approval,
+        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url, replan_refusal,
+        retired_vault_refusal, space_served_without_approval, web_fetch_card_draft, web_fetch_gate,
+        web_fetch_url_secret, with_web_activities,
     };
 
     /// A minimal Chat with `bot` in it.
@@ -3423,6 +3495,57 @@ mod tests {
             "standalone": true,
         }))
         .expect("a Board view")
+    }
+
+    #[test]
+    fn approval_card_summaries_name_the_app_and_foreground_step() {
+        let app = neha::record::ApprovalApp {
+            app_id: "com.example.notes".to_owned(),
+            app_name: "Notes\nInjected".to_owned(),
+            window_title: Some("Inbox".to_owned()),
+            also_allow_local: false,
+        };
+        assert_eq!(
+            application_summary(ApprovalReason::AppAccess, Some(&app)).as_deref(),
+            Some("允许操作 Notes\\nInjected · Inbox")
+        );
+        assert_eq!(
+            application_summary(ApprovalReason::AppForeground, Some(&app)).as_deref(),
+            Some("需要将 Notes\\nInjected 切到前台")
+        );
+        assert!(application_summary(ApprovalReason::Rule, Some(&app)).is_none());
+    }
+
+    #[test]
+    fn approval_replanning_uses_domain_specific_refusals() {
+        for reason in [
+            ApprovalReason::ComputerPermission,
+            ApprovalReason::AppAccess,
+            ApprovalReason::AppForeground,
+        ] {
+            assert_eq!(
+                replan_refusal(reason, reason),
+                match reason {
+                    ApprovalReason::ComputerPermission => {
+                        approval::COMPUTER_PERMISSION_STILL_MISSING
+                    }
+                    ApprovalReason::AppAccess => approval::APP_ACCESS_STILL_MISSING,
+                    ApprovalReason::AppForeground => approval::APP_FOREGROUND_STILL_MISSING,
+                    _ => unreachable!(),
+                }
+            );
+            assert_eq!(
+                replan_refusal(reason, ApprovalReason::Rule),
+                if matches!(
+                    reason,
+                    ApprovalReason::AppAccess | ApprovalReason::AppForeground
+                ) {
+                    approval::APP_APPROVAL_RECONFIRM
+                } else {
+                    approval::COMPUTER_PERMISSION_RECONFIRM
+                }
+            );
+        }
     }
 
     /// One Run of `bot` acting for `owner` in `chat`, in a given origin.

@@ -145,6 +145,8 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             supports_full_access: true,
             supports_cwd: true,
             execution_policy: None,
+            app_grants: Vec::new(),
+            require_foreground_consent: None,
             update_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: None,

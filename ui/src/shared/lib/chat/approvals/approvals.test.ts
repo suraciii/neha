@@ -162,6 +162,66 @@ describe("approvals", () => {
     });
   });
 
+  it("accepts app-access and foreground cards with their application and app grant", () => {
+    const app = {
+      app_id: "com.apple.Safari",
+      app_name: "Safari",
+      window_title: "Release notes",
+      also_allow_local: true,
+    };
+    const scope = {
+      app_grant: {
+        computer: "c2",
+        app_id: app.app_id,
+        app_name: app.app_name,
+        allow_foreground: false,
+        also_allow_local: true,
+      },
+    };
+    for (const reason of ["app_access", "app_foreground"] as const) {
+      const event = {
+        seq: "12",
+        kind: "neha.approval.requested",
+        version: 1,
+        at: "2026-01-01T00:00:12.000Z",
+        author: { kind: "bot", id: "b1" },
+        data: {
+          approval: "a12",
+          run: "r12",
+          bot: "b1",
+          chat: "h1",
+          action: "act12",
+          tool: "app_act",
+          summary: "app_act: click → type",
+          reason,
+          computer: "c2",
+          app,
+          lasting_scope: scope,
+        },
+      } as unknown as RecordEvent;
+      expect(approvalRequested(event)).toMatchObject({ reason, app, lasting_scope: scope });
+      expect(localScope(approvalRequested(event) as Approval)).toBeNull();
+
+      const audience = {
+        ...event,
+        data: {
+          approval: "a12",
+          conversation: "g1",
+          bot: "b1",
+          tool: "app_act",
+          reason,
+          app,
+          lasting_scope: scope,
+          cautions: [],
+          waiting_on: "u1",
+          decided: null,
+          can_answer: true,
+        },
+      } as unknown as RecordEvent;
+      expect(approvalAudience(audience)).toMatchObject({ reason, app, lasting_scope: scope });
+    }
+  });
+
   it("carries an outgoing draft through the request and audience projections", () => {
     const outgoingDraft = {
       source: "email",

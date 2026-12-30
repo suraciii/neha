@@ -3315,12 +3315,13 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
 }
 
 /// Blind typing into a Local desktop app through `app_act` `type_secret`
-/// requires a one-time `ApprovalReason::Review` confirmation for a
-/// pre-existing saved entry even after the owner consented to the Local
-/// Computer on first use, dispatches `ScreenCommand::AppTypeSecret`, and
-/// audits `neha.vault.used` without leaking plaintext.
+/// requires the app's own one-time boundary first, then a one-time
+/// `ApprovalReason::Review` confirmation for a pre-existing saved entry even
+/// when no lasting app grant was given; it dispatches
+/// `ScreenCommand::AppTypeSecret` and audits `neha.vault.used` without leaking
+/// plaintext.
 #[tokio::test(flavor = "multi_thread")]
-async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_consent_and_audits() {
+async fn local_app_type_secret_requires_one_time_review_without_a_lasting_app_grant_and_audits() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let secret_pass = "AppSecret-9988-NoLeak!";
@@ -3387,8 +3388,10 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
         // Step 1: first Local use → owner consents with the unified
         // FirstUseLocal card (lasting: true sets the machine policy).
         tool("app_windows", json!({})),
-        // Step 2: Blindly type a saved secret into an app element → MUST STILL
-        // ask a one-time Review approval despite machine consent.
+        // Step 2: the first observation of the app → the owner grants it.
+        tool("app_observe", json!({"app": "app-1"})),
+        // Step 3: Blindly type a saved secret into an app element → MUST STILL
+        // ask a one-time Review approval despite machine and app consent.
         tool(
             "app_act",
             json!({
@@ -3438,23 +3441,75 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
             _ => continue,
         }
     };
-    reply_action(&mut device, app_list_id, ActionStatus::Succeeded, "[]").await;
+    reply_action(
+        &mut device,
+        app_list_id,
+        ActionStatus::Succeeded,
+        r#"[{"app":"app-1","window_id":"w1","title":"Notes","app_name":"Notes","bundle_id":"com.apple.notes","canonical_app_id":"com.apple.notes"}]"#,
+    )
+    .await;
 
-    // Step 2: `app_act` `type_secret` must still pause with
-    // `ApprovalReason::Review` and `lasting_scope: null`.
-    let second_wait = loop {
+    // Step 2: the first application access asks; answer once so no lasting
+    // grant exists when the blind fill asks next.
+    let app_wait = loop {
         let status = wait_status(&mut socket, run, "waiting").await;
         if status["approval"] != json!(first_approval) {
             break status;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let second_approval = id_of(&second_wait["approval"]);
+    let app_approval = id_of(&app_wait["approval"]);
     let approvals = requested_approvals(&running, run).await;
     assert_eq!(approvals.len(), 2);
-    assert_eq!(approvals[1].data["tool"], json!("app_act"));
-    assert_eq!(approvals[1].data["reason"], json!("review"));
-    assert!(approvals[1].data["lasting_scope"].is_null());
+    assert_eq!(approvals[1].data["reason"], json!("app_access"));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: app_approval,
+            allow: true,
+            lasting: false,
+            outgoing_draft: None,
+        },
+    )
+    .await;
+    let observe_id = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action {
+                id,
+                action:
+                    WireAction::Screen {
+                        command: neha::computer::ScreenCommand::AppObserve { .. },
+                        ..
+                    },
+                ..
+            } => break id,
+            _ => continue,
+        }
+    };
+    reply_action(
+        &mut device,
+        observe_id,
+        ActionStatus::Succeeded,
+        "app: app-1 (Notes)  window: w1  snapshot: obs-1\n- @obs-1:e1 AXButton \"OK\"",
+    )
+    .await;
+
+    // Step 3: `app_act` `type_secret` must still pause with
+    // `ApprovalReason::Review` and `lasting_scope: null`.
+    let second_wait = loop {
+        let status = wait_status(&mut socket, run, "waiting").await;
+        if status["approval"] != json!(app_approval) {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let second_approval = id_of(&second_wait["approval"]);
+    let approvals = requested_approvals(&running, run).await;
+    assert_eq!(approvals.len(), 3);
+    assert_eq!(approvals[2].data["tool"], json!("app_act"));
+    assert_eq!(approvals[2].data["reason"], json!("review"));
+    assert!(approvals[2].data["lasting_scope"].is_null());
 
     command(
         &mut socket,
@@ -3473,13 +3528,23 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                 id,
                 action:
                     WireAction::Screen {
-                        command: neha::computer::ScreenCommand::AppTypeSecret { target, text },
+                        command:
+                            neha::computer::ScreenCommand::AppTypeSecret {
+                                target,
+                                text,
+                                authorized_app_id,
+                            },
                         ..
                     },
                 ..
             } => {
                 assert_eq!(target, "@obs-1:e1");
                 assert_eq!(text.as_str(), secret_pass);
+                assert_eq!(
+                    authorized_app_id.as_deref(),
+                    Some("com.apple.notes"),
+                    "a current daemon receives the resolved application identity"
+                );
                 break id;
             }
             _ => continue,

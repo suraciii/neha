@@ -525,6 +525,8 @@ export class FakeCommands {
       case "computer_add":
       case "computer_update":
       case "computer_execution_policy_set":
+      case "computer_app_grant_revoke":
+      case "computer_app_foreground_policy_set":
       case "computer_rename":
       case "computer_reset":
       case "computer_revoke":
@@ -971,6 +973,46 @@ export class FakeCommands {
                   }
                 : known,
             );
+          }
+          const requested = waiting ?? (groupCard && "run" in groupCard ? groupCard : null);
+          const appScope =
+            requested?.lasting_scope &&
+            typeof requested.lasting_scope === "object" &&
+            "app_grant" in requested.lasting_scope
+              ? requested.lasting_scope.app_grant
+              : null;
+          if (
+            decided.allow &&
+            decided.lasting &&
+            requested &&
+            (requested.reason === "app_access" || requested.reason === "app_foreground") &&
+            appScope
+          ) {
+            const known = space.computers.find((entry) => entry.id === appScope.computer);
+            if (known) {
+              const previous = (known.app_grants ?? []).find(
+                (grant) => grant.app_id === appScope.app_id,
+              );
+              const allowForeground =
+                requested.reason === "app_foreground" ? true : appScope.allow_foreground;
+              const grant = {
+                app_id: appScope.app_id,
+                app_name: requested.app?.app_name ?? appScope.app_name,
+                allow_foreground: allowForeground,
+                granted_at: previous?.granted_at ?? new Date().toISOString(),
+              };
+              known.app_grants = [
+                ...(known.app_grants ?? []).filter((entry) => entry.app_id !== appScope.app_id),
+                grant,
+              ];
+              emit("neha.computer.app_grant_set", {
+                computer: known.id,
+                app_id: grant.app_id,
+                app_name: grant.app_name,
+                allow_foreground: grant.allow_foreground,
+              });
+              ctx.onComputerChanged(known.id);
+            }
           }
           // The Space writes the decision to the record, so the page hears
           // about its own answer the same way it hears about any other.

@@ -292,6 +292,27 @@ pub enum CommandCall {
         /// The policy the owner chose.
         policy: LocalExecutionPolicy,
     },
+    /// Withdraws one application's grant on one of the caller's Local Computers.
+    ///
+    /// Only the Computer's owner may revoke an application grant. Revoking an
+    /// application that is not granted succeeds without writing another event.
+    ComputerAppGrantRevoke {
+        /// The Local Computer whose application grant is withdrawn.
+        computer: Id,
+        /// The application's canonical id.
+        app_id: String,
+    },
+    /// Chooses whether bringing an allowed application to the foreground asks
+    /// first on one of the caller's Local Computers.
+    ///
+    /// Only the Computer's owner may set this policy. Repeating the current
+    /// value succeeds without writing another event.
+    ComputerAppForegroundPolicySet {
+        /// The Local Computer whose foreground policy changes.
+        computer: Id,
+        /// Whether foreground consent is required before an application takes focus.
+        require_foreground_consent: bool,
+    },
     /// Asks one of the caller's Local Computers to show its permission guide
     /// or open the operating system's permission settings for a permission
     /// the Computer reported as missing.

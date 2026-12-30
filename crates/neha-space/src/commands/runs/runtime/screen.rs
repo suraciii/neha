@@ -532,6 +532,8 @@ impl RedactingRuntime<'_> {
                                 app: batch.app.clone(),
                                 window: batch.window.clone(),
                                 action: action.clone(),
+                                authorized_app_id: None,
+                                allow_foreground: false,
                             },
                         },
                     )
@@ -586,6 +588,7 @@ impl RedactingRuntime<'_> {
                             include_menus: false,
                             screenshot: false,
                             max_elements: None,
+                            authorized_app_id: None,
                         },
                     },
                 )
@@ -848,6 +851,7 @@ impl RedactingRuntime<'_> {
             Some(target_ref) => ScreenCommand::AppTypeSecret {
                 target: target_ref.to_owned(),
                 text: value.clone(),
+                authorized_app_id: None,
             },
             None => ScreenCommand::TypeSecret {
                 text: value.clone(),
