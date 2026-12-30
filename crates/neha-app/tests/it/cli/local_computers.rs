@@ -1171,36 +1171,21 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
     }
 
     impl Fixture {
-        /// Pairs through the real CLI, then lets the real daemon connect to a
-        /// WebSocket fixture that can issue observations at precise moments.
+        /// Writes a saved pairing pointing at a local WebSocket fixture, then
+        /// lets the real daemon connect so tests can issue observations at
+        /// precise moments.
         async fn start() -> Self {
             let directory = tempfile::tempdir().unwrap();
             let home = directory.path().join("home");
             let credential = directory.path().join("session/credential.json");
-            let (server, url) = space_with_admin(directory.path(), None);
             let machine = MachineEnv::under(&home, &directory.path().join("machine"));
-            let paired = computer_command(
-                &machine,
-                &credential,
-                &["computer", "pair", "--space", &url, "--yes"],
-            );
-            assert!(
-                paired.status.success(),
-                "pairing failed: {}",
-                String::from_utf8_lossy(&paired.stderr)
-            );
-            let computer = first_word(&field(
-                &String::from_utf8_lossy(&paired.stdout),
-                "Paired Computer ",
-            ));
-            let driver = SlowDriver::install(&machine.computer_home);
-            drop(server);
+            let computer = "01890a5d-ac96-774b-bcce-b302099a8058";
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let listener_port = listener.local_addr().unwrap().port();
-            repoint_computer_space_url(
-                &machine.config_path(),
-                &canonical_local_origin(&home, &format!("http://127.0.0.1:{listener_port}")),
-            );
+            let space_url = format!("http://{}", listener.local_addr().unwrap());
+            let workspace = machine.user_home.join("workspace");
+            std::fs::create_dir_all(&workspace).unwrap();
+            write_pairings(&machine, &[(&space_url, &space_url, computer, &workspace)]);
+            let driver = SlowDriver::install(&machine.computer_home);
             let daemon = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
             let mut socket = tokio::time::timeout(Duration::from_secs(10), async {
                 let (stream, _) = listener.accept().await.unwrap();

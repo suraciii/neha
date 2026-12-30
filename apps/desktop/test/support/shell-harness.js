@@ -59,12 +59,12 @@ function createTestShell(t, options = {}) {
   // that created it owns its removal.
   const ownHome = options.home === undefined;
   const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-shell-test-"));
-  const activeTimeouts = new Set();
-  const activeIntervals = new Set();
+  const activeTimeouts = new Map();
+  const activeIntervals = new Map();
   const clearTrackedTimers = () => {
-    for (const id of activeTimeouts) clearTimeout(id);
+    for (const [id, clear] of activeTimeouts) clear(id);
     activeTimeouts.clear();
-    for (const id of activeIntervals) clearInterval(id);
+    for (const [id, clear] of activeIntervals) clear(id);
     activeIntervals.clear();
   };
 
@@ -87,11 +87,11 @@ function createTestShell(t, options = {}) {
       }
       for (const controller of ctx.computerControllers?.values?.() ?? []) {
         if (controller.restartTimer !== undefined) {
-          clearTimeout(controller.restartTimer);
+          trackedClearTimeout(controller.restartTimer);
           controller.restartTimer = undefined;
         }
         if (controller.idleRestartTimer !== undefined) {
-          clearTimeout(controller.idleRestartTimer);
+          trackedClearTimeout(controller.idleRestartTimer);
           controller.idleRestartTimer = undefined;
         }
         controller.watcher?.abort?.();
@@ -145,25 +145,29 @@ function createTestShell(t, options = {}) {
   }
 
   const trackedSetTimeout = (fn, delay, ...args) => {
+    const clear = clearTimeout;
     const id = setTimeout(() => {
       activeTimeouts.delete(id);
       fn(...args);
     }, delay);
-    activeTimeouts.add(id);
+    activeTimeouts.set(id, clear);
     return id;
   };
   const trackedClearTimeout = (id) => {
+    const clear = activeTimeouts.get(id) ?? clearTimeout;
     activeTimeouts.delete(id);
-    clearTimeout(id);
+    clear(id);
   };
   const trackedSetInterval = (fn, delay, ...args) => {
+    const clear = clearInterval;
     const id = setInterval(fn, delay, ...args);
-    activeIntervals.add(id);
+    activeIntervals.set(id, clear);
     return id;
   };
   const trackedClearInterval = (id) => {
+    const clear = activeIntervals.get(id) ?? clearInterval;
     activeIntervals.delete(id);
-    clearInterval(id);
+    clear(id);
   };
 
   const handlers = new Map();
@@ -455,9 +459,14 @@ function createTestShell(t, options = {}) {
     stopComputerDaemon: safeStopComputerDaemon,
     spawn: options.childProcess?.spawn ?? childProcess.spawn,
     spawnSync: options.childProcess?.spawnSync ?? safeSpawnSync,
-    ...(options.fs ? { fs: options.fs } : {}),
+    fs: options.fs ?? { ...fs, fsyncSync: () => {} },
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(!options.allowDriverInstall ? { ensureAgentDesktop: async () => false } : {}),
+    ...(!options.allowPairingPrefetch
+      ? {
+          prefetchPairings: options.prefetchPairings ?? (async () => ({ version: 2, spaces: [] })),
+        }
+      : {}),
     setTimeout: options.timers?.setTimeout ?? trackedSetTimeout,
     clearTimeout: options.timers?.clearTimeout ?? trackedClearTimeout,
     setInterval: options.timers?.setInterval ?? trackedSetInterval,

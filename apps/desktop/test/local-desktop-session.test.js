@@ -35,6 +35,7 @@ function createSessionShell(t, options = {}) {
   const main = createTestShell(t, { ...options, lib });
   // These tests own the Local Space child, not its Computer watcher.
   main.ctx.resumeLocalComputer = () => {};
+  main.ctx.READY_GRACE_MS = 0;
   return main;
 }
 
@@ -844,28 +845,39 @@ test("an aborted start stops the running page preview poller", async (t) => {
   installWindow(main);
   installViews(main, []);
   stubLocalStart(main);
-  await main.ctx.openLocalSpace();
-  await until(() => previews.length > 0, "previews poll for the running Space");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await main.ctx.openLocalSpace();
+    await flush();
+    assert.ok(previews.length > 0, "previews poll for the running Space");
+    const beforeTick = previews.length;
+    t.mock.timers.tick(2_000);
+    await flush();
+    assert.ok(previews.length > beforeTick, "preview polling repeats on its timer while running");
 
-  // A second start aborted while its setup exchange runs must not leave the
-  // previous preview interval behind.
-  main.ctx.localUrl = null;
-  main.ctx.localOrigin = null;
-  stubLocalStart(main, { setup: `${ORIGIN}/setup#${SETUP_TOKEN}` });
-  const aborting = main.ctx.openLocalSpace();
-  const rejected = assert.rejects(aborting, /quitting/);
-  await setupRequested.promise;
-  main.ctx.quitting = true;
-  setupResponse.resolve(
-    jsonResponse(
-      { username: "ada" },
-      { headers: { "set-cookie": hostCookieHeader("setup-session") } },
-    ),
-  );
-  await rejected;
-  const afterAbort = previews.length;
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
-  assert.equal(previews.length, afterAbort, "the aborted start stopped preview polling");
+    // A second start aborted while its setup exchange runs must not leave the
+    // previous preview interval behind.
+    main.ctx.localUrl = null;
+    main.ctx.localOrigin = null;
+    stubLocalStart(main, { setup: `${ORIGIN}/setup#${SETUP_TOKEN}` });
+    const aborting = main.ctx.openLocalSpace();
+    const rejected = assert.rejects(aborting, /quitting/);
+    await setupRequested.promise;
+    main.ctx.quitting = true;
+    setupResponse.resolve(
+      jsonResponse(
+        { username: "ada" },
+        { headers: { "set-cookie": hostCookieHeader("setup-session") } },
+      ),
+    );
+    await rejected;
+    const afterAbort = previews.length;
+    t.mock.timers.tick(2_000);
+    await flush();
+    assert.equal(previews.length, afterAbort, "the aborted start stopped preview polling");
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("only GET 401s on session-probe routes trigger ticket recovery", async (t) => {

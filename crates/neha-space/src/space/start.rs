@@ -79,6 +79,7 @@ pub async fn start_with_tool_timeout(
     let mut options = SpaceOptions::from_env(home)?;
     options.tool_timeout = tool_timeout;
     options.public_url = public_url_from_env()?;
+    options.fast_sqlite_for_test = true;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)
@@ -101,6 +102,7 @@ pub async fn start_with_worker_config(
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = public_url_from_env()?;
     options.workers = WorkerPlan::from_parts(worker_config, false);
+    options.fast_sqlite_for_test = true;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)
@@ -109,9 +111,10 @@ pub async fn start_with_worker_config(
 /// Starts one Space from explicit options in an integration test.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn start_with_options_for_test(
-    options: SpaceOptions,
+    mut options: SpaceOptions,
     port: u16,
 ) -> Result<Running, ServerError> {
+    options.fast_sqlite_for_test = true;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)
@@ -124,6 +127,7 @@ pub async fn start_with_loopback_push(home: Home, port: u16) -> Result<Running, 
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = public_url_from_env()?;
     options.allow_loopback_push = true;
+    options.fast_sqlite_for_test = true;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)
@@ -141,6 +145,7 @@ pub async fn start_with_clock(
     options.public_url = None;
     options.workers = WorkerPlan::LocalOnly;
     options.clock = clock;
+    options.fast_sqlite_for_test = true;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)
@@ -157,6 +162,7 @@ pub async fn start_with_external_origin(
     options.public_url = None;
     options.external_origin = normalize_public_url(Some(external_origin.to_owned()))?;
     options.workers = WorkerPlan::LocalOnly;
+    options.fast_sqlite_for_test = true;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)

@@ -2,6 +2,7 @@
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -1473,6 +1474,19 @@ pub(super) async fn wait_for_remote_approval(
     started: &client::StartedPairing,
     poll_secret: &str,
 ) -> Result<String> {
+    wait_for_remote_approval_with_sleep(space_url, started, poll_secret, tokio::time::sleep).await
+}
+
+async fn wait_for_remote_approval_with_sleep<F, Fut>(
+    space_url: &str,
+    started: &client::StartedPairing,
+    poll_secret: &str,
+    mut sleep: F,
+) -> Result<String>
+where
+    F: FnMut(Duration) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let Some(mut budget) = crate::client::PollBudget::new(started.expires_in, started.interval)
     else {
         bail!("the Space announced an unusable pairing lifetime");
@@ -1510,7 +1524,7 @@ pub(super) async fn wait_for_remote_approval(
         let Some(wait) = budget.pause(wait) else {
             continue;
         };
-        tokio::time::sleep(wait).await;
+        sleep(wait).await;
     }
 }
 
@@ -5012,9 +5026,11 @@ mod direct_pairing_tests {
 
 #[cfg(test)]
 mod remote_pairing_tests {
+    use std::time::Duration;
+
     use crate::client::StartedPairing;
 
-    use super::wait_for_remote_approval;
+    use super::wait_for_remote_approval_with_sleep;
 
     /// Serves a poll that fails once, reports pending once, then approves.
     async fn flaky_pairing() -> String {
@@ -5068,10 +5084,16 @@ mod remote_pairing_tests {
             interval: 1,
         };
 
-        let approved = wait_for_remote_approval(&space, &started, "poll-secret")
+        let mut sleeps = Vec::new();
+        let approved =
+            wait_for_remote_approval_with_sleep(&space, &started, "poll-secret", |wait| {
+                sleeps.push(wait);
+                std::future::ready(())
+            })
             .await
             .expect("a failed poll must not lose a later approval");
 
         assert_eq!(approved, "01890a5d-ac96-774b-bcce-b302099a8057");
+        assert_eq!(sleeps, [Duration::from_secs(1), Duration::from_secs(1)]);
     }
 }

@@ -448,6 +448,22 @@ impl RunQueue {
             .await;
     }
 
+    /// Test seam: waits for a completed Run on `bot` to finish releasing its
+    /// completion gate (so any post-run background compaction has been spawned
+    /// and tracked), then waits for every in-flight background compaction task
+    /// to settle and exit naturally without aborting it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn wait_background_compactions_for_bot_for_test(&self, bot: Id) {
+        // `finish_completion` commits `RunFinished` and spawns any post-run
+        // background compaction while holding `gate(bot)`. Taking and dropping
+        // the gate after observing `RunFinished` establishes a happens-before
+        // barrier before draining permits and task handles (and drops the gate
+        // first so a committing background task cannot deadlock on it).
+        let gate = self.gate(bot).await;
+        drop(gate);
+        self.join_background_compactions_for_test().await;
+    }
+
     /// Test seam: waits for every in-flight background compaction task to
     /// settle and exit naturally without aborting it.
     #[cfg(any(test, feature = "test-support"))]

@@ -13,7 +13,7 @@ use neha_record_sql::store::{AppendRequest, Store};
 use neha_space::commands;
 use neha_space::identity::{Account, Session};
 use neha_space::server::ApiError;
-use neha_space::{Home, Running, start};
+use neha_space::{Home, Running};
 use serde_json::json;
 
 /// A Space whose record holds two Users, each with a Bot, a Chat, a Message
@@ -45,7 +45,7 @@ struct Seeded {
 async fn seeded() -> Seeded {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let running = start(home, 0).await.unwrap();
+    let running = crate::start(home, 0).await.unwrap();
     let fields = running.test_fields();
     let ada = Id::new();
     let eve = Id::new();

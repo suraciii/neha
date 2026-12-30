@@ -477,26 +477,43 @@ async fn push_relay_stream_multiplexes_channels_from_a_json_body_and_expires_ttl
         .expect("a stream response");
     assert_eq!(response.status(), StatusCode::OK);
     let mut buffer = String::new();
-    assert!(
-        next_sse_event(&mut response, &mut buffer).await.is_none(),
-        "the expired message is not delivered"
+
+    // Push a fresh message on `second_id` FIRST (leaving the expired
+    // `[1_u8; 16]` row on `first_id` untouched in the store, since writing to
+    // `first_id` purges expired rows on `first_id`). Because poll queries both
+    // channels ordered by `created_at ASC, id ASC`, receiving `[3_u8; 24]` on
+    // `second_id` as the very first SSE event proves poll filtered out the
+    // expired `first_id` backlog entry without sleeping for an idle timeout.
+    let accepted = push_ciphertext(&fixture, &second_id, &[3_u8; 24], "60").await;
+    assert_eq!(accepted.status(), StatusCode::CREATED);
+    let (event, data) = next_sse_event(&mut response, &mut buffer)
+        .await
+        .expect("the second channel message");
+    assert_eq!(event, "message");
+    assert_eq!(data["channel_id"], json!(second_id));
+    let second_payload = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        data["payload"].as_str().expect("base64 payload"),
+    )
+    .expect("valid base64");
+    assert_eq!(
+        second_payload, [3_u8; 24],
+        "the expired message on first_id is not delivered before the fresh message"
     );
 
     let accepted = push_ciphertext(&fixture, &first_id, &[2_u8; 24], "60").await;
     assert_eq!(accepted.status(), StatusCode::CREATED);
     let (event, data) = next_sse_event(&mut response, &mut buffer)
         .await
-        .expect("the first channel message");
+        .expect("the first channel message on the same stream");
     assert_eq!(event, "message");
     assert_eq!(data["channel_id"], json!(first_id));
-
-    let accepted = push_ciphertext(&fixture, &second_id, &[3_u8; 24], "60").await;
-    assert_eq!(accepted.status(), StatusCode::CREATED);
-    let (event, data) = next_sse_event(&mut response, &mut buffer)
-        .await
-        .expect("the second channel message on the same stream");
-    assert_eq!(event, "message");
-    assert_eq!(data["channel_id"], json!(second_id));
+    let first_payload = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        data["payload"].as_str().expect("base64 payload"),
+    )
+    .expect("valid base64");
+    assert_eq!(first_payload, [2_u8; 24]);
 
     drop(response);
     fixture.shutdown().await;
