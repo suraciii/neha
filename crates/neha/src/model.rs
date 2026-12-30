@@ -346,11 +346,13 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
 /// Whether the Model transcribes live audio only, so the batch
 /// `/audio/transcriptions` endpoint cannot serve it.
 ///
-/// The dictation candidates exclude such a Model: a recording has no live
-/// stream to send it. `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` read
-/// a finished recording over HTTP as well, so they stay dictation candidates;
-/// Deepgram Nova, Deepgram Flux, and `live` transcribers have no HTTP fallback
-/// here.
+/// Such a Model cannot serve a plain HTTP transcription request, so the
+/// request audience excludes it; dictation (`/api/voice/dictate`) and voice
+/// conversations can still use it through a streaming session and the voice
+/// configuration lists it for dictation. `gpt-4o-transcribe` and
+/// `gpt-4o-mini-transcribe` read a finished recording over HTTP as well, so
+/// they stay HTTP candidates; Deepgram Nova, Deepgram Flux, and `live`
+/// transcribers have no HTTP fallback here.
 #[must_use]
 pub fn streaming_only_transcribe(name: &str) -> bool {
     if streaming_transcribe_kind(name).is_none() {

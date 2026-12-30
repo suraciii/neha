@@ -110,16 +110,11 @@ impl SentenceSplitter {
                     self.buffer.push(character);
                     self.pending_dot = true;
                     continue;
-                } else if character.is_ascii_uppercase() || !character.is_ascii() {
-                    // A new sentence may start right at a streamed chunk
-                    // boundary without a space: `speak.Another`. A lowercase
-                    // letter or digit keeps the dot in the token instead, so
-                    // `README.md` and `v3.5` stay whole.
-                    self.pending_break = true;
-                    self.arm(MIN_SENTENCE_CHARS);
                 }
                 // Any other character makes the period part of the token:
-                // `v3.5`, `README.md`, or a decimal stays together.
+                // `v3.5`, `README.md`, `Version.V2`, and `foo.中文` stay
+                // together, even when a chunk boundary falls right after the
+                // period.
             }
             if is_closer(character) {
                 self.buffer.push(character);
@@ -415,5 +410,51 @@ mod tests {
             splitter.finish().as_deref(),
             Some("Open file.txt and version 3.14 quickly.")
         );
+
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("Upgrade to Version.V2 and read "),
+            Vec::<String>::new(),
+            "Version.V2 keeps its dot"
+        );
+        assert_eq!(
+            splitter.push("foo.中文 now."),
+            Vec::<String>::new(),
+            "a period before CJK text does not break the sentence"
+        );
+        assert_eq!(
+            splitter.finish().as_deref(),
+            Some("Upgrade to Version.V2 and read foo.中文 now.")
+        );
+
+        // A streamed chunk boundary right after a period without whitespace
+        // keeps the next chunk in the same sentence.
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("The model is ready speak."),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            splitter.push("Another sentence follows."),
+            Vec::<String>::new(),
+            "a period before a letter is part of the token, not a sentence break"
+        );
+        assert_eq!(
+            splitter.finish().as_deref(),
+            Some("The model is ready speak.Another sentence follows.")
+        );
+
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("The first sentence is long enough. "),
+            vec!["The first sentence is long enough.".to_owned()],
+            "whitespace after the period completes the sentence"
+        );
+        assert_eq!(
+            splitter.push("Then the next one."),
+            Vec::<String>::new(),
+            "the next sentence waits for its own punctuation"
+        );
+        assert_eq!(splitter.finish().as_deref(), Some("Then the next one."));
     }
 }

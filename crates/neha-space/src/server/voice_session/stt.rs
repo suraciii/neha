@@ -413,13 +413,13 @@ impl Conversation {
         }
     }
 
-    /// Queues an explicit `stop_work` of every active non-quiet Run, in the
-    /// order they were followed.
+    /// Queues an explicit `stop_work` of every active eligible non-quiet Run,
+    /// in the order they were followed.
     fn queue_active_stops(&mut self) {
         let runs: Vec<Id> = self
             .runs
             .iter()
-            .filter(|(_, track)| !track.quiet)
+            .filter(|(_, track)| track.eligible && !track.quiet)
             .map(|(run, _)| *run)
             .collect();
         self.pending_stops.extend(runs);
@@ -1234,7 +1234,7 @@ impl Conversation {
     }
 
     /// Ends a realtime transcription that gave its final text, bills its
-    /// measured audio, and hands the words to the Bot.
+    /// audio, and hands the words to the Bot.
     async fn finish_streaming(&mut self, keep_session: bool) {
         self.finalizing = false;
         if !keep_session && let Some(session) = self.stt_session.take() {
@@ -1248,22 +1248,19 @@ impl Conversation {
         let text = self.utterance.text_with(last.as_deref());
         let measured_ms = self.utterance.milliseconds();
         let reported_ms = self.utterance.final_ms.take();
-        let milliseconds = if had_segments {
+        let milliseconds = if keep_session {
+            // One stream serves every utterance and the Provider bills the
+            // audio it actually sent. Overlapping prebuffers and audio between
+            // utterances make per-utterance measured lengths count the same
+            // stream audio twice, so bill the stream's high-water mark: only
+            // what was sent since the previous utterance's row.
+            self.utterance.stream.unbilled_ms()
+        } else if had_segments {
             // Early segments were billed by no earlier row; the utterance's
             // own measured audio covers them and the closing segment.
             measured_ms
         } else {
-            reported_ms
-                .map(|milliseconds| {
-                    if keep_session && measured_ms > 0 {
-                        // A stale Provider offset must not bill silence the
-                        // utterance itself never held.
-                        milliseconds.min(measured_ms)
-                    } else {
-                        milliseconds
-                    }
-                })
-                .unwrap_or(measured_ms)
+            reported_ms.unwrap_or(measured_ms)
         };
         if let Some(meter) = self.transcription_meter() {
             meter
@@ -1271,8 +1268,7 @@ impl Conversation {
                 .await;
         }
         if keep_session {
-            self.utterance.stream.billed_ms =
-                self.utterance.stream.billed_ms.saturating_add(milliseconds);
+            self.utterance.stream.billed_ms = self.utterance.stream.sent_ms();
         }
         self.utterance.reservation = None;
         let text = text.trim().to_owned();

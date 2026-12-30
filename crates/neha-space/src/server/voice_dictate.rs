@@ -785,15 +785,10 @@ impl Dictation {
             }
             self.start_http_finalize().await
         } else if was_recording && self.http_target.is_none() {
-            if !self.committed_segments.is_empty() {
-                // The live session already finalized words and there is no
-                // recording endpoint to serve the rest; return them instead
-                // of failing the whole dictation.
-                self.finish_streaming_final(String::new(), None).await;
-                return true;
-            }
             // A live-only Model has no recording endpoint to fall back to;
             // tell the listener now instead of recording 130 s for nothing.
+            // Earlier finalized segments are only a prefix of what was said,
+            // so do not silently return them as the whole dictation.
             self.send_error_with_fallback(
                 ApiError::unavailable("the speech-to-text Provider did not answer; try again"),
                 true,

@@ -462,6 +462,12 @@ pub(super) struct ScreenControlChange {
 /// account's control is not this listener's and is ignored, matching the
 /// account-centric `screen_control_snapshot`. A record written before the
 /// event carried `computer` falls back to matching the Bot.
+///
+/// A move ends the control of the Computer the Bot just left, so its
+/// `moved` event still names that old Computer; it reaches the listener of
+/// the same Bot whichever Computer the Bot now has. Every other action
+/// matches the Bot's current Home Computer, or the Bot itself for a record
+/// written before events carried `computer`.
 pub(super) fn screen_control_change(
     event: &Event,
     bot: Id,
@@ -475,15 +481,19 @@ pub(super) fn screen_control_change(
         return None;
     }
     let event_bot = id_at(&event.data, "bot")?;
-    let on_home_computer = match id_at(&event.data, "computer") {
-        Some(computer) => home_computer == Some(computer),
-        None => event_bot == bot,
-    };
-    if !on_home_computer {
-        return None;
-    }
     let action: ScreenControlAction =
         serde_json::from_value(event.data.get("action")?.clone()).ok()?;
+    let belongs = if action == ScreenControlAction::Moved {
+        event_bot == bot
+    } else {
+        match id_at(&event.data, "computer") {
+            Some(computer) => home_computer == Some(computer),
+            None => event_bot == bot,
+        }
+    };
+    if !belongs {
+        return None;
+    }
     Some(ScreenControlChange {
         controlled: matches!(action, ScreenControlAction::Claimed),
         session: str_at(&event.data, "session"),
@@ -1109,13 +1119,39 @@ mod tests {
                     "action": "claimed",
                 }),
             ),
+            // A move ends the control of the Computer this Bot just left:
+            // the event still names the old Computer.
+            event(
+                7,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "moved-session",
+                    "bot": bot,
+                    "computer": other_computer,
+                    "controller": account,
+                    "action": "moved",
+                }),
+            ),
+            // Another Bot's move, even on this Home Computer, is not this
+            // conversation's Bot.
+            event(
+                8,
+                EventKind::ScreenControl,
+                serde_json::json!({
+                    "session": "other-moved",
+                    "bot": other_bot,
+                    "computer": computer,
+                    "controller": account,
+                    "action": "moved",
+                }),
+            ),
         ];
         let source = FakeTail::new(
             vec![Ok(EventPage {
                 events,
-                next: seq(6),
+                next: seq(8),
             })],
-            seq(6),
+            seq(8),
         );
         let mut tail =
             RecordTail::from_source(source, None, chat, bot, account, Some(computer), Seq::ZERO);
@@ -1137,8 +1173,9 @@ mod tests {
                 (true, Some("shared-session")),
                 (false, Some("shared-session")),
                 (false, Some("legacy-session")),
+                (false, Some("moved-session")),
             ],
-            "same-account shared Computer control and legacy own-Bot events pass"
+            "same-account shared Computer control, legacy own-Bot events, and the own Bot's move pass"
         );
     }
 

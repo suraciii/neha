@@ -1027,11 +1027,17 @@ async fn function_calls_return_output_and_wait_for_the_active_response() {
         RealtimeDialogEvent::ToolCall {
             call_id,
             item_id,
+            response_id,
             name,
             arguments,
         } => {
             assert_eq!(call_id, "call_1");
             assert_eq!(item_id, "fc_1");
+            assert_eq!(
+                response_id.as_deref(),
+                Some("resp_1"),
+                "the tool call names the response it belongs to"
+            );
             assert_eq!(name, "delegate_to_bot");
             assert_eq!(arguments, "{\"instruction\":\"summarize\"}");
         }
@@ -2742,11 +2748,17 @@ async fn qwen_omni_tools_are_nested_and_tool_output_requests_a_response() {
         RealtimeDialogEvent::ToolCall {
             call_id,
             item_id,
+            response_id,
             name,
             arguments,
         } => {
             assert_eq!(call_id, "call_q");
             assert_eq!(item_id, "fc_1");
+            assert_eq!(
+                response_id.as_deref(),
+                Some("resp_1"),
+                "the Qwen tool call names the response it belongs to"
+            );
             assert_eq!(name, "delegate_to_bot");
             assert_eq!(arguments, "{\"instruction\":\"check\"}");
         }
@@ -3790,4 +3802,88 @@ fn qwen_dual_transcript_streams_emit_only_the_first_source_per_item() {
     };
     assert!(openai.accept_transcript("item_a", TranscriptSource::AudioTranscript));
     assert!(openai.accept_transcript("item_a", TranscriptSource::Text));
+}
+
+#[test]
+fn tool_call_response_id_prefers_the_item_then_the_active_response() {
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+    let mut state = DialogState {
+        dialect: DialogDialect::OpenAi,
+        active_response_id: Some("resp_active".to_owned()),
+        ..DialogState::default()
+    };
+
+    // The item's own response id wins over the active response.
+    state.record_tool_call(
+        &json!({
+            "id": "fc_item",
+            "type": "function_call",
+            "call_id": "call_item",
+            "name": "delegate_to_bot",
+            "arguments": "{}",
+        }),
+        Some("resp_item"),
+    );
+    state.tool_calls.get_mut("fc_item").unwrap().finalized = true;
+    state.emit_tool_call("fc_item", &events_tx);
+    match events_rx.try_recv().expect("one tool call") {
+        RealtimeDialogEvent::ToolCall {
+            call_id,
+            item_id,
+            response_id,
+            name,
+            arguments,
+        } => {
+            assert_eq!(call_id, "call_item");
+            assert_eq!(item_id, "fc_item");
+            assert_eq!(response_id.as_deref(), Some("resp_item"));
+            assert_eq!(name, "delegate_to_bot");
+            assert_eq!(arguments, "{}");
+        }
+        other => panic!("expected a tool call, got {other:?}"),
+    }
+
+    // Without an item response id, the active `response.created` id is used.
+    state.record_tool_call(
+        &json!({
+            "id": "fc_fallback",
+            "type": "function_call",
+            "call_id": "call_fallback",
+            "name": "delegate_to_bot",
+            "arguments": "{}",
+        }),
+        None,
+    );
+    state.tool_calls.get_mut("fc_fallback").unwrap().finalized = true;
+    state.emit_tool_call("fc_fallback", &events_tx);
+    match events_rx.try_recv().expect("one tool call") {
+        RealtimeDialogEvent::ToolCall {
+            item_id,
+            response_id,
+            ..
+        } => {
+            assert_eq!(item_id, "fc_fallback");
+            assert_eq!(response_id.as_deref(), Some("resp_active"));
+        }
+        other => panic!("expected a tool call, got {other:?}"),
+    }
+
+    // With no response id at all the event says None instead of guessing.
+    state.active_response_id = None;
+    state.record_tool_call(
+        &json!({
+            "id": "fc_unknown",
+            "type": "function_call",
+            "call_id": "call_unknown",
+            "name": "delegate_to_bot",
+            "arguments": "{}",
+        }),
+        None,
+    );
+    state.tool_calls.get_mut("fc_unknown").unwrap().finalized = true;
+    state.emit_tool_call("fc_unknown", &events_tx);
+    match events_rx.try_recv().expect("one tool call") {
+        RealtimeDialogEvent::ToolCall { response_id, .. } => assert_eq!(response_id, None),
+        other => panic!("expected a tool call, got {other:?}"),
+    }
 }

@@ -912,33 +912,6 @@ async fn stt_task(
                             let _ = events.send(SttEvent::SpeechStarted);
                         }
                         Some(SttFrame::SpeechStopped) => {
-                            if dialect == SttDialect::DeepgramNova {
-                                if !deepgram_turn.text.is_empty() {
-                                    // Deepgram's UtteranceEnd is the end of the
-                                    // speech turn even when no `speech_final`
-                                    // Result arrived; flush accumulated
-                                    // finalized segments before announcing the
-                                    // stop.
-                                    let text = deepgram_turn.finish("");
-                                    let duration_ms = final_duration(
-                                        vad,
-                                        &mut committed,
-                                        &mut since_final_bytes,
-                                        &mut speech_starts,
-                                        vad_audio_bytes,
-                                    );
-                                    let _ = events.send(SttEvent::Final { text, duration_ms });
-                                    if close_after_final {
-                                        break Ok(());
-                                    }
-                                } else {
-                                    // An empty UtteranceEnd leaves no Final to
-                                    // consume its speech start; drop the orphan
-                                    // so the next Final is not measured from
-                                    // this silence.
-                                    let _ = speech_starts.pop_front();
-                                }
-                            }
                             let _ = events.send(SttEvent::SpeechStopped);
                         }
                         Some(SttFrame::Partial(text)) => {
@@ -1011,6 +984,11 @@ async fn stt_task(
                                     break Ok(());
                                 }
                             } else {
+                                // An empty UtteranceEnd leaves no Final to
+                                // consume its speech start; drop the orphan so
+                                // the next Final is not measured from this
+                                // silence.
+                                let _ = speech_starts.pop_front();
                                 let _ = events.send(SttEvent::SpeechStopped);
                             }
                         }

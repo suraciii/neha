@@ -508,6 +508,19 @@ async fn deepgram_flux_session(mut socket: WebSocket, state: SttState) {
                             ))
                             .await;
                     }
+                    if script.fail_mid {
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "Error",
+                                    "description": "the Provider failed mid-dictation",
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                        break;
+                    }
                 }
             }
             WsMessage::Text(text) => {
@@ -5471,6 +5484,56 @@ async fn streaming_only_dictation_fails_immediately_when_live_session_drops() {
     assert!(
         transcribe_rows(&running, owner).await.is_empty(),
         "a failed live session with no words writes no ledger row"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_only_dictation_reports_a_drop_after_early_finals_during_recording() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("", "not reached");
+    stt.set_realtime_early_finals(&["first part"]);
+    stt.fail_realtime_mid();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Flux Voice",
+        &stt.base_url,
+        "flux-general-en",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "flux-general-en", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    loop {
+        match dictate.next().await.expect("the early segment preview") {
+            VoiceDictateServerFrame::Partial { text } if text == "first part" => break,
+            VoiceDictateServerFrame::Partial { .. } => {}
+            other => panic!("expected the early preview, got {other:?}"),
+        }
+    }
+    // No Finish is sent: the drop while still Recording reports a recoverable
+    // error instead of silently finalizing the early prefix.
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
+    assert!(!message.is_empty());
+    assert!(
+        recoverable,
+        "the client may retry instead of receiving only the early prefix"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 0, "no HTTP upload is available");
+    assert!(
+        transcribe_rows(&running, owner).await.is_empty(),
+        "the failed Recording writes no ledger row"
     );
 
     socket.close(None).await.unwrap();

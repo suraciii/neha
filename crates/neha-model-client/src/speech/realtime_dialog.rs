@@ -228,6 +228,10 @@ pub enum RealtimeDialogEvent {
         call_id: String,
         /// The conversation item carrying the call.
         item_id: String,
+        /// The response the call belongs to, when the Provider reported one
+        /// on the item or through `response.created`; a caller can reject a
+        /// call whose response has already ended.
+        response_id: Option<String>,
         /// The tool name, such as `delegate_to_bot`.
         name: String,
         /// The raw JSON string of arguments the model generated.
@@ -1043,6 +1047,8 @@ struct DialogState {
     started_items: HashSet<String>,
     /// The last assistant message item the Provider began.
     active_item: Option<String>,
+    /// The response `response.created` most recently announced.
+    active_response_id: Option<String>,
     /// Whether a response is active (or was asked for and has not ended).
     active_response: bool,
     /// A `response.create` waiting for the active response to end.
@@ -1067,6 +1073,7 @@ enum TranscriptSource {
 #[derive(Default)]
 struct ToolCallState {
     call_id: Option<String>,
+    response_id: Option<String>,
     name: Option<String>,
     arguments: String,
     finalized: bool,
@@ -1187,11 +1194,14 @@ impl DialogState {
         end_ms.saturating_sub(speech.start_ms)
     }
 
-    fn record_tool_call(&mut self, item: &Value) {
+    fn record_tool_call(&mut self, item: &Value, response_id: Option<&str>) {
         let Some(item_id) = item.get("id").and_then(Value::as_str) else {
             return;
         };
         let tool = self.tool_calls.entry(item_id.to_owned()).or_default();
+        if let Some(response_id) = response_id.filter(|id| !id.is_empty()) {
+            tool.response_id = Some(response_id.to_owned());
+        }
         if let Some(call_id) = item.get("call_id").and_then(Value::as_str) {
             tool.call_id = Some(call_id.to_owned());
         }
@@ -1223,11 +1233,16 @@ impl DialogState {
         let (Some(call_id), Some(name)) = (tool.call_id.clone(), tool.name.clone()) else {
             return;
         };
+        let response_id = tool
+            .response_id
+            .clone()
+            .or_else(|| self.active_response_id.clone());
         tool.emitted = true;
         let arguments = std::mem::take(&mut tool.arguments);
         let _ = events.send(RealtimeDialogEvent::ToolCall {
             call_id,
             item_id: item_id.to_owned(),
+            response_id,
             name,
             arguments,
         });
@@ -1624,6 +1639,7 @@ async fn handle_event(
                 .or_else(|| value.get("response_id").and_then(Value::as_str))
                 .unwrap_or_default()
                 .to_owned();
+            state.active_response_id = (!response_id.is_empty()).then(|| response_id.clone());
             let _ = events.send(RealtimeDialogEvent::ResponseStarted { response_id });
         }
         "response.output_item.added" => {
@@ -1646,7 +1662,7 @@ async fn handle_event(
                         });
                     }
                 }
-                Some("function_call") => state.record_tool_call(item),
+                Some("function_call") => state.record_tool_call(item, Some(response_id.as_str())),
                 _ => {}
             }
         }
@@ -1707,7 +1723,7 @@ async fn handle_event(
                     }
                 }
                 Some("function_call") => {
-                    state.record_tool_call(item);
+                    state.record_tool_call(item, Some(response_id.as_str()));
                     let tool = state.tool_calls.entry(item_id.clone()).or_default();
                     tool.finalized = true;
                     if let Some(arguments) = item
@@ -1814,6 +1830,7 @@ async fn handle_event(
             state.started_items.clear();
             state.tool_calls.clear();
             state.active_item = None;
+            state.active_response_id = None;
             state.transcript_sources.clear();
             state.flush_pending_response(writer).await?;
         }
