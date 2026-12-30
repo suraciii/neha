@@ -49,7 +49,7 @@ import { codingDirectoryOptions, codingMessageAction, createCodingState } from "
 import { ChatViewProvider, useChatView } from "./chat/context";
 import GroupMentionText from "./chat/GroupMentionText";
 import { createChatIdentity } from "./chat/identity";
-import MessageTimeline from "./chat/MessageTimeline";
+import MessageTimeline, { type MessageTimelineView } from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import {
@@ -1121,11 +1121,44 @@ export default function ThreadView(props: ThreadViewProps) {
       focus: () => null,
       waiting: () => null,
       waitingRun: () => null,
+      draft: () => draft(),
+      edits: () => edits(),
+      onDraft: (text) => writeDraft(text),
+      onEdit: (text) => writeDraft(text, true),
       onSend: send,
     },
     team: {
       ...view.team,
       bot: () => null,
+    },
+  };
+
+  // The stream's view port as one stable object of getters, so reading one
+  // field never evaluates the others.
+  const timelineView: MessageTimelineView = {
+    get activities() {
+      return threadActivities();
+    },
+    get thread() {
+      return props.thread;
+    },
+    get unreadAfterSeq() {
+      return initialReadSeq();
+    },
+    get tasks() {
+      return props.tasks;
+    },
+    get titles() {
+      return props.titles;
+    },
+    get hideEmpty() {
+      return view.chrome.mobile() === true && rootCollapsible();
+    },
+    get hideReply() {
+      return questionWait() || props.group.archived === true;
+    },
+    get codingAction() {
+      return codingActionForThreadMessage;
     },
   };
 
@@ -1491,16 +1524,7 @@ export default function ThreadView(props: ThreadViewProps) {
           timeline={timeline}
           identity={identity}
           status={status}
-          view={{
-            activities: threadActivities(),
-            thread: props.thread,
-            unreadAfterSeq: initialReadSeq(),
-            tasks: props.tasks,
-            titles: props.titles,
-            hideEmpty: view.chrome.mobile() === true && rootCollapsible(),
-            hideReply: questionWait() || props.group.archived === true,
-            codingAction: codingActionForThreadMessage,
-          }}
+          view={timelineView}
           actions={{
             onSend: send,
             onPromoteTask: () => void quickTrackThread(),

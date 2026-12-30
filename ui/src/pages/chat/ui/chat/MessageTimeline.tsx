@@ -199,9 +199,7 @@ export interface MessageRowStream {
   chat: ChatViewProps;
   identity: ChatIdentity;
   status: ChatStatusView;
-  view: MessageTimelineView;
   timeline: MessageTimelineController;
-  actions: MessageTimelineActions;
   visibleRows: Accessor<ChatRow[]>;
   rowPositions: Accessor<Map<string, number>>;
   firstUnreadMessageId: Accessor<string | null>;
@@ -1518,17 +1516,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             <MessageRow
               row={row}
               index={index}
+              view={props.view}
+              actions={props.actions}
               stream={{
                 chat,
                 identity: props.identity,
                 status: props.status,
-                get view() {
-                  return props.view;
-                },
                 timeline: props.timeline,
-                get actions() {
-                  return props.actions;
-                },
                 visibleRows,
                 rowPositions,
                 firstUnreadMessageId,

@@ -40,7 +40,11 @@ import GroupMentionText from "./GroupMentionText";
 import { GroupAvatarFace, GroupThreadRootBar } from "./GroupThreadRootBar";
 import MessageBubbleMenu from "./MessageBubbleMenu";
 import MessageCardSlot from "./MessageCardSlot";
-import type { MessageRowStream } from "./MessageTimeline";
+import type {
+  MessageRowStream,
+  MessageTimelineActions,
+  MessageTimelineView,
+} from "./MessageTimeline";
 import {
   createMessageActionsController,
   MessageActions,
@@ -59,6 +63,8 @@ import { CompactionMarker, TimelineTooltipButton } from "./TimelineBits";
 export default function MessageRow(props: {
   row: ChatRow;
   index: Accessor<number>;
+  view: MessageTimelineView;
+  actions: MessageTimelineActions;
   stream: MessageRowStream;
 }) {
   const stream = props.stream;
@@ -267,7 +273,7 @@ export default function MessageRow(props: {
         ? failureCodeOf(activity.errorCode, activity.error)
         : failureCodeOf(undefined, message.text);
     if (!isTransientRunFailure(code)) return null;
-    const threadTarget = !props.stream.view.thread
+    const threadTarget = !props.view.thread
       ? (message.thread_id ?? message.reply_to ?? message.id)
       : undefined;
     const groupRoute = (keepInThread: boolean) =>
@@ -294,7 +300,7 @@ export default function MessageRow(props: {
     const prev = previous();
     const canRetryPrev =
       message.automation == null &&
-      !(chat.team.group() && !props.stream.view.thread) &&
+      !(chat.team.group() && !props.view.thread) &&
       prev !== undefined &&
       (message.reply_to == null || message.reply_to === prev.id) &&
       ((prev.runs?.length ?? 0) === 0 || (prev.runs ?? []).includes(message.run)) &&
@@ -328,7 +334,7 @@ export default function MessageRow(props: {
   };
   const rootTask = createMemo(() =>
     chat.team.group() && isRoot()
-      ? props.stream.view.tasks?.find((task) => task.root_message === message.id)
+      ? props.view.tasks?.find((task) => task.root_message === message.id)
       : undefined,
   );
   const isOwnUser = () =>
@@ -376,12 +382,12 @@ export default function MessageRow(props: {
     },
     get onQuote() {
       return source() &&
-        props.stream.actions.onQuoteSelection &&
+        props.actions.onQuoteSelection &&
         !chat.session.submitting() &&
         !chat.chrome.retiring() &&
-        !props.stream.view.voiceActive
+        !props.view.voiceActive
         ? () =>
-            props.stream.actions.onQuoteSelection?.({
+            props.actions.onQuoteSelection?.({
               messageId: message.id,
               text: markdownToClipboard(message.text).plain.trim(),
             })
@@ -400,7 +406,7 @@ export default function MessageRow(props: {
       return chat.actions.onOpenModelsSettings;
     },
     get playback() {
-      return props.stream.view.playback;
+      return props.view.playback;
     },
     get botId() {
       return isBot() ? message.author.id : undefined;
@@ -428,11 +434,11 @@ export default function MessageRow(props: {
         canPost: chat.team.group()
           ? canPostGroup(chat.team.group(), chat.workspace.account())
           : false,
-        canTrackFromChat: props.stream.view.canTrackFromChat === true && !chat.team.group(),
-        hideReply: props.stream.view.hideReply === true,
+        canTrackFromChat: props.view.canTrackFromChat === true && !chat.team.group(),
+        hideReply: props.view.hideReply === true,
         author: author(),
-        reply: () => props.stream.actions.onReply(message),
-        promote: () => props.stream.actions.onPromoteTask?.(message),
+        reply: () => props.actions.onReply(message),
+        promote: () => props.actions.onPromoteTask?.(message),
         runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
       },
       actions,
@@ -457,7 +463,7 @@ export default function MessageRow(props: {
   // into a Group is available alongside Copy. Every other bubble is
   // a right-click target and a keyboard menu target when focused.
   const bubbleMenuable = () =>
-    isBot() || Boolean(chat.team.group()) || props.stream.view.canTrackFromChat === true;
+    isBot() || Boolean(chat.team.group()) || props.view.canTrackFromChat === true;
   const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
     if (!bubbleMenuable()) return;
     if (phoneBubbleSheet()) return;
@@ -526,7 +532,7 @@ export default function MessageRow(props: {
   // the page is retiring hides and closes every app row the same
   // way: the page keeps the frame alive until the app answers.
   const hidden = () => chat.chrome.retiring() === true || timeline.retiringRow(row);
-  const codingEntry = () => props.stream.view.codingAction?.(message) ?? null;
+  const codingEntry = () => props.view.codingAction?.(message) ?? null;
   // Card rows need more space than consecutive text bubbles.
   const rowClass = () => {
     const parts = ["chat-row", isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user"];
@@ -534,7 +540,7 @@ export default function MessageRow(props: {
       parts.push("chat-row--card");
     if (chat.team.group() && startsRun()) parts.push("chat-row--author-change");
     if (chat.team.group() && summaries().has(message.id)) parts.push("chat-row--root");
-    if (chat.team.group() && props.stream.view.activeThread === message.id)
+    if (chat.team.group() && props.view.activeThread === message.id)
       parts.push("chat-row--thread-active");
     if (docContinuation(message.id)) parts.push("chat-row--doc-continuation");
     if (hidden()) parts.push("chat-row--closing");
@@ -600,7 +606,7 @@ export default function MessageRow(props: {
                 when={
                   isBot() &&
                   !groupStream() &&
-                  !(props.stream.view.thread !== undefined && chat.chrome.mobile() === true)
+                  !(props.view.thread !== undefined && chat.chrome.mobile() === true)
                 }
               >
                 <BotAvatar
@@ -612,9 +618,7 @@ export default function MessageRow(props: {
               <Show
                 when={
                   (groupStream() && groupPhone() && !isOwnUser()) ||
-                  (props.stream.view.thread !== undefined &&
-                    chat.chrome.mobile() === true &&
-                    !isOwnUser())
+                  (props.view.thread !== undefined && chat.chrome.mobile() === true && !isOwnUser())
                     ? groupAvatar(message.author)
                     : null
                 }
@@ -631,7 +635,7 @@ export default function MessageRow(props: {
               <Show
                 when={
                   (groupStream() && !groupPhone()) ||
-                  (props.stream.view.thread !== undefined && chat.chrome.mobile() === true)
+                  (props.view.thread !== undefined && chat.chrome.mobile() === true)
                 }
               >
                 <time class="chat__author-time" datetime={message.at}>
@@ -642,13 +646,13 @@ export default function MessageRow(props: {
               {/* Keep the actions on the inner side of the author, so
                           revealing them never shifts the author or time. */}
               <div class="chat__turn-actions">
-                <Show when={!props.stream.view.hideReply}>
+                <Show when={!props.view.hideReply}>
                   <IconButton
                     class="chat__reply"
                     icon="message"
                     size="xs"
                     label={t("group.reply.to", { name: author() })}
-                    onClick={() => props.stream.actions.onReply(message)}
+                    onClick={() => props.actions.onReply(message)}
                   />
                 </Show>
                 <Show
@@ -662,7 +666,7 @@ export default function MessageRow(props: {
                     icon="kanban"
                     size="xs"
                     label={t("task.promote")}
-                    onClick={() => props.stream.actions.onPromoteTask?.(message)}
+                    onClick={() => props.actions.onPromoteTask?.(message)}
                   />
                 </Show>
                 {/* A Group message's menu accelerates the visible
@@ -871,7 +875,7 @@ export default function MessageRow(props: {
                         chatId={chat.session.conversationId()}
                         fold={foldController()}
                         documentGroups={documentGroups().byMessage.get(message.id)}
-                        playback={props.stream.view.playback}
+                        playback={props.view.playback}
                       />
                     </Show>
                   </div>
@@ -894,16 +898,16 @@ export default function MessageRow(props: {
                       setRetryingRun(true);
                       const nextAction = action();
                       void Promise.resolve(
-                        props.stream.actions.onSend(nextAction.text, [], nextAction.route),
+                        props.actions.onSend(nextAction.text, [], nextAction.route),
                       )
                         .then((outcome) => {
                           if (
                             outcome === "sent" &&
                             chat.team.group() &&
-                            !props.stream.view.thread &&
+                            !props.view.thread &&
                             nextAction.route?.thread
                           ) {
-                            props.stream.actions.onOpenThread?.(nextAction.route.thread, false);
+                            props.actions.onOpenThread?.(nextAction.route.thread, false);
                           }
                         })
                         .finally(() => setRetryingRun(false));
@@ -939,7 +943,7 @@ export default function MessageRow(props: {
                     chatId={chat.session.conversationId()}
                     fold={foldController()}
                     documentGroups={documentGroups().byMessage.get(message.id)}
-                    playback={props.stream.view.playback}
+                    playback={props.view.playback}
                   />
                 }
               >
@@ -961,7 +965,7 @@ export default function MessageRow(props: {
                     chatId={chat.session.conversationId()}
                     fold={foldController()}
                     documentGroups={documentGroups().byMessage.get(message.id)}
-                    playback={props.stream.view.playback}
+                    playback={props.view.playback}
                   />
                 </div>
               </Show>
@@ -978,19 +982,19 @@ export default function MessageRow(props: {
                       card={card()}
                       messageId={message.id}
                       files={chat.session.files()}
-                      tasks={props.stream.view.tasks}
+                      tasks={props.view.tasks}
                       groups={chat.workspace.groups()}
                       boards={chat.workspace.boards()}
                       onOpenTaskRef={chat.actions.onOpenTaskRef}
-                      onOpenPage={props.stream.actions.onOpenPage}
+                      onOpenPage={props.actions.onOpenPage}
                       onOpenAction={chat.actions.onOpenAction}
                       peopleEvents={chat.workspace.peopleEvents()}
-                      liveTaskOf={props.stream.view.liveTaskOf}
+                      liveTaskOf={props.view.liveTaskOf}
                       canPromote={canPostCard()}
                       onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}
                       onPrompt={
-                        canSendCard() && !(chat.team.group() && props.stream.view.activeThread)
-                          ? (props.stream.actions.onPrompt ?? props.stream.actions.onSuggest)
+                        canSendCard() && !(chat.team.group() && props.view.activeThread)
+                          ? (props.actions.onPrompt ?? props.actions.onSuggest)
                           : undefined
                       }
                     />
@@ -1014,7 +1018,7 @@ export default function MessageRow(props: {
                       card={card()}
                       commands={chat.workspace.commands}
                       pageEvents={chat.workspace.pageEvents()}
-                      onOpen={props.stream.actions.onOpenPage}
+                      onOpen={props.actions.onOpenPage}
                     />
                   </Match>
                   <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
@@ -1092,7 +1096,7 @@ export default function MessageRow(props: {
           <Show
             when={
               chat.team.group() &&
-              props.stream.view.thread !== undefined &&
+              props.view.thread !== undefined &&
               chat.chrome.mobile() === true &&
               isOwnUser() &&
               hasBubble()
@@ -1103,13 +1107,10 @@ export default function MessageRow(props: {
             </time>
           </Show>
           <Show
-            when={
-              (!chat.team.group() || props.stream.view.thread !== undefined) &&
-              codingEntry() !== null
-            }
+            when={(!chat.team.group() || props.view.thread !== undefined) && codingEntry() !== null}
           >
             <Show
-              when={props.stream.view.thread !== undefined && chat.chrome.mobile() === true}
+              when={props.view.thread !== undefined && chat.chrome.mobile() === true}
               fallback={
                 <div class="msg-links msg-links--message">
                   <Show when={codingEntry()}>
@@ -1154,20 +1155,20 @@ export default function MessageRow(props: {
               </Show>
             </Show>
           </Show>
-          <Show when={chat.team.group() && props.stream.view.thread === undefined}>
+          <Show when={chat.team.group() && props.view.thread === undefined}>
             <GroupThreadRootBar
               message={message}
               summary={summaries().get(message.id)}
               unread={chat.session.unreadThreads()?.[message.id]}
               draft={(chat.session.threadDrafts()?.[message.id] ?? "").trim() !== ""}
               waiting={waitingThreadMap().get(message.id)}
-              liveCoding={props.stream.view.codingThread?.(message.id) ?? null}
-              waitingThreadIds={props.stream.view.waitingThreadIds}
+              liveCoding={props.view.codingThread?.(message.id) ?? null}
+              waitingThreadIds={props.view.waitingThreadIds}
               rootTask={rootTask()}
               phone={groupPhone()}
               groupAvatar={groupAvatar}
               replyLabel={replyLabel}
-              onOpen={() => props.stream.actions.onOpenThread?.(message.id)}
+              onOpen={() => props.actions.onOpenThread?.(message.id)}
             />
           </Show>
           <Show when={phoneBubbleSheet() && bubbleMenuable() && bubbleMenuItems().length > 0}>

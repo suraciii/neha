@@ -67,7 +67,7 @@ import { ChatViewProvider } from "./chat/context";
 import DigestCard from "./chat/DigestCard";
 import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
-import MessageTimeline from "./chat/MessageTimeline";
+import MessageTimeline, { type MessageTimelineView } from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
 import { useChatModelQuota } from "./chat/useChatModelQuota";
@@ -1304,39 +1304,7 @@ export default function ChatView(props: ChatViewProps) {
         timeline={timeline}
         identity={identity}
         status={status}
-        view={{
-          emptyOnboarding: emptyOnboarding(),
-          emptyAvatarCue: vermilionMotion.emptyCue(),
-          fold: foldController,
-          playback: audioPlayback,
-          deploymentCredit: quotaStatus()?.deployment_credit ?? null,
-          hasDeploymentModels: hasDeploymentModels(),
-          deploymentModelBlocked: activeDeploymentModelBlocked(),
-          quotaBannerShown: visibleQuotaBanner()?.key.startsWith("credit-") ?? false,
-          billingSupportUrl: quotaStatus()?.deployment_credit?.billing_support_url ?? null,
-          modelReadiness: modelReadiness(),
-          modelsLoaded: modelsLoaded(),
-          voiceActive: voiceActive(),
-          composerStop: composerStop() && !unavailable(),
-          justConnected: justConnected(),
-          activeThread: threadId(),
-          waitingThreadIds: waitingThreadIds(),
-          unreadAfterSeq: ports.session.openReadSeq() ?? null,
-          privateOwnBot: privateOwnBot(),
-          allowPersonalProviders: allowPersonalProviders() === true,
-          personalModelDisabled: personalModelDisabled(),
-          canSwitchModel: canSwitchModel(),
-          threadSummaries: summaries(),
-          tasks: tasks(),
-          titles: taskTitles(),
-          waitingByThread: threadWaitingByThread(),
-          liveTaskOf: ports.team.group() ? undefined : (taskId) => chatRefTasks()[taskId] ?? null,
-          canTrackFromChat: hasTrackTargetsFromChat(),
-          hideReply: ports.team.group()?.archived === true,
-          codingAction: codingActionForMessage,
-          codingThread,
-          activities: ports.team.group() ? streamActivities() : ports.session.activities(),
-        }}
+        view={timelineView}
         actions={{
           onSend: sendFromView,
           onOpenPage: showPage,
@@ -1572,6 +1540,202 @@ export default function ChatView(props: ChatViewProps) {
       ports.chrome.onDockedPaneChange?.(docked);
     },
   );
+
+  // The stream's view port as one stable object of getters, so reading one
+  // field never evaluates the others.
+  const _timelineView: MessageTimelineView = {
+    get emptyOnboarding() {
+      return emptyOnboarding();
+    },
+    get emptyAvatarCue() {
+      return vermilionMotion.emptyCue();
+    },
+    get fold() {
+      return foldController;
+    },
+    get playback() {
+      return audioPlayback;
+    },
+    get deploymentCredit() {
+      return quotaStatus()?.deployment_credit ?? null;
+    },
+    get hasDeploymentModels() {
+      return hasDeploymentModels();
+    },
+    get deploymentModelBlocked() {
+      return activeDeploymentModelBlocked();
+    },
+    get quotaBannerShown() {
+      return visibleQuotaBanner()?.key.startsWith("credit-") ?? false;
+    },
+    get billingSupportUrl() {
+      return quotaStatus()?.deployment_credit?.billing_support_url ?? null;
+    },
+    get modelReadiness() {
+      return modelReadiness();
+    },
+    get modelsLoaded() {
+      return modelsLoaded();
+    },
+    get voiceActive() {
+      return voiceActive();
+    },
+    get composerStop() {
+      return composerStop() && !unavailable();
+    },
+    get justConnected() {
+      return justConnected();
+    },
+    get activeThread() {
+      return threadId();
+    },
+    get waitingThreadIds() {
+      return waitingThreadIds();
+    },
+    get unreadAfterSeq() {
+      return ports.session.openReadSeq() ?? null;
+    },
+    get privateOwnBot() {
+      return privateOwnBot();
+    },
+    get allowPersonalProviders() {
+      return allowPersonalProviders() === true;
+    },
+    get personalModelDisabled() {
+      return personalModelDisabled();
+    },
+    get canSwitchModel() {
+      return canSwitchModel();
+    },
+    get threadSummaries() {
+      return summaries();
+    },
+    get tasks() {
+      return tasks();
+    },
+    get titles() {
+      return taskTitles();
+    },
+    get waitingByThread() {
+      return threadWaitingByThread();
+    },
+    get liveTaskOf() {
+      return ports.team.group() ? undefined : (taskId: string) => chatRefTasks()[taskId] ?? null;
+    },
+    get canTrackFromChat() {
+      return hasTrackTargetsFromChat();
+    },
+    get hideReply() {
+      return ports.team.group()?.archived === true;
+    },
+    get codingAction() {
+      return codingActionForMessage;
+    },
+    get codingThread() {
+      return codingThread;
+    },
+    get activities() {
+      return ports.team.group() ? streamActivities() : ports.session.activities();
+    },
+  };
+
+  // The stream's view port as one stable object of getters, so reading one
+  // field never evaluates the others.
+  const timelineView: MessageTimelineView = {
+    get emptyOnboarding() {
+      return emptyOnboarding();
+    },
+    get emptyAvatarCue() {
+      return vermilionMotion.emptyCue();
+    },
+    get fold() {
+      return foldController;
+    },
+    get playback() {
+      return audioPlayback;
+    },
+    get deploymentCredit() {
+      return quotaStatus()?.deployment_credit ?? null;
+    },
+    get hasDeploymentModels() {
+      return hasDeploymentModels();
+    },
+    get deploymentModelBlocked() {
+      return activeDeploymentModelBlocked();
+    },
+    get quotaBannerShown() {
+      return visibleQuotaBanner()?.key.startsWith("credit-") ?? false;
+    },
+    get billingSupportUrl() {
+      return quotaStatus()?.deployment_credit?.billing_support_url ?? null;
+    },
+    get modelReadiness() {
+      return modelReadiness();
+    },
+    get modelsLoaded() {
+      return modelsLoaded();
+    },
+    get voiceActive() {
+      return voiceActive();
+    },
+    get composerStop() {
+      return composerStop() && !unavailable();
+    },
+    get justConnected() {
+      return justConnected();
+    },
+    get activeThread() {
+      return threadId();
+    },
+    get waitingThreadIds() {
+      return waitingThreadIds();
+    },
+    get unreadAfterSeq() {
+      return ports.session.openReadSeq() ?? null;
+    },
+    get privateOwnBot() {
+      return privateOwnBot();
+    },
+    get allowPersonalProviders() {
+      return allowPersonalProviders() === true;
+    },
+    get personalModelDisabled() {
+      return personalModelDisabled();
+    },
+    get canSwitchModel() {
+      return canSwitchModel();
+    },
+    get threadSummaries() {
+      return summaries();
+    },
+    get tasks() {
+      return tasks();
+    },
+    get titles() {
+      return taskTitles();
+    },
+    get waitingByThread() {
+      return threadWaitingByThread();
+    },
+    get liveTaskOf() {
+      return ports.team.group() ? undefined : (taskId: string) => chatRefTasks()[taskId] ?? null;
+    },
+    get canTrackFromChat() {
+      return hasTrackTargetsFromChat();
+    },
+    get hideReply() {
+      return ports.team.group()?.archived === true;
+    },
+    get codingAction() {
+      return codingActionForMessage;
+    },
+    get codingThread() {
+      return codingThread;
+    },
+    get activities() {
+      return ports.team.group() ? streamActivities() : ports.session.activities();
+    },
+  };
 
   return (
     <ChatViewProvider value={ports}>
