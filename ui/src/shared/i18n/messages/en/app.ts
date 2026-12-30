@@ -1322,6 +1322,9 @@ const app = {
   "chat.approval.reason.sshAction":
     "This action runs or writes on an SSH Computer, which no fence isolates.",
   "chat.approval.reason.vaultFill": "Fill saved credential",
+  "chat.approval.reason.vaultFillHttp": "Fill credential on an unencrypted HTTP page",
+  "chat.approval.httpFillWarning":
+    "This page ({host}) uses an unencrypted HTTP connection. Others on the network may see what is filled.",
   "chat.aria": "Chat with {name}",
   "chat.attach": "Attach a file",
   "chat.attachments.label": "Files",

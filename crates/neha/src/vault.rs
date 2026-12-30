@@ -454,6 +454,10 @@ pub enum VaultFieldFormat {
     /// A payment card number shown plainly with grouping while typed, always
     /// marked `x-secret` so the digits stay sealed after saving.
     CardNumber,
+    /// A long secret such as a government ID number shown plainly while typed
+    /// so the User can check the digits, always marked `x-secret` so the value
+    /// stays sealed after saving.
+    PlainSecret,
 }
 
 impl VaultFieldFormat {
@@ -466,6 +470,7 @@ impl VaultFieldFormat {
             Self::Multiline => "multiline",
             Self::OneTimeCode => "one_time_code",
             Self::CardNumber => "card_number",
+            Self::PlainSecret => "plain_secret",
         }
     }
 }
@@ -480,9 +485,10 @@ impl FromStr for VaultFieldFormat {
             "multiline" => Ok(Self::Multiline),
             "one_time_code" => Ok(Self::OneTimeCode),
             "card_number" => Ok(Self::CardNumber),
+            "plain_secret" => Ok(Self::PlainSecret),
             _ => Err(format!(
-                "a field format is uri, email, multiline, one_time_code, or card_number, not \
-                 {text:?}"
+                "a field format is uri, email, multiline, one_time_code, card_number, or \
+                 plain_secret, not {text:?}"
             )),
         }
     }
@@ -1611,6 +1617,11 @@ fn check_field_spec(field: &VaultFieldSpec) -> Result<(), VaultError> {
     if matches!(field.format, Some(VaultFieldFormat::CardNumber)) && !field.secret {
         return Err(VaultError::Schema(
             "only a secret Vault field is a card number".to_owned(),
+        ));
+    }
+    if matches!(field.format, Some(VaultFieldFormat::PlainSecret)) && !field.secret {
+        return Err(VaultError::Schema(
+            "only a secret Vault field is a plain secret".to_owned(),
         ));
     }
     if field.secret && field.field_type != VaultFieldType::String {

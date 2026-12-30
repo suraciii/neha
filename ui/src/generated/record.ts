@@ -509,6 +509,14 @@ review_unavailable?: boolean,
  */
 review_failed?: boolean,
 /**
+ * The exact `http://` page origin pinned by a one-time approval for a
+ * non-card Vault fill on an unencrypted page.
+ *
+ * Dispatch passes it as the browser action's `expected_origin`; every
+ * other card, and a record written before the field existed, carries none.
+ */
+http_fill_origin?: string,
+/**
  * The editable outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft, };
@@ -4930,7 +4938,7 @@ user: string, };
 /**
  * A hint that gives one string field a shape a client renders.
  */
-export type VaultFieldFormat = "uri" | "email" | "multiline" | "one_time_code" | "card_number";
+export type VaultFieldFormat = "uri" | "email" | "multiline" | "one_time_code" | "card_number" | "plain_secret";
 
 /**
  * One field of a Vault schema.

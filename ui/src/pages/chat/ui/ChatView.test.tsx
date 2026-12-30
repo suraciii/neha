@@ -2826,6 +2826,27 @@ describe("ChatView", () => {
     );
   });
 
+  it("withholds Allow all when a stacked approval pins an HTTP Vault fill", () => {
+    const httpFill: Approval = {
+      ...firstUse,
+      approval: "a-http-fill",
+      action: "act-http-fill",
+      tool: "browser_act",
+      reason: "review",
+      arguments: {
+        actions: [{ kind: "fill_secret", target: "@e2", entry: "site-login", field: "password" }],
+      },
+      summary: 'browser_act: fill secret "site-login" (password) into @e2',
+      http_fill_origin: "http://127.0.0.1:8080",
+    };
+    const ordinary = view({ approvals: [firstUse, secondUse] });
+    expect(ordinary.getByRole("button", { name: "Allow all" })).toBeTruthy();
+    ordinary.unmount();
+
+    const blocked = view({ approvals: [firstUse, httpFill] });
+    expect(blocked.queryByRole("button", { name: "Allow all" })).toBeNull();
+  });
+
   it("keeps an answered approval at its place instead of the foot of the stream", () => {
     const screen = view({
       messages: [

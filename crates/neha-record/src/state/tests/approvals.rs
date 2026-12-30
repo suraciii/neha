@@ -2765,6 +2765,83 @@ fn approval_review_failed_projects_and_old_records_default_false() {
 }
 
 #[test]
+fn approval_http_fill_origin_projects_and_old_records_default_none() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.hot.bots[&bot].computer;
+    let run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 10);
+    let approval = Id::new();
+    let mut data = approval_requested(chat, bot, computer, owner, run, approval);
+    data["http_fill_origin"] = serde_json::json!("http://127.0.0.1:8080");
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    let view = state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == approval)
+        .cloned()
+        .expect("the approval");
+    assert_eq!(
+        view.http_fill_origin.as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+    let audience = state
+        .hot
+        .approval_audience(&view, owner)
+        .expect("the audience view");
+    assert_eq!(
+        audience.http_fill_origin.as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+
+    // A record and audience projection written before the field existed read none.
+    let mut audience_without_field = serde_json::to_value(&audience).unwrap();
+    audience_without_field
+        .as_object_mut()
+        .unwrap()
+        .remove("http_fill_origin");
+    let old_audience: crate::state::ApprovalAudienceView =
+        serde_json::from_value(audience_without_field).unwrap();
+    assert_eq!(old_audience.http_fill_origin, None);
+
+    let old_run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, old_run, seq + 1);
+    let old_approval = Id::new();
+    let old = approval_requested(chat, bot, computer, owner, old_run, old_approval);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            old,
+            seq,
+        ))
+        .unwrap();
+    let old_view = state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == old_approval)
+        .cloned()
+        .expect("the old approval");
+    assert_eq!(old_view.http_fill_origin, None);
+    assert_eq!(
+        state
+            .hot
+            .approval_audience(&old_view, owner)
+            .expect("the old audience view")
+            .http_fill_origin,
+        None
+    );
+}
+
+#[test]
 fn process_event_local_trust_tier_and_origin_lineage_matrix() {
     use crate::state::LocalTrustTier;
     use neha::record::AutomationTrigger;

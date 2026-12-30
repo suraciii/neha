@@ -3420,6 +3420,8 @@ async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
             action: neha::computer::BrowserAction::FillSecret {
                 target: password_ref,
                 text: "do-not-echo-me".into(),
+                allow_http: false,
+                expected_origin: None,
             },
         },
     )

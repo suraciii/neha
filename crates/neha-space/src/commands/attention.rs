@@ -1344,6 +1344,7 @@ fn full_card(view: &ApprovalView) -> ApprovalCardFull {
         review_context: view.review_context,
         review_unavailable: view.review_unavailable,
         review_failed: view.review_failed,
+        http_fill_origin: view.http_fill_origin.clone(),
         outgoing_draft: view.outgoing_draft.clone(),
         decided_outgoing_draft: view.decided_outgoing_draft.clone(),
         seq: Some(view.seq),

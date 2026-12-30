@@ -254,6 +254,12 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   if ((data as { review_failed?: unknown }).review_failed === true) {
     card.review_failed = true;
   }
+  // The exact unencrypted page origin pinned by a one-time Vault fill
+  // approval. Older Spaces omit the field.
+  const httpFillOrigin = (data as { http_fill_origin?: unknown }).http_fill_origin;
+  if (typeof httpFillOrigin === "string" && httpFillOrigin !== "") {
+    card.http_fill_origin = httpFillOrigin;
+  }
   // The editable outgoing draft, when this card asks to send externally. An
   // older Space strips the field and the card keeps the ordinary shape.
   const outgoingDraft = readOutgoingDraft((data as { outgoing_draft?: unknown }).outgoing_draft);
@@ -324,6 +330,10 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   }
   if ((data as { review_failed?: unknown }).review_failed === true) {
     (view as unknown as { review_failed?: boolean }).review_failed = true;
+  }
+  const httpFillOrigin = (data as { http_fill_origin?: unknown }).http_fill_origin;
+  if (typeof httpFillOrigin === "string" && httpFillOrigin !== "") {
+    view.http_fill_origin = httpFillOrigin;
   }
   const reason = data.reason;
   if (typeof reason === "string" && APPROVAL_REASONS.has(reason as ApprovalReason)) {
@@ -464,6 +474,7 @@ export interface ApprovalPresentationFacts {
   path_style?: Approval["path_style"] | null;
   lasting_scope?: ApprovalScope | string | null;
   outgoing_draft?: unknown;
+  http_fill_origin?: string | null;
 }
 
 export type ApprovalRiskFacts = ApprovalPresentationFacts;
@@ -1077,19 +1088,36 @@ export function visibleApprovalCautions(
   return result;
 }
 
-// Whether an approval fills a saved Vault credential into a screen or app.
+/** The host of an HTTP fill approval's pinned origin, escaped for display. */
+export function httpFillHost(origin: string): string {
+  try {
+    return escapeControls(new URL(origin).host);
+  } catch {
+    return escapeControls(origin);
+  }
+}
+
+// Whether an approval fills a saved Vault credential into a screen, app, or
+// browser page.
 export function isVaultFillApproval(
   approval: Pick<ApprovalPresentationFacts, "tool" | "arguments">,
 ): boolean {
   if (approval.tool === "app_type_secret") return true;
-  if (approval.tool !== "screen_act" && approval.tool !== "app_act") return false;
+  if (
+    approval.tool !== "screen_act" &&
+    approval.tool !== "app_act" &&
+    approval.tool !== "browser_act"
+  ) {
+    return false;
+  }
+  const secretKind = approval.tool === "browser_act" ? "fill_secret" : "type_secret";
   const actions = approval.arguments?.actions;
   if (!Array.isArray(actions)) return false;
   return actions.some(
     (action) =>
       typeof action === "object" &&
       action !== null &&
-      (action as Record<string, unknown>).kind === "type_secret",
+      (action as Record<string, unknown>).kind === secretKind,
   );
 }
 
@@ -1502,11 +1530,11 @@ function secretEntryNameOf(approval: ApprovalPresentationFacts): string | null {
   const actions = approval.arguments?.actions;
   if (Array.isArray(actions)) {
     for (const action of actions) {
-      if (
-        typeof action === "object" &&
-        action !== null &&
-        (action as Record<string, unknown>).kind === "type_secret"
-      ) {
+      const kind =
+        typeof action === "object" && action !== null
+          ? (action as Record<string, unknown>).kind
+          : undefined;
+      if (kind === "type_secret" || kind === "fill_secret") {
         const entry = (action as Record<string, unknown>).entry;
         if (typeof entry === "string" && entry.trim() !== "") {
           return escapeControls(entry.trim());
@@ -1514,7 +1542,7 @@ function secretEntryNameOf(approval: ApprovalPresentationFacts): string | null {
       }
     }
   }
-  const match = (approval.summary ?? "").match(/type secret "([^"]+)"/);
+  const match = (approval.summary ?? "").match(/\b(?:type|fill) secret "([^"]+)"/);
   return match?.[1] ? escapeControls(match[1]) : null;
 }
 

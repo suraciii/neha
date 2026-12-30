@@ -149,6 +149,11 @@ review_unavailable?: boolean,
  */
 review_failed?: boolean,
 /**
+ * The exact `http://` page origin pinned by a one-time approval for a
+ * non-card Vault fill on an unencrypted page.
+ */
+http_fill_origin?: string,
+/**
  * The outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft,

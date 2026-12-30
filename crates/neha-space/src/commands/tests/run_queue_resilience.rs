@@ -1479,6 +1479,12 @@ async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_su
     let filler = "context ".repeat(20_000);
     let first = fixture.send(&format!("first turn {filler}")).await;
     wait_run_terminal(&fixture.space, first).await;
+    fixture
+        .space
+        .plane
+        .runs
+        .wait_background_compactions_for_bot_for_test(fixture.bot)
+        .await;
     assert!(
         fixture
             .space
@@ -1528,6 +1534,12 @@ async fn a_background_pre_compaction_records_the_notes_its_silent_flush_found() 
     let filler = "context ".repeat(20_000);
     let first = fixture.send(&format!("first turn {filler}")).await;
     wait_run_terminal(&fixture.space, first).await;
+    fixture
+        .space
+        .plane
+        .runs
+        .wait_background_compactions_for_bot_for_test(fixture.bot)
+        .await;
     let compacted = watch_for_chat_compaction(&fixture.space.plane.store);
     let second = fixture.send(&format!("second turn {filler}")).await;
     wait_run_terminal(&fixture.space, second).await;
@@ -2324,6 +2336,12 @@ async fn a_frozen_delegated_account_drops_staged_and_skips_background_compaction
     let filler = "context ".repeat(20_000);
     let first = fixture.send(&format!("first turn {filler}")).await;
     wait_run_terminal(&fixture.space, first).await;
+    fixture
+        .space
+        .plane
+        .runs
+        .wait_background_compactions_for_bot_for_test(fixture.bot)
+        .await;
     let messages = fixture
         .space
         .plane
@@ -2413,7 +2431,7 @@ async fn a_frozen_delegated_account_drops_staged_and_skips_background_compaction
         .expect("background pre-compaction checked frozen account activity");
     tokio::time::timeout(
         Duration::from_secs(10),
-        runs.join_background_compactions_for_test(),
+        runs.wait_background_compactions_for_bot_for_test(fixture.bot),
     )
     .await
     .expect("background pre-compaction exited cleanly");

@@ -67,6 +67,7 @@ impl RunRecorder<'_, '_> {
             mcp: Some(identity),
             computer: None,
             effective_arguments: None,
+            approved_http_origin: None,
         };
         let (
             bot,
@@ -360,6 +361,7 @@ impl RunRecorder<'_, '_> {
             }),
             computer: None,
             effective_arguments: None,
+            approved_http_origin: None,
         }))
     }
 
@@ -398,6 +400,7 @@ impl RunRecorder<'_, '_> {
             mcp: Some(identity),
             computer: Some(source.computer),
             effective_arguments: None,
+            approved_http_origin: None,
         };
         // Resolve cold external-taint evidence (evicted Subagent parent/turns or
         // consumed deliveries) outside the State lock before checking the boundary.

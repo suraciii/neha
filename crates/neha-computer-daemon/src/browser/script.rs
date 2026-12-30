@@ -3,7 +3,7 @@
 //! The scripts are deliberately self-contained and keep only refs and counters
 //! on `globalThis.__nehaBrowser` inside the isolated world. Page scripts cannot
 //! read that world's globals, and every action validates the ref, visibility,
-//! and HTTPS origin before touching a control.
+//! and page origin before touching a control.
 
 use zeroize::Zeroizing;
 
@@ -360,8 +360,11 @@ pub const INSTALL: &str = r##"(() => {
     }
     return { ok: true, x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
   };
-  state.fillSecret = (target, expectedOrigin, secret) => {
-    if (location.protocol !== 'https:' || !location.origin || location.origin === 'null') {
+  state.fillSecret = (target, expectedOrigin, secret, allowHttp) => {
+    const allowedProtocol = allowHttp
+      ? (location.protocol === 'https:' || location.protocol === 'http:')
+      : location.protocol === 'https:';
+    if (!allowedProtocol || !location.origin || location.origin === 'null') {
       return { ok: false, code: 'NOT_HTTPS' };
     }
     if (location.origin !== String(expectedOrigin)) {
@@ -413,9 +416,14 @@ pub fn json_string(value: &str) -> String {
 /// Builds the `fillSecret` call expression, keeping every intermediate copy
 /// of the secret in a clearing buffer.
 #[must_use]
-pub fn secret_call_expression(target: &str, origin: &str, secret: &str) -> Zeroizing<String> {
+pub fn secret_call_expression(
+    target: &str,
+    expected_origin: &str,
+    secret: &str,
+    allow_http: bool,
+) -> Zeroizing<String> {
     let mut expression = Zeroizing::new(String::from("globalThis.__nehaBrowser.fillSecret("));
-    for (index, argument) in [target, origin, secret].into_iter().enumerate() {
+    for (index, argument) in [target, expected_origin, secret].into_iter().enumerate() {
         if index > 0 {
             expression.push_str(", ");
         }
@@ -423,6 +431,7 @@ pub fn secret_call_expression(target: &str, origin: &str, secret: &str) -> Zeroi
         expression.push_str(&json);
         drop(json);
     }
+    expression.push_str(if allow_http { ", true" } else { ", false" });
     expression.push(')');
     expression
 }

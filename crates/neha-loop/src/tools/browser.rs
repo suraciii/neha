@@ -132,8 +132,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: neha::tool::BROWSER_ACT.to_owned(),
             description: "Run 1-24 ordered browser actions using @eN refs from the latest \
                           browser_snapshot. Requires a snapshot; refs go stale after page changes. \
-                          Stops at the first failure. fill_secret fills a Vault secret only on \
-                          HTTPS pages without returning it."
+                          Stops at the first failure. fill_secret fills a Vault secret on HTTPS \
+                          pages (or approved non-card HTTP pages) without returning it."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

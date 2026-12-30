@@ -12,6 +12,7 @@ import {
   isCardSchema,
   isMultilineField,
   isOneTimeCodeField,
+  isPlainSecretField,
   isSecretField,
   normalizeCardDigits,
   parseCardExpiryInput,
@@ -100,6 +101,7 @@ function VaultField(props: VaultFieldProps) {
   const multiline = () => isMultilineField(props.spec);
   const oneTimeCode = () => isOneTimeCodeField(props.spec);
   const cardNumber = () => isCardNumberField(props.spec);
+  const plainSecret = () => isPlainSecretField(props.spec);
   const hintId = () => `${props.id}-hint`;
   const errorId = () => `${props.id}-error`;
   const describedBy = () => {
@@ -168,13 +170,19 @@ function VaultField(props: VaultFieldProps) {
                 when={multiline()}
                 fallback={
                   <Show
-                    when={secret() && !oneTimeCode() && !cardNumber() && props.canReveal}
+                    when={
+                      secret() &&
+                      !oneTimeCode() &&
+                      !cardNumber() &&
+                      !plainSecret() &&
+                      props.canReveal
+                    }
                     fallback={
                       <Input
                         id={props.id}
                         name={props.id}
                         type={
-                          oneTimeCode() || cardNumber()
+                          oneTimeCode() || cardNumber() || plainSecret()
                             ? "text"
                             : secret()
                               ? "password"
@@ -197,14 +205,20 @@ function VaultField(props: VaultFieldProps) {
                             ? "cc-number"
                             : oneTimeCode()
                               ? "one-time-code"
-                              : secret()
+                              : plainSecret() || secret()
                                 ? "off"
                                 : undefined
                         }
                         autocapitalize={
-                          oneTimeCode() || cardNumber() || secret() ? "off" : undefined
+                          oneTimeCode() || cardNumber() || plainSecret() || secret()
+                            ? "off"
+                            : undefined
                         }
-                        spellcheck={oneTimeCode() || cardNumber() || secret() ? false : undefined}
+                        spellcheck={
+                          oneTimeCode() || cardNumber() || plainSecret() || secret()
+                            ? false
+                            : undefined
+                        }
                         ariaInvalid={props.error !== null}
                         ariaDescribedBy={describedBy()}
                         onInput={(event) =>

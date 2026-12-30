@@ -137,6 +137,32 @@ describe("attention runtime outgoing drafts", () => {
     expect(draftCard.decided).toBeUndefined();
     expect(ordinary.decided).toBe(true);
   });
+
+  it("skips HTTP Vault fill cards in Allow all", async () => {
+    const world = runtime();
+    const httpCard = {
+      ...approval("a1"),
+      tool: "browser_act",
+      reason: "review" as const,
+      arguments: {
+        actions: [{ kind: "fill_secret", target: "@e2", entry: "bank", field: "password" }],
+      },
+      http_fill_origin: "http://127.0.0.1:8080",
+    };
+    const ordinary = approval("a2");
+    world.state.approvals = [httpCard, ordinary];
+
+    await world.attention.allowAllApprovals([httpCard, ordinary]);
+
+    expect(world.command).toHaveBeenCalledTimes(1);
+    expect(world.command).toHaveBeenCalledWith("approval_decide", {
+      approval: "a2",
+      allow: true,
+      lasting: false,
+    });
+    expect(httpCard.decided).toBeUndefined();
+    expect(ordinary.decided).toBe(true);
+  });
 });
 
 describe("attention runtime question decisions", () => {

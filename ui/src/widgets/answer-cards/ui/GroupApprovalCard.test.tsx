@@ -298,6 +298,63 @@ describe("GroupApprovalCard", () => {
     expect(section.container.textContent).not.toContain("计算机");
   });
 
+  it("shows the unencrypted-page warning with an escaped host in waiting and settled Group cards", () => {
+    const browserFill: ApprovalAudienceView = {
+      ...review,
+      approval: "a-http-fill",
+      action: "act-http-fill",
+      tool: "browser_act",
+      arguments: {
+        actions: [{ kind: "fill_secret", target: "@e2", entry: "site-login", field: "password" }],
+      },
+      summary: "",
+      reason: "review",
+      review_reason: undefined,
+      http_fill_origin: "http://127.0.0.1:8080",
+    };
+    const warning =
+      "This page (127.0.0.1:8080) uses an unencrypted HTTP connection. Others on the network may see what is filled.";
+    const waiting = render(() => (
+      <GroupApprovalCard approval={browserFill} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(waiting.getByText(warning).closest("li")?.className).toContain(
+      "approval__caution--danger",
+    );
+    expect(waiting.queryByText("Always allow")).toBeNull();
+    waiting.unmount();
+
+    const settled = render(() => (
+      <GroupApprovalCard
+        approval={{ ...browserFill, decided: true }}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer={false}
+      />
+    ));
+    expect(settled.getByText("Action approved")).toBeTruthy();
+    expect(settled.queryByText(warning)).toBeNull();
+    flush(() => fireEvent.click(settled.getByRole("button", { name: "Details" })));
+    expect(settled.getByText(warning).closest("li")?.className).toContain(
+      "approval__caution--danger",
+    );
+    settled.unmount();
+
+    const escaped = render(() => (
+      <GroupApprovalCard
+        approval={{
+          ...browserFill,
+          approval: "a-http-fill-escaped",
+          http_fill_origin: "http://clinic\u202e.example",
+        }}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+      />
+    ));
+    expect(escaped.container.textContent).toContain("http://clinic\\u{202e}.example");
+    expect(escaped.container.textContent).not.toContain("\u202e");
+  });
+
   const draftReview: ApprovalAudienceView = {
     ...review,
     tool: "send_email",

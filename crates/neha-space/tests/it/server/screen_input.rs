@@ -10,7 +10,7 @@ use super::*;
 #[tokio::test]
 async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(1_000));
+    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(400));
     let (mut socket, token) = admin(&running, &invite).await;
     let (bot, _chat, _computer, mut device, provider_task) =
         worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
@@ -63,7 +63,7 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     drop(watcher);
 
     // The waiting move's interval passes; it must never reach the Computer.
-    tokio::time::sleep(Duration::from_millis(1_050)).await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
     expect_no_control(&mut device).await;
 
     controller.close(None).await.ok();
@@ -633,7 +633,7 @@ async fn a_rejected_input_keeps_the_screen_session() {
 #[tokio::test]
 async fn a_release_from_a_terminal_client_tells_the_viewer_and_drops_its_pending_move() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(1_500));
+    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(400));
     let (mut socket, token) = admin(&running, &invite).await;
     let (bot, _chat, computer, mut device, provider_task) =
         worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
@@ -691,7 +691,7 @@ async fn a_release_from_a_terminal_client_tells_the_viewer_and_drops_its_pending
     );
 
     // The waiting move's interval passes; it must never reach the Computer.
-    tokio::time::sleep(Duration::from_millis(1_550)).await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
     expect_no_control(&mut device).await;
 
     viewer.close(None).await.ok();

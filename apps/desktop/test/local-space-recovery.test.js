@@ -66,6 +66,7 @@ function writeHostDb(file, ids) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.rmSync(file, { force: true });
   const database = new DatabaseSync(file);
+  database.exec("PRAGMA synchronous = OFF;");
   database.exec("CREATE TABLE host_spaces (id TEXT PRIMARY KEY)");
   const insert = database.prepare("INSERT INTO host_spaces (id) VALUES (?)");
   for (const id of ids) insert.run(id);
@@ -688,6 +689,7 @@ function writeWalHostBackup(main, { dir = "space-db-backup" } = {}) {
   const source = fs.mkdtempSync(path.join(main.home, "wal-host-"));
   const sourceDb = path.join(source, "host.db");
   const database = new DatabaseSync(sourceDb);
+  database.exec("PRAGMA synchronous = OFF;");
   database.exec("PRAGMA journal_mode = WAL;");
   database.exec("PRAGMA wal_autocheckpoint = 0;");
   database.exec("CREATE TABLE host_spaces (id TEXT PRIMARY KEY)");
