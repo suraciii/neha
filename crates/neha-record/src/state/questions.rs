@@ -218,14 +218,17 @@ impl State {
     /// orphaned Question never loses its L1 owner.
     #[must_use]
     pub fn question_audience(&self, question: &QuestionView, account: Id) -> QuestionAudience {
-        let can_answer = question.pending() && self.question_refusal(question, account).is_none();
+        let can_answer = question.pending()
+            && self.users.contains_key(&account)
+            && self.question_refusal(question, account).is_none();
         if !self.is_threaded_container(question.chat) {
             return QuestionAudience {
                 can_answer,
                 direct: can_answer && account == question.acting,
             };
         }
-        let acting_can = self.question_refusal(question, question.acting).is_none();
+        let acting_can = self.users.contains_key(&question.acting)
+            && self.question_refusal(question, question.acting).is_none();
         QuestionAudience {
             can_answer,
             direct: can_answer && (account == question.acting || !acting_can),
@@ -238,7 +241,9 @@ impl State {
     pub fn question_direct_recipients(&self, chat: Id, bot: Id, acting: Id) -> Vec<Id> {
         let threaded = self.is_threaded_container(chat);
         let can_answer = |user: Id| -> bool {
-            self.reads_conversation(chat, user) && self.can_act_in_conversation(chat, bot, user)
+            self.users.contains_key(&user)
+                && self.reads_conversation(chat, user)
+                && self.can_act_in_conversation(chat, bot, user)
         };
         let acting_can = can_answer(acting);
         let direct = |user: Id| -> bool {

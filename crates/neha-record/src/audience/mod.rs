@@ -1011,6 +1011,9 @@ impl Visibility {
         }
         for (approval, facts) in &approval_page.facts {
             view.approval_facts.insert(*approval, *facts);
+            if state.users.contains_key(&facts.acting) {
+                view.known_users.insert(facts.acting);
+            }
             bots.insert(facts.bot);
             for computer in [Some(facts.computer), facts.transfer_from]
                 .into_iter()
@@ -2417,8 +2420,9 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         };
         let acting_can = if threaded {
             acting.is_some_and(|acting| {
-                (view.container_post_users.contains(&(conversation, acting))
-                    || view.public_post_containers.contains(&conversation))
+                view.known_users.contains(&acting)
+                    && (view.container_post_users.contains(&(conversation, acting))
+                        || view.public_post_containers.contains(&conversation))
                     && bot_granted
             })
         } else {
@@ -2579,8 +2583,9 @@ fn approval_projection(
                 || bot_owner == Some(account)
         } else {
             let acting_can = acting.is_some_and(|acting| {
-                let can_post = view.container_post_users.contains(&(conversation, acting))
-                    || view.public_post_containers.contains(&conversation);
+                let can_post = view.known_users.contains(&acting)
+                    && (view.container_post_users.contains(&(conversation, acting))
+                        || view.public_post_containers.contains(&conversation));
                 let bot_granted = bot.is_some_and(|bot| {
                     view.group_bots.contains(&(conversation, bot))
                         || view.board_bots.contains(&(conversation, bot))

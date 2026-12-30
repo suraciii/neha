@@ -760,7 +760,10 @@ impl State {
     /// the answering command so a viewer who cannot answer is never direct.
     #[must_use]
     pub fn approval_direct(&self, view: &ApprovalView, account: Id) -> bool {
-        if view.decided.is_some() || view.expired || self.approval_refusal(view, account).is_some()
+        if view.decided.is_some()
+            || view.expired
+            || !self.users.contains_key(&account)
+            || self.approval_refusal(view, account).is_some()
         {
             return false;
         }
@@ -777,7 +780,8 @@ impl State {
                 || owner == Some(account);
         }
         if self.is_threaded_container(view.chat) {
-            let acting_can = self.approval_refusal(view, view.acting).is_none();
+            let acting_can = self.users.contains_key(&view.acting)
+                && self.approval_refusal(view, view.acting).is_none();
             return account == view.acting || !acting_can;
         }
         account == view.acting
@@ -801,6 +805,9 @@ impl State {
         let bot_owner = self.bot(&bot).map(|view| view.owner);
         let local_owner = local_owners.first().copied();
         let can_answer = |user: Id| -> bool {
+            if !self.users.contains_key(&user) {
+                return false;
+            }
             if local_owners.iter().any(|owner| *owner != user) {
                 return false;
             }

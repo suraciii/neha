@@ -3643,3 +3643,306 @@ fn group_question_authority_escalates_to_writers_when_acting_cannot_answer() {
         .question_audience(&solo_question, fixture.admin);
     assert!(!outsider.can_answer && !outsider.direct);
 }
+
+#[test]
+fn public_post_containers_promote_active_writers_when_acting_user_is_removed() {
+    use neha::record::{GroupRole, RunStatus};
+
+    let mut fixture = fixture();
+    let standalone_board = Id::new();
+    let group_id = Id::new();
+
+    // Public-post Group (`everyone = Post`): every active Space User can post.
+    fixture.state.hot_mut().groups.insert(
+        group_id,
+        serde_json::from_value(json!({
+            "id": group_id,
+            "owner": fixture.admin,
+            "name": "Public Post Group",
+            "everyone": "post",
+            "members": [
+                {"member": {"kind": "user", "id": fixture.admin}, "role": "manage"},
+                {"member": {"kind": "bot", "id": fixture.bot}, "role": "post", "added_by": fixture.owner},
+            ],
+        }))
+        .unwrap(),
+    );
+
+    // Public-post standalone Board (`everyone = Post`, not attached to a Group).
+    fixture.state.hot_mut().boards.insert(
+        standalone_board,
+        serde_json::from_value(json!({
+            "board": standalone_board,
+            "owner": fixture.admin,
+            "name": "Public Post Board",
+            "standalone": true,
+            "everyone": "post",
+            "members": [
+                {"member": {"kind": "user", "id": fixture.admin}, "role": "manage"},
+                {"member": {"kind": "bot", "id": fixture.bot}, "role": "post", "added_by": fixture.owner},
+            ],
+            "claimants": [],
+            "tags": [],
+            "created": Timestamp::UNIX_EPOCH,
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        fixture.state.hot().groups.get(&group_id).unwrap().everyone,
+        Some(GroupRole::Post)
+    );
+    assert_eq!(
+        fixture
+            .state
+            .hot()
+            .boards
+            .get(&standalone_board)
+            .unwrap()
+            .everyone,
+        Some(GroupRole::Post)
+    );
+
+    let acting = fixture.member;
+    let base_run = fixture
+        .state
+        .runs
+        .get(&fixture.group_run)
+        .cloned()
+        .expect("the fixture Group Run");
+    let base_approval = fixture
+        .state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == fixture.approval)
+        .cloned()
+        .expect("the fixture Approval");
+    let base_question = fixture
+        .state
+        .questions
+        .get(&fixture.question)
+        .cloned()
+        .expect("the fixture Question");
+
+    let mut cases = Vec::new();
+    for (label, container) in [("group", group_id), ("standalone_board", standalone_board)] {
+        let run_id = Id::new();
+        let approval_id = Id::new();
+        let question_id = Id::new();
+
+        let mut run = base_run.clone();
+        run.id = run_id;
+        run.chat = container;
+        run.acting = acting;
+        run.status = RunStatus::Waiting;
+        run.approval = Some(approval_id);
+        fixture.state.hot_mut().runs.insert(run_id, run);
+
+        let mut approval = base_approval.clone();
+        approval.approval = approval_id;
+        approval.run = run_id;
+        approval.chat = container;
+        approval.acting = acting;
+        fixture.state.cold_mut().push_approval(approval.clone());
+
+        let mut question = base_question.clone();
+        question.question = question_id;
+        question.run = run_id;
+        question.chat = container;
+        question.acting = acting;
+        fixture
+            .state
+            .hot_mut()
+            .questions
+            .insert(question_id, question.clone());
+
+        cases.push((label, container, run_id, approval, question));
+    }
+
+    // While `acting` is still an active Space User, only `acting` is L1 direct
+    // and another writer receives bounded (non-direct) projections.
+    for (label, container, run_id, approval, question) in &cases {
+        assert_eq!(
+            fixture.state.hot().approval_direct_recipients(
+                *container,
+                fixture.bot,
+                acting,
+                false,
+                &[],
+            ),
+            vec![acting],
+            "{label}: only active acting user is direct before removal"
+        );
+        assert_eq!(
+            fixture
+                .state
+                .hot()
+                .question_direct_recipients(*container, fixture.bot, acting),
+            vec![acting],
+            "{label}: only active acting user is direct for Question before removal"
+        );
+        let expired = event(
+            EventKind::ApprovalExpired,
+            Author::Bot(fixture.bot),
+            json!({"approval": approval.approval, "run": run_id}),
+        );
+        let writer_expired = full_projection(&fixture.state, fixture.admin, expired)
+            .expect("active writer reads ApprovalExpired");
+        assert_eq!(
+            writer_expired.data["can_answer"],
+            json!(false),
+            "{label}: while acting is active, another writer gets bounded ApprovalExpired"
+        );
+        let writer_q = fixture
+            .state
+            .hot()
+            .question_audience(question, fixture.admin);
+        assert!(
+            writer_q.can_answer && !writer_q.direct,
+            "{label}: writer is not direct while acting is active"
+        );
+    }
+
+    // Remove the acting User from the Space. Even though `everyone = Post`
+    // still grants `GroupRole::Post` on the container, surviving active writers
+    // must be promoted to L1 (`direct: true`) and the removed user excluded.
+    fixture.state.hot_mut().users.remove(&acting);
+
+    let mut expected_survivors: Vec<Id> = fixture.state.hot().users.keys().copied().collect();
+    expected_survivors.sort_unstable();
+    assert!(!expected_survivors.is_empty());
+    assert!(!expected_survivors.contains(&acting));
+
+    for (label, container, run_id, approval, question) in &cases {
+        // 1. State::approval_audience + approval_direct
+        let removed_approval = fixture
+            .state
+            .hot()
+            .approval_audience(approval, acting)
+            .expect("approval audience view exists");
+        assert!(
+            !removed_approval.direct,
+            "{label}: removed acting user must never be direct"
+        );
+        for &survivor in &expected_survivors {
+            let survivor_approval = fixture
+                .state
+                .hot()
+                .approval_audience(approval, survivor)
+                .expect("surviving writer reads approval audience");
+            assert!(
+                survivor_approval.can_answer && survivor_approval.direct,
+                "{label}: surviving writer {survivor} must be promoted to direct"
+            );
+        }
+
+        // 2. State::approval_direct_recipients
+        assert_eq!(
+            fixture.state.hot().approval_direct_recipients(
+                *container,
+                fixture.bot,
+                acting,
+                false,
+                &[],
+            ),
+            expected_survivors,
+            "{label}: approval_direct_recipients promotes active survivors and excludes removed acting"
+        );
+
+        // 3. full_projection of ApprovalRequested
+        let mut requested = event(
+            EventKind::ApprovalRequested,
+            Author::Bot(fixture.bot),
+            json!({
+                "approval": approval.approval,
+                "run": run_id,
+                "chat": container,
+                "bot": fixture.bot,
+                "computer": approval.computer,
+                "acting": acting,
+                "action": approval.action,
+                "tool": "shell",
+                "arguments": {"command": "echo hi"},
+                "summary": "run shell",
+                "reason": "rule",
+                "ambiguous": false,
+                "cautions": [],
+            }),
+        );
+        requested.acting = Some(acting);
+        let projected_requested = full_projection(&fixture.state, fixture.admin, requested.clone())
+            .expect("surviving writer receives promoted ApprovalRequested");
+        assert_eq!(
+            projected_requested.data.get("run"),
+            Some(&json!(run_id)),
+            "{label}: promoted direct writer receives full ApprovalRequested card"
+        );
+        assert!(
+            projected_requested.data.get("can_answer").is_none(),
+            "{label}: promoted direct writer is not downgraded to bounded non-direct shape"
+        );
+
+        // 4. full_projection of ApprovalExpired
+        let expired = event(
+            EventKind::ApprovalExpired,
+            Author::Bot(fixture.bot),
+            json!({"approval": approval.approval, "run": run_id}),
+        );
+        let projected_expired = full_projection(&fixture.state, fixture.admin, expired)
+            .expect("surviving writer receives promoted ApprovalExpired");
+        assert!(
+            projected_expired.data.get("can_answer").is_none(),
+            "{label}: promoted direct writer receives unmodified ApprovalExpired"
+        );
+
+        // 5. State::question_audience
+        let removed_question = fixture.state.hot().question_audience(question, acting);
+        assert!(
+            !removed_question.can_answer && !removed_question.direct,
+            "{label}: removed acting user cannot answer and is not direct for Question"
+        );
+        for &survivor in &expected_survivors {
+            let survivor_question = fixture.state.hot().question_audience(question, survivor);
+            assert!(
+                survivor_question.can_answer && survivor_question.direct,
+                "{label}: surviving writer {survivor} must be promoted to direct for Question"
+            );
+        }
+
+        // 6. State::question_direct_recipients
+        assert_eq!(
+            fixture
+                .state
+                .hot()
+                .question_direct_recipients(*container, fixture.bot, acting),
+            expected_survivors,
+            "{label}: question_direct_recipients promotes active survivors and excludes removed acting"
+        );
+
+        // 7. full_projection of QuestionRequested
+        let mut q_requested = event(
+            EventKind::QuestionRequested,
+            Author::Bot(fixture.bot),
+            json!({
+                "question": question.question,
+                "run": run_id,
+                "chat": container,
+                "bot": fixture.bot,
+                "acting": acting,
+                "input": {"text": "Continue?"},
+            }),
+        );
+        q_requested.acting = Some(acting);
+        let projected_q = full_projection(&fixture.state, fixture.admin, q_requested)
+            .expect("surviving writer receives QuestionRequested");
+        assert_eq!(
+            projected_q.data["can_answer"],
+            json!(true),
+            "{label}: surviving writer can answer QuestionRequested"
+        );
+        assert_eq!(
+            projected_q.data["direct"],
+            json!(true),
+            "{label}: surviving writer is promoted to direct on QuestionRequested"
+        );
+    }
+}
