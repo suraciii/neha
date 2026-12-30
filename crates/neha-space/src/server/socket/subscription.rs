@@ -1693,6 +1693,24 @@ mod tests {
                 .approvals()
                 .map(|approval| (approval.approval, approval.chat))
                 .collect(),
+            approval_facts: state
+                .approvals()
+                .map(|approval| {
+                    (
+                        approval.approval,
+                        neha_record::audience::ApprovalAudienceFacts {
+                            computer: approval.computer,
+                            transfer_from: (approval.tool == "transfer_file")
+                                .then_some(approval.transfer_from)
+                                .flatten(),
+                            management: approval.reason
+                                == neha::record::ApprovalReason::SpaceManagement,
+                            bot: approval.bot,
+                            acting: approval.acting,
+                        },
+                    )
+                })
+                .collect(),
             run_conversations: state
                 .runs
                 .iter()
@@ -2050,6 +2068,13 @@ mod tests {
                 ApprovalRouting {
                     chat: approval.chat,
                     run: approval.run,
+                    acting: approval.acting,
+                    computer: approval.computer,
+                    transfer_from: (approval.tool == "transfer_file")
+                        .then_some(approval.transfer_from)
+                        .flatten(),
+                    management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+                    bot: approval.bot,
                 },
             );
         }
@@ -2103,6 +2128,12 @@ mod tests {
                     chat: approval.chat,
                     run: approval.run,
                     acting: approval.acting,
+                    computer: approval.computer,
+                    transfer_from: (approval.tool == "transfer_file")
+                        .then_some(approval.transfer_from)
+                        .flatten(),
+                    management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+                    bot: approval.bot,
                 },
             );
         }

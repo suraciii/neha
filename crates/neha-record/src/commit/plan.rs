@@ -42,6 +42,24 @@ pub struct ApprovalRoutingMeta {
     pub chat: Id,
     pub run: Id,
     pub acting: Id,
+    pub computer: Id,
+    pub transfer_from: Option<Id>,
+    pub management: bool,
+    pub bot: Id,
+}
+
+fn approval_routing_meta(approval: &crate::state::ApprovalView) -> ApprovalRoutingMeta {
+    ApprovalRoutingMeta {
+        chat: approval.chat,
+        run: approval.run,
+        acting: approval.acting,
+        computer: approval.computer,
+        transfer_from: (approval.tool == "transfer_file")
+            .then_some(approval.transfer_from)
+            .flatten(),
+        management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+        bot: approval.bot,
+    }
 }
 
 /// Compact routing facts for a Question whose card may be evicted on commit.
@@ -564,25 +582,12 @@ fn capture_routing_meta(
     for (id, change) in &cold_delta.approvals.changes {
         match change {
             Change::Upsert(touch) => {
-                meta.approvals.insert(
-                    *id,
-                    ApprovalRoutingMeta {
-                        chat: touch.value.chat,
-                        run: touch.value.run,
-                        acting: touch.value.acting,
-                    },
-                );
+                meta.approvals
+                    .insert(*id, approval_routing_meta(&touch.value));
             }
             Change::Delete { .. } | Change::Evict(_) => {
                 if let Some(approval) = cold_base.approvals.get(id) {
-                    meta.approvals.insert(
-                        *id,
-                        ApprovalRoutingMeta {
-                            chat: approval.chat,
-                            run: approval.run,
-                            acting: approval.acting,
-                        },
-                    );
+                    meta.approvals.insert(*id, approval_routing_meta(approval));
                 }
             }
         }
@@ -747,14 +752,8 @@ fn capture_routing_meta(
             && !meta.approvals.contains_key(&approval_id)
             && let Some(approval) = cold_base.approvals.get(&approval_id)
         {
-            meta.approvals.insert(
-                approval_id,
-                ApprovalRoutingMeta {
-                    chat: approval.chat,
-                    run: approval.run,
-                    acting: approval.acting,
-                },
-            );
+            meta.approvals
+                .insert(approval_id, approval_routing_meta(approval));
         }
         if let Some(request_id) = event
             .data

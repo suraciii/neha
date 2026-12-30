@@ -458,6 +458,13 @@ fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
             ApprovalRouting {
                 chat: approval.chat,
                 run: approval.run,
+                acting: approval.acting,
+                computer: approval.computer,
+                transfer_from: (approval.tool == "transfer_file")
+                    .then_some(approval.transfer_from)
+                    .flatten(),
+                management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+                bot: approval.bot,
             },
         );
     }
@@ -521,6 +528,12 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
                 chat: approval.chat,
                 run: approval.run,
                 acting: approval.acting,
+                computer: approval.computer,
+                transfer_from: (approval.tool == "transfer_file")
+                    .then_some(approval.transfer_from)
+                    .flatten(),
+                management: approval.reason == neha::record::ApprovalReason::SpaceManagement,
+                bot: approval.bot,
             },
         );
     }
@@ -2663,6 +2676,15 @@ fn a_local_approval_projects_its_acting_user_as_read_only_audience() {
             member.role = neha::record::GroupRole::Post;
         }
     }
+    let mut approval_view = fixture
+        .state
+        .cold()
+        .approval_value(&fixture.approval)
+        .cloned()
+        .expect("the fixture Approval");
+    approval_view.computer = local;
+    approval_view.acting = fixture.member;
+    fixture.state.cold_mut().push_approval(approval_view);
     let mut requested = event(
         EventKind::ApprovalRequested,
         Author::Bot(fixture.bot),
