@@ -751,6 +751,41 @@ describe("CompanionBar in-bar dictation", () => {
     await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
   });
 
+  it("retires an in-bar dictation before starting a voice call, without waiting for the call snapshot", async () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true });
+    await view.findByRole("button", { name: "Finish voice input" });
+    expect(recorderState.createCalls).toBe(1);
+
+    // The call button cancels the recorder locally in the same click; no
+    // active-call snapshot has arrived yet.
+    fireEvent.click(view.getByRole("button", { name: "Start voice chat" }));
+    expect(recorderState.cancelCalls).toBe(1);
+    await waitFor(() =>
+      expect(actions).toContainEqual({ type: "startVoice", botId: "b1" }),
+    );
+    await waitFor(() =>
+      expect(actions).toContainEqual({ type: "setBarDictating", active: false }),
+    );
+    expect(view.queryByRole("button", { name: "Finish voice input" })).toBeNull();
+  });
+
   it("ends Cmd+D hold-to-talk when Meta is released without keyup(d) on macOS", async () => {
     const actions: CompanionAction[] = [];
     const bridge: CompanionBridge = {

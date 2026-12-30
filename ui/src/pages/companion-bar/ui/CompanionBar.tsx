@@ -1761,7 +1761,12 @@ export default function CompanionBar() {
                 disabled={!activeBot() || state()?.voice?.canVoice === false}
                 onClick={() => {
                   const bot = activeBot();
-                  if (bot) void bridge?.act({ type: "startVoice", botId: bot.id });
+                  if (!bot) return;
+                  // A call owns the microphone; retire an in-bar dictation
+                  // before asking the main process to start it, instead of
+                  // waiting for the first active-call snapshot to arrive.
+                  if (dictationPhase() !== "idle") cancelDictation({ notifyMain: true });
+                  void bridge?.act({ type: "startVoice", botId: bot.id });
                 }}
               />
             </Show>
