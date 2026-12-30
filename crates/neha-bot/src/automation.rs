@@ -562,6 +562,22 @@ impl<'a> AutomationOps<'a> {
         data: AutomationUpdate,
     ) -> Result<AutomationView, BotError> {
         let _decision = self.control.lock.lock().await;
+        self.update_locked(account, command, fingerprint, data)
+            .await
+    }
+
+    /// Updates Automation while the caller holds the Automation decision lock.
+    ///
+    /// The command layer uses this to keep synchronous Webhook state cleanup
+    /// in the same critical section as the trigger update, so a stale generate
+    /// or a later trigger update cannot interleave with the old-mode cleanup.
+    pub async fn update_locked(
+        &self,
+        account: Id,
+        command: Id,
+        fingerprint: String,
+        data: AutomationUpdate,
+    ) -> Result<AutomationView, BotError> {
         let work = self.manageable(account, data.work)?;
         if work.done {
             return Err(BotError::invalid_argument(
@@ -617,6 +633,21 @@ impl<'a> AutomationOps<'a> {
         work: Id,
     ) -> Result<(), BotError> {
         let _decision = self.control.lock.lock().await;
+        self.remove_locked(account, command, fingerprint, work)
+            .await
+    }
+
+    /// Removes Automation while the caller holds the Automation decision lock.
+    ///
+    /// The command layer uses this so sealed Webhook cleanup finishes in the
+    /// same critical section as the removal.
+    pub async fn remove_locked(
+        &self,
+        account: Id,
+        command: Id,
+        fingerprint: String,
+        work: Id,
+    ) -> Result<(), BotError> {
         let view = self.manageable(account, work)?;
         let _gate = self.runs.gate(view.bot).await;
         let queued: Vec<neha_record::state::RunView> = self

@@ -96,13 +96,15 @@ async fn fill_webhook_state(
     work: &mut [neha_record::state::AutomationView],
 ) -> Result<(), ApiError> {
     for item in work {
-        if !matches!(item.trigger, AutomationTrigger::Webhook(_)) {
+        let AutomationTrigger::Webhook(webhook_trigger) = &item.trigger else {
             continue;
-        }
-        item.webhook_secret_configured =
-            crate::webhook::has_credential(secrets, item.work)
-                .await
-                .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?;
+        };
+        item.webhook_secret_configured = crate::webhook::load_credential(secrets, item.work)
+            .await
+            .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?
+            .is_some_and(|credential| {
+                credential.credential_auth_mode() == webhook_trigger.auth_mode
+            });
         let state = crate::webhook::load_state(secrets, item.work)
             .await
             .map_err(|_| ApiError::internal("the Webhook queue state is unavailable"))?;
@@ -118,14 +120,24 @@ async fn fill_webhook_state_bot(
     work: &mut [neha_record::state::AutomationView],
 ) -> Result<(), ApiError> {
     for item in work {
-        if !matches!(item.trigger, AutomationTrigger::Webhook(_)) {
+        let AutomationTrigger::Webhook(webhook_trigger) = &item.trigger else {
             continue;
-        }
-        item.webhook_secret_configured = secrets
+        };
+        item.webhook_secret_configured = match secrets
             .get_named_secret(&crate::webhook::credential_name(item.work))
             .await
             .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?
-            .is_some();
+        {
+            Some(text) => {
+                let credential =
+                    serde_json::from_str::<crate::webhook::StoredWebhookCredential>(&text)
+                        .map_err(|_| {
+                            ApiError::internal("the Webhook credential state is unavailable")
+                        })?;
+                credential.credential_auth_mode() == webhook_trigger.auth_mode
+            }
+            None => false,
+        };
         let state = secrets
             .get_named_secret(&crate::webhook::state_name(item.work))
             .await
@@ -164,6 +176,120 @@ fn require_webhook_flag(context: &AutomationEnv<'_>, account: &Account) -> Resul
         FeatureFlag::WebhookTriggers,
         account,
     )
+}
+
+/// Reads one Automation's trigger under the state lock.
+fn previous_trigger(
+    context: &AutomationEnv<'_>,
+    work: Id,
+) -> Result<Option<AutomationTrigger>, ApiError> {
+    let state = context
+        .core
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    Ok(state.automation.get(&work).map(|view| view.trigger.clone()))
+}
+
+/// Drops sealed Webhook state after a trigger update when the update can no
+/// longer reuse the issued credential and queued deliveries.
+///
+/// The caller holds the Automation decision lock across the trigger update
+/// and this cleanup, so a concurrent update or secret generation cannot
+/// interleave with the old-mode cleanup. A same-mode Webhook-to-Webhook update
+/// keeps matching state; every other transition clears it synchronously.
+async fn cleanup_webhook_after_update_locked(
+    context: &AutomationEnv<'_>,
+    work: Id,
+    previous: Option<&AutomationTrigger>,
+    next: &AutomationTrigger,
+) {
+    let env = webhook::WebhookEnv::from_automation(context);
+    let current = context
+        .core
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.automation.get(&work).map(|view| view.trigger.clone()));
+    if current.as_ref() != Some(next) {
+        // A newer transition (or removal) owns the sealed state now.
+        return;
+    }
+    let transition_keeps = !webhook::update_invalidates_webhook(previous, next);
+    let credential_matches = match next {
+        AutomationTrigger::Webhook(webhook_trigger) => {
+            match crate::webhook::load_credential(context.secrets.provider_keys, work).await {
+                Ok(Some(credential)) => {
+                    credential.credential_auth_mode() == webhook_trigger.auth_mode
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            }
+        }
+        _ => false,
+    };
+    if !transition_keeps || !credential_matches {
+        webhook::discard(&env, work).await;
+    }
+}
+
+/// Drops sealed Webhook state after an Automation removal while the caller
+/// holds the Automation decision lock.
+async fn cleanup_webhook_removed_locked(context: &AutomationEnv<'_>, work: Id) {
+    let env = webhook::WebhookEnv::from_automation(context);
+    webhook::discard(&env, work).await;
+}
+
+/// Reads one Automation's trigger through a Bot tool's state projection.
+fn trigger_bot(log: &RunLog<'_>, work: Id) -> Option<AutomationTrigger> {
+    log.state()
+        .read()
+        .ok()
+        .and_then(|state| state.automation.get(&work).map(|view| view.trigger.clone()))
+}
+
+/// Drops sealed Webhook state after a Bot tool trigger update when the update
+/// invalidates the old authentication mode or state. The caller holds the
+/// Automation decision lock.
+async fn cleanup_bot_after_update_locked(
+    log: &RunLog<'_>,
+    work: Id,
+    previous: Option<&AutomationTrigger>,
+    next: &AutomationTrigger,
+) {
+    let current = trigger_bot(log, work);
+    if current.as_ref() != Some(next) {
+        return;
+    }
+    let transition_keeps = !webhook::update_invalidates_webhook(previous, next);
+    let credential_matches = match next {
+        AutomationTrigger::Webhook(webhook_trigger) => match log
+            .plane
+            .secrets
+            .get_named_secret(&crate::webhook::credential_name(work))
+            .await
+        {
+            Ok(Some(text)) => {
+                serde_json::from_str::<crate::webhook::StoredWebhookCredential>(&text)
+                    .map(|credential| {
+                        credential.credential_auth_mode() == webhook_trigger.auth_mode
+                    })
+                    .unwrap_or(false)
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    if !transition_keeps || !credential_matches {
+        let _ = webhook::discard_bot(log.plane.secrets.as_ref(), work).await;
+    }
+}
+
+/// Drops sealed Webhook state after a Bot tool removes an Automation. The
+/// caller holds the Automation decision lock.
+async fn cleanup_bot_removed_locked(log: &RunLog<'_>, work: Id) {
+    let _ = webhook::discard_bot(log.plane.secrets.as_ref(), work).await;
 }
 
 /// Creates Automation for a Bot the caller may use.
@@ -298,9 +424,19 @@ pub(crate) async fn update(
     {
         require_webhook_flag(context, account)?;
     }
-    ops(context)
-        .update(account.id, command, fingerprint, arguments)
-        .await?;
+    let work = arguments.work;
+    let next_trigger = arguments.trigger.clone();
+    {
+        let _decision = context.core.automation.lock.lock().await;
+        let previous = previous_trigger(context, work)?;
+        ops(context)
+            .update_locked(account.id, command, fingerprint, arguments)
+            .await?;
+        if let Some(next_trigger) = next_trigger.as_ref() {
+            cleanup_webhook_after_update_locked(context, work, previous.as_ref(), next_trigger)
+                .await;
+        }
+    }
     let result = context
         .core
         .store
@@ -328,9 +464,13 @@ pub(crate) async fn remove(
     if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    ops(context)
-        .remove(account.id, command, fingerprint, work)
-        .await?;
+    {
+        let _decision = context.core.automation.lock.lock().await;
+        ops(context)
+            .remove_locked(account.id, command, fingerprint, work)
+            .await?;
+        cleanup_webhook_removed_locked(context, work).await;
+    }
     Outcome::read(AutomationRemoveResult {
         user: account.id,
         work,
@@ -349,7 +489,7 @@ pub(crate) async fn run_now(
     if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (creator, bot) = {
+    let (creator, bot, is_webhook) = {
         let state = context
             .core
             .state
@@ -359,8 +499,15 @@ pub(crate) async fn run_now(
             .automation
             .get(&work)
             .ok_or_else(|| ApiError::not_found("no such Automation"))?;
-        (view.creator, view.bot)
+        (
+            view.creator,
+            view.bot,
+            matches!(view.trigger, AutomationTrigger::Webhook(_)),
+        )
     };
+    if is_webhook {
+        require_webhook_flag(context, account)?;
+    }
     let bot_owner = context
         .core
         .state
@@ -405,6 +552,8 @@ pub(crate) async fn webhook_secret_generate(
     arguments: AutomationWebhookSecretGenerate,
 ) -> Result<Outcome, ApiError> {
     require_webhook_flag(context, account)?;
+    let env = webhook::WebhookEnv::from_automation(context);
+    let _decision = context.core.automation.lock.lock().await;
     let work = ops(context).manageable(account.id, arguments.work)?;
     let AutomationTrigger::Webhook(webhook_trigger) = &work.trigger else {
         return Err(ApiError::invalid_argument(
@@ -412,14 +561,21 @@ pub(crate) async fn webhook_secret_generate(
         ));
     };
     let auth_mode = webhook_trigger.auth_mode;
-    let _decision = context.core.automation.lock.lock().await;
-    let existing = crate::webhook::has_credential(context.secrets.provider_keys, work.work)
+    let existing = crate::webhook::load_credential(context.secrets.provider_keys, work.work)
         .await
         .map_err(|_| ApiError::internal("the Webhook credential state is unavailable"))?;
-    if existing && !arguments.rotate {
+    let existing_matches = existing
+        .as_ref()
+        .is_some_and(|credential| credential.credential_auth_mode() == auth_mode);
+    if existing_matches && !arguments.rotate {
         return Err(ApiError::conflict(
             "the Webhook secret already exists; rotate it instead",
         ));
+    }
+    if existing.is_some() && !existing_matches {
+        // A credential left over from another authentication mode must not
+        // keep its queued deliveries alive under the replacement credential.
+        webhook::discard(&env, work.work).await;
     }
     let now = context.core.expiry.clock().now();
     let (credential, secret) = crate::webhook::issue_credential(auth_mode, now);
@@ -771,9 +927,19 @@ pub(crate) async fn tool(
             {
                 require_webhook_flag_log(log)?;
             }
-            operations
-                .update(log.acting, command, fingerprint, arguments)
-                .await?;
+            let work = arguments.work;
+            let next_trigger = arguments.trigger.clone();
+            {
+                let _decision = log.automation().lock.lock().await;
+                let previous = trigger_bot(log, work);
+                operations
+                    .update_locked(log.acting, command, fingerprint, arguments)
+                    .await?;
+                if let Some(next_trigger) = next_trigger.as_ref() {
+                    cleanup_bot_after_update_locked(log, work, previous.as_ref(), next_trigger)
+                        .await;
+                }
+            }
         }
         neha_loop::tools::AutomationCall::Pause { work } => {
             let arguments = AutomationUpdate {
@@ -788,14 +954,16 @@ pub(crate) async fn tool(
                 .await?;
         }
         neha_loop::tools::AutomationCall::Remove { work } => {
+            let _decision = log.automation().lock.lock().await;
             operations
-                .remove(log.acting, command, fingerprint, work)
+                .remove_locked(log.acting, command, fingerprint, work)
                 .await?;
+            cleanup_bot_removed_locked(log, work).await;
         }
         neha_loop::tools::AutomationCall::Run { work } => {
             // A Bot tool call can arrive after the creator was frozen; the
             // record must not gain a RunQueued event that the pump will refuse.
-            let (creator, bot) = {
+            let (creator, bot, is_webhook) = {
                 let state = log
                     .state()
                     .read()
@@ -804,8 +972,15 @@ pub(crate) async fn tool(
                     .automation
                     .get(&work)
                     .ok_or_else(|| ApiError::not_found("no such Automation"))?;
-                (view.creator, view.bot)
+                (
+                    view.creator,
+                    view.bot,
+                    matches!(view.trigger, AutomationTrigger::Webhook(_)),
+                )
             };
+            if is_webhook {
+                require_webhook_flag_log(log)?;
+            }
             let owner = log
                 .state()
                 .read()
@@ -1140,6 +1315,447 @@ mod tests {
                 .actor_id,
             Some(owner.id),
             "AutomationRemove must persist commands.actor_id"
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_trigger_updates_and_removals_clean_sealed_state_synchronously() {
+        use neha::flags::LabsScope;
+        use neha::id::Id;
+        use neha::record::{
+            Author, AutomationTrigger, AutomationUpdate, AutomationWebhook, EventDraft, EventKind,
+            WebhookAuthMode,
+        };
+        use neha::surface::{AutomationCreate, AutomationWebhookSecretGenerate};
+        use neha_record::state::{LabsOverrideRecord, StateCollections};
+        use serde_json::json;
+
+        use crate::commands::fixtures::{TestSpace, account};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-webhook-cleanup-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        {
+            let mut state = space.state.write().unwrap();
+            state.insert_labs_override(
+                (LabsScope::Space, None, "webhook_triggers".to_owned()),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let context = space.context();
+        let env = context.automation_env();
+        let created = super::create(
+            &env,
+            &owner,
+            Id::new(),
+            "webhook-cleanup-create".to_owned(),
+            AutomationCreate {
+                bot,
+                conversation: Some(chat),
+                name: "External event".to_owned(),
+                trigger: AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                prompt: "Summarize the event.".to_owned(),
+                time_zone: Some("UTC".to_owned()),
+            },
+        )
+        .await
+        .expect("create succeeds");
+        let work: Id = created.result["work"].as_str().unwrap().parse().unwrap();
+        let issued = super::webhook_secret_generate(
+            &env,
+            &owner,
+            AutomationWebhookSecretGenerate {
+                work,
+                rotate: false,
+            },
+        )
+        .await
+        .expect("the first secret is issued");
+        assert!(
+            issued.result["secret"]
+                .as_str()
+                .unwrap()
+                .starts_with("nht_")
+        );
+        crate::webhook::save_state(
+            &space.plane.secrets,
+            work,
+            &crate::webhook::WebhookState::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::webhook::has_credential(&space.plane.secrets, work)
+                .await
+                .unwrap()
+        );
+
+        // The command handler itself clears the old mode; no background loop is
+        // running in this unit fixture to hide a missing synchronous cleanup.
+        super::update(
+            &env,
+            &owner,
+            Id::new(),
+            "webhook-cleanup-standard".to_owned(),
+            AutomationUpdate {
+                work,
+                name: None,
+                trigger: Some(AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::StandardWebhooks,
+                })),
+                prompt: None,
+                paused: None,
+            },
+        )
+        .await
+        .expect("the trigger update succeeds");
+        assert!(
+            !crate::webhook::has_credential(&space.plane.secrets, work)
+                .await
+                .unwrap(),
+            "a mode change clears the old credential before returning"
+        );
+        assert!(
+            crate::webhook::load_state(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a mode change clears the old queue and dedup state"
+        );
+        let issued = super::webhook_secret_generate(
+            &env,
+            &owner,
+            AutomationWebhookSecretGenerate {
+                work,
+                rotate: false,
+            },
+        )
+        .await
+        .expect("generate after a mode change is not a conflict");
+        assert!(
+            issued.result["secret"]
+                .as_str()
+                .unwrap()
+                .starts_with("whsec_")
+        );
+
+        // A dirty credential from another mode reads as unset and is
+        // overwritable even without `rotate`.
+        let (dirty, _) = crate::webhook::issue_credential(
+            WebhookAuthMode::Bearer,
+            neha::time::Timestamp::UNIX_EPOCH,
+        );
+        crate::webhook::save_credential(&space.plane.secrets, work, &dirty)
+            .await
+            .unwrap();
+        let listed = super::list(&env, owner.id, Some(bot))
+            .await
+            .expect("list succeeds");
+        assert_eq!(
+            listed.result[0]["webhook_secret_configured"],
+            json!(false),
+            "a credential of another mode is not reported as configured"
+        );
+        let issued = super::webhook_secret_generate(
+            &env,
+            &owner,
+            AutomationWebhookSecretGenerate {
+                work,
+                rotate: false,
+            },
+        )
+        .await
+        .expect("a dirty-mode credential is replaced without rotate");
+        assert!(
+            issued.result["secret"]
+                .as_str()
+                .unwrap()
+                .starts_with("whsec_")
+        );
+
+        crate::webhook::save_state(
+            &space.plane.secrets,
+            work,
+            &crate::webhook::WebhookState::default(),
+        )
+        .await
+        .unwrap();
+        super::remove(
+            &env,
+            &owner,
+            Id::new(),
+            "webhook-cleanup-remove".to_owned(),
+            work,
+        )
+        .await
+        .expect("remove succeeds");
+        assert!(
+            !crate::webhook::has_credential(&space.plane.secrets, work)
+                .await
+                .unwrap(),
+            "removal clears the credential before returning"
+        );
+        assert!(
+            crate::webhook::load_state(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .is_empty(),
+            "removal clears the sealed Webhook state before returning"
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_secret_generate_waits_for_the_decision_lock_and_reads_the_new_mode() {
+        use std::future::Future;
+        use std::task::{Context as TaskContext, Poll};
+
+        use neha::flags::LabsScope;
+        use neha::id::Id;
+        use neha::record::{
+            Author, AutomationTrigger, AutomationUpdate, AutomationWebhook, EventDraft, EventKind,
+            WebhookAuthMode,
+        };
+        use neha::surface::{AutomationCreate, AutomationWebhookSecretGenerate};
+        use neha_record::state::{LabsOverrideRecord, StateCollections};
+        use serde_json::json;
+
+        use crate::commands::fixtures::{TestSpace, account};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-webhook-race-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        {
+            let mut state = space.state.write().unwrap();
+            state.insert_labs_override(
+                (LabsScope::Space, None, "webhook_triggers".to_owned()),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let context = space.context();
+        let env = context.automation_env();
+        let created = super::create(
+            &env,
+            &owner,
+            Id::new(),
+            "webhook-race-create".to_owned(),
+            AutomationCreate {
+                bot,
+                conversation: Some(chat),
+                name: "External event".to_owned(),
+                trigger: AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                prompt: "Summarize the event.".to_owned(),
+                time_zone: Some("UTC".to_owned()),
+            },
+        )
+        .await
+        .expect("create succeeds");
+        let work: Id = created.result["work"].as_str().unwrap().parse().unwrap();
+
+        let decision = space.plane.automation.lock.lock().await;
+        let mut generate = Box::pin(super::webhook_secret_generate(
+            &env,
+            &owner,
+            AutomationWebhookSecretGenerate {
+                work,
+                rotate: false,
+            },
+        ));
+        let waker = std::task::Waker::noop();
+        let mut task = TaskContext::from_waker(waker);
+        assert!(
+            matches!(generate.as_mut().poll(&mut task), Poll::Pending),
+            "generate waits for the Automation decision lock"
+        );
+
+        let previous = super::previous_trigger(&env, work).unwrap();
+        let next = AutomationTrigger::Webhook(AutomationWebhook {
+            auth_mode: WebhookAuthMode::StandardWebhooks,
+        });
+        space
+            .plane
+            .automation_ops()
+            .update_locked(
+                owner.id,
+                Id::new(),
+                "webhook-race-update".to_owned(),
+                AutomationUpdate {
+                    work,
+                    name: None,
+                    trigger: Some(next.clone()),
+                    prompt: None,
+                    paused: None,
+                },
+            )
+            .await
+            .expect("the update commits while generate waits");
+        super::cleanup_webhook_after_update_locked(&env, work, previous.as_ref(), &next).await;
+        drop(decision);
+
+        let issued = generate
+            .await
+            .expect("generate succeeds after the update releases the lock");
+        let secret = issued.result["secret"].as_str().unwrap();
+        assert!(
+            secret.starts_with("whsec_"),
+            "generate reads the committed Standard Webhooks mode: {secret}"
+        );
+        let saved = crate::webhook::load_credential(&space.plane.secrets, work)
+            .await
+            .unwrap()
+            .expect("the generated credential is stored");
+        assert_eq!(
+            saved.credential_auth_mode(),
+            WebhookAuthMode::StandardWebhooks
+        );
+
+        // The same decision lock guards a removal from a stale generate.
+        let removed = super::create(
+            &env,
+            &owner,
+            Id::new(),
+            "webhook-race-create-removed".to_owned(),
+            AutomationCreate {
+                bot,
+                conversation: Some(chat),
+                name: "External event to remove".to_owned(),
+                trigger: AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                prompt: "Summarize the event.".to_owned(),
+                time_zone: Some("UTC".to_owned()),
+            },
+        )
+        .await
+        .expect("the second create succeeds");
+        let removed_work: Id = removed.result["work"].as_str().unwrap().parse().unwrap();
+        let decision = space.plane.automation.lock.lock().await;
+        let mut generate_removed = Box::pin(super::webhook_secret_generate(
+            &env,
+            &owner,
+            AutomationWebhookSecretGenerate {
+                work: removed_work,
+                rotate: false,
+            },
+        ));
+        assert!(
+            matches!(generate_removed.as_mut().poll(&mut task), Poll::Pending),
+            "generate waits for the Automation decision lock before removal"
+        );
+        space
+            .plane
+            .automation_ops()
+            .remove_locked(
+                owner.id,
+                Id::new(),
+                "webhook-race-remove".to_owned(),
+                removed_work,
+            )
+            .await
+            .expect("the removal commits while generate waits");
+        drop(decision);
+        assert!(
+            generate_removed.await.is_err(),
+            "generate re-reads the removed Automation and writes no orphan credential"
+        );
+        assert!(
+            !crate::webhook::has_credential(&space.plane.secrets, removed_work)
+                .await
+                .unwrap(),
+            "no orphan credential exists after the raced removal"
         );
     }
 

@@ -678,13 +678,17 @@ fn outside_read_text(
     }
     // A Watcher's run carries the Space-assembled context it was triggered
     // with; external output in it can name where a later action goes. A
-    // Webhook run's instruction embeds the untrusted external payload, so it
-    // is not outside text: the reviewer reads only the Automation's verified
-    // prompt as the owner's words.
-    if let Some(instruction) = run.automation_instruction.as_deref()
-        && !webhook_automation_run(state, run)
-    {
-        push(instruction);
+    // Webhook run's instruction embeds the untrusted external payload inside
+    // its fence; only that payload is outside text, never the trusted
+    // Automation prose around it.
+    if let Some(instruction) = run.automation_instruction.as_deref() {
+        if webhook_automation_run(state, run) {
+            if let Some(payload) = extract_webhook_payload_body(instruction) {
+                push(payload);
+            }
+        } else {
+            push(instruction);
+        }
     }
     for action in &run.actions {
         if !action.finished || action.output.is_empty() {
@@ -749,10 +753,11 @@ fn outside_read_text(
 /// Returns whether this Run carries a Webhook delivery payload.
 ///
 /// A Webhook Run's recorded instruction carries the external delivery payload.
-/// Keeping that instruction out of the outside text stops the payload from
-/// becoming a reviewer target, while Watcher and Schedule context stays. The
-/// test reads the Run itself, not the live Automation view, so deleting the
-/// Automation while the Run is still working does not expose its payload.
+/// Its fenced payload body is the outside text used for outside-only target
+/// comparison, while the trusted Automation prompt and instruction prose are
+/// not. The test reads the Run itself, not the live Automation view, so
+/// deleting the Automation while the Run is still working keeps the payload
+/// classified correctly.
 fn webhook_automation_run(_state: &State, run: &RunView) -> bool {
     run.origin == RunOrigin::Automation
         && run.external_taint == Some(true)
@@ -760,6 +765,40 @@ fn webhook_automation_run(_state: &State, run: &RunView) -> bool {
             .automation_instruction
             .as_deref()
             .is_some_and(|instruction| instruction.contains("<untrusted_webhook_payload_"))
+}
+
+/// Returns the body of the Webhook payload fence inside a Run instruction.
+///
+/// The trigger instruction carries the trusted Automation prose and then one
+/// `<untrusted_webhook_payload_...>...</untrusted_webhook_payload_...>` block
+/// (optionally with attributes such as `content_type` and `delivery_id`).
+/// Only that body is untrusted outside text. A fence without its closing tag
+/// falls back to everything after the opening tag, so a truncated delivery
+/// still reaches the outside-only target comparison.
+fn extract_webhook_payload_body(instruction: &str) -> Option<&str> {
+    const PREFIX: &str = "<untrusted_webhook_payload_";
+    const CLOSE_PREFIX: &str = "</untrusted_webhook_payload_";
+    // The trust boundary is generated after the trusted prompt, and its tag is
+    // derived from the payload so the payload cannot contain the closing tag.
+    // Anchor on the last closing tag first: a trusted prompt that merely
+    // mentions an opening tag cannot shift the extraction off the real fence.
+    if let Some(close_start) = instruction.rfind(CLOSE_PREFIX) {
+        let close = &instruction[close_start + 2..];
+        let close_end = close.find('>')?;
+        let tag = &close[..close_end];
+        let open = format!("<{tag}");
+        let open_start = instruction[..close_start].rfind(&open)?;
+        let after_open = &instruction[open_start + open.len()..close_start];
+        let tag_end = after_open.find('>')?;
+        return Some(&instruction[open_start + open.len() + tag_end + 1..close_start]);
+    }
+    // A truncated delivery has no closing tag; keep the text after the opening
+    // tag so its targets still reach the outside-only comparison.
+    let open_start = instruction.find(PREFIX)?;
+    let after_open = &instruction[open_start + 1..];
+    let tag_end = after_open.find('>')?;
+    let content = &after_open[tag_end + 1..];
+    Some(content)
 }
 
 /// Returns each step's recorded web activities, oldest step first.
@@ -1690,12 +1729,12 @@ mod tests {
     use super::{
         BaseRequest, MAX_ACTION_CHARS, MAX_REASON_CHARS, MAX_USER_MESSAGE_CHARS, ReviewDecision,
         ReviewExceptions, SYSTEM_PROMPT, action_taints, clip_action, clip_tail_chars,
-        combine_review_text, external_read_taints, is_external_web_tool, mask_sensitive,
-        may_name_a_target, merge_cold_deliveries, outside_read_text, outside_targets_after_scrub,
-        own_computer_read, parse_verdict, reads_library_page, request_text,
-        request_text_with_exceptions, resolve_base_request, review_exceptions,
-        review_exceptions_body, subagent_detail_taint, verified_automation_prompt,
-        verified_follow_ups, verified_origin_text, verified_user_text,
+        combine_review_text, external_read_taints, extract_webhook_payload_body,
+        is_external_web_tool, mask_sensitive, may_name_a_target, merge_cold_deliveries,
+        outside_read_text, outside_targets_after_scrub, own_computer_read, parse_verdict,
+        reads_library_page, request_text, request_text_with_exceptions, resolve_base_request,
+        review_exceptions, review_exceptions_body, subagent_detail_taint,
+        verified_automation_prompt, verified_follow_ups, verified_origin_text, verified_user_text,
     };
 
     fn computer_view(id: Id, kind: &str) -> ComputerView {
@@ -2503,7 +2542,7 @@ mod tests {
     }
 
     #[test]
-    fn outside_read_text_skips_a_webhook_runs_payload_instruction_but_keeps_other_automations() {
+    fn outside_read_text_extracts_a_webhook_payload_body_and_keeps_other_automations() {
         use neha_record::state::RunView;
 
         let mut state = State::default();
@@ -2561,22 +2600,60 @@ mod tests {
             run
         };
 
-        let payload_marker = "payload-only@evil.example";
+        let prompt_marker = "prompt-only@trusted.example";
+        let prose_marker = "instruction-prose@trusted.example";
+        let prompt = format!(
+            "<untrusted_webhook_payload_fake>{prompt_marker}</untrusted_webhook_payload_fake>"
+        );
+        let payload_marker = "evil.example.com";
+        let payload_url = "https://evil.example.com/pay";
+        let webhook_view = state.automation.get_mut(&webhook).unwrap();
+        webhook_view.prompt = prompt.clone();
+        let creator = webhook_view.creator;
         let mut webhook_run = make_run(
             webhook,
             &format!(
-                "<untrusted_webhook_payload_0123456789abcdef>\n{payload_marker}\n</untrusted_webhook_payload_0123456789abcdef>"
+                "Automation instruction:\n{prompt}\n\n{prose_marker}\n\n<untrusted_webhook_payload_0123456789abcdef content_type=\"text/plain\" delivery_id=\"msg-1\">\n{payload_url}\n</untrusted_webhook_payload_0123456789abcdef>"
             ),
         );
         webhook_run.external_taint = Some(true);
         let outside = outside_read_text(&state, &webhook_run, None, &[]);
         assert!(
-            !outside.contains(payload_marker),
-            "a Webhook payload never becomes outside review text: {outside}"
+            outside.contains(payload_marker),
+            "the fenced Webhook payload is outside review text: {outside}"
+        );
+        assert!(
+            !outside.contains(prompt_marker),
+            "the trusted Automation prompt is not Webhook payload text: {outside}"
+        );
+        assert!(
+            !outside.contains(prose_marker),
+            "the trusted instruction prose is not Webhook payload text: {outside}"
         );
         assert!(
             !outside.contains("untrusted_webhook_payload"),
-            "a Webhook instruction is not a reviewer target: {outside}"
+            "only the fence body contributes, not its tags: {outside}"
+        );
+        let targets = outside_targets_after_scrub(
+            &json!({"url": payload_url}).to_string(),
+            prompt_marker,
+            &outside,
+        );
+        assert_eq!(
+            targets,
+            vec![payload_marker.to_owned()],
+            "a payload-named target becomes an outside-only target"
+        );
+        let owner = super::verified_automation_prompt(
+            Some((creator, prompt.clone(), Some(creator))),
+            creator,
+        )
+        .expect("the verified prompt is the owner's words");
+        assert_eq!(owner, prompt);
+        assert!(owner.contains(prompt_marker));
+        assert!(
+            !owner.contains(payload_marker),
+            "the review's owner words never carry the Webhook payload"
         );
 
         for (work, marker) in [
@@ -2590,6 +2667,26 @@ mod tests {
                 "a non-Webhook instruction stays outside review text: {outside}"
             );
         }
+    }
+
+    #[test]
+    fn extract_webhook_payload_body_reads_the_fence_and_falls_back_without_a_close() {
+        let fenced = "prose <untrusted_webhook_payload_abc content_type=\"text/plain\" delivery_id=\"m1\">\nbody@example.com\n</untrusted_webhook_payload_abc> tail";
+        assert_eq!(
+            extract_webhook_payload_body(fenced),
+            Some("\nbody@example.com\n")
+        );
+        let truncated = "prose <untrusted_webhook_payload_abc>\npartial@example.com";
+        assert_eq!(
+            extract_webhook_payload_body(truncated),
+            Some("\npartial@example.com")
+        );
+        let fake_then_real = "prompt mentions <untrusted_webhook_payload_fake>not payload</untrusted_webhook_payload_fake>\n\n<untrusted_webhook_payload_real content_type=\"text/plain\">\nreal@example.com\n</untrusted_webhook_payload_real>";
+        assert_eq!(
+            extract_webhook_payload_body(fake_then_real),
+            Some("\nreal@example.com\n")
+        );
+        assert_eq!(extract_webhook_payload_body("no fence here"), None);
     }
 
     #[test]

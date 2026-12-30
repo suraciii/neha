@@ -714,18 +714,33 @@ async fn cleanup_removed_webhooks(plane: &Arc<CommandPlane>, event: &Event) {
             let Ok(update) = serde_json::from_value::<AutomationUpdate>(event.data.clone()) else {
                 return;
             };
-            let Some(trigger) = update.trigger.as_ref() else {
+            if update.trigger.is_none() {
+                return;
+            }
+            let current = plane
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.automation.get(&update.work).cloned());
+            let Some(current) = current else {
                 return;
             };
-            match trigger {
+            // Only the event that produced the current Automation view may
+            // clean up. A delayed update event whose trigger was superseded
+            // (including a round trip back to the same mode) must not delete
+            // the newer credential or queue.
+            if current.seq != event.seq {
+                return;
+            }
+            match &current.trigger {
                 AutomationTrigger::Webhook(webhook) => {
-                    let credential = crate::webhook::load_credential(env.secrets, update.work)
+                    let matches = crate::webhook::load_credential(env.secrets, update.work)
                         .await
                         .ok()
-                        .flatten();
-                    let matches = credential.as_ref().is_some_and(|credential| {
-                        credential.credential_auth_mode() == webhook.auth_mode
-                    });
+                        .flatten()
+                        .is_some_and(|credential| {
+                            credential.credential_auth_mode() == webhook.auth_mode
+                        });
                     if !matches {
                         crate::commands::webhook::discard(&env, update.work).await;
                     }
@@ -1041,6 +1056,182 @@ mod tests {
             .expect("the test record applies");
         }
         state
+    }
+
+    #[tokio::test]
+    async fn a_stale_trigger_event_does_not_discard_newer_webhook_state() {
+        use neha::flags::LabsScope;
+        use neha::record::{
+            AutomationTrigger, AutomationUpdate, AutomationWebhook, WebhookAuthMode,
+        };
+        use neha::seq::Seq;
+        use neha_record::state::{LabsOverrideRecord, StateCollections};
+
+        use crate::commands::fixtures::{TestSpace, account};
+        use crate::webhook::{QueuedDelivery, WebhookState};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "webhook-loop-cleanup-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        serde_json::json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        {
+            let mut state = space.state.write().unwrap();
+            state.insert_labs_override(
+                (LabsScope::Space, None, "webhook_triggers".to_owned()),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let ops = space.plane.automation_ops();
+        let work = ops
+            .create(
+                Id::new(),
+                "webhook-loop-create".to_owned(),
+                bot,
+                chat,
+                owner.id,
+                "External event".to_owned(),
+                AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::Bearer,
+                }),
+                "Summarize the event.".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap()
+            .work;
+        let (credential, _) =
+            crate::webhook::issue_credential(WebhookAuthMode::Bearer, Timestamp::UNIX_EPOCH);
+        crate::webhook::save_credential(&space.plane.secrets, work, &credential)
+            .await
+            .unwrap();
+        let mut state = WebhookState::default();
+        assert!(state.enqueue(QueuedDelivery {
+            scheduled_at: Timestamp::UNIX_EPOCH,
+            firing_id: Id::new(),
+            payload: Some("queued".to_owned()),
+            content_type: Some("text/plain".to_owned()),
+            delivery_id: None,
+            accepted_at: Timestamp::UNIX_EPOCH,
+        }));
+        crate::webhook::save_state(&space.plane.secrets, work, &state)
+            .await
+            .unwrap();
+
+        let stale = event(
+            EventKind::AutomationUpdated,
+            Author::Bot(bot),
+            Some(owner.id),
+            serde_json::to_value(AutomationUpdate {
+                work,
+                name: None,
+                trigger: Some(AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::StandardWebhooks,
+                })),
+                prompt: None,
+                paused: None,
+            })
+            .unwrap(),
+            1,
+        );
+        cleanup_removed_webhooks(&space.plane, &stale).await;
+        assert!(
+            crate::webhook::load_credential(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .is_some(),
+            "a delayed update event must not delete the newer credential"
+        );
+        assert!(
+            !crate::webhook::load_state(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a delayed update event must not delete the newer queue"
+        );
+
+        {
+            let mut state = space.state.write().unwrap();
+            let view = state.automation.get_mut(&work).unwrap();
+            view.trigger = AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::StandardWebhooks,
+            });
+            view.seq = Seq::from_i64(100).unwrap();
+        }
+        let current = event(
+            EventKind::AutomationUpdated,
+            Author::Bot(bot),
+            Some(owner.id),
+            serde_json::to_value(AutomationUpdate {
+                work,
+                name: None,
+                trigger: Some(AutomationTrigger::Webhook(AutomationWebhook {
+                    auth_mode: WebhookAuthMode::StandardWebhooks,
+                })),
+                prompt: None,
+                paused: None,
+            })
+            .unwrap(),
+            100,
+        );
+        cleanup_removed_webhooks(&space.plane, &current).await;
+        assert!(
+            crate::webhook::load_credential(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .is_none(),
+            "the current trigger still clears a mismatched credential"
+        );
+        assert!(
+            crate::webhook::load_state(&space.plane.secrets, work)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the current trigger still clears its queue"
+        );
     }
 
     #[test]

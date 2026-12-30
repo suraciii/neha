@@ -7,8 +7,10 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, RETRY_AFTER, SET_COOKIE};
+use axum::http::header::{
+    ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, RETRY_AFTER, SET_COOKIE,
+};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use serde_json::{Value, json};
@@ -21,12 +23,22 @@ use super::SpaceServer;
 /// Receives one external webhook delivery for an Automation.
 pub(super) async fn trigger(
     State(server): State<Arc<SpaceServer>>,
-    Path(automation_id): Path<String>,
+    Path(rest): Path<String>,
     request: Request,
 ) -> Response {
-    let Some(work) = automation_id.parse::<Id>().ok() else {
+    let Some(work) = rest.parse::<Id>().ok() else {
         return not_found();
     };
+    if request.method() != Method::POST {
+        let mut response = json_status(
+            StatusCode::METHOD_NOT_ALLOWED,
+            json!({"error": "method_not_allowed"}),
+        );
+        response
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("POST"));
+        return response;
+    }
     let env = webhook::WebhookEnv::from_plane(&server.plane);
     if webhook::lookup(&env, work).is_err() {
         return not_found();

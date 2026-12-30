@@ -762,6 +762,7 @@ impl Secrets {
     }
 
     /// Returns whether one named auxiliary secret is stored, without opening it.
+    #[cfg(test)]
     pub(crate) async fn has_named_secret(&self, name: &str) -> Result<bool, SecretsError> {
         Ok(self.store.secret(name).await?.is_some())
     }
