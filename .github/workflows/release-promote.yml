@@ -1,0 +1,396 @@
+name: Promote Draft Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing verified Draft Stable or Beta tag (vYYYY.M.N or vYYYY.M.N-beta.K) to publish
+        required: true
+        type: string
+      notify_deploy:
+        description: Dispatch neha-release-published to the configured deployment repository
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  # Share the same concurrency group as release.yml so promotion and release
+  # runs can never race on channel tag comparisons or the same draft release.
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote verified draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+    steps:
+      - name: Resolve and validate the release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - "$INPUT_TAG" <<'PY'
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          pattern = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?"
+          if re.fullmatch(pattern, tag) is None:
+              raise SystemExit(
+                  f"invalid release tag {tag!r}; use vYYYY.M.N or vYYYY.M.N-beta.K"
+              )
+          PY
+          echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Record the validated commit
+        id: commit
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "build_id=${sha:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tagged commit is on main or its release branch and passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          # Derive the matching release branch strictly from the already-validated
+          # tag before executing any Python code from the checked-out commit.
+          tag_version="${TAG#v}"
+          release_branch="release/${tag_version%%-beta.*}"
+          matched_branches=()
+          main_status="$(gh api "repos/$GH_REPO/compare/refs/heads/main...$COMMIT_SHA" --jq '.status')"
+          if [ "$main_status" = "identical" ] || [ "$main_status" = "behind" ]; then
+            matched_branches+=("main")
+          fi
+          release_status="not found"
+          if rel_out="$(gh api "repos/$GH_REPO/compare/refs/heads/${release_branch}...$COMMIT_SHA" --jq '.status' 2>"$RUNNER_TEMP/release-compare.err")"; then
+            release_status="$rel_out"
+            if [ "$release_status" = "identical" ] || [ "$release_status" = "behind" ]; then
+              matched_branches+=("$release_branch")
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/release-compare.err"; then
+            cat "$RUNNER_TEMP/release-compare.err" >&2
+            exit 1
+          fi
+          if [ "${#matched_branches[@]}" -eq 0 ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) is not on main (status: $main_status) or $release_branch (status: $release_status). Promote releases only from main or $release_branch."
+            exit 1
+          fi
+          verified_branch=""
+          for candidate in "${matched_branches[@]}"; do
+            all_passed=true
+            for workflow in ci.yml cross-platform.yml; do
+              passed="$(gh run list --repo "$GH_REPO" --branch "$candidate" --workflow "$workflow" --commit "$COMMIT_SHA" \
+                --status completed --json conclusion,event \
+                --jq '[.[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch"))] | length')"
+              if [ "${passed:-0}" -lt 1 ]; then
+                all_passed=false
+                break
+              fi
+            done
+            if [ "$all_passed" = "true" ]; then
+              verified_branch="$candidate"
+              break
+            fi
+          done
+          if [ -z "$verified_branch" ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) has no passing push/dispatch ci.yml and cross-platform.yml runs on any matching branch (${matched_branches[*]})."
+            exit 1
+          fi
+          echo "verified $TAG ($COMMIT_SHA) is on $verified_branch and passed ci.yml and cross-platform.yml"
+
+      - name: Validate the workspace version
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/android_release.py version \
+            --tag "$TAG" \
+            --cargo Cargo.toml \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Build the release manifest verifier
+        run: cargo build --locked --release -p neha-crypto --bin neha-release-manifest
+
+      - name: Verify the draft release, all 23 assets, and the signed manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          BUILD_ID: ${{ steps.commit.outputs.build_id }}
+        run: |
+          set -euo pipefail
+          manifest_dir="$RUNNER_TEMP/promote-manifest"
+          rm -rf "$manifest_dir"
+          mkdir -p "$manifest_dir"
+          gh release download "$TAG" \
+            --repo "$GH_REPO" \
+            --pattern "manifest.json" \
+            --pattern "manifest.json.sig" \
+            --dir "$manifest_dir"
+          # Verify against the compiled-in OFFICIAL_RELEASE_PUBKEY; no signing
+          # key secret is needed or mounted in this promotion workflow.
+          target/release/neha-release-manifest verify \
+            "$manifest_dir/manifest.json" \
+            "$manifest_dir/manifest.json.sig"
+
+          gh release view "$TAG" --repo "$GH_REPO" \
+            --json isDraft,isPrerelease,body,assets > "$RUNNER_TEMP/neha-release.json"
+          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" "$BUILD_ID" "$manifest_dir/manifest.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              release = json.load(source)
+          tag, version, prerelease, build_id, manifest_path = sys.argv[2:]
+          expected_prerelease = prerelease == "true"
+          if not release["isDraft"]:
+              raise SystemExit(f"release {tag} is not a draft; refusing to re-promote an already published release")
+          if release["isPrerelease"] != expected_prerelease:
+              raise SystemExit(
+                  f"release {tag} isPrerelease={release['isPrerelease']}, "
+                  f"but the tag is {prerelease}"
+              )
+          expected = {
+              f"Neha-Setup-{version}.exe",
+              f"Neha-Setup-{version}.exe.blockmap",
+              "latest.yml",
+              f"Neha-{version}-mac-arm64.dmg",
+              f"Neha-{version}-mac-arm64.zip",
+              f"Neha-{version}-mac-arm64.zip.blockmap",
+              "latest-mac.yml",
+              f"Neha-{version}-release.apk",
+              "android-latest.json",
+              f"neha-v{version}-linux-x86_64.tar.gz",
+              f"neha-v{version}-linux-x86_64.tar.gz.sha256",
+              f"neha-v{version}-linux-aarch64.tar.gz",
+              f"neha-v{version}-linux-aarch64.tar.gz.sha256",
+              f"neha-v{version}-darwin-arm64.tar.gz",
+              f"neha-v{version}-darwin-arm64.tar.gz.sha256",
+              f"neha-v{version}-windows-x86_64.tar.gz",
+              f"neha-v{version}-windows-x86_64.tar.gz.sha256",
+              f"neha-relay-v{version}-linux-x86_64.tar.gz",
+              f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
+              f"neha-relay-v{version}-linux-aarch64.tar.gz",
+              f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
+              "manifest.json",
+              "manifest.json.sig",
+          }
+          assets = {asset["name"]: asset for asset in release["assets"]}
+          missing = sorted(expected - set(assets))
+          unexpected = sorted(set(assets) - expected)
+          if missing or unexpected:
+              raise SystemExit(
+                  f"release assets differ from the contract: missing={missing}, unexpected={unexpected}"
+              )
+          unavailable = sorted(
+              name
+              for name in expected
+              if assets[name].get("state") != "uploaded" or assets[name].get("size", 0) <= 0
+          )
+          if unavailable:
+              raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
+          with open(manifest_path, encoding="utf-8") as source:
+              manifest = json.load(source)
+          if manifest.get("version") != version or manifest.get("build_id") != build_id:
+              raise SystemExit(
+                  f"manifest.json identity mismatch: expected version={version!r} build_id={build_id!r}, "
+                  f"got version={manifest.get('version')!r} build_id={manifest.get('build_id')!r}"
+              )
+          for key in (
+              "x86_64-unknown-linux-gnu/cli",
+              "aarch64-unknown-linux-gnu/cli",
+              "aarch64-apple-darwin/cli",
+              "x86_64-pc-windows-msvc/cli",
+              "desktop/latest.yml",
+              f"desktop/Neha-Setup-{version}.exe",
+              f"desktop/Neha-Setup-{version}.exe.blockmap",
+              "desktop/latest-mac.yml",
+              f"desktop/Neha-{version}-mac-arm64.zip",
+              f"desktop/Neha-{version}-mac-arm64.zip.blockmap",
+              "client/macos-arm64",
+              "client/android",
+          ):
+              if key not in manifest.get("artifacts", {}):
+                  raise SystemExit(f"manifest.json is missing the {key} artifact")
+          body = release.get("body") or ""
+          if expected_prerelease and "neha deployment backup" not in body:
+              raise SystemExit(
+                  "a Beta release needs the preview backup warning and neha deployment backup command"
+              )
+          if not body.strip():
+              raise SystemExit(f"release {tag} has no release notes")
+          print(f"verified {len(expected)} assets, signed manifest, and release notes for {tag}")
+          PY
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Verify every immutable multi-architecture GHCR manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - "$VERSION" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          sys.path.insert(0, "deploy")
+          from smoke_nightly_containers import IMAGES, manifest_contains_platform
+
+          version = sys.argv[1]
+          required_platforms = ("linux/amd64", "linux/arm64")
+          for image in IMAGES:
+              ref = f"ghcr.io/suraciii/{image}:{version}"
+              raw = subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"],
+                  text=True,
+              )
+              manifest = json.loads(raw)
+              for platform in required_platforms:
+                  if not manifest_contains_platform(
+                      manifest,
+                      platform,
+                      allow_single_manifest=False,
+                  ):
+                      raise SystemExit(f"{ref}: multi-architecture manifest index lacks {platform}")
+          print(f"verified {len(IMAGES)} multi-architecture GHCR manifests for {version}")
+          PY
+
+      - name: Resolve release channel flags
+        id: channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name')"
+          if [ "$PRERELEASE" = "true" ]; then
+            beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+            latest="false"
+          else
+            latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+            beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "beta=$beta" >> "$GITHUB_OUTPUT"
+          echo "release $TAG channel flags: latest=$latest beta=$beta"
+
+      - name: Promote GHCR container channel tags
+        if: steps.channels.outputs.latest == 'true' || steps.channels.outputs.beta == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAGS_LATEST: ${{ steps.channels.outputs.latest }}
+          TAGS_BETA: ${{ steps.channels.outputs.beta }}
+        run: |
+          set -euo pipefail
+          for image in neha-worker neha-worker-bin neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+            args=()
+            tags=()
+            if [ "$TAGS_LATEST" = "true" ]; then
+              args+=(-t "ghcr.io/suraciii/${image}:latest")
+              tags+=(latest)
+            fi
+            if [ "$TAGS_BETA" = "true" ]; then
+              args+=(-t "ghcr.io/suraciii/${image}:beta")
+              tags+=(beta)
+            fi
+            docker buildx imagetools create "${args[@]}" "ghcr.io/suraciii/${image}:${VERSION}"
+            for channel_tag in "${tags[@]}"; do
+              docker manifest inspect "ghcr.io/suraciii/${image}:${channel_tag}" > /dev/null
+            done
+          done
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          LATEST: ${{ steps.channels.outputs.latest }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" \
+            --repo "$GH_REPO" \
+            --draft=false \
+            --prerelease="$PRERELEASE" \
+            --latest="$LATEST"
+          draft="$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft --jq '.isDraft')"
+          published_prerelease="$(gh release view "$TAG" --repo "$GH_REPO" --json isPrerelease --jq '.isPrerelease')"
+          test "$draft" = "false"
+          test "$published_prerelease" = "$PRERELEASE"
+
+      - name: Notify optional deployment repository
+        if: inputs.notify_deploy && vars.DEPLOY_DISPATCH_REPO != ''
+        continue-on-error: true
+        env:
+          DISPATCH_REPO: ${{ vars.DEPLOY_DISPATCH_REPO }}
+          DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          LATEST: ${{ steps.channels.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "DEPLOY_DISPATCH_TOKEN is not configured; skipping deployment dispatch."
+            exit 0
+          fi
+          GH_TOKEN="$DISPATCH_TOKEN" gh api -X POST "repos/${DISPATCH_REPO}/dispatches" \
+            -f event_type=neha-release-published \
+            -f "client_payload[tag]=${TAG}" \
+            -f "client_payload[image_tag]=${VERSION}" \
+            -F "client_payload[prerelease]=${PRERELEASE}" \
+            -F "client_payload[latest]=${LATEST}"
+
+      - name: Summarize promoted release
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ steps.channels.outputs.latest }}
+          BETA: ${{ steps.channels.outputs.beta }}
+          NOTIFY_DEPLOY: ${{ inputs.notify_deploy }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release promoted: $TAG"
+            echo ""
+            echo "- Version: \`$VERSION\`"
+            echo "- Channel flags: \`latest=$LATEST\`, \`beta=$BETA\`"
+            echo "- Deployment dispatch requested: \`$NOTIFY_DEPLOY\`"
+          } >> "$GITHUB_STEP_SUMMARY"

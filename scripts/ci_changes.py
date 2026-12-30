@@ -60,6 +60,7 @@ FULL_CI_FILES = {
 WORKFLOW_ONLY_FILES = {
     ".github/dependabot.yml",
     ".github/workflows/nightly.yml",
+    ".github/workflows/release-promote.yml",
     ".github/workflows/release.yml",
     ".github/workflows/stable-canary.yml",
     ".github/zizmor.yml",

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing Stable or Beta tag whose draft release to rebuild
+        description: Stable or Beta tag (vYYYY.M.N or vYYYY.M.N-beta.K) to cut from this branch or rebuild
         required: true
         type: string
       keep_draft:
@@ -46,6 +46,9 @@ jobs:
       - name: Resolve the release tag
         id: tag
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_KEEP_DRAFT: ${{ inputs.keep_draft }}
@@ -74,12 +77,29 @@ jobs:
                   f"invalid release tag {tag!r}; use vYYYY.M.N or vYYYY.M.N-beta.K"
               )
           PY
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null 2>"$RUNNER_TEMP/tag-ref.err"; then
+              checkout_ref="refs/tags/$tag"
+              create_tag="false"
+            elif grep -q "HTTP 404" "$RUNNER_TEMP/tag-ref.err"; then
+              checkout_ref="$GITHUB_SHA"
+              create_tag="true"
+            else
+              cat "$RUNNER_TEMP/tag-ref.err" >&2
+              exit 1
+            fi
+          else
+            checkout_ref="refs/tags/$tag"
+            create_tag="false"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "keep_draft=$keep_draft" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=$checkout_ref" >> "$GITHUB_OUTPUT"
+          echo "create_tag=$create_tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          ref: ${{ steps.tag.outputs.checkout_ref }}
           persist-credentials: false
 
       - name: Record the validated commit
@@ -154,6 +174,32 @@ jobs:
             --tag "$TAG" \
             --cargo Cargo.toml \
             --github-output "$GITHUB_OUTPUT"
+
+      - name: Create annotated release tag when missing
+        if: steps.tag.outputs.create_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          # Created via GITHUB_TOKEN so GitHub Actions does not fire a second
+          # `on: push: tags` release run when staging a draft with keep_draft=true.
+          tag_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          tag_obj_sha="$(gh api -X POST "repos/$GH_REPO/git/tags" \
+            -f "tag=$TAG" \
+            -f "message=Release $TAG" \
+            -f "object=$COMMIT_SHA" \
+            -f "type=commit" \
+            -f "tagger[name]=github-actions[bot]" \
+            -f "tagger[email]=41898282+github-actions[bot]@users.noreply.github.com" \
+            -f "tagger[date]=$tag_date" \
+            --jq '.sha')"
+          gh api -X POST "repos/$GH_REPO/git/refs" \
+            -f "ref=refs/tags/$TAG" \
+            -f "sha=$tag_obj_sha" > /dev/null
+          echo "created annotated tag $TAG at $COMMIT_SHA"
 
       - name: Create or update the draft release
         env:
