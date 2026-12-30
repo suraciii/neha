@@ -379,7 +379,13 @@ pub(crate) async fn snapshot(
     let delivery = delivery_candidate(task, &chain, batch);
     let undelivered = undelivered_results(store, state, &chain, batch).await?;
     let active_background = active_background_processes(store, task, &chain).await?;
-    let expired_wait = claim_expired_waits(store, state, &chain).await?;
+    // Only a succeeded binding can settle into an expired-wait `blocked`; other
+    // statuses never read this fact, so skip the three projection reads.
+    let expired_wait = if bound == Some(RunStatus::Succeeded) {
+        claim_expired_waits(store, state, &chain).await?
+    } else {
+        false
+    };
     let honest_writable = store.task_status_honesty_writable().await?;
     let process_wake = {
         let state = state.read().map_err(|_| {
@@ -793,7 +799,7 @@ fn bound_change(
     reason: Option<String>,
     source: Option<TaskTransitionSource>,
 ) -> Result<EventDraft, neha_record_sql::store::StoreError> {
-    let bound = is_bound(state);
+    let bound = is_bound(state) && run.is_some();
     let data = serde_json::to_value(TaskStateChanged {
         task: task.task,
         state,
@@ -1011,6 +1017,9 @@ mod tests {
         let mut state = State::default();
         let binding = run(1, RunOrigin::BoardTask, None, false);
         let task = task(&binding, TaskState::Claimed);
+        let binding_id = binding.id;
+        let binding_bot = binding.bot;
+        let binding_acting = binding.acting;
         state.runs.insert(binding.id, binding);
         let snapshot = Snapshot {
             chain: state.task_chain(&task),
@@ -1038,6 +1047,94 @@ mod tests {
         assert_eq!(value["state"], "blocked");
         assert_eq!(value["source"], "runtime");
         assert!(value.get("run").is_none());
+        assert!(
+            value.get("bot").is_none(),
+            "an unbound blocked Task names no Bot: {value}"
+        );
+        // The draft really applies to a replayed record and settles unbound.
+        let owner = binding_acting;
+        let bot = binding_bot;
+        let group = task.group;
+        let thread = task.thread;
+        let mut replay = neha_record::state::ReplayState::default();
+        let mut apply = |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| {
+            replay
+                .apply(&neha::record::Event {
+                    seq: Seq::from_i64(seq).unwrap(),
+                    kind,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author,
+                    acting: None,
+                    command: None,
+                    data,
+                })
+                .unwrap();
+        };
+        apply(
+            1,
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+        );
+        apply(
+            2,
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Launch"}),
+        );
+        apply(
+            3,
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": thread, "chat": group, "text": "root"}),
+        );
+        apply(
+            4,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "task": task.task,
+                "group": group,
+                "root_message": thread,
+                "owner": owner,
+                "state": "ready",
+            }),
+        );
+        apply(
+            5,
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            serde_json::json!({
+                "task": task.task,
+                "state": "claimed",
+                "run": binding_id,
+                "bot": bot,
+                "by": owner,
+            }),
+        );
+        replay
+            .apply(&neha::record::Event {
+                seq: Seq::from_i64(6).unwrap(),
+                kind: drafts[0].kind,
+                version: drafts[0].version,
+                at: Timestamp::UNIX_EPOCH,
+                author: drafts[0].author,
+                acting: drafts[0].acting,
+                command: None,
+                data: drafts[0].data.clone(),
+            })
+            .expect("the expired-wait settlement applies to the record");
+        let settled = replay.task(task.task).expect("the Task exists");
+        assert_eq!(settled.state, TaskState::Blocked);
+        assert_eq!(settled.active_run, None);
+        assert_eq!(settled.claimed_by, None);
+        assert_eq!(settled.state_reason.as_deref(), Some(EXPIRED_WAIT_REASON));
+        let last = settled.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.from, Some(TaskState::Claimed));
+        assert_eq!(last.to, TaskState::Blocked);
+        assert_eq!(last.source, TaskTransitionSource::Runtime);
+        assert_eq!(last.actor, None);
         // During a rolling upgrade (schema 80 readers) the continuation waits.
         assert!(
             steps(&Snapshot {

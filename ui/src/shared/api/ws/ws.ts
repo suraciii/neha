@@ -198,6 +198,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "task_show",
   "task_cancel",
   "task_reopen",
+  "task_complete",
   "board_create",
   "board_grant_set",
   "board_grant_revoke",

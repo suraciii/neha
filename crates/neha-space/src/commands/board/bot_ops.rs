@@ -951,7 +951,7 @@ pub(crate) async fn set_state_from_bot(
     ) {
         target
     } else {
-        if matches!(view.state, TaskState::Claimed | TaskState::Blocked) {
+        if crate::board::is_bound_task(&view) {
             return Err(ApiError::invalid_argument(
                 "use task_release to return an active claimed Task to ready",
             ));
@@ -1282,13 +1282,15 @@ pub(crate) async fn settle_from_bot(
 
 /// Explicitly completes a Task from a Bot tool.
 ///
-/// The gate runs before any write: an active Subagent, an undelivered child
-/// result, an unanswered wait, or a running `notify_on_exit` background
-/// process refuses the call. A bound claim the calling Run owns ends its child
-/// lanes except the caller's own turn, exactly as a release does.
+/// The gate runs inside the Group lock and the Bot's Run gate: an active
+/// Subagent, an undelivered child result, an unanswered wait, or a running
+/// `notify_on_exit` background process refuses the call. A bound claim the
+/// calling Run owns ends its child lanes except the caller's own turn, exactly
+/// as a release does.
 pub(crate) async fn complete_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
+    group: Id,
     task_id: Id,
     summary: Option<String>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
@@ -1302,9 +1304,34 @@ pub(crate) async fn complete_from_bot(
     let BoardRun { bot, run, acting } = run;
     let summary = tasks::normalize_optional_reason(summary)?;
     tasks::require_task_status_honesty_writable(store).await?;
+    let _group_lock = groups.lock_many(&[group]).await;
+    let gate = runs.gate(bot).await;
+    let live = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active())
+    };
+    if !live {
+        return Err(ApiError::conflict("the Run already ended"));
+    }
     let view = load_task(store, task_id).await?;
-    if view.owner != acting {
-        return Err(ApiError::forbidden("the Task belongs to another User"));
+    if view.group != group {
+        return Err(ApiError::not_found("no such Task in this Group or Board"));
+    }
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        require_bot_can_post(&state, group, bot, acting)?;
+        let allowed = acting == view.owner
+            || state
+                .container_role(group, acting)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager completes it",
+            ));
+        }
     }
     if view.state == TaskState::Canceled {
         return Err(ApiError::invalid_argument(
@@ -1317,28 +1344,13 @@ pub(crate) async fn complete_from_bot(
             Vec::new(),
         ));
     }
-    {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let live = state
-            .runs
-            .get(&run)
-            .is_some_and(|run| run.status.is_active());
-        if !live {
-            return Err(ApiError::conflict("the Run already ended"));
-        }
-        require_bot_can_post(&state, view.group, bot, acting)?;
-        let allowed = acting == view.owner
-            || state
-                .container_role(view.group, acting)
-                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
-        if !allowed {
-            return Err(ApiError::forbidden(
-                "only the Task owner or a Group manager completes it",
-            ));
-        }
+    if view.active_run.is_some() && view.active_run != Some(run) {
+        return Err(ApiError::conflict("another active Run owns this Task"));
     }
-    // Hard gate: reuse the claim snapshot plus the Thread's own work when the
-    // Task is unbound or bound to another Run.
+    // Hard gate: reuse the claim snapshot plus the Thread's own work. An
+    // unbound `in_progress` Task has an empty claim chain, so its snapshot
+    // reports no children and no undelivered results; the Thread checks below
+    // close that blind spot for both bound and unbound Tasks.
     let snapshot = crate::board::snapshot(
         store.backend(),
         state,
@@ -1348,19 +1360,106 @@ pub(crate) async fn complete_from_bot(
     )
     .await
     .map_err(store_error)?;
-    let subagents = {
+    let (subagents, waiting_ids) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let subagents = state
             .runs
             .values()
             .filter(|run| {
                 run.chat == view.group
-                    && run.thread_id == Some(view.thread)
+                    && run.thread_id.unwrap_or(run.message) == view.thread
                     && run.subagent.is_some()
                     && run.status.is_active()
             })
+            .count();
+        let waiting: Vec<Id> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == view.group
+                    && run.thread_id.unwrap_or(run.message) == view.thread
+                    && run.status == neha::record::RunStatus::Waiting
+            })
+            .map(|run| run.id)
+            .collect();
+        (subagents, waiting)
+    };
+    let (approvals, vault_requests) = if waiting_ids.is_empty() {
+        (HashMap::new(), HashMap::new())
+    } else {
+        let reader = store.backend().reader();
+        let approvals = reader
+            .latest_approvals_for_runs(&waiting_ids)
+            .await
+            .map_err(store_error)?;
+        let requests = reader
+            .vault_requests_for_runs(&waiting_ids)
+            .await
+            .map_err(store_error)?;
+        let mut by_id = HashMap::new();
+        for request in requests {
+            by_id.insert(request.request, request);
+        }
+        (approvals, by_id)
+    };
+    let pending_waits = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .values()
+            .filter(|run| waiting_ids.contains(&run.id))
+            .filter(|run| {
+                if let Some(wait) = &run.waiting {
+                    match (wait.reason, wait.answer) {
+                        (
+                            neha::record::RunWaitReason::ControlRequest,
+                            Some(neha::record::ControlAnswer::NotNow),
+                        ) => {}
+                        (neha::record::RunWaitReason::ControlRequest, _) => return true,
+                        (
+                            neha::record::RunWaitReason::Control,
+                            Some(neha::record::ControlAnswer::TakeControl),
+                        ) => return true,
+                        _ => {}
+                    }
+                }
+                if run.approval.is_some_and(|approval| {
+                    approvals.get(&run.id).is_some_and(|view| {
+                        view.approval == approval && view.decided.is_none() && !view.expired
+                    })
+                }) {
+                    return true;
+                }
+                if run.question.is_some_and(|question| {
+                    state
+                        .questions
+                        .get(&question)
+                        .is_some_and(|view| view.pending())
+                }) {
+                    return true;
+                }
+                run.vault_request.is_some_and(|request| {
+                    vault_requests
+                        .get(&request)
+                        .is_some_and(|view| view.pending())
+                })
+            })
             .count()
     };
+    let pending_deliveries = store
+        .backend()
+        .reader()
+        .pending_deliveries(neha_record_sql::store::read::PendingDeliveryQuery {
+            bot,
+            chat: Some(view.group),
+            acting: None,
+            cancelled: false,
+        })
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|child| !child.delivered && child.thread_id.unwrap_or(child.message) == view.thread)
+        .count();
     let running_processes = store
         .backend()
         .background_processes_for_bot(bot)
@@ -1376,16 +1475,13 @@ pub(crate) async fn complete_from_bot(
         })
         .count();
     let active_subagents = snapshot.active_children.max(subagents);
-    if active_subagents > 0 || snapshot.undelivered > 0 || snapshot.waiting || running_processes > 0
-    {
+    let undelivered = snapshot.undelivered.max(pending_deliveries);
+    let unanswered = usize::from(snapshot.waiting).max(pending_waits);
+    if active_subagents > 0 || undelivered > 0 || unanswered > 0 || running_processes > 0 {
         return Err(ApiError::conflict(format!(
-            "cannot complete Task while {active_subagents} Subagent, {} undelivered result, {} unanswered wait, and {running_processes} background process are still active; wait for them or stop them first",
-            snapshot.undelivered,
-            usize::from(snapshot.waiting),
+            "cannot complete Task while {active_subagents} Subagent, {undelivered} undelivered result, {unanswered} unanswered wait, and {running_processes} background process are still active; wait for them or stop them first",
         )));
     }
-    let _group_lock = groups.lock_many(&[view.group]).await;
-    let gate = runs.gate(bot).await;
     let result = json!({"task": task_id, "state": TaskState::Completed});
     let command = Id::new();
     let mut drafts = vec![
@@ -1437,10 +1533,10 @@ pub(crate) async fn complete_from_bot(
         crate::board::ready_dependents(
             store.backend(),
             &view,
-            bot,
+            Author::Bot(bot),
             &mut transitioned,
             &completed,
-            Some(TaskTransitionSource::Bot),
+            Some(TaskTransitionSource::Runtime),
         )
         .await
         .map_err(store_error)?,

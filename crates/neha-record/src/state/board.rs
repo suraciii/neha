@@ -29,9 +29,7 @@ fn transition_source(source: Option<TaskTransitionSource>, author: Author) -> Ta
 
 fn transition_actor(source: TaskTransitionSource, author: Author, bot: Option<Id>) -> Option<Id> {
     match source {
-        TaskTransitionSource::Runtime => bot.or(match author {
-            Author::User(id) | Author::Bot(id) => Some(id),
-        }),
+        TaskTransitionSource::Runtime => bot,
         TaskTransitionSource::Bot | TaskTransitionSource::User => match author {
             Author::User(id) | Author::Bot(id) => Some(id),
         },
@@ -330,17 +328,54 @@ where
     let previous = task.state;
     let previous_reason = task.state_reason.clone();
     let source = transition_source(data.source, event.author);
+    let actor = transition_actor(source, event.author, data.bot);
+    if data.state == TaskState::Claimed && (data.run.is_none() || data.bot.is_none()) {
+        return Err("a claimed Task names its Run and Bot".to_owned());
+    }
+    if data.state == TaskState::Blocked && data.run.is_some() != data.bot.is_some() {
+        return Err("a bound blocked Task names both its Run and Bot".to_owned());
+    }
+    // Schema 81 writers always name a reason on an unbound blocked Task. A
+    // historical pre-81 record may carry an unbound blocked transition without
+    // one, and replay must keep reading it.
+    if data.state == TaskState::Blocked
+        && data.run.is_none()
+        && data.reason.is_none()
+        && data.source.is_some()
+    {
+        return Err("an unbound blocked Task names its reason".to_owned());
+    }
+    let effective = match data.state {
+        TaskState::Ready if !needs_complete => TaskState::Waiting,
+        TaskState::Waiting if needs_complete => TaskState::Ready,
+        other => other,
+    };
     let reason_changing = data.reason.is_some() && data.reason != previous_reason;
+    // `unlock()` flips a dependent from `waiting` to `ready` while applying
+    // its prerequisite's completion. The explicit dependent event that follows
+    // in the same batch still has to record that transition, so compare with
+    // the last recorded state as well as the current one.
+    let history_gap = if previous == effective {
+        task.state_history
+            .as_ref()
+            .and_then(|history| history.last())
+            .map(|last| last.to)
+            .filter(|to| *to != effective)
+    } else {
+        None
+    };
     let record = |task: &mut TaskView| {
-        if previous != data.state || reason_changing {
+        let changed = previous != effective;
+        let from = if changed { Some(previous) } else { history_gap };
+        if changed || from.is_some() || reason_changing {
             let history = task.state_history.get_or_insert_with(Vec::new);
             history.push(TaskStateTransition {
                 seq: event.seq,
                 at: event.at,
-                from: Some(previous),
-                to: data.state,
+                from,
+                to: effective,
                 source,
-                actor: transition_actor(source, event.author, data.bot),
+                actor,
                 reason: data.reason.clone(),
             });
             if history.len() > MAX_TASK_STATE_HISTORY {
@@ -350,8 +385,8 @@ where
         }
         if reason_changing {
             task.state_reason = data.reason.clone();
-        } else if previous != data.state {
-            task.state_reason = match data.state {
+        } else if changed {
+            task.state_reason = match effective {
                 TaskState::Claimed
                 | TaskState::InProgress
                 | TaskState::Ready
@@ -361,7 +396,7 @@ where
             };
         }
     };
-    if task.state == data.state {
+    if task.state == effective {
         // A Task keeps one binding at a time, and a new binding is a state
         // change even when the state stays `claimed`: a Subagent delivery
         // takes the Task over from the parent Run that ended. Dropping the
@@ -377,6 +412,7 @@ where
             task.active_run = data.run;
             task.claimed_by = data.bot;
         }
+        task.state = effective;
         record(task);
         task.changed_seq = event.seq;
         return Ok(());
@@ -442,20 +478,7 @@ where
     if !allowed {
         return Err("a Task changes between allowed states".to_owned());
     }
-    if data.state == TaskState::Claimed && (data.run.is_none() || data.bot.is_none()) {
-        return Err("a claimed Task names its Run and Bot".to_owned());
-    }
-    if data.state == TaskState::Blocked && data.run.is_some() != data.bot.is_some() {
-        return Err("a bound blocked Task names both its Run and Bot".to_owned());
-    }
-    if data.state == TaskState::Blocked && data.run.is_none() && data.reason.is_none() {
-        return Err("an unbound blocked Task names its reason".to_owned());
-    }
-    task.state = match data.state {
-        TaskState::Ready if !needs_complete => TaskState::Waiting,
-        TaskState::Waiting if needs_complete => TaskState::Ready,
-        other => other,
-    };
+    task.state = effective;
     record(task);
     task.changed_seq = event.seq;
     match data.state {
@@ -1853,6 +1876,204 @@ mod honest_lifecycle_tests {
         assert_eq!(history[1].source, TaskTransitionSource::Runtime);
         assert_eq!(history[2].source, TaskTransitionSource::Runtime);
         assert_eq!(history[3].source, TaskTransitionSource::Runtime);
+    }
+
+    fn apply_seq(
+        state: &mut ReplayState,
+        seq: &mut i64,
+        kind: EventKind,
+        author: Author,
+        data: serde_json::Value,
+    ) {
+        *seq += 1;
+        state.apply(&event(kind, author, data, *seq)).unwrap();
+    }
+
+    #[test]
+    fn timeline_records_unlock_effective_state_and_same_state_blocked_validation() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        let bot = a_bot(&mut state, owner, 1);
+        a_user(&mut state, owner, 2);
+        let (group, thread) = a_thread(&mut state, owner, 3);
+        let mut seq = 20;
+        let upstream = Id::new();
+        let downstream = Id::new();
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": upstream, "group": group, "root_message": thread,
+                "owner": owner, "state": "ready",
+            }),
+        );
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": downstream, "group": group, "root_message": thread,
+                "owner": owner, "state": "ready", "needs": [upstream],
+            }),
+        );
+        let waiting = state.task(downstream).unwrap();
+        assert_eq!(waiting.state, TaskState::Waiting);
+        assert_eq!(
+            waiting.state_history.as_ref().unwrap().last().unwrap().to,
+            TaskState::Waiting,
+            "a Ready creation with an incomplete need records Waiting"
+        );
+        // Completing upstream unlocks downstream silently; the explicit
+        // downstream event in the same batch must still record waiting -> ready.
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task": upstream, "state": "completed", "by": owner, "source": "user",
+            }),
+        );
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task": downstream, "state": "ready", "by": owner, "source": "runtime",
+            }),
+        );
+        let unlocked = state.task(downstream).unwrap();
+        assert_eq!(unlocked.state, TaskState::Ready);
+        let last = unlocked.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.from, Some(TaskState::Waiting));
+        assert_eq!(last.to, TaskState::Ready);
+        assert_eq!(last.source, TaskTransitionSource::Runtime);
+        assert_eq!(last.actor, None, "runtime unlock names no actor");
+
+        // A Ready event whose need is incomplete records the effective Waiting.
+        let blocker = Id::new();
+        let blocked_by_need = Id::new();
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": blocker, "group": group, "root_message": thread,
+                "owner": owner, "state": "ready",
+            }),
+        );
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": blocked_by_need, "group": group, "root_message": thread,
+                "owner": owner, "state": "draft", "needs": [blocker],
+            }),
+        );
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task": blocked_by_need, "state": "ready", "by": owner, "source": "runtime",
+            }),
+        );
+        let need_blocked = state.task(blocked_by_need).unwrap();
+        assert_eq!(need_blocked.state, TaskState::Waiting);
+        let last = need_blocked.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.from, Some(TaskState::Draft));
+        assert_eq!(last.to, TaskState::Waiting);
+
+        // Same-state Blocked -> Blocked still enforces Run/Bot consistency.
+        let bound = Id::new();
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": bound, "group": group, "root_message": thread,
+                "owner": owner, "state": "ready",
+            }),
+        );
+        let run = Id::new();
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            json!({
+                "task": bound, "state": "blocked", "run": run, "bot": bot,
+                "by": owner, "reason": "waiting", "source": "runtime",
+            }),
+        );
+        seq += 1;
+        let bad = state.apply(&event(
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            json!({
+                "task": bound, "state": "blocked", "run": Id::new(),
+                "by": owner, "reason": "waiting", "source": "runtime",
+            }),
+            seq,
+        ));
+        assert!(
+            bad.is_err(),
+            "same-state Blocked must still require Run and Bot together"
+        );
+
+        // Pre-81 unbound Blocked without a reason replays; schema 81 requires it.
+        let historical = Id::new();
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": historical, "group": group, "root_message": thread,
+                "owner": owner, "state": "ready",
+            }),
+        );
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({"task": historical, "state": "blocked", "by": owner}),
+        );
+        assert_eq!(state.task(historical).unwrap().state, TaskState::Blocked);
+        let modern = Id::new();
+        apply_seq(
+            &mut state,
+            &mut seq,
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": modern, "group": group, "root_message": thread,
+                "owner": owner, "state": "ready",
+            }),
+        );
+        seq += 1;
+        let refused = state.apply(&event(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task": modern, "state": "blocked", "by": owner, "source": "user",
+            }),
+            seq,
+        ));
+        assert!(
+            refused.is_err(),
+            "schema 81 unbound Blocked must name its reason"
+        );
     }
 
     #[test]

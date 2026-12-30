@@ -1956,10 +1956,10 @@ pub(in crate::commands) async fn task_complete(
             crate::board::ready_dependents(
                 context.core.store.backend(),
                 &view,
-                account.id,
+                Author::User(account.id),
                 &mut transitioned,
                 &completed,
-                Some(TaskTransitionSource::User),
+                Some(TaskTransitionSource::Runtime),
             )
             .await
             .map_err(store_error)?,
@@ -2062,10 +2062,7 @@ pub(in crate::commands) async fn task_set_state(
         let view =
             load_managed_task(context.core.store, context.core.state, task_id, account).await?;
         if target == TaskState::Ready {
-            if matches!(
-                view.state,
-                TaskState::Claimed | TaskState::Blocked | TaskState::Canceled
-            ) {
+            if crate::board::is_bound_task(&view) || view.state == TaskState::Canceled {
                 return Err(ApiError::invalid_argument(
                     "only a draft, waiting, ready, in-progress, completed, or failed Task can be set to ready",
                 ));
@@ -2161,93 +2158,60 @@ pub(in crate::commands) async fn task_set_state(
             });
         }
 
-        if matches!(target, TaskState::InProgress | TaskState::Blocked) {
-            if matches!(view.state, TaskState::Canceled) {
-                return Err(ApiError::invalid_argument(
-                    "a canceled Task cannot move to another state",
-                ));
-            }
-            if target == TaskState::Blocked && matches!(view.state, TaskState::Completed) {
-                return Err(ApiError::invalid_argument(
-                    "a completed Task cannot move directly to blocked",
-                ));
-            }
-            let result = serde_json::to_value(TaskStateResult {
-                task: task_id,
-                state: target,
-            })
-            .map_err(json_error)?;
-            let mut drafts = Vec::new();
-            if let Some(title) = title.clone() {
-                drafts.push(task_updated_event_draft(
-                    Author::User(account.id),
-                    None,
-                    TaskUpdated {
-                        task: task_id,
-                        title: Some(title),
-                        clear_title: None,
-                        clear_assignee: None,
-                        assignee: None,
-                        tags: None,
-                        needs: None,
-                    },
-                )?);
-            }
-            drafts.push(task_state_changed_event_draft(
-                Author::User(account.id),
-                None,
-                TaskStateChanged {
-                    task: task_id,
-                    state: target,
-                    run: None,
-                    bot: None,
-                    by: account.id,
-                    reason: if target == TaskState::Blocked {
-                        reason.clone()
-                    } else {
-                        None
-                    },
-                    source: Some(TaskTransitionSource::User),
-                },
-            )?);
-            let _ = &mut drafts;
-            let appended = append(
-                context.core.store,
-                account.id,
-                command_id,
-                fingerprint,
-                drafts,
-                Some(result.clone()),
-                None,
-            )
-            .await?;
-            if appended.existing {
-                drop(_group_lock);
-                return recorded_outcome(context.core.store, command_id).await;
-            }
-            drop(_group_lock);
-            if target == TaskState::InProgress {
-                return Ok(Outcome {
-                    committed: appended.events.last().map(|event| event.seq),
-                    result,
-                    queued: Vec::new(),
-                    events: appended.events,
-                });
-            }
-            return Ok(Outcome {
-                committed: appended.events.last().map(|event| event.seq),
-                result,
-                queued: Vec::new(),
-                events: appended.events,
-            });
-        }
-
-        // target == TaskState::Draft
+        // target is Draft, InProgress, or Blocked. A bound claim stops its Run
+        // and all Subagent lanes in the same transaction; an unbound Task just
+        // records its new state.
         if view.state == TaskState::Canceled {
+            let message = if target == TaskState::Draft {
+                "a canceled Task cannot move back to draft"
+            } else {
+                "a canceled Task cannot move to another state"
+            };
+            return Err(ApiError::invalid_argument(message));
+        }
+        if target == TaskState::Blocked && view.state == TaskState::Completed {
             return Err(ApiError::invalid_argument(
-                "a canceled Task cannot move back to draft",
+                "a completed Task cannot move directly to blocked",
             ));
         }
+        let result = serde_json::to_value(TaskStateResult {
+            task: task_id,
+            state: target,
+        })
+        .map_err(json_error)?;
+        let mut prefix = Vec::new();
+        if let Some(title) = title.clone() {
+            prefix.push(task_updated_event_draft(
+                Author::User(account.id),
+                None,
+                TaskUpdated {
+                    task: task_id,
+                    title: Some(title),
+                    clear_title: None,
+                    clear_assignee: None,
+                    assignee: None,
+                    tags: None,
+                    needs: None,
+                },
+            )?);
+        }
+        prefix.push(task_state_changed_event_draft(
+            Author::User(account.id),
+            None,
+            TaskStateChanged {
+                task: task_id,
+                state: target,
+                run: None,
+                bot: None,
+                by: account.id,
+                reason: if target == TaskState::Blocked {
+                    reason.clone()
+                } else {
+                    None
+                },
+                source: Some(TaskTransitionSource::User),
+            },
+        )?);
         let (run_id, bot) = {
             let state = context
                 .core
@@ -2261,46 +2225,12 @@ pub(in crate::commands) async fn task_set_state(
             (view.active_run, bot)
         };
         let (Some(run_id), Some(bot)) = (run_id, bot) else {
-            let result = serde_json::to_value(TaskStateResult {
-                task: task_id,
-                state: TaskState::Draft,
-            })
-            .map_err(json_error)?;
-            let mut drafts = Vec::new();
-            if let Some(title) = title.clone() {
-                drafts.push(task_updated_event_draft(
-                    Author::User(account.id),
-                    None,
-                    TaskUpdated {
-                        task: task_id,
-                        title: Some(title),
-                        clear_title: None,
-                        clear_assignee: None,
-                        assignee: None,
-                        tags: None,
-                        needs: None,
-                    },
-                )?);
-            }
-            drafts.push(task_state_changed_event_draft(
-                Author::User(account.id),
-                None,
-                TaskStateChanged {
-                    task: task_id,
-                    state: TaskState::Draft,
-                    run: None,
-                    bot: None,
-                    by: account.id,
-                    reason: None,
-                    source: Some(TaskTransitionSource::User),
-                },
-            )?);
             let appended = append(
                 context.core.store,
                 account.id,
                 command_id,
                 fingerprint,
-                drafts,
+                prefix,
                 Some(result.clone()),
                 None,
             )
@@ -2336,11 +2266,6 @@ pub(in crate::commands) async fn task_set_state(
             continue;
         }
         let chain = resolve_claim(context.core.store, context.core.state, &binding_task).await?;
-        let result = serde_json::to_value(TaskStateResult {
-            task: task_id,
-            state: TaskState::Draft,
-        })
-        .map_err(json_error)?;
         let mut drafts = if let Some(run) = &active {
             crate::commands::runs::stop_end_events(context.core, run).await?
         } else {
@@ -2382,35 +2307,6 @@ pub(in crate::commands) async fn task_set_state(
                 &pending_approvals,
             ));
         }
-        let mut prefix = Vec::new();
-        if let Some(title) = title.clone() {
-            prefix.push(task_updated_event_draft(
-                Author::User(account.id),
-                None,
-                TaskUpdated {
-                    task: task_id,
-                    title: Some(title),
-                    clear_title: None,
-                    clear_assignee: None,
-                    assignee: None,
-                    tags: None,
-                    needs: None,
-                },
-            )?);
-        }
-        prefix.push(task_state_changed_event_draft(
-            Author::User(account.id),
-            None,
-            TaskStateChanged {
-                task: task_id,
-                state: TaskState::Draft,
-                run: None,
-                bot: None,
-                by: account.id,
-                reason: None,
-                source: Some(TaskTransitionSource::User),
-            },
-        )?);
         prefix.extend(drafts);
         let appended = append(
             context.core.store,

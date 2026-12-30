@@ -529,7 +529,7 @@ async fn read_cold_rows(
             .push("task_id ")
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
-            let view = TaskRow::from_db_row(&row)?.into_view()?;
+            let view = TaskRow::from_db_row(&row)?.into_view_with_history()?;
             tasks.insert(view.task, view);
         }
     }
@@ -547,7 +547,7 @@ async fn read_cold_rows(
             .push("active_run_id ")
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
-            let view = TaskRow::from_db_row(&row)?.into_view()?;
+            let view = TaskRow::from_db_row(&row)?.into_view_with_history()?;
             tasks.insert(view.task, view);
         }
     }
@@ -573,7 +573,7 @@ async fn read_cold_rows(
             .push("task_id ")
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
-            let view = TaskRow::from_db_row(&row)?.into_view()?;
+            let view = TaskRow::from_db_row(&row)?.into_view_with_history()?;
             tasks.insert(view.task, view);
         }
     }
@@ -613,7 +613,7 @@ async fn read_cold_rows(
                     .push("task_id ")
                     .in_strings(&ids);
                 for row in exec.fetch_all(q).await? {
-                    let view = TaskRow::from_db_row(&row)?.into_view()?;
+                    let view = TaskRow::from_db_row(&row)?.into_view_with_history()?;
                     tasks.insert(view.task, view);
                 }
             }
@@ -649,7 +649,7 @@ async fn read_cold_rows(
                 .push("task_id ")
                 .in_strings(&ids);
             for row in exec.fetch_all(q).await? {
-                let view = TaskRow::from_db_row(&row)?.into_view()?;
+                let view = TaskRow::from_db_row(&row)?.into_view_with_history()?;
                 tasks.insert(view.task, view);
             }
         }

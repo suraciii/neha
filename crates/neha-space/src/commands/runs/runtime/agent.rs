@@ -365,8 +365,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     .await
                                 }
                                 neha_loop::tools::TaskCall::Complete { task, summary } => {
-                                    crate::commands::complete_from_bot(write, run, task, summary)
-                                        .await
+                                    crate::commands::complete_from_bot(
+                                        write, run, log.chat, task, summary,
+                                    )
+                                    .await
                                 }
                                 neha_loop::tools::TaskCall::Plan { call, tasks } => {
                                     crate::commands::plan_from_bot(

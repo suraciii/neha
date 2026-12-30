@@ -1292,6 +1292,7 @@ const core: Record<CoreKey, string> = {
   "task.state.blocked": "阻塞中",
   "task.state.canceled": "已取消",
   "task.state.claimed": "已认领",
+  "task.state.in_progress": "进行中",
   "task.state.completed": "已完成",
   "task.state.draft": "草稿",
   "task.state.failed": "失败",
