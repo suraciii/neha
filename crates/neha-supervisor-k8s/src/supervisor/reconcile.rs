@@ -38,6 +38,7 @@ use super::observed::{
     validate_pvc_owner, validate_reconciled_job, validate_reconciled_pod, validate_reconciled_pvc,
     validate_reconciled_secret, validate_space_config_map,
 };
+use super::transfer::archive_cancelled;
 use super::{
     COMPUTER_LABEL, EPOCH_ATTEMPTS, INTENT_ANNOTATIONS, INTENT_LABEL, PURGE_PENDING_LABEL,
     PURGE_QUIESCENCE_SECONDS, PURGED_AT_DATA_KEY, PURGED_CLEANED_DATA_KEY, PURGED_DATA_KEY,
@@ -413,8 +414,9 @@ impl Supervisor {
     /// A transfer Job keeps its Job and Pod after finishing so `GET /archive`
     /// and `GET /restore` can still report the terminal result, but its
     /// credential Secret is deleted as soon as the Job is terminal. A Job
-    /// whose PVC disappeared, or whose generation the PVC no longer records,
-    /// is removed with its child Pods. A Secret whose Job is missing survives
+    /// whose PVC disappeared, whose generation the PVC no longer records, or
+    /// whose non-complete archive generation the PVC fenced as cancelled, is
+    /// removed with its child Pods. A Secret whose Job is missing survives
     /// while the PVC records its generation and a transfer intent may still
     /// create that Job, and while the Secret is younger than
     /// [`TRANSFER_SECRET_CREATION_GRACE_SECONDS`]. Older orphan Secrets are
@@ -531,6 +533,13 @@ impl Supervisor {
             };
             let matching =
                 pvc.is_some_and(|pvc| pvc_transfer_generation(pvc, kind).ok() == Some(generation));
+            // A delayed create can still land for a cancelled archive
+            // generation, so its unfinished Job and Secret are removed here
+            // too. A completed Job stays as the transfer's evidence.
+            let cancelled = kind == TransferKind::Archive
+                && !job_is_complete(job)
+                && pvc.is_some_and(|pvc| archive_cancelled(pvc, generation));
+            let matching = matching && !cancelled;
             let terminal = job_is_complete(job) || job_is_failed(job);
             if matching {
                 kept_jobs_computers.insert(computer.clone());

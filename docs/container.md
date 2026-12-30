@@ -566,11 +566,13 @@ the tools image.
 **Before upgrading**, check for Spaces requesting a different Worker image.
 Both Supervisors now accept only `NEHA_WORKER_IMAGE` by default. To authorize
 additional images, set `NEHA_WORKER_IMAGE_ALLOWLIST` on the Supervisor to
-comma-separated literal prefixes, for example `registry.example.com/team/`.
-Use a trailing slash for a namespace. Do not grant a prefix that other tenants
-can publish under: these images supply the programs Bots run. A prefix without
-a slash only matches local names without a slash. The allowlist never selects
-the binary image.
+comma-separated image prefixes, for example `registry.example.com/team/`.
+Matching stops at a repository, tag, or digest boundary; use a trailing slash
+to authorize a namespace. Image references with empty path segments or `.`/`..`
+segments are refused. Do not grant a prefix that other tenants can publish
+under: these images supply the programs Bots run. A prefix without a slash only
+matches local names without a slash. The allowlist never selects the binary
+image.
 
 ## Worker egress
 

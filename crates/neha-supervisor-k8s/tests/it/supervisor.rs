@@ -5709,6 +5709,251 @@ async fn cancel_archive_retries_harmless_job_status_conflict_and_preserves_compl
 }
 
 #[tokio::test]
+async fn cancel_archive_waits_for_a_fresh_intent_to_expire() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let app = TestApp::with_clock(Arc::clone(&clock));
+    create_worker(&app).await;
+    let archive = worker_uri(COMPUTER, "archive");
+    let cancel = format!("{archive}&generation=7");
+    app.mock.fail_next_create("jobs");
+    assert_eq!(
+        app.call(
+            "POST",
+            &archive,
+            Some(archive_body(COMPUTER, 7)),
+            Some(2),
+            true
+        )
+        .await
+        .0,
+        StatusCode::BAD_GATEWAY,
+        "the archive POST lands its intent and Secret before the Job fails"
+    );
+    let claim = || {
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .expect("the Worker PVC exists")
+    };
+    assert_eq!(
+        claim()["metadata"]["annotations"]["neha.archive-intent"],
+        json!("1000:7")
+    );
+    assert_eq!(
+        app.call("DELETE", &cancel, None, Some(2), true).await.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a fresh Job-less archive intent fences cancellation"
+    );
+    let pvc = claim();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.archive-intent"],
+        json!("1000:7"),
+        "the unresolved intent must survive cancellation"
+    );
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.cancelled-archive-generation"],
+        json!("7")
+    );
+    assert_eq!(pvc["metadata"]["labels"]["neha.has-intent"], json!("1"));
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 7))
+            .is_none(),
+        "cancellation still removes the transfer Secret before waiting"
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER, 7))
+            .is_none()
+    );
+
+    clock.store(1_060, Ordering::SeqCst);
+    assert_eq!(
+        app.call("DELETE", &cancel, None, Some(2), true).await.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "an intent exactly at the window boundary stays unresolved"
+    );
+    clock.store(1_061, Ordering::SeqCst);
+    assert_eq!(
+        app.call("DELETE", &cancel, None, Some(2), true).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let pvc = claim();
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.archive-intent")
+            .is_none()
+    );
+    assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
+    assert!(
+        pvc["metadata"]["labels"].get("neha.transfer").is_none(),
+        "the expired, Job-less intent releases the transfer index label"
+    );
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.archive-generation"],
+        json!("7")
+    );
+}
+
+#[tokio::test]
+async fn cancel_archive_retries_a_pvc_patch_conflict_and_rechecks_the_epoch() {
+    let app = TestApp::new();
+    create_worker(&app).await;
+    let archive = worker_uri(COMPUTER, "archive");
+    let cancel = format!("{archive}&generation=7");
+    assert_eq!(
+        app.call(
+            "POST",
+            &archive,
+            Some(archive_body(COMPUTER, 7)),
+            Some(2),
+            true
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    app.mock.conflict_next_patch("persistentvolumeclaims");
+    assert_eq!(
+        app.call("DELETE", &cancel, None, Some(2), true).await.0,
+        StatusCode::NO_CONTENT,
+        "the cancellation fence re-reads the PVC after a conflict"
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.cancelled-archive-generation"],
+        json!("7")
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER, 7))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 7))
+            .is_none()
+    );
+
+    let app = TestApp::new();
+    create_worker(&app).await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &archive,
+            Some(archive_body(COMPUTER, 7)),
+            Some(2),
+            true
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    app.mock
+        .conflict_next_patch_with_epoch("persistentvolumeclaims", 9);
+    assert_eq!(
+        app.call("DELETE", &cancel, None, Some(2), true).await.0,
+        StatusCode::CONFLICT,
+        "an epoch that advanced during the fence retry fails closed"
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(pvc["metadata"]["annotations"]["neha.epoch"], json!("9"));
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.cancelled-archive-generation")
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER, 7))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 7))
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn cancel_archive_fence_rechecks_owner_uid_and_generation_after_a_conflict() {
+    for mutate in [
+        (|mock: &MockK8s| {
+            mock.update_labels(
+                "persistentvolumeclaims",
+                &pvc_name(COMPUTER),
+                labels_in(SPACE_2, COMPUTER),
+            );
+        }) as fn(&MockK8s),
+        |mock| {
+            mock.remove("persistentvolumeclaims", &pvc_name(COMPUTER));
+            seed_pvc(mock, COMPUTER, SPACE);
+        },
+        |mock| {
+            mock.update_annotation(
+                "persistentvolumeclaims",
+                &pvc_name(COMPUTER),
+                "neha.archive-generation",
+                "8",
+            );
+        },
+    ] {
+        let app = Arc::new(TestApp::new());
+        create_worker(&app).await;
+        let archive = worker_uri(COMPUTER, "archive");
+        assert_eq!(
+            app.call(
+                "POST",
+                &archive,
+                Some(archive_body(COMPUTER, 7)),
+                Some(2),
+                true
+            )
+            .await
+            .0,
+            StatusCode::ACCEPTED
+        );
+        let (reached, release) = app
+            .mock
+            .pause_before_patch("persistentvolumeclaims", &pvc_name(COMPUTER));
+        let task = spawn_call(
+            Arc::clone(&app),
+            "DELETE",
+            format!("{archive}&generation=7"),
+            None,
+            Some(2),
+        );
+        await_reached(&reached).await;
+        mutate(&app.mock);
+        release.notify_one();
+        assert_eq!(
+            task.await.unwrap().0,
+            StatusCode::CONFLICT,
+            "the fence retry must fail closed when the PVC identity or generation changed"
+        );
+        let pvc = app
+            .mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .expect("the changed PVC remains");
+        assert!(
+            pvc["metadata"]["annotations"]
+                .get("neha.cancelled-archive-generation")
+                .is_none()
+        );
+        assert!(
+            app.mock
+                .get("jobs", &transfer_job_name("archive", COMPUTER, 7))
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
 async fn archive_creates_a_fenced_transfer_job_and_secret_without_exposing_credentials() {
     let app = TestApp::new();
     app.call(
@@ -7687,6 +7932,111 @@ async fn reconciliation_removes_a_stale_transfer_generation_for_an_existing_pvc(
     assert!(
         app.mock
             .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_cleans_a_cancelled_archive_job_and_preserves_its_evidence() {
+    let app = TestApp::new();
+    for computer in [COMPUTER, COMPUTER_2, COMPUTER_3, COMPUTER_4] {
+        assert_eq!(
+            app.create_worker(computer, None, 1).await,
+            StatusCode::CREATED
+        );
+    }
+    for (computer, generation) in [
+        (COMPUTER, 1),
+        (COMPUTER_2, 1),
+        (COMPUTER_3, 1),
+        (COMPUTER_4, 2),
+    ] {
+        assert_eq!(
+            app.call(
+                "POST",
+                &worker_uri(computer, "archive"),
+                Some(archive_body(computer, generation)),
+                Some(2),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::ACCEPTED
+        );
+    }
+    let cancel_generation_one = |computer: &str| {
+        app.mock.update_annotation(
+            "persistentvolumeclaims",
+            &pvc_name(computer),
+            "neha.cancelled-archive-generation",
+            "1",
+        );
+    };
+    // A delayed archive Job for the cancelled generation.
+    cancel_generation_one(COMPUTER);
+    // A completed Job of the cancelled generation keeps its evidence.
+    app.mock.update_status(
+        "jobs",
+        &transfer_job_name("archive", COMPUTER_2, 1),
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    cancel_generation_one(COMPUTER_2);
+    // A foreign-owned Job that shares the generation is preserved.
+    let mut foreign_labels = labels_in(SPACE_2, COMPUTER_3);
+    foreign_labels["neha.role"] = json!("transfer");
+    foreign_labels["neha.archive-generation"] = json!("1");
+    app.mock.update_labels(
+        "jobs",
+        &transfer_job_name("archive", COMPUTER_3, 1),
+        foreign_labels,
+    );
+    cancel_generation_one(COMPUTER_3);
+    // The recorded generation is newer than the cancelled one.
+    cancel_generation_one(COMPUTER_4);
+
+    app.reconcile().await;
+
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER, 1))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 1))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER_2, 1))
+            .is_some(),
+        "a completed archive Job stays as transfer evidence"
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER_2, 1))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER_3, 1))
+            .is_some(),
+        "a foreign-owned archive Job is preserved"
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("archive", COMPUTER_4, 2))
+            .is_some(),
+        "the current archive generation is preserved"
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER_4, 2))
             .is_some()
     );
 }
@@ -10996,30 +11346,33 @@ async fn holds_are_cleaned_with_the_switch_off_and_after_deleting_a_worker() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn purging_a_space_reconciles_its_work_holds() {
+async fn purging_a_space_releases_its_work_holds() {
     let app = hold_app(true, false);
-    app.call(
-        "POST",
-        "/v1/workers",
-        Some(worker_body(COMPUTER, None)),
-        Some(1),
-        true,
-    )
-    .await;
-    assert_eq!(
-        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
-            .await
-            .0,
-        StatusCode::NO_CONTENT
-    );
-    bind_pod(&app.mock, &pod_name(COMPUTER), "node-a");
-    assert_eq!(
-        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
-            .await
-            .0,
-        StatusCode::NO_CONTENT
-    );
-    assert!(app.mock.get("pods", &hold_pod_name(COMPUTER)).is_some());
+    let workers = [(COMPUTER, "node-a"), (COMPUTER_2, "node-b")];
+    for (computer, _) in workers {
+        assert_eq!(
+            app.create_worker(computer, None, 1).await,
+            StatusCode::CREATED
+        );
+    }
+    for (computer, node) in workers {
+        assert_eq!(
+            app.call("POST", &worker_uri(computer, "start"), None, Some(2), true)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        bind_pod(&app.mock, &pod_name(computer), node);
+    }
+    for (computer, _) in workers {
+        assert_eq!(
+            app.call("POST", &worker_uri(computer, "stop"), None, Some(3), true)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        assert!(app.mock.get("pods", &hold_pod_name(computer)).is_some());
+    }
     assert_eq!(
         app.call(
             "DELETE",
@@ -11032,16 +11385,17 @@ async fn purging_a_space_reconciles_its_work_holds() {
         .0,
         StatusCode::NO_CONTENT
     );
-    assert!(
-        app.mock
-            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-            .is_none()
-    );
-    app.reconcile().await;
-    assert!(
-        app.mock.get("pods", &hold_pod_name(COMPUTER)).is_none(),
-        "the purged Space's hold is reconciled away"
-    );
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert!(
+            app.mock
+                .get("persistentvolumeclaims", &pvc_name(computer))
+                .is_none()
+        );
+        assert!(
+            app.mock.get("pods", &hold_pod_name(computer)).is_none(),
+            "keep_data=false releases each Worker's Hold Pod with its PVC"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

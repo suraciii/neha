@@ -1031,6 +1031,7 @@ impl Supervisor {
         if !keep_data {
             for pvc in &pvcs {
                 let computer = computer_from_name(pvc.name_any().as_str())?;
+                let expected_computer = computer.clone();
                 let supervisor = self.clone();
                 delete_observed_retry(
                     &self.pvcs,
@@ -1039,7 +1040,7 @@ impl Supervisor {
                     move |current: &PersistentVolumeClaim| {
                         let current = current.clone();
                         let supervisor = supervisor.clone();
-                        let computer = computer.clone();
+                        let computer = expected_computer.clone();
                         async move {
                             validate_pvc_owner(&current, &computer, Some(space_id))?;
                             ensure_same_uid(&current, pvc)?;
@@ -1050,6 +1051,8 @@ impl Supervisor {
                     },
                 )
                 .await?;
+                self.release_hold(&computer, Some(space_id), epoch, pvc)
+                    .await?;
             }
         }
         let computers: Vec<String> = computers.into_iter().collect();

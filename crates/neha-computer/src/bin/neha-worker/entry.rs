@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context as _, Result, anyhow};
+use neha_computer::archive::{WORKER_GID, WORKER_UID};
 use neha_computer::daemon::egress;
 
 use neha::worker_bin;
@@ -39,7 +40,25 @@ fn install_into(target: &Path, source: &Path) -> Result<()> {
 
 /// Empties every direct child of `/workspace` for the Cleanup Job.
 pub fn cleanup_workspace() -> Result<()> {
-    cleanup(Path::new("/workspace"))
+    let workspace = Path::new("/workspace");
+    cleanup(workspace)?;
+    restore_workspace_owner(workspace, rustix::process::geteuid().is_root())
+}
+
+/// The Docker reset helper runs as root; Kubernetes already runs it as the
+/// Worker's user and must not attempt a privileged ownership change.
+fn restore_workspace_owner(workspace: &Path, root: bool) -> Result<()> {
+    if root {
+        std::os::unix::fs::chown(workspace, Some(WORKER_UID), Some(WORKER_GID)).with_context(
+            || {
+                format!(
+                    "cannot give the Workspace to the Worker: {}",
+                    workspace.display()
+                )
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// Removes every direct child of `workspace`, recursively, without following
@@ -81,7 +100,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::Path;
 
-    use super::{cleanup, install_into};
+    use super::{cleanup, install_into, restore_workspace_owner};
 
     fn write_source(directory: &Path) {
         for (name, body) in [
@@ -162,5 +181,17 @@ mod tests {
         assert!(workspace.is_dir());
         assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
         assert_eq!(fs::read(outside.join("keep")).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn a_worker_cleanup_does_not_try_to_reown_the_volume() {
+        let fixture = tempfile::tempdir().unwrap();
+        restore_workspace_owner(fixture.path(), false).unwrap();
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::uid(&fs::metadata(fixture.path()).unwrap()),
+            std::os::unix::fs::MetadataExt::uid(
+                &fs::metadata(std::env::current_exe().unwrap()).unwrap()
+            )
+        );
     }
 }
