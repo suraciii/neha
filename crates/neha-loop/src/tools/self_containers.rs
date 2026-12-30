@@ -218,10 +218,9 @@ pub fn list_my_groups_spec() -> ToolSpec {
     ToolSpec {
         name: LIST_MY_GROUPS.to_owned(),
         description: "List Groups and standalone Boards where both this Bot and the acting User \
-                      can read, so you can pick a container before reading it with group_read, \
-                      group_search, canvas_read, task_list, or library_search, or before \
-                      creating a Task or new Group. Archived containers are hidden unless \
-                      include_archived is true."
+                      can read, so you can pass group to group_read, group_search, canvas_read, \
+                      task_list, or library_search, or create a Task/Group. Hidden when archived \
+                      unless include_archived is true."
             .to_owned(),
         parameters: json!({
             "type": "object",

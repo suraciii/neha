@@ -102,12 +102,15 @@ pub fn resolve_readable_target_container(
                 } else {
                     Err(CONTAINER_CLOSED_REFUSAL)
                 }
-            } else if allow_chat_self
-                && state
+            } else if allow_chat_self {
+                if state
                     .reads_chat(run.chat, run.acting)
                     .is_some_and(|chat| chat.bot == run.bot)
-            {
-                Ok(run.chat)
+                {
+                    Ok(run.chat)
+                } else {
+                    Err(CONTAINER_CLOSED_REFUSAL)
+                }
             } else {
                 Err(CROSS_CONTAINER_GROUP_GUIDANCE)
             }

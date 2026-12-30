@@ -23,6 +23,9 @@ use neha_bot::run::RunLog;
 /// Refusal message returned when a Run does not meet the self-container gate.
 pub(crate) const SELF_CONTAINER_GATE_REFUSAL: &str = "creating a private Board or Group from this Bot is available only to a non-Primary Bot in its owner's 1:1 attended Chat";
 
+/// Refusal message returned when a Run may not list its readable containers.
+pub(crate) const LIST_MY_GROUPS_GATE_REFUSAL: &str = "listing your Groups and Boards is available only in an attended 1:1 Chat or its owner's Schedule";
+
 /// One readable container row `list_my_groups` returns.
 struct ListedContainer {
     group: Id,
@@ -35,7 +38,7 @@ struct ListedContainer {
 }
 
 /// Returns why one Run may not use `create_board` / `create_group` /
-/// `list_my_groups` / `create_task` (or non-Primary `present_action`), or
+/// `create_task` (or non-Primary `present_action`), or
 /// `None` when it may.
 ///
 /// Reuses the exact owner 1:1 attended Chat predicate of `skill_save` and
@@ -200,7 +203,7 @@ pub(crate) async fn execute(
                 )
             });
             if !allowed {
-                return Err(ApiError::forbidden(SELF_CONTAINER_GATE_REFUSAL));
+                return Err(ApiError::forbidden(LIST_MY_GROUPS_GATE_REFUSAL));
             }
         } else if let Some(reason) =
             self_containers_gate_refusal(&state, log.bot, log.acting, log.chat, Some(log.run))

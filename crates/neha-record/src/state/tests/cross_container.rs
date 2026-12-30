@@ -638,3 +638,13 @@ fn cross_container_targets_honor_the_read_intersection_primary_management_and_ar
         Ok(board)
     );
 }
+
+#[test]
+fn a_closed_1to1_chat_refuses_its_own_library_read_as_closed() {
+    let mut fixture = space();
+    fixture.state.chats.remove(&fixture.chat);
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &fixture.run, None, true),
+        Err(CONTAINER_CLOSED_REFUSAL)
+    );
+}

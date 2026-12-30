@@ -134,30 +134,27 @@ pub async fn answer(
     Ok(bound_answer(answer))
 }
 
-/// Whether the Run may still read its Conversation.
-pub fn still_allowed(state: &State, scope: &HistoryScope) -> bool {
-    access(state, scope, None, true).is_ok()
-}
-
-/// Whether the Run may still run one read-only call, including its target.
+/// Rechecks one read-only call under the write lock before its answer commits.
 ///
-/// A cross-container call is rechecked against the live target Grants before
-/// its answer commits; the other history calls keep their Conversation check.
-pub fn still_allowed_for_call(state: &State, scope: &HistoryScope, request: &MemoryCall) -> bool {
+/// A Group, Group search, or Library call returns the exact refusal its target
+/// resolver gives (including the opaque target refusal when a Grant was
+/// revoked mid-query); the other history calls keep their Conversation check.
+pub fn recheck_call(
+    state: &State,
+    scope: &HistoryScope,
+    request: &MemoryCall,
+) -> Result<(), String> {
     match request {
-        MemoryCall::GroupRead(call) => resolve_for_call(state, scope, call.group, false).is_ok(),
-        MemoryCall::GroupSearch(call) => resolve_for_call(state, scope, call.group, false).is_ok(),
-        MemoryCall::LibrarySearch(call) => resolve_for_call(state, scope, call.group, true).is_ok(),
-        _ => still_allowed(state, scope),
-    }
-}
-
-/// The answer a call reads when its Conversation boundary closed mid-query.
-pub fn lost_access_answer(scope: &HistoryScope) -> String {
-    if scope.group {
-        group_refusal()
-    } else {
-        chat_closed_refusal()
+        MemoryCall::GroupRead(call) => {
+            resolve_for_call(state, scope, call.group, false).map(|_| ())
+        }
+        MemoryCall::GroupSearch(call) => {
+            resolve_for_call(state, scope, call.group, false).map(|_| ())
+        }
+        MemoryCall::LibrarySearch(call) => {
+            resolve_for_call(state, scope, call.group, true).map(|_| ())
+        }
+        _ => access(state, scope, None, true).map(|_| ()),
     }
 }
 
@@ -285,12 +282,15 @@ fn resolve_for_call(
                 Err(CONTAINER_CLOSED_REFUSAL.to_owned())
             }
         }
-        None if allow_chat_self
-            && state
+        None if allow_chat_self => {
+            if state
                 .reads_chat(scope.chat, scope.acting)
-                .is_some_and(|chat| chat.bot == scope.bot) =>
-        {
-            Ok(scope.chat)
+                .is_some_and(|chat| chat.bot == scope.bot)
+            {
+                Ok(scope.chat)
+            } else {
+                Err(CONTAINER_CLOSED_REFUSAL.to_owned())
+            }
         }
         None => Err(CROSS_CONTAINER_GROUP_GUIDANCE.to_owned()),
         Some(target) if threaded && target == scope.chat => {
@@ -2187,11 +2187,11 @@ mod tests {
             chat_closed_refusal(),
             "a missing Chat or deleted Group fails closed"
         );
-        assert!(!still_allowed(&empty, &chat));
-        assert!(!still_allowed(&empty, &group));
+        assert!(access(&empty, &chat, None, true).is_err());
+        assert!(access(&empty, &group, None, true).is_err());
 
         let open = chat_state(&chat, chat.acting, neha::record::BotAccess::OwnerOnly);
-        assert!(still_allowed(&open, &chat));
+        assert!(access(&open, &chat, None, true).is_ok());
         assert_eq!(
             access(&open, &chat, Some(Id::new()), false).unwrap_err(),
             chat_thread_refusal(),
@@ -2200,7 +2200,7 @@ mod tests {
 
         let owner = Id::new();
         let shared = chat_state(&chat, owner, neha::record::BotAccess::Everyone);
-        assert!(still_allowed(&shared, &chat));
+        assert!(access(&shared, &chat, None, true).is_ok());
         let revoked = chat_state(&chat, owner, neha::record::BotAccess::OwnerOnly);
         assert_eq!(
             access(&revoked, &chat, None, true).unwrap_err(),
@@ -2295,7 +2295,7 @@ mod tests {
         scope.bot = bot;
 
         assert!(
-            still_allowed(&state(&view), &scope),
+            access(&state(&view), &scope, None, true).is_ok(),
             "a member and its Bot read"
         );
         // The Bot alone loses its role.
@@ -2304,7 +2304,7 @@ mod tests {
             .members
             .retain(|entry| entry.member != neha::record::GroupMemberRef::Bot { id: bot });
         assert!(
-            !still_allowed(&state(&without_bot), &scope),
+            access(&state(&without_bot), &scope, None, true).is_err(),
             "a removed Bot reads nothing"
         );
         // The acting User alone loses theirs.
@@ -2313,7 +2313,7 @@ mod tests {
             .members
             .retain(|entry| entry.member != neha::record::GroupMemberRef::User { id: member });
         assert!(
-            !still_allowed(&state(&without_user), &scope),
+            access(&state(&without_user), &scope, None, true).is_err(),
             "a removed User reads nothing"
         );
     }

@@ -1878,17 +1878,10 @@ pub(crate) async fn offered_tools_with(
     if !in_group {
         if cross_container_read {
             offered.tools.retain(|tool| {
-                !matches!(
-                    tool.name.as_str(),
-                    neha_loop::tools::HANDOFF_TO_BOT
-                        | neha_loop::tools::CANVAS_EDIT
-                        | neha_loop::tools::TASK_CREATE
-                        | neha_loop::tools::TASK_ATTACH
-                        | neha_loop::tools::TASK_SET_STATE
-                        | neha_loop::tools::TASK_PLAN
-                        | neha_loop::tools::TASK_RELEASE
-                        | neha_loop::tools::TASK_FAIL
-                )
+                tool.name != neha_loop::tools::HANDOFF_TO_BOT
+                    && tool.name != neha_loop::tools::CANVAS_EDIT
+                    && !(neha_loop::tools::is_task(&tool.name)
+                        && tool.name != neha_loop::tools::TASK_LIST)
             });
             if !manages_space
                 && !offered

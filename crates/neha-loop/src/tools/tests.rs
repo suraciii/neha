@@ -1102,6 +1102,7 @@ fn every_tool_has_a_strict_schema() {
     assert_arrays_define_items(&present.name, &present.parameters);
     let bot_templates = bot_template_specs();
     let skill_save = skill_save_spec();
+    let self_containers = self_container_specs();
     for target in [
         ShellTarget::Posix,
         ShellTarget::PowerShell,
@@ -1117,6 +1118,7 @@ fn every_tool_has_a_strict_schema() {
             .chain(super::automation_specs().iter())
             .chain(super::document_specs().iter())
             .chain(bot_templates.iter())
+            .chain(self_containers.iter())
             .chain(std::iter::once(&skill_save))
         {
             assert_eq!(

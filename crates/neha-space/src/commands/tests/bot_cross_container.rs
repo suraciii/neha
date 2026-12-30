@@ -1131,6 +1131,14 @@ async fn threaded_containers_refuse_cross_container_reads_and_shared_groups_guar
         shared_refusal,
         json!({"refusal": SHARED_CROSS_CONTAINER_REFUSAL})
     );
+    {
+        let state = fx.space.plane.state.read().unwrap();
+        let scope = neha_bot::run::HistoryScope::for_run(&state, shared_run).unwrap();
+        assert_eq!(
+            neha_bot::run::recheck_call(&state, &scope, &request),
+            Err(SHARED_CROSS_CONTAINER_REFUSAL.to_owned())
+        );
+    }
     let solo_refusal = ask(&fx.space, solo_run, &request).await;
     assert_eq!(
         solo_refusal,
@@ -1226,7 +1234,7 @@ async fn mid_query_revocation_and_subagents_fail_closed_and_archives_stay_readab
     });
     {
         let state = fx.space.plane.state.read().unwrap();
-        assert!(neha_bot::run::still_allowed_for_call(&state, &scope, &read));
+        assert_eq!(neha_bot::run::recheck_call(&state, &scope, &read), Ok(()));
     }
     let archived = ask(
         &fx.space,
@@ -1263,9 +1271,10 @@ async fn mid_query_revocation_and_subagents_fail_closed_and_archives_stay_readab
         .await;
     {
         let state = fx.space.plane.state.read().unwrap();
-        assert!(
-            !neha_bot::run::still_allowed_for_call(&state, &scope, &read),
-            "the write-lock recheck sees the revoked target Grant"
+        assert_eq!(
+            neha_bot::run::recheck_call(&state, &scope, &read),
+            Err(NO_SUCH_READABLE_CONTAINER.to_owned()),
+            "the write-lock recheck sees the revoked target Grant and answers the opaque refusal"
         );
     }
     let refused = ask(&fx.space, fx.specialist_run, &read).await;
@@ -1367,6 +1376,10 @@ async fn mid_query_revocation_and_subagents_fail_closed_and_archives_stay_readab
     .await
     .expect_err("a Subagent cannot list containers");
     assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+    assert_eq!(
+        error.test_message(),
+        crate::commands::runs::self_containers::LIST_MY_GROUPS_GATE_REFUSAL
+    );
 }
 
 #[tokio::test]
@@ -1455,4 +1468,67 @@ async fn replay_keeps_the_guidance_refusal_for_a_group_read_without_a_target() {
         .await
         .unwrap();
     assert_eq!(output.text, CROSS_CONTAINER_GROUP_GUIDANCE);
+}
+
+#[tokio::test]
+async fn replay_refuses_a_1to1_group_read_revoked_mid_query() {
+    let fx = seed().await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let call = neha_loop::RecordedCall {
+        call: "call-mid-query".to_owned(),
+        tool: neha_loop::tools::GROUP_READ.to_owned(),
+        server: None,
+        tool_name: None,
+        arguments: json!({"group": fx.dev_group}),
+        refused: None,
+    };
+    let request = MemoryCall::GroupRead(GroupReadCall {
+        group: Some(fx.dev_group),
+        thread: None,
+        limit: 20,
+        before: None,
+    });
+    let mut recorder = super::test_support::vault_recorder(
+        &fx.space,
+        &model,
+        (
+            fx.owner,
+            fx.specialist,
+            fx.specialist_chat,
+            fx.specialist_run,
+        ),
+        vec![call.clone()],
+    );
+    let pause = neha_bot::run::journal::replay_pause::pause_for_test(fx.specialist);
+    let memory = neha_loop::Recorder::memory(&mut recorder, 1, &call, &request);
+    tokio::pin!(memory);
+    tokio::select! {
+        _ = &mut memory => panic!("the history query reached the write-lock recheck"),
+        () = pause.reached() => {}
+    }
+    // Revoke the target Grant after the query read its rows and before the
+    // write-lock recheck decides whether they may commit.
+    fx.space
+        .record(
+            Id::new(),
+            "revoke-mid-query",
+            vec![draft(
+                EventKind::GroupGrantRevoked,
+                Author::User(fx.owner),
+                json!({
+                    "group": fx.dev_group,
+                    "principal": {"kind": "bot", "id": fx.specialist},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    pause.release();
+    let output = memory.await.unwrap();
+    assert_eq!(
+        output.text, NO_SUCH_READABLE_CONTAINER,
+        "a 1:1 target revoked mid-query answers the opaque target refusal, not the closed-Chat text"
+    );
 }

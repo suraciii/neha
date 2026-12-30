@@ -16,7 +16,7 @@ use crate::run::action::{HistoryScope, answer as answer_history};
 use super::recorder::RunRecorder;
 
 #[cfg(feature = "test-support")]
-use super::memory_pause;
+use super::{memory_pause, replay_pause};
 
 impl RunRecorder<'_, '_> {
     /// Answers one read-only history or Group call from the record.
@@ -38,15 +38,13 @@ impl RunRecorder<'_, '_> {
         if let Some(answer) = self.recorded_answer(step, call)? {
             return Ok(ToolOutput::full(answer));
         }
-        let (scope, initially_allowed) = {
+        let scope = {
             let state = self
                 .log
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let scope = HistoryScope::for_run(&state, self.log.run)?;
-            let allowed = action::still_allowed_for_call(&state, &scope, request);
-            (scope, allowed)
+            HistoryScope::for_run(&state, self.log.run)?
         };
         let answer = answer_history(
             self.log.store().backend(),
@@ -56,6 +54,10 @@ impl RunRecorder<'_, '_> {
             request,
         )
         .await?;
+        // A test can revoke a target between the query and the write-lock
+        // recheck below, so the refusal is deterministic.
+        #[cfg(feature = "test-support")]
+        replay_pause::before_recheck(self.log.bot).await;
         // The answer commits under the same lock a memory write takes, so two
         // calls can never record two answers for one call.
         let _write = self.log.locks().approvals().await;
@@ -63,17 +65,16 @@ impl RunRecorder<'_, '_> {
             return Ok(ToolOutput::full(recorded));
         }
         // The boundary is checked again under the write lock: a removal that
-        // landed while the query ran answers the closed Conversation instead.
+        // landed while the query ran answers the live refusal instead.
         let answer = {
             let state = self
                 .log
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            if action::still_allowed_for_call(&state, &scope, request) || !initially_allowed {
-                answer
-            } else {
-                action::lost_access_answer(&scope)
+            match action::recheck_call(&state, &scope, request) {
+                Ok(()) => answer,
+                Err(refusal) => refusal,
             }
         };
         let draft = self.memory_answered(step, call, &answer)?;

@@ -909,6 +909,13 @@ fn task_list(args: &[String]) -> Result<Command> {
     for arg in args {
         if arg == "--json" {
             json = true;
+        } else if matches!(arg.as_str(), "--group" | "--board")
+            || arg.starts_with("--group=")
+            || arg.starts_with("--board=")
+        {
+            bail!(
+                "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in task_list or group_read tool in a 1:1 Chat"
+            );
         } else {
             bail!("unexpected argument {arg:?} for `task list`");
         }
@@ -979,7 +986,9 @@ fn thread_list(args: &[String]) -> Result<Command> {
         } else if arg.starts_with('-') {
             bail!("unknown option {arg} for `thread list`");
         } else {
-            bail!("unexpected argument {arg:?} for `thread list`");
+            bail!(
+                "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in group_read tool in a 1:1 Chat"
+            );
         }
         index += 1;
     }
@@ -1734,6 +1743,7 @@ mod tests {
         for line in [
             "thread list --group 0190a5d0-0000-7000-8000-000000000005",
             "thread list --board 0190a5d0-0000-7000-8000-000000000005",
+            "thread list 0190a5d0-0000-7000-8000-000000000005",
         ] {
             let error = parse("neha-worker", &args(line))
                 .err()
@@ -1742,10 +1752,19 @@ mod tests {
             assert!(error.contains("built-in group_read"), "{line}: {error}");
         }
         for line in [
-            "thread list --unknown",
-            "thread list extra",
-            "thread list --before-seq 007",
+            "task list --group 0190a5d0-0000-7000-8000-000000000005",
+            "task list --board 0190a5d0-0000-7000-8000-000000000005",
         ] {
+            let error = parse("neha-worker", &args(line))
+                .err()
+                .expect("group and board are refused")
+                .to_string();
+            assert!(
+                error.contains("built-in task_list or group_read"),
+                "{line}: {error}"
+            );
+        }
+        for line in ["thread list --unknown", "thread list --before-seq 007"] {
             assert!(parse("neha-worker", &args(line)).is_err(), "{line}");
         }
 

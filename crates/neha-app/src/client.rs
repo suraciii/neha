@@ -1521,7 +1521,7 @@ impl BotSession {
             .context("the Space's answer does not describe a Task")
     }
 
-    /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
+    /// Lists the Threads in the Container this Bot's shell is bound to.
     pub async fn thread_list(
         &self,
         limit: usize,
