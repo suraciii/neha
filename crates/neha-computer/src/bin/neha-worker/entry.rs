@@ -64,18 +64,8 @@ fn restore_workspace_owner(workspace: &Path, root: bool) -> Result<()> {
 /// Removes every direct child of `workspace`, recursively, without following
 /// symbolic links.
 fn cleanup(workspace: &Path) -> Result<()> {
-    for entry in
-        fs::read_dir(workspace).with_context(|| format!("cannot list {}", workspace.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(&path)?;
-        } else {
-            fs::remove_file(&path)?;
-        }
-    }
-    Ok(())
+    neha_computer::archive::clear_directory(workspace)
+        .with_context(|| format!("cannot clear {}", workspace.display()))
 }
 
 /// The guard has already dropped privileges on this thread. Only PID 1
@@ -180,6 +170,36 @@ mod tests {
 
         assert!(workspace.is_dir());
         assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_read_only_directories_without_chmodding_symlink_targets() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("workspace");
+        let locked_parent = workspace.join("locked");
+        let locked_child = locked_parent.join("nested");
+        let outside = fixture.path().join("outside-locked");
+        fs::create_dir_all(&locked_child).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(locked_child.join("file"), b"stuck").unwrap();
+        fs::write(outside.join("keep"), b"outside").unwrap();
+        symlink(&outside, workspace.join("linked-outside")).unwrap();
+
+        fs::set_permissions(&locked_child, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let result = cleanup(&workspace);
+        let outside_mode = fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+        // Restore write permission before `fixture` drops so the temp directory cleans up.
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+
+        result.unwrap();
+        assert!(workspace.is_dir());
+        assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+        assert_eq!(outside_mode, 0o500);
         assert_eq!(fs::read(outside.join("keep")).unwrap(), b"outside");
     }
 

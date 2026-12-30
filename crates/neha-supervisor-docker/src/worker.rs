@@ -32,6 +32,15 @@ pub const LOCAL_OWNER_LABEL: &str = "neha.local.supervisor";
 /// The value of [`LOCAL_OWNER_LABEL`].
 pub const LOCAL_OWNER_VALUE: &str = "1";
 
+/// The requested Worker image reference recorded on every Worker container.
+///
+/// The Supervisor resolves tags to immutable image IDs when pulling or
+/// injecting binaries, so Docker's `Config.Image` may hold a `sha256:` digest
+/// rather than the reference checked against the image allowlist. Storing the
+/// validated reference in this label lets start re-enforce the allowlist if
+/// operator policy tightens after creation.
+pub const WORKER_IMAGE_LABEL: &str = "neha.image";
+
 /// The explicit non-root `uid:gid` passed in every Worker create request.
 pub const WORKER_USER: &str = "10001:10001";
 
@@ -310,7 +319,8 @@ pub fn plan_worker(
     }
     let (volume, binds, mounts) = (workspace.volume, workspace.binds, workspace.mounts);
     let injected = target.worker_bin_volume.is_some();
-    let labels = owner_labels(target.mode, request.computer, request.space_id);
+    let mut labels = owner_labels(target.mode, request.computer, request.space_id);
+    labels.insert(WORKER_IMAGE_LABEL.to_owned(), image.clone());
     let mut environment = vec![
         format!("NEHA_WORKER_SPACE_URL={}", target.space_url),
         format!("NEHA_WORKER_HOST={worker_host}"),
@@ -892,6 +902,7 @@ mod tests {
             config["Labels"],
             json!({
                 "neha.computer": COMPUTER,
+                "neha.image": target.image,
                 "neha.local.supervisor": "1",
                 "neha.worker": "1",
             })
@@ -969,7 +980,11 @@ mod tests {
         assert_eq!(config["User"], "10001:10001");
         assert_eq!(
             config["Labels"],
-            json!({"neha.worker": "1", "neha.computer": COMPUTER})
+            json!({
+                "neha.worker": "1",
+                "neha.computer": COMPUTER,
+                "neha.image": target.image,
+            })
         );
         let host = &config["HostConfig"];
         assert_eq!(
@@ -1189,6 +1204,7 @@ mod tests {
             value(&plan)["Labels"],
             json!({
                 "neha.computer": COMPUTER,
+                "neha.image": local_target().image,
                 "neha.local.supervisor": "1",
                 "neha.space_id": SPACE,
                 "neha.worker": "1"
