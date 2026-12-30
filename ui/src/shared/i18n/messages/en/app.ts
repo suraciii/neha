@@ -1569,7 +1569,9 @@ const app = {
   "chat.coding.info.tool": "Coding tool",
   "chat.coding.info.work": "Work",
   "chat.coding.located": "Back at the original message",
-  "chat.coding.noText": "There is no conversation text to show.",
+  "chat.coding.noDetails":
+    "The details didn’t reach this chat. The result may be in a file or summarized in chat.",
+  "chat.coding.noText": "Nothing was recorded for this conversation.",
   "chat.coding.offline": "Coding chats cannot be read right now.",
   "chat.coding.reason.stopped": "Stopped",
   "chat.coding.reader.actions": "Conversation info and actions",
@@ -1577,6 +1579,7 @@ const app = {
   "chat.coding.reader.subtitleNoBot": "{tool} · Read-only",
   "chat.coding.recent": "Recent coding chats",
   "chat.coding.recentEnded": "Recently ended",
+  "chat.coding.resumeHint": "Open “…” at the top right for details or to copy the resume command.",
   "chat.coding.retry": "Read again",
   "chat.coding.running": "Running",
   "chat.coding.runningFor": "Running {duration}",
@@ -1590,6 +1593,9 @@ const app = {
   "chat.processes.confirmStop": "Stop process",
   "chat.processes.conversation.bot": "Bot",
   "chat.processes.conversation.collapse": "Collapse",
+  "chat.processes.conversation.duration.hours": "{hours} hr",
+  "chat.processes.conversation.duration.minutes": "{minutes} min",
+  "chat.processes.conversation.duration.seconds": "{seconds}s",
   "chat.processes.conversation.expired":
     "This process has ended and its conversation record is no longer retained.",
   "chat.processes.conversation.expand": "Show full instruction",
@@ -1602,19 +1608,26 @@ const app = {
   "chat.processes.conversation.live.activeJustNow": "active just now",
   "chat.processes.conversation.live.activeMinutesAgo": "active {minutes}m ago",
   "chat.processes.conversation.live.editing": "Editing files…",
+  "chat.processes.conversation.live.elapsed": "{duration}",
+  "chat.processes.conversation.live.noOutput": "No live output yet",
   "chat.processes.conversation.live.reading": "Reading files…",
+  "chat.processes.conversation.live.redirected": "Output goes elsewhere and can’t be shown live",
+  "chat.processes.conversation.live.running": "Running",
   "chat.processes.conversation.live.running_command": "Running a command…",
   "chat.processes.conversation.live.searching": "Searching…",
-  "chat.processes.conversation.live.unstructured":
-    "Running (live progress unavailable; summary will appear when finished)",
+  "chat.processes.conversation.live.unstructured": "{recency} (live chat unavailable)",
   "chat.processes.conversation.live.waiting": "Waiting for a reply…",
   "chat.processes.conversation.live.working": "Working…",
+  "chat.processes.conversation.noReply.earlier": "No reply recorded",
+  "chat.processes.conversation.noReply.redirected":
+    "Output went elsewhere, so no reply was recorded here.",
+  "chat.processes.conversation.noReply.text": "No text reply was recorded for this run.",
   "chat.processes.conversation.offline":
     "The computer running this process is currently unreachable.",
   "chat.processes.conversation.unsupported":
     "The computer running this process needs a newer version of Neha before new coding conversations can be shown.",
   "chat.processes.conversation.open": "Coding chat",
-  "chat.processes.conversation.promptSource": "Input file: {file}",
+  "chat.processes.conversation.promptSource": "Instruction sent via file ({file})",
   "chat.processes.conversation.refreshFailed": "Could not refresh the latest progress.",
   "chat.processes.conversation.startedTask": "Started this task",
   "chat.processes.conversation.failure.completion":

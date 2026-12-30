@@ -477,6 +477,10 @@ pub async fn capture_conversation(
     else {
         return;
     };
+    let mut turn = turn;
+    if let Some(kind) = coding_agent_kind(&row) {
+        neha::coding_conversation::sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
+    }
     let Some(snapshot) = captured_snapshot(&turn, Some(&scrubber), true, stopped) else {
         return;
     };

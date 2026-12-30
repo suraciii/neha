@@ -14,7 +14,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use neha::coding_conversation::CodingAgentKind;
+use neha::coding_transcript::CodingTranscriptSlice;
+use neha::computer::CODING_TRANSCRIPT_CAPABILITY;
 use neha::id::Id;
+use neha::time::Timestamp;
 use neha_computer::HostFrame;
 
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, UpdateDispatchRefusal};
@@ -155,6 +159,52 @@ impl ComputerChannel<'_> {
                 },
             )
             .await
+    }
+
+    /// Reads one historical coding-agent transcript slice from this Computer.
+    ///
+    /// A Computer without the `coding_transcript` capability is never sent a
+    /// frame; a refusal, timeout, or malformed answer is also `None` so a
+    /// best-effort history backfill quietly skips it instead of surfacing an
+    /// error to the reader.
+    pub(crate) async fn coding_transcript_slice(
+        &self,
+        bot: &str,
+        bot_folder: Option<String>,
+        tool: CodingAgentKind,
+        agent_session_id: &str,
+        started_at: Timestamp,
+        ended_at: Timestamp,
+    ) -> Option<CodingTranscriptSlice> {
+        if !self.link.has_capability(CODING_TRANSCRIPT_CAPABILITY) {
+            return None;
+        }
+        let id = self.links.next_id();
+        let answer = tokio::time::timeout(
+            self.links.frame_timeout(),
+            self.link.request(
+                id,
+                HostFrame::CodingTranscriptSlice {
+                    id,
+                    bot: bot.to_owned(),
+                    bot_folder,
+                    workspace: None,
+                    tool,
+                    agent_session_id: agent_session_id.to_owned(),
+                    started_at,
+                    ended_at,
+                },
+            ),
+        )
+        .await
+        .ok()?;
+        let Answer::ActionResult { result, .. } = answer else {
+            return None;
+        };
+        if result.status != neha_computer::ActionStatus::Succeeded {
+            return None;
+        }
+        serde_json::from_str(&result.output.text).ok()
     }
 
     /// Asks the Computer to open its native permission guide.

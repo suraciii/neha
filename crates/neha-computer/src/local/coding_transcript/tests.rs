@@ -578,6 +578,43 @@ async fn dsh_reads_only_new_zstd_frames_and_uses_the_projection_cache() {
 }
 
 #[tokio::test]
+async fn dsh_historical_slice_finds_an_unprefixed_directory_for_a_prefixed_id() {
+    let (_directory, runtime) = managed_runtime();
+    let root = runtime.workspace().to_path_buf();
+    let path = root
+        .join(".dsh")
+        .join("sessions")
+        .join("demo-project")
+        .join("dsh-2")
+        .join("session.v4.jsonl.zstd");
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+    let frame = concat!(
+        "{\"type\":\"session\",\"sessionId\":\"session-dsh-2\",\"cwd\":\"/workspace/demo\"}\n",
+        "{\"type\":\"turn/start\",\"data\":{\"turn\":2},\"time\":\"2026-12-30T12:00:00Z\"}\n",
+        "{\"type\":\"user/message\",\"data\":{\"source\":{\"kind\":\"user\"},\"content\":[{\"type\":\"text\",\"text\":\"Normalized prompt.\"}]},\"time\":\"2026-12-30T12:00:00Z\"}\n",
+        "{\"type\":\"assistant/message\",\"data\":{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Normalized reply.\"}]}},\"time\":\"2026-12-30T12:00:02Z\"}\n",
+        "{\"type\":\"turn/end\",\"data\":{\"turn\":2,\"reason\":{\"kind\":\"completed\"}},\"time\":\"2026-12-30T12:00:03Z\"}\n",
+    );
+    std::fs::write(&path, compress_frame(frame)).expect("the transcript");
+    let slice = read_historical_slice(
+        &runtime,
+        CodingAgentKind::Dsh,
+        "session-dsh-2",
+        at("2026-12-30T11:59:55Z"),
+        at("2026-12-30T12:00:10Z"),
+    )
+    .await
+    .expect("a historical dsh slice");
+    assert!(slice.readable);
+    assert_eq!(slice.prompt.as_deref(), Some("Normalized prompt."));
+    assert_eq!(slice.replies, vec!["Normalized reply.".to_owned()]);
+    assert_eq!(
+        slice.status,
+        Some(neha::coding_conversation::CodingTurnStatus::Completed)
+    );
+}
+
+#[tokio::test]
 async fn historical_slice_returns_only_events_inside_the_window() {
     let (_directory, runtime) = managed_runtime();
     let root = runtime.workspace().to_path_buf();

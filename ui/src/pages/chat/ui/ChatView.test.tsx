@@ -7250,7 +7250,7 @@ describe("ChatView coding conversations", () => {
       "Scout with dsh · Read-only",
     );
     expect(element<HTMLElement>(document.body, ".coding-conv__ended").textContent).toBe(
-      "Ended · 9m 0s",
+      "Ended · 9 min",
     );
     expect(document.body.querySelector('.coding-conv [role="alert"]')).toBeNull();
     expect(document.body.querySelector(".coding-conv__switch")).toBeNull();

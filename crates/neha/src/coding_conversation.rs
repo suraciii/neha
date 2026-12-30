@@ -187,6 +187,13 @@ pub struct CodingConversationTurn {
     /// transcript recorded no user input and no reply for this turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_turn_recorded: bool,
+    /// Whether the Space already attempted a one-shot historical transcript
+    /// backfill for this stored snapshot.
+    ///
+    /// A Computer never sets this; it keeps a snapshot whose backfill found no
+    /// record from asking the Computer again on every later open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backfill_attempted: bool,
 }
 
 /// Everything one stream parse needs to know about the session it read.
@@ -461,6 +468,7 @@ pub fn parse_coding_conversation_turn(
         error,
         truncated,
         no_turn_recorded: false,
+        backfill_attempted: false,
     }
 }
 
@@ -2133,7 +2141,7 @@ fn script_redirects_agent_output(script: &str, depth: usize) -> bool {
                 return true;
             }
         } else if let Some(inner) = shell_c_script(segment, index)
-            && (segment_redirects_stdout(segment)
+            && ((segment_redirects_stdout(segment) && detect_coding_agent_command(inner).is_some())
                 || script_redirects_agent_output(inner, depth + 1))
         {
             return true;
@@ -5663,6 +5671,7 @@ mod tests {
             "claude -p --output-format stream-json \"task\" 1>>out.log",
             "cd /repo && agy --resume conv-1 -p \"task\" > log 2>&1",
             "sh -c 'agy --resume conv-1 -p \"task\" > /tmp/agy.log'",
+            "sh -c 'agy --resume conv-1 -p \"task\"' > /tmp/agy.log",
         ] {
             assert!(command_redirects_output(command), "{command}");
         }
@@ -5679,6 +5688,7 @@ mod tests {
             "agy --resume conv-1 -p \"task\" ; echo done > /tmp/a",
             "echo hi > /tmp/a",
             "sh -c 'echo hi > /tmp/a; agy --resume conv-1 -p \"task\"'",
+            "sh -c 'echo prep' > /tmp/prep.log && agy --resume conv-1 -p \"task\"",
         ] {
             assert!(!command_redirects_output(command), "{command}");
         }
