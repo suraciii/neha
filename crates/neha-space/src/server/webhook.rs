@@ -89,7 +89,7 @@ pub(super) async fn trigger(
         Ok(admission) => admission,
         Err(refusal) => return refusal_response(refusal),
     };
-    if admission.status == DeliveryStatus::Accepted {
+    if admission.wake_bot {
         server
             .runs
             .enqueue_deps(&server.run_deps(), authenticated.work.bot);

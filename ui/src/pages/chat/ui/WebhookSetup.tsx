@@ -101,21 +101,22 @@ export default function WebhookSetup(props: WebhookSetupProps) {
   const localCommand = () => `neha automation fire ${props.work.work} --text "..."`;
   const busy = () => secretBusy() || authBusy() || testing();
 
-  let previousWork = props.work.work;
+  let previousWork: string | undefined;
   createEffect(
     () => props.work.work,
     (work) => {
-      if (work === previousWork) return;
+      if (previousWork !== undefined && work !== previousWork) {
+        setSecret(null);
+        setSecretBusy(false);
+        setRotateArmed(false);
+        setAuthSwitchArmed(false);
+        setAuthBusy(false);
+        setTestPayload("");
+        setTesting(false);
+        setTestResult(null);
+        setError(null);
+      }
       previousWork = work;
-      setSecret(null);
-      setSecretBusy(false);
-      setRotateArmed(false);
-      setAuthSwitchArmed(false);
-      setAuthBusy(false);
-      setTestPayload("");
-      setTesting(false);
-      setTestResult(null);
-      setError(null);
     },
   );
 

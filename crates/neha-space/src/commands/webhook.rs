@@ -148,6 +148,7 @@ pub(crate) struct WebhookAdmission {
     pub firing_id: Id,
     pub outcome: Option<AutomationOutcome>,
     pub run: Option<Id>,
+    pub wake_bot: bool,
 }
 
 /// Who owns the firing command for one delivery.
@@ -517,6 +518,7 @@ pub(crate) async fn admit(
                 firing_id: entry.firing_id,
                 outcome: occurrence.firing.map(|firing| firing.outcome),
                 run,
+                wake_bot: false,
             });
         }
         // The previous attempt claimed the key but never queued or fired
@@ -581,7 +583,23 @@ pub(crate) async fn admit(
         .active_automation_run_ids(Some(work))
         .await
         .map_err(|_| Refusal::Internal)?;
-    let queue_first = !active.is_empty() || state.queued_count() > 0;
+    let mut drained_started = false;
+    if active.is_empty() && state.queued_count() > 0 {
+        match drain_queued_head(env, ops, work, &view, &mut state, &mut space_state).await? {
+            DrainHead::Started => drained_started = true,
+            DrainHead::Paused => {
+                webhook::save_state(secrets, work, &state)
+                    .await
+                    .map_err(|_| Refusal::Internal)?;
+                webhook::save_space_state(secrets, &space_state)
+                    .await
+                    .map_err(|_| Refusal::Internal)?;
+                return Err(Refusal::Paused("the Automation is paused".to_owned()));
+            }
+            DrainHead::Blocked | DrainHead::Empty => {}
+        }
+    }
+    let queue_first = !active.is_empty() || drained_started || state.queued_count() > 0;
 
     if queue_first {
         return queue_or_refuse(
@@ -598,6 +616,7 @@ pub(crate) async fn admit(
             content_type,
             idempotency_key,
             now,
+            drained_started,
         )
         .await;
     }
@@ -674,6 +693,7 @@ pub(crate) async fn admit(
                         firing_id: run,
                         outcome: Some(outcome),
                         run: Some(run),
+                        wake_bot: true,
                     })
                 }
                 FireResult::Fired(AutomationOutcome::Skipped { reason, detail }) => {
@@ -690,6 +710,7 @@ pub(crate) async fn admit(
                     firing_id,
                     outcome: Some(outcome),
                     run: None,
+                    wake_bot: drained_started,
                 }),
                 FireResult::Check(_) => Err(Refusal::Internal),
             }
@@ -712,6 +733,7 @@ pub(crate) async fn admit(
                 content_type,
                 idempotency_key,
                 now,
+                drained_started,
             )
             .await
         }
@@ -728,6 +750,7 @@ pub(crate) async fn admit(
                 reason,
                 detail,
                 now,
+                false,
             )
             .await
         }
@@ -744,10 +767,138 @@ pub(crate) async fn admit(
                 AutomationSkipReason::Paused,
                 None,
                 now,
+                true,
             )
             .await
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainHead {
+    Started,
+    Blocked,
+    Paused,
+    Empty,
+}
+
+async fn drain_queued_head(
+    env: &WebhookEnv<'_>,
+    ops: &AutomationOps<'_>,
+    work: Id,
+    view: &AutomationView,
+    state: &mut webhook::WebhookState,
+    space_state: &mut webhook::WebhookSpaceState,
+) -> Result<DrainHead, Refusal> {
+    let secrets = env.secrets;
+    while let Some(item) = state.front().cloned() {
+        let admission = ops
+            .admission(view, true, None, true)
+            .await
+            .map_err(|_| Refusal::Internal)?;
+        match admission {
+            Admission::Ready => {
+                let command = external_fire_command(work, item.scheduled_at);
+                let fingerprint = external_fire_fingerprint(work, item.scheduled_at);
+                let result = ops
+                    .fire_webhook(
+                        work,
+                        item.scheduled_at,
+                        command,
+                        fingerprint,
+                        None,
+                        WebhookInput {
+                            payload: item.payload.as_deref(),
+                            content_type: item.content_type.as_deref(),
+                            delivery_id: item.delivery_id.as_deref(),
+                        },
+                    )
+                    .await
+                    .map_err(|_| Refusal::Internal)?;
+                match result {
+                    FireResult::Fired(AutomationOutcome::Skipped { reason, .. }) => {
+                        state.pop_front();
+                        // The occurrence was refused after admission (for example
+                        // it went stale while queued); a replay of its key must
+                        // not report the skipped firing as a successful delivery.
+                        if let Some(delivery_id) = item.delivery_id.as_deref() {
+                            state.remove_dedup(delivery_id);
+                        }
+                        state.remove_dedup_scheduled(item.scheduled_at);
+                        if state.is_empty() {
+                            space_state.clear_queued(work);
+                        } else {
+                            space_state.mark_queued(work);
+                        }
+                        webhook::save_state(secrets, work, state)
+                            .await
+                            .map_err(|_| Refusal::Internal)?;
+                        let paused_now = reason == AutomationSkipReason::Paused
+                            || env.state.read().is_ok_and(|current| {
+                                current.automations_paused
+                                    || current
+                                        .automation
+                                        .get(&work)
+                                        .is_some_and(|automation| automation.paused)
+                            });
+                        if paused_now {
+                            return Ok(DrainHead::Paused);
+                        }
+                        if reason == AutomationSkipReason::Stale {
+                            continue;
+                        }
+                        return Ok(if state.is_empty() {
+                            DrainHead::Empty
+                        } else {
+                            DrainHead::Blocked
+                        });
+                    }
+                    FireResult::Fired(_) | FireResult::Check(_) => {
+                        state.pop_front();
+                        if state.is_empty() {
+                            space_state.clear_queued(work);
+                        } else {
+                            space_state.mark_queued(work);
+                        }
+                        webhook::save_state(secrets, work, state)
+                            .await
+                            .map_err(|_| Refusal::Internal)?;
+                        return Ok(DrainHead::Started);
+                    }
+                }
+            }
+            Admission::PauseAndSkip => {
+                ops.pause_and_skip_webhook(
+                    work,
+                    item.scheduled_at,
+                    skip_command(work, item.scheduled_at),
+                    skip_fingerprint(work, item.scheduled_at),
+                )
+                .await
+                .map_err(|_| Refusal::Internal)?;
+                state.pop_front();
+                if let Some(delivery_id) = item.delivery_id.as_deref() {
+                    state.remove_dedup(delivery_id);
+                }
+                state.remove_dedup_scheduled(item.scheduled_at);
+                if state.is_empty() {
+                    space_state.clear_queued(work);
+                } else {
+                    space_state.mark_queued(work);
+                }
+                webhook::save_state(secrets, work, state)
+                    .await
+                    .map_err(|_| Refusal::Internal)?;
+                return Ok(DrainHead::Paused);
+            }
+            Admission::Skip(_, _) => {
+                space_state.mark_queued(work);
+                return Ok(DrainHead::Blocked);
+            }
+        }
+    }
+    space_state.clear_queued(work);
+    Ok(DrainHead::Empty)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -765,6 +916,7 @@ async fn queue_or_refuse(
     content_type: Option<&str>,
     idempotency_key: Option<&str>,
     now: Timestamp,
+    drained_started: bool,
 ) -> Result<WebhookAdmission, Refusal> {
     let secrets = env.secrets;
     if state.queued_count() >= WEBHOOK_QUEUE_CAPACITY as u32 {
@@ -846,6 +998,7 @@ async fn queue_or_refuse(
         firing_id,
         outcome: None,
         run: None,
+        wake_bot: drained_started,
     })
 }
 
@@ -862,6 +1015,7 @@ async fn refuse_admission(
     reason: AutomationSkipReason,
     detail: Option<String>,
     now: Timestamp,
+    pause: bool,
 ) -> Result<WebhookAdmission, Refusal> {
     let secrets = env.secrets;
     let skipped_at = reuse
@@ -874,6 +1028,17 @@ async fn refuse_admission(
     webhook::save_space_state(secrets, space_state)
         .await
         .map_err(|_| Refusal::Internal)?;
+    if pause {
+        ops.pause_and_skip_webhook(
+            work,
+            skipped_at,
+            skip_command(work, skipped_at),
+            skip_fingerprint(work, skipped_at),
+        )
+        .await
+        .map_err(|_| Refusal::Internal)?;
+        return Err(skip_refusal(AutomationSkipReason::Paused, None));
+    }
     ops.skip_webhook(
         work,
         skipped_at,
@@ -907,14 +1072,8 @@ fn skip_refusal(reason: AutomationSkipReason, detail: Option<String>) -> Refusal
 
 /// Drains queued Webhook deliveries that can start now.
 ///
-/// The caller must hold the Automation decision lock. `only` drains one
-/// Automation after its Run finishes; `None` drains every queued Automation
-/// (startup and Space resume).
-pub(crate) async fn drain(
-    env: &WebhookEnv<'_>,
-    ops: &AutomationOps<'_>,
-    only: Option<Id>,
-) -> Result<(), Refusal> {
+/// The caller must hold the Automation decision lock.
+pub(crate) async fn drain(env: &WebhookEnv<'_>, ops: &AutomationOps<'_>) -> Result<(), Refusal> {
     if !webhook_enabled(env) {
         return Ok(());
     }
@@ -922,10 +1081,11 @@ pub(crate) async fn drain(
     let mut space_state = webhook::load_space_state(secrets)
         .await
         .map_err(|_| Refusal::Internal)?;
-    let mut works = match only {
-        Some(work) => vec![work],
-        None => space_state.queued_works(),
-    };
+    let initial_queued = space_state.queued.clone();
+    let mut works = space_state.queued_works();
+    if works.is_empty() {
+        return Ok(());
+    }
     works.sort_unstable();
     works.dedup();
     let now = env.expiry.clock().now();
@@ -1002,72 +1162,57 @@ pub(crate) async fn drain(
             space_state.mark_queued(work);
             continue;
         }
-        let Some(item) = state.front().cloned() else {
-            space_state.clear_queued(work);
-            continue;
-        };
-        let admission = ops
-            .admission(&view, true, None, true)
-            .await
-            .map_err(|_| Refusal::Internal)?;
-        if !matches!(admission, Admission::Ready) {
-            if !expired.is_empty() {
-                webhook::save_state(secrets, work, &state)
-                    .await
-                    .map_err(|_| Refusal::Internal)?;
-            }
-            space_state.mark_queued(work);
-            continue;
-        }
-        let command = external_fire_command(work, item.scheduled_at);
-        let fingerprint = external_fire_fingerprint(work, item.scheduled_at);
-        let result = ops
-            .fire_webhook(
-                work,
-                item.scheduled_at,
-                command,
-                fingerprint,
-                None,
-                WebhookInput {
-                    payload: item.payload.as_deref(),
-                    content_type: item.content_type.as_deref(),
-                    delivery_id: item.delivery_id.as_deref(),
-                },
-            )
-            .await
-            .map_err(|_| Refusal::Internal)?;
-        let skipped = matches!(
-            &result,
-            FireResult::Fired(AutomationOutcome::Skipped { .. })
-        );
-        match result {
-            FireResult::Fired(_) | FireResult::Check(_) => {
-                state.pop_front();
-                if skipped {
-                    // The occurrence was refused after admission (for example
-                    // it went stale while queued); a replay of its key must
-                    // not report the skipped firing as a successful delivery.
-                    if let Some(delivery_id) = item.delivery_id.as_deref() {
-                        state.remove_dedup(delivery_id);
-                    }
-                    state.remove_dedup_scheduled(item.scheduled_at);
-                }
-                if state.is_empty() {
-                    space_state.clear_queued(work);
-                } else {
-                    space_state.mark_queued(work);
-                }
-                webhook::save_state(secrets, work, &state)
-                    .await
-                    .map_err(|_| Refusal::Internal)?;
-            }
+        let outcome =
+            drain_queued_head(env, ops, work, &view, &mut state, &mut space_state).await?;
+        if !expired.is_empty() && matches!(outcome, DrainHead::Blocked) {
+            webhook::save_state(secrets, work, &state)
+                .await
+                .map_err(|_| Refusal::Internal)?;
         }
         // Only one Run per Automation; the rest wait for its finish.
     }
-    webhook::save_space_state(secrets, &space_state)
-        .await
-        .map_err(|_| Refusal::Internal)?;
+    if space_state.queued != initial_queued {
+        webhook::save_space_state(secrets, &space_state)
+            .await
+            .map_err(|_| Refusal::Internal)?;
+    }
     Ok(())
+}
+
+/// Returns whether the stored Webhook credential (if any) matches `auth_mode`.
+///
+/// An absent credential matches any mode so a same-mode update before secret
+/// issuance preserves queued deliveries and deduplication state; a corrupted or
+/// unreadable credential fails closed.
+pub(crate) async fn credential_matches_auth_mode(
+    secrets: &crate::secrets::Secrets,
+    work: Id,
+    auth_mode: WebhookAuthMode,
+) -> bool {
+    match webhook::load_credential(secrets, work).await {
+        Ok(Some(credential)) => credential.credential_auth_mode() == auth_mode,
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// Returns whether the stored Webhook credential (if any) matches `auth_mode`,
+/// reading through the Bot secrets port.
+pub(crate) async fn bot_credential_matches_auth_mode(
+    secrets: &dyn neha_bot::ports::BotSecrets,
+    work: Id,
+    auth_mode: WebhookAuthMode,
+) -> bool {
+    match secrets
+        .get_named_secret(&webhook::credential_name(work))
+        .await
+    {
+        Ok(Some(text)) => serde_json::from_str::<webhook::StoredWebhookCredential>(&text)
+            .map(|credential| credential.credential_auth_mode() == auth_mode)
+            .unwrap_or(false),
+        Ok(None) => true,
+        Err(_) => false,
+    }
 }
 
 /// Drops one Automation's sealed Webhook state after removal or a trigger
@@ -1184,10 +1329,9 @@ mod tests {
 
     use super::*;
     use crate::commands::fixtures::{TestSpace, account};
-    use crate::webhook::{QueuedDelivery, WebhookSpaceState, WebhookState};
+    use crate::webhook::{DedupEntry, QueuedDelivery, WebhookSpaceState, WebhookState};
 
-    #[tokio::test]
-    async fn a_space_rate_refusal_still_persists_pruned_expired_queue_state() {
+    async fn webhook_fixture() -> (TestSpace, Id, Id, Id, Id) {
         let space = TestSpace::open().await;
         let owner = account(true);
         let bot = Id::new();
@@ -1196,7 +1340,7 @@ mod tests {
         space
             .record(
                 Id::new(),
-                "webhook-f5-fixture",
+                "webhook-fixture",
                 vec![
                     EventDraft::new(
                         EventKind::UserJoined,
@@ -1247,7 +1391,7 @@ mod tests {
         let work = ops
             .create(
                 Id::new(),
-                "webhook-f5-create".to_owned(),
+                "webhook-create".to_owned(),
                 bot,
                 chat,
                 owner.id,
@@ -1261,6 +1405,13 @@ mod tests {
             .await
             .unwrap()
             .work;
+        (space, owner.id, bot, chat, work)
+    }
+
+    #[tokio::test]
+    async fn a_space_rate_refusal_still_persists_pruned_expired_queue_state() {
+        let (space, _owner, _bot, _chat, work) = webhook_fixture().await;
+        let ops = space.plane.automation_ops();
         let now = Timestamp::now();
         let expired_at =
             Timestamp::from_microseconds(now.as_microseconds() - 25 * 60 * 60 * 1_000_000).unwrap();
@@ -1323,5 +1474,211 @@ mod tests {
                 .contains(&work),
             "the pruned work also left the Space queue index"
         );
+    }
+
+    #[tokio::test]
+    async fn admit_drains_wedged_head_fifo_and_frees_a_full_queue_slot() {
+        let (space, _owner, _bot, _chat, work) = webhook_fixture().await;
+        let ops = space.plane.automation_ops();
+        let now = space.plane.expiry.clock().now();
+        let mut state = WebhookState::default();
+        let mut times = Vec::new();
+        for index in 0..WEBHOOK_QUEUE_CAPACITY {
+            let at = Timestamp::from_microseconds(
+                now.as_microseconds() - ((WEBHOOK_QUEUE_CAPACITY - index) as i64) * 1_000_000,
+            )
+            .unwrap();
+            times.push(at);
+            assert!(state.enqueue(QueuedDelivery {
+                scheduled_at: at,
+                firing_id: webhook_run_id(work, at),
+                payload: Some(format!("delivery-{index}")),
+                content_type: Some("text/plain".to_owned()),
+                delivery_id: Some(format!("key-{index}")),
+                accepted_at: at,
+            }));
+        }
+        state.last_scheduled_at = times.last().copied();
+        crate::webhook::save_state(&space.plane.secrets, work, &state)
+            .await
+            .unwrap();
+        let mut space_state = WebhookSpaceState::default();
+        space_state.mark_queued(work);
+        crate::webhook::save_space_state(&space.plane.secrets, &space_state)
+            .await
+            .unwrap();
+
+        let env = WebhookEnv::from_plane(&space.plane);
+        let admission = admit(
+            &env,
+            &ops,
+            work,
+            Some("delivery-5"),
+            Some("text/plain"),
+            Some("key-5"),
+            Owner::External,
+        )
+        .await
+        .expect("draining the head frees a queue slot for the incoming delivery");
+
+        assert_eq!(admission.status, DeliveryStatus::Queued);
+        assert!(
+            admission.wake_bot,
+            "starting the wedged head must wake the Bot"
+        );
+        let active = ops.active_automation_run_ids(Some(work)).await.unwrap();
+        assert_eq!(active.len(), 1);
+        let started_run = space.state.read().unwrap().runs[&active[0]].clone();
+        assert_eq!(
+            started_run.automation_scheduled_at,
+            Some(times[0]),
+            "the oldest queued delivery started first (FIFO)"
+        );
+
+        let saved = crate::webhook::load_state(&space.plane.secrets, work)
+            .await
+            .unwrap();
+        let remaining: Vec<Option<String>> = saved
+            .queue
+            .iter()
+            .map(|item| item.payload.clone())
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![
+                Some("delivery-1".to_owned()),
+                Some("delivery-2".to_owned()),
+                Some("delivery-3".to_owned()),
+                Some("delivery-4".to_owned()),
+                Some("delivery-5".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pause_and_skip_pauses_the_automation_in_admit() {
+        let (space, _owner, _bot, chat, work) = webhook_fixture().await;
+        space.state.write().unwrap().chats.remove(&chat);
+        let ops = space.plane.automation_ops();
+        let env = WebhookEnv::from_plane(&space.plane);
+
+        let err = admit(
+            &env,
+            &ops,
+            work,
+            Some("payload"),
+            Some("text/plain"),
+            Some("key-pause"),
+            Owner::External,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            matches!(err, Refusal::Paused(_)),
+            "expected Paused: {err:?}"
+        );
+        assert!(
+            space.state.read().unwrap().automation[&work].paused,
+            "PauseAndSkip must pause the Automation in Hot state"
+        );
+        let history = space
+            .plane
+            .store
+            .reader()
+            .automation_history(work, 10)
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        assert_eq!(history.len(), 1);
+        assert!(matches!(
+            history[0].outcome,
+            AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Paused,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn pause_and_skip_pauses_the_automation_in_drain_and_keeps_subsequent_items() {
+        let (space, _owner, _bot, chat, work) = webhook_fixture().await;
+        let ops = space.plane.automation_ops();
+        let now = space.plane.expiry.clock().now();
+        let t0 = Timestamp::from_microseconds(now.as_microseconds() - 2_000_000).unwrap();
+        let t1 = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
+        let expires =
+            Timestamp::from_microseconds(now.as_microseconds() + 24 * 60 * 60 * 1_000_000).unwrap();
+        let mut state = WebhookState::default();
+        for (at, payload, key) in [(t0, "first", "k0"), (t1, "second", "k1")] {
+            let firing_id = webhook_run_id(work, at);
+            assert!(state.enqueue(QueuedDelivery {
+                scheduled_at: at,
+                firing_id,
+                payload: Some(payload.to_owned()),
+                content_type: Some("text/plain".to_owned()),
+                delivery_id: Some(key.to_owned()),
+                accepted_at: at,
+            }));
+            state.insert_dedup(
+                key.to_owned(),
+                DedupEntry {
+                    firing_id,
+                    scheduled_at: at,
+                    expires_at: expires,
+                },
+            );
+        }
+        crate::webhook::save_state(&space.plane.secrets, work, &state)
+            .await
+            .unwrap();
+        let mut space_state = WebhookSpaceState::default();
+        space_state.mark_queued(work);
+        crate::webhook::save_space_state(&space.plane.secrets, &space_state)
+            .await
+            .unwrap();
+
+        space.state.write().unwrap().chats.remove(&chat);
+        let env = WebhookEnv::from_plane(&space.plane);
+        {
+            let _decision = space.plane.automation.lock.lock().await;
+            drain(&env, &ops).await.unwrap();
+        }
+
+        assert!(
+            space.state.read().unwrap().automation[&work].paused,
+            "PauseAndSkip during drain must pause the Automation"
+        );
+        let saved = crate::webhook::load_state(&space.plane.secrets, work)
+            .await
+            .unwrap();
+        assert_eq!(saved.queued_count(), 1);
+        assert_eq!(saved.front().unwrap().payload.as_deref(), Some("second"));
+        assert!(saved.dedup_for("k0").is_none());
+        assert!(saved.dedup_for("k1").is_some());
+        assert!(
+            crate::webhook::load_space_state(&space.plane.secrets)
+                .await
+                .unwrap()
+                .queued_works()
+                .contains(&work)
+        );
+        let history = space
+            .plane
+            .store
+            .reader()
+            .automation_history(work, 10)
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].scheduled_at, t0);
+        assert!(matches!(
+            history[0].outcome,
+            AutomationOutcome::Skipped {
+                reason: AutomationSkipReason::Paused,
+                ..
+            }
+        ));
     }
 }
