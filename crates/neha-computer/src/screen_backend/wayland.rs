@@ -1842,7 +1842,17 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 fn read_screenshot(path: &Path) -> Result<Vec<u8>, String> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| {
+            format!("the desktop portal's screenshot file could not be read: {error}")
+        })?;
+    let metadata = file.metadata().map_err(|error| {
         format!("the desktop portal's screenshot file could not be read: {error}")
     })?;
     if !metadata.is_file() {
@@ -1854,8 +1864,19 @@ fn read_screenshot(path: &Path) -> Result<Vec<u8>, String> {
             metadata.len()
         ));
     }
-    std::fs::read(path)
-        .map_err(|error| format!("the desktop portal's screenshot file could not be read: {error}"))
+    let mut bytes = Vec::new();
+    file.take(MAX_SCREENSHOT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            format!("the desktop portal's screenshot file could not be read: {error}")
+        })?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_SCREENSHOT_BYTES {
+        return Err(format!(
+            "the desktop portal's screenshot is {} bytes, outside the accepted range",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
 }
 
 fn decode_screenshot(bytes: &[u8]) -> Result<crate::picture::CapturedPicture, String> {
@@ -2879,5 +2900,32 @@ mod tests {
             let capture = capture().unwrap_err();
             assert!(capture.contains("desktop portal"), "{capture}");
         }
+    }
+
+    #[test]
+    fn read_screenshot_refuses_symlinks_empty_files_and_fifos_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let regular = dir.path().join("shot.png");
+        std::fs::write(&regular, b"png-bytes").unwrap();
+        assert_eq!(read_screenshot(&regular).unwrap(), b"png-bytes");
+
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(&regular, &link).unwrap();
+        assert!(read_screenshot(&link).is_err());
+
+        let empty = dir.path().join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        let error = read_screenshot(&empty).unwrap_err();
+        assert!(error.contains("outside the accepted range"), "{error}");
+
+        let fifo = dir.path().join("shot.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo creates a FIFO");
+        let error = read_screenshot(&fifo).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
     }
 }

@@ -20,7 +20,7 @@ use neha::cluster::admission::{
 };
 use neha::cluster::{
     CapacityPressure, CapacitySnapshot, ResetState, StartWorkerRequest, WorkerImageAllowlist,
-    valid_identifier,
+    WorkerImageError, valid_identifier,
 };
 use serde_json::Value;
 use tokio::sync::{
@@ -37,9 +37,9 @@ use crate::docker::{
 use crate::error::Error;
 use crate::worker::{
     CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_ENV,
-    WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WORKER_RUN_ARG, WorkerTarget,
-    cleanup_container_config, container_name, local_worker_filters, owner_labels, owns_volume,
-    plan_worker, reset_container_config, reset_helper_filters, space_volume_filters,
+    WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WORKER_IMAGE_LABEL, WORKER_RUN_ARG,
+    WorkerTarget, cleanup_container_config, container_name, local_worker_filters, owner_labels,
+    owns_volume, plan_worker, reset_container_config, reset_helper_filters, space_volume_filters,
     space_worker_filters, volume_name, worker_filters,
 };
 use crate::worker_bin::{self, WORKER_BIN_BINARY, WORKER_BIN_MOUNT, WorkerBin};
@@ -1120,6 +1120,7 @@ impl Supervisor {
         let Some(info) = self.find_worker_info(computer, space_id).await? else {
             return Err(Error::Docker("no such worker".to_owned()));
         };
+        self.ensure_allowed_worker_image(&info).await?;
         let id = container_id(&info)?;
         let key = WorkerKey::new(space_id, computer);
         let running = info.pointer("/State/Running").and_then(Value::as_bool) == Some(true);
@@ -1254,6 +1255,57 @@ impl Supervisor {
     /// Whether Workers run the binary injected from `NEHA_WORKER_BIN_IMAGE`.
     fn injects_worker_bin(&self) -> bool {
         self.settings.worker_bin.is_some()
+    }
+
+    /// Re-enforces the Worker image allowlist before a Worker starts.
+    ///
+    /// Containers created by this Supervisor record the validated reference in
+    /// [`WORKER_IMAGE_LABEL`], even when `Config.Image` holds a resolved
+    /// `sha256:` ID. Legacy containers without that label fall back to
+    /// `Config.Image` and, when `Config.Image` is absent or a resolved ID,
+    /// allow only containers whose immutable image ID still matches the
+    /// Supervisor's default image.
+    async fn ensure_allowed_worker_image(&self, info: &Value) -> Result<(), Error> {
+        if let Some(recorded) = info
+            .pointer("/Config/Labels")
+            .and_then(|labels| labels.get(WORKER_IMAGE_LABEL))
+            .and_then(Value::as_str)
+        {
+            return self
+                .settings
+                .image_allowlist
+                .check(&self.settings.image, Some(recorded))
+                .map_err(|error| Error::BadRequest(error.to_string()));
+        }
+        let config_image = info
+            .pointer("/Config/Image")
+            .and_then(Value::as_str)
+            .filter(|image| !image.is_empty());
+        if let Some(image) = config_image
+            && self
+                .settings
+                .image_allowlist
+                .check(&self.settings.image, Some(image))
+                .is_ok()
+        {
+            return Ok(());
+        }
+        let resolved_id_config = config_image.is_none()
+            || config_image == info.get("Image").and_then(Value::as_str)
+            || config_image.is_some_and(|image| image.starts_with("sha256:"));
+        if resolved_id_config
+            && let Ok(image_id) = container_image(info)
+            && self
+                .worker_image_id(&self.settings.image)
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(image_id)
+        {
+            return Ok(());
+        }
+        Err(Error::BadRequest(WorkerImageError::NotAllowed.to_string()))
     }
 
     /// Refuses an image that cannot run the `auto` egress guard.
@@ -7964,5 +8016,119 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn start_refuses_a_stopped_worker_after_the_image_allowlist_tightens() {
+        let fake = Fake::new();
+        let custom = "ghcr.io/suraciii/neha-worker:custom";
+        let custom_id = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        fake.seed_image(custom, custom_id);
+        let permissive = supervisor_with_settings(
+            Arc::clone(&fake),
+            true,
+            None,
+            "ghcr.io/suraciii/neha-worker".parse().unwrap(),
+            None,
+            None,
+        );
+        ensure_with_image(&permissive, COMPUTER, Some(custom))
+            .await
+            .unwrap();
+
+        // `pull_missing` resolved `Config.Image` to the `sha256:` ID while
+        // `plan_worker` recorded the validated reference in `neha.image`.
+        {
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.containers[0]["Config"]["Image"], custom_id);
+            assert_eq!(
+                state.containers[0]["Config"]["Labels"][WORKER_IMAGE_LABEL],
+                custom
+            );
+        }
+
+        let tightened = supervisor_with_settings(
+            Arc::clone(&fake),
+            true,
+            None,
+            WorkerImageAllowlist::default(),
+            None,
+            None,
+        );
+        let error = tightened.start_worker(COMPUTER, None, 1).await.unwrap_err();
+        assert!(
+            matches!(error, Error::BadRequest(ref message) if message.contains("not allowed")),
+            "{error:?}"
+        );
+        assert!(
+            fake.calls_matching("/start").is_empty(),
+            "a disallowed stopped container must never be started"
+        );
+        assert_eq!(tightened.observed_active(), 0);
+    }
+
+    #[tokio::test]
+    async fn start_enforces_the_image_allowlist_for_legacy_containers_without_image_label() {
+        let fake = Fake::new();
+        let default_id = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let evil_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        fake.seed_image(IMAGE, default_id);
+
+        // Legacy container with a disallowed tag and no `neha.image` label is refused.
+        let mut disallowed_tag = worker_info(COMPUTER, None, false, evil_id);
+        disallowed_tag["Config"]["Image"] = json!("evil.example/worker:latest");
+        fake.push_container(disallowed_tag);
+
+        // Legacy container created with a resolved `sha256:` ID for a non-default image is refused.
+        let mut disallowed_id = worker_info(OTHER, None, false, evil_id);
+        disallowed_id["Config"]["Image"] = json!(evil_id);
+        fake.push_container(disallowed_id);
+
+        // Legacy default-image container with a tag still starts.
+        let default_tag_computer = "01a22339-d491-72c4-96c4-aa076e308e2a";
+        fake.push_container(worker_info(default_tag_computer, None, false, default_id));
+
+        // Legacy default-image container with a resolved `sha256:` ID still starts.
+        let default_id_computer = "01a22339-d491-72c4-96c4-aa076e308e2b";
+        let mut default_resolved = worker_info(default_id_computer, None, false, default_id);
+        default_resolved["Config"]["Image"] = json!(default_id);
+        fake.push_container(default_resolved);
+
+        let supervisor = supervisor_with_settings(
+            Arc::clone(&fake),
+            true,
+            None,
+            WorkerImageAllowlist::default(),
+            None,
+            None,
+        );
+
+        for refused in [COMPUTER, OTHER] {
+            let error = supervisor.start_worker(refused, None, 1).await.unwrap_err();
+            assert!(
+                matches!(error, Error::BadRequest(ref message) if message.contains("not allowed")),
+                "{refused}: {error:?}"
+            );
+        }
+        assert!(
+            fake.calls_matching("/start").is_empty(),
+            "disallowed legacy containers must not reach Docker /start"
+        );
+
+        assert_eq!(
+            supervisor
+                .start_worker(default_tag_computer, None, 1)
+                .await
+                .unwrap(),
+            StartWorkerOutcome::Started
+        );
+        assert_eq!(
+            supervisor
+                .start_worker(default_id_computer, None, 1)
+                .await
+                .unwrap(),
+            StartWorkerOutcome::Started
+        );
+        assert_eq!(fake.calls_matching("/start").len(), 2);
     }
 }
