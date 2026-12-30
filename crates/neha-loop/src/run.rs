@@ -1780,6 +1780,10 @@ where
     // before its first input action: the coordinates the old reply assumed
     // changed with the User's own work.
     let mut observe_before_input = observe_before_input;
+    // Latches once a background `process_start` succeeds during this Run so
+    // checkpoint reminders stay accurate even after mid-run compaction drops
+    // earlier assistant tool calls from `messages`.
+    let mut started_background_process = history_started_background_process(&messages);
 
     let mut step = first_step;
     loop {
@@ -1837,7 +1841,13 @@ where
         } = match resume.take() {
             // The reply was recorded before the run waited, so it is not
             // recorded again; its finished calls already have their results.
-            Some(resume) => prepare_resume(resume, &tools, &mut messages)?,
+            Some(resume) => {
+                let prepared = prepare_resume(resume, &tools, &mut messages)?;
+                if !started_background_process {
+                    started_background_process = history_started_background_process(&messages);
+                }
+                prepared
+            }
             None => {
                 let step_web_search = if wrap_up_disable_tools {
                     None
@@ -1857,6 +1867,7 @@ where
                     disable_tools: wrap_up_disable_tools,
                     native_web_search: step_web_search,
                     long_run_checkpoint,
+                    started_background_process,
                     budget_hint,
                 };
                 let state = RequestState {
@@ -2449,7 +2460,18 @@ where
                     }
                     (None, false, Ok(tools::Call::Process(process_call))) => {
                         ran = true;
-                        runtime.process_on(dispatched.computer, process_call).await
+                        let is_background_start = matches!(
+                            &process_call,
+                            neha::computer::ProcessCall::Start {
+                                background: true,
+                                ..
+                            }
+                        );
+                        let result = runtime.process_on(dispatched.computer, process_call).await;
+                        if is_background_start && result.status == ActionStatus::Succeeded {
+                            started_background_process = true;
+                        }
+                        result
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
                         ran = true;
@@ -2735,6 +2757,53 @@ where
         )),
         Err(refusal) => Ok(ToolOutput::full(refusal.clone())),
     }
+}
+
+/// Returns whether `messages` already record a succeeded background
+/// `process_start` call (used to seed Run-scoped state on resume).
+///
+/// Reuses [`tools::parse`] for the single authoritative `background` inference
+/// rule and requires the matching tool result to carry a `ProcessReply` JSON
+/// `session` id so refused, invalid, or failed starts do not latch.
+fn history_started_background_process(messages: &[Message]) -> bool {
+    let mut succeeded_sessions = std::collections::HashSet::new();
+    for message in messages {
+        if message.role != crate::model::Role::Tool {
+            continue;
+        }
+        let Some(call_id) = message.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some(content) = message.content.as_deref() else {
+            continue;
+        };
+        let succeeded = serde_json::from_str::<Value>(content).is_ok_and(|value| {
+            value
+                .get("session")
+                .and_then(Value::as_str)
+                .is_some_and(|session| !session.is_empty())
+        });
+        if succeeded {
+            succeeded_sessions.insert(call_id);
+        }
+    }
+    if succeeded_sessions.is_empty() {
+        return false;
+    }
+    messages.iter().any(|message| {
+        message.role == crate::model::Role::Assistant
+            && message.tool_calls.iter().any(|call| {
+                call.name == neha::tool::PROCESS_START
+                    && succeeded_sessions.contains(call.id.as_str())
+                    && matches!(
+                        tools::parse(neha::tool::PROCESS_START, &call.arguments),
+                        Ok(tools::Call::Process(neha::computer::ProcessCall::Start {
+                            background: true,
+                            ..
+                        }))
+                    )
+            })
+    })
 }
 
 fn tool_result_text(result: &ActionResult) -> String {

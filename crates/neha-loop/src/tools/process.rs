@@ -55,19 +55,22 @@ pub const DEFAULT_PROCESS_WATCH_MAX_SECS: u32 = 600;
 pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
     let start_description = match shell {
         ShellTarget::Posix => {
-            "Start a process; ends with Run unless background. Pass cwd instead of cd; stream \
-             to stdout/stderr. For background + notify_on_exit, reply briefly and end your turn \
-             to wake on exit or silence instead of polling."
+            "Start a process; ends with Run unless background. Pass cwd instead of cd; invoke \
+             commands directly (no wrapper script or log redirect) and stream to stdout/stderr. \
+             For background + notify_on_exit, reply briefly and end your turn to wake on exit \
+             or silence."
         }
         ShellTarget::PowerShell => {
             "Start a PowerShell process; ends with Run unless background. Pass cwd instead of \
-             cd; stream to stdout/stderr. For background + notify_on_exit, reply briefly and end \
-             your turn to wake on exit or silence instead of polling."
+             cd; invoke commands directly (no wrapper script or log redirect) and stream to \
+             stdout/stderr. For background + notify_on_exit, reply briefly and end your turn to \
+             wake on exit or silence."
         }
         ShellTarget::Mixed => {
             "Start a process in target shell; ends with Run unless background. Pass cwd instead \
-             of cd; stream to stdout/stderr. For background + notify_on_exit, reply briefly and \
-             end your turn to wake on exit or silence instead of polling."
+             of cd; invoke commands directly (no wrapper script or log redirect) and stream to \
+             stdout/stderr. For background + notify_on_exit, reply briefly and end your turn to \
+             wake on exit or silence."
         }
     };
     let start_command_description = match shell {
@@ -137,12 +140,12 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                     "stdout_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Optional cursor from a previous read; omit to continue from the last position."
+                        "description": "Cursor from prior read; omit to continue."
                     },
                     "stderr_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Optional cursor from a previous read; omit to continue from the last position."
+                        "description": "Cursor from prior read; omit to continue."
                     },
                     "wait_ms": {
                         "type": "integer",
