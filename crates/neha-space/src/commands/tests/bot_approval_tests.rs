@@ -4229,7 +4229,7 @@ async fn legacy_process_wake_lineage_refuses_watcher_and_schedule_ancestors() {
         } else {
             Id::new()
         };
-        let mut queued = json!({
+        let queued = json!({
             "run": ancestor_run,
             "chat": chat,
             "bot": bot,
