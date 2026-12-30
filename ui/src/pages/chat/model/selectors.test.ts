@@ -14,7 +14,7 @@ import type {
   RunActivity,
   VaultRequest,
 } from "@/shared/api";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import { createRunRegistry } from "./runRegistry";
 import {
   createChatSelectors,

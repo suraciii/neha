@@ -13,7 +13,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import TaskFormSheet from "./TaskFormSheet";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };

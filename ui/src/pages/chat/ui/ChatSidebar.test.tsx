@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { botUsageOf, fileOf } from "@/test/fakeSpace";
+import { botUsageOf, fileOf } from "@/test/builders";
 import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import ChatSidebar, { type SidebarTab } from "./ChatSidebar";
 

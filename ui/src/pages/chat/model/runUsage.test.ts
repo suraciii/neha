@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Commands, Usage } from "@/shared/api";
 import { ProtocolError } from "@/shared/lib/errors";
-import { usageOf } from "@/test/fakeSpace";
+import { usageOf } from "@/test/builders";
 import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 

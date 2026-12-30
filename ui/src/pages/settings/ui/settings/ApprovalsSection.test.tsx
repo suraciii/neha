@@ -14,7 +14,7 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf } from "@/test/builders";
 import ApprovalsSection from "./ApprovalsSection";
 
 type Props = ComponentProps<typeof ApprovalsSection>;

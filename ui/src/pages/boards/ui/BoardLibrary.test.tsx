@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Commands, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { fileOf, pageOf } from "@/test/fakeSpace";
+import { fileOf, pageOf } from "@/test/builders";
 import BoardLibrary from "./BoardLibrary";
 
 const account = {

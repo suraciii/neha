@@ -32,7 +32,7 @@ import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { stubMatchMedia } from "@/test/browserEnv";
-import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
+import { botUsageOf, fileOf, pageOf } from "@/test/builders";
 import { installStreamLayout, mockScrollIntoView, type StreamLayout } from "@/test/readingLayout";
 import { requestGroupView } from "../model/groupView";
 import type { ChatLocateRequest } from "../model/libraryOrigin";

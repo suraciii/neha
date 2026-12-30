@@ -12,13 +12,13 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { fileOf, pageOf } from "@/test/builders";
 import {
   blobUrls,
   convertedPdf,
   forgetBlobUrls,
   spaceConvertsDocuments,
 } from "@/test/documentPreview";
-import { fileOf, pageOf } from "@/test/fakeSpace";
 import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
 
