@@ -530,9 +530,10 @@ async fn a_blocked_control_retry_is_bounded_and_holds_no_cluster_lock() {
     // transaction may be held while the HTTP retry waits.
     let mut transaction = fixture.pool.begin().await.unwrap();
     let elected: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(734_220_101, \
+        "SELECT pg_try_advisory_xact_lock($1, \
          hashtext(COALESCE(current_schema(), '')))",
     )
+    .bind(neha_sql::advisory_locks::HOST_CONTROL_LOCK)
     .fetch_one(&mut *transaction)
     .await
     .unwrap();

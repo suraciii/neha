@@ -1819,9 +1819,10 @@ async fn compute_pool_lock_keys_isolate_pools_and_keep_the_default_key() {
     // The wake scanner keeps the legacy key for the default pool.
     let mut legacy = fixture.control.begin().await.unwrap();
     let legacy_acquired: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(734_220_004, \
+        "SELECT pg_try_advisory_xact_lock($1, \
          hashtext(COALESCE(current_schema(), '')))",
     )
+    .bind(neha_sql::advisory_locks::WAKE_SCANNER_LOCK)
     .fetch_one(&mut *legacy)
     .await
     .unwrap();

@@ -65,19 +65,25 @@ impl Dialect {
 /// [`DbExec::lock`] is a no-op and [`DbExec::try_lock`] returns `Ok(true)`.
 #[derive(Clone, Copy, Debug)]
 pub enum LockKey<'a> {
-    /// Serializes Host device-login approval/creation (`734_220_010`).
+    /// Serializes Host device-login approval/creation
+    /// ([`crate::advisory_locks::HOST_DEVICE_LOGIN_LOCK`]).
     HostDeviceLogin,
-    /// Serializes initial operator claim per schema (`734_220_011`).
+    /// Serializes initial operator claim per schema
+    /// ([`crate::advisory_locks::HOST_OPERATOR_CLAIM_LOCK`]).
     HostOperatorClaim,
-    /// Elects one Host maintenance runner per schema (`734_220_099`, non-blocking).
+    /// Elects one Host maintenance runner per schema
+    /// ([`crate::advisory_locks::HOST_MAINTENANCE_LOCK`], non-blocking).
     HostMaintenance,
     /// Elects a maintenance runner for a non-default compute pool in this schema.
     HostPoolMaintenance(&'a str),
-    /// Elects one Push Relay maintenance runner per schema (`734_220_113`, non-blocking).
+    /// Elects one Push Relay maintenance runner per schema
+    /// ([`crate::advisory_locks::PUSH_RELAY_MAINTENANCE_LOCK`], non-blocking).
     PushRelayMaintenance,
-    /// Serializes per-Space transfer mutations (`734_220_104`).
+    /// Serializes per-Space transfer mutations
+    /// ([`crate::advisory_locks::SPACE_TRANSFER_LOCK`]).
     HostSpaceTransfer(&'a str),
-    /// Serializes first Space Owner creation per Space (`734_220_105`).
+    /// Serializes first Space Owner creation per Space
+    /// ([`crate::advisory_locks::SPACE_FIRST_OWNER_LOCK`]).
     SpaceOwnerCreate(&'a str),
     /// Serializes Space pairing quota checks per Space (`neha:pairing:<space_id>`).
     SpacePairing(&'a str),
@@ -87,9 +93,11 @@ pub enum LockKey<'a> {
     HostCapacity,
     /// Serializes Space directory sync on a dedicated lock connection.
     HostSpaceDirectory(&'a str),
-    /// Serializes Deployment plugin settings and OAuth client mutations (`734_220_112`).
+    /// Serializes Deployment plugin settings and OAuth client mutations
+    /// ([`crate::advisory_locks::HOST_PLUGINS_LOCK`]).
     HostPlugins,
-    /// Elects one Host Pod per schema to run the Push Relay GC sweep (`734_220_114`, non-blocking).
+    /// Elects one Host Pod per schema to run the Push Relay GC sweep
+    /// ([`crate::advisory_locks::PUSH_RELAY_GC_LOCK`], non-blocking).
     HostPushRelayGc,
 }
 

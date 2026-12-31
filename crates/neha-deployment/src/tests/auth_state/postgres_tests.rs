@@ -111,8 +111,9 @@ async fn wait_for_rate_limit_advisory_waiter(pool: &sqlx::PgPool) {
             "SELECT EXISTS(SELECT 1 FROM pg_locks \
              WHERE locktype = 'advisory' AND NOT granted \
              AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-             AND classid = 734220100)",
+             AND classid = $1::oid)",
         )
+        .bind(neha_sql::advisory_locks::AUTH_RATE_LIMIT_LOCK)
         .fetch_one(pool)
         .await
         .unwrap();
@@ -138,6 +139,7 @@ async fn postgres_rate_limits_shard_advisory_locks_per_key() {
 
     let mut holder = pool.begin().await.unwrap();
     sqlx::query(RATE_LIMIT_LOCK_SQL)
+        .bind(neha_sql::advisory_locks::AUTH_RATE_LIMIT_LOCK)
         .bind(&kind)
         .bind(&key_a)
         .execute(&mut *holder)
@@ -184,6 +186,7 @@ async fn postgres_rate_limits_shard_advisory_locks_per_key() {
     for operation in ["refund", "clear"] {
         let mut holder = pool.begin().await.unwrap();
         sqlx::query(RATE_LIMIT_LOCK_SQL)
+            .bind(neha_sql::advisory_locks::AUTH_RATE_LIMIT_LOCK)
             .bind(&kind)
             .bind(&key_a)
             .execute(&mut *holder)

@@ -569,7 +569,7 @@ impl Hosting {
         request: &ControlRequest,
         epoch: u64,
     ) -> Result<StatusCode, HostingError> {
-        neha_space::commands::command_root(self.apply_control_inner(request, epoch)).await
+        neha_space::commands::command_root(Box::pin(self.apply_control_inner(request, epoch))).await
     }
 
     async fn apply_control_inner(

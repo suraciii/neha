@@ -178,14 +178,15 @@ impl PgTarget {
         static MIGRATE_READER_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
         MIGRATE_READER_READY
             .get_or_init(|| async {
-                sqlx::query(
-                    "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
+                let reader_role_lock = neha_sql::advisory_locks::TEST_MIGRATE_READER_ROLE_LOCK;
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DO $$ BEGIN PERFORM pg_advisory_xact_lock({reader_role_lock}); \
                      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
                      CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
                      END IF; \
                      ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
-                     END $$",
-                )
+                     END $$"
+                )))
                 .execute(&mut connection)
                 .await
                 .unwrap();

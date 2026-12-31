@@ -221,9 +221,9 @@ where
 }
 
 /// Runs one explicit expand, contract, or offline rollout on `connection` under
-/// the session-level advisory lock `734_220_002`, keeping transactional DDL
-/// inside transactions and running `CREATE/DROP INDEX CONCURRENTLY` outside
-/// transactions.
+/// the session-level advisory lock [`CONCURRENT_INDEX_SESSION_LOCK_KEY`],
+/// keeping transactional DDL inside transactions and running
+/// `CREATE/DROP INDEX CONCURRENTLY` outside transactions.
 pub(crate) async fn run_migrate_schema_on_connection(
     connection: &mut PgConnection,
     phase: SchemaMigration,
@@ -243,7 +243,7 @@ pub(crate) async fn run_migrate_schema_on_connection_with_role(
         super::schema::initialize_connection_with_role(connection, runtime_role).await?;
     }
     // Keep the legacy 1-arg advisory lock on `public` (and 2-arg on non-public
-    // schemas) using session-level `pg_advisory_lock(734_220_002)` so mixed
+    // schemas) using session-level `CONCURRENT_INDEX_SESSION_LOCK_KEY` so mixed
     // N/N-1 rollout jobs, offline migrations, and startup concurrent-index
     // repairs remain mutually exclusive across BOTH transactional DDL and the
     // autocommit CONCURRENTLY index phase.
@@ -1166,7 +1166,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use neha_record_sql::postgres::schema::{
-        OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
+        CONCURRENT_INDEX_SESSION_LOCK_KEY, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
+        SPACE_TABLES,
     };
     use neha_record_sql::postgres::{PostgresError, drop_test_schema};
     use neha_record_sql::schema::{
@@ -4205,21 +4206,22 @@ mod tests {
                 "{index} must exist and be indisvalid = true after migrate-schema expand"
             );
         }
-        // Verify session advisory lock `734_220_002` was cleanly released by
-        // trying to acquire it from a separate connection.
+        // Verify session advisory lock `CONCURRENT_INDEX_SESSION_LOCK_KEY` was
+        // cleanly released by trying to acquire it from a separate connection.
+        let session_lock_key = i32::try_from(CONCURRENT_INDEX_SESSION_LOCK_KEY).unwrap();
         let mut peer = admin.acquire().await.unwrap();
         let locked_by_peer: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")
-                .bind(734_220_002_i32)
+                .bind(session_lock_key)
                 .fetch_one(&mut *peer)
                 .await
                 .unwrap();
         assert!(
             locked_by_peer,
-            "session advisory lock 734_220_002 must be released after expand"
+            "session advisory lock ({CONCURRENT_INDEX_SESSION_LOCK_KEY}) must be released after expand"
         );
         sqlx::query("SELECT pg_advisory_unlock($1, hashtext(current_schema()))")
-            .bind(734_220_002_i32)
+            .bind(session_lock_key)
             .execute(&mut *peer)
             .await
             .unwrap();
@@ -4233,23 +4235,24 @@ mod tests {
         let mut peer = admin.acquire().await.unwrap();
         let locked_after_contract: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")
-                .bind(734_220_002_i32)
+                .bind(session_lock_key)
                 .fetch_one(&mut *peer)
                 .await
                 .unwrap();
         assert!(
             locked_after_contract,
-            "session advisory lock 734_220_002 must be released after contract"
+            "session advisory lock ({CONCURRENT_INDEX_SESSION_LOCK_KEY}) must be released after contract"
         );
         sqlx::query("SELECT pg_advisory_unlock($1, hashtext(current_schema()))")
-            .bind(734_220_002_i32)
+            .bind(session_lock_key)
             .execute(&mut *peer)
             .await
             .unwrap();
         drop(peer);
 
-        // 4. Verify session advisory lock `734_220_002` is still released when
-        // `apply()` returns an error (explicit rollback before unlock).
+        // 4. Verify session advisory lock `CONCURRENT_INDEX_SESSION_LOCK_KEY`
+        // is still released when `apply()` returns an error (explicit rollback
+        // before unlock).
         sqlx::query("UPDATE neha_schema SET version = $1")
             .bind(SCHEMA_VERSION - 3)
             .execute(&mut *conn)
@@ -4266,16 +4269,16 @@ mod tests {
         let mut peer = admin.acquire().await.unwrap();
         let locked_after_error: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")
-                .bind(734_220_002_i32)
+                .bind(session_lock_key)
                 .fetch_one(&mut *peer)
                 .await
                 .unwrap();
         assert!(
             locked_after_error,
-            "session advisory lock 734_220_002 must be released after apply() error"
+            "session advisory lock ({CONCURRENT_INDEX_SESSION_LOCK_KEY}) must be released after apply() error"
         );
         sqlx::query("SELECT pg_advisory_unlock($1, hashtext(current_schema()))")
-            .bind(734_220_002_i32)
+            .bind(session_lock_key)
             .execute(&mut *peer)
             .await
             .unwrap();

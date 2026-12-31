@@ -14,7 +14,8 @@ async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
     };
     let mut connection = sqlx::postgres::PgConnection::connect(&url).await.unwrap();
     let mut setup = connection.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_005)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(neha_sql::advisory_locks::TEST_GATEWAY_ROLE_LOCK)
         .execute(&mut *setup)
         .await
         .unwrap();

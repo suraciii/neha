@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Enforce Rust test-hygiene and watch-channel invariants across `crates/`.
+"""Enforce Rust test-hygiene, watch-channel, and advisory-lock invariants across `crates/`.
 
-Checks three deterministic invariants with zero Rust compilation, reusing the
+Checks four deterministic invariants with zero Rust compilation, reusing the
 Rust comment/string/cfg scanner in `scripts/check_arch.py`:
 
 1. **No new unkeyed mutable global test `static`s**:
@@ -27,6 +27,13 @@ Rust comment/string/cfg scanner in `scripts/check_arch.py`:
    `let (tx, _) = watch::channel(...)`), calling `.send(...)` fails without
    storing the value whenever `receiver_count() == 0`. Call `.send_replace(...)`
    instead (zero allowlist).
+
+4. **No raw PostgreSQL advisory lock literals outside the central registry**:
+   Across `crates/*/{src,tests}/**/*.rs` (excluding
+   `crates/neha-sql/src/advisory_locks.rs`), forbids raw `734_220_xxx` /
+   `734220xxx` numeric literals in both Rust code and SQL string literals
+   (comments stripped, zero allowlist). Define and reference a named constant
+   in `crates/neha-sql/src/advisory_locks.rs` instead.
 
 Checks 1 and 2 enforce shrinking exact-match allowlists: any new violation
 fails and any stale allowlist entry fails so the ratchets only tighten.
@@ -959,6 +966,70 @@ def check_dropped_watch_sends(root: Path) -> list[str]:
     return problems
 
 
+ADVISORY_LOCK_REGISTRY_REL = "crates/neha-sql/src/advisory_locks.rs"
+RAW_ADVISORY_LOCK_RE = re.compile(
+    r"\b734_?220_?\d+(?:_?[iu](?:8|16|32|64|128|size))?\b"
+)
+
+
+def find_raw_advisory_lock_literals(
+    root: Path,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[tuple[str, int, str]]:
+    """Return `(rel_path, lineno, literal)` for raw `734_220_*` / `734220*` literals."""
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return []
+    findings: list[tuple[str, int, str]] = []
+    for crate_dir in sorted(crates_dir.iterdir()):
+        if not crate_dir.is_dir():
+            continue
+        for sub in ("src", "tests"):
+            sub_dir = crate_dir / sub
+            if not sub_dir.is_dir():
+                continue
+            rs_files = (
+                _cache.rs_files(sub_dir)
+                if _cache is not None
+                else sorted(sub_dir.rglob("*.rs"))
+            )
+            for path in rs_files:
+                rel = path.relative_to(root).as_posix()
+                if rel == ADVISORY_LOCK_REGISTRY_REL:
+                    continue
+                raw = (
+                    _cache.raw_text(path)
+                    if _cache is not None
+                    else path.read_text(encoding="utf-8")
+                )
+                if "734" not in raw:
+                    continue
+                # Strip Rust comments ONLY; preserve string literals because
+                # SQL statements embed advisory lock keys inside strings.
+                code_and_strings = strip_comments_and_strings(raw, preserve_strings=True)
+                starts = _line_starts(code_and_strings)
+                for match in RAW_ADVISORY_LOCK_RE.finditer(code_and_strings):
+                    lineno = _line_of(starts, match.start())
+                    findings.append((rel, lineno, match.group(0)))
+    findings.sort()
+    return findings
+
+
+def check_raw_advisory_lock_literals(
+    root: Path,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    problems: list[str] = []
+    for rel, lineno, literal in find_raw_advisory_lock_literals(root, _cache=_cache):
+        problems.append(
+            f"{rel}:{lineno}: raw PostgreSQL advisory lock literal `{literal}` "
+            f"(define and import a named constant in `{ADVISORY_LOCK_REGISTRY_REL}` instead)"
+        )
+    return problems
+
+
 def run_checks(
     root: Path,
     static_allowlist: frozenset[tuple[str, str]] = UNKEYED_TEST_STATIC_ALLOWLIST,
@@ -969,6 +1040,7 @@ def run_checks(
     problems.extend(check_unkeyed_test_statics(root, static_allowlist, _cache=cache))
     problems.extend(check_production_test_splits(root, split_allowlist, _cache=cache))
     problems.extend(check_dropped_watch_sends(root))
+    problems.extend(check_raw_advisory_lock_literals(root, _cache=cache))
     return problems
 
 

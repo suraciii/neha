@@ -899,12 +899,20 @@ pub enum ChangeLock {
 impl ControlPlane {
     /// Serializes Account freeze and resume across Host replicas.
     pub async fn account_change_lock(&self, account: Id) -> Result<ChangeLock, HostingError> {
-        self.change_lock(734_220_102, &account.to_string()).await
+        self.change_lock(
+            neha_sql::advisory_locks::HOST_ACCOUNT_CHANGE_LOCK,
+            &account.to_string(),
+        )
+        .await
     }
 
     /// Serializes one Space's lifecycle transitions across Host replicas.
     pub async fn space_change_lock(&self, space: Id) -> Result<ChangeLock, HostingError> {
-        self.change_lock(734_220_103, &space.to_string()).await
+        self.change_lock(
+            neha_sql::advisory_locks::HOST_SPACE_CHANGE_LOCK,
+            &space.to_string(),
+        )
+        .await
     }
 
     async fn change_lock(&self, namespace: i32, key: &str) -> Result<ChangeLock, HostingError> {

@@ -495,7 +495,8 @@ pub async fn ensure_test_runtime_role(
         return Ok(());
     }
     let mut setup = connection.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_003)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(crate::advisory_locks::TEST_RUNTIME_ROLE_LOCK)
         .execute(&mut *setup)
         .await?;
     let role_exists: bool =
@@ -621,12 +622,12 @@ pub const TEST_TEMPLATE_SCHEMA: &str = "neha_fixture";
 /// same source database.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub const TEST_DB_CREATE_LOCK_KEY: i64 = 734_220_099;
+pub use crate::advisory_locks::TEST_DB_CREATE_LOCK_KEY;
 
 /// Advisory lock key serializing shared contract schema initialization across
 /// threads and parallel test processes.
 #[cfg(any(test, feature = "test-support"))]
-const TEST_SHARED_CONTRACT_LOCK_KEY: i64 = 734_220_009;
+use crate::advisory_locks::TEST_SHARED_CONTRACT_LOCK_KEY;
 
 /// Returns the active PostgreSQL schema name for a fixture handle returned by
 /// `test_pool*`. Template-cloned databases use [`TEST_TEMPLATE_SCHEMA`];

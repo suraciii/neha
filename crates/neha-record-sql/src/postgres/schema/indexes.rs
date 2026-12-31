@@ -732,7 +732,8 @@ pub(crate) async fn ensure_search_extensions_in_tx(
     // Serialize database-wide `CREATE EXTENSION` calls across parallel test
     // schemas and concurrent Pod startups so PostgreSQL's `pg_extension`
     // unique catalog index never races.
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_008)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(neha_sql::advisory_locks::SEARCH_EXTENSIONS_LOCK)
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;

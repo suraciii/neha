@@ -13,11 +13,12 @@ use super::{AuthStateBackend, AuthStateError, RateLimitPermit, StoredAuthState, 
 ///
 /// The lock is sharded by both fields through a NUL-free, length-prefixed
 /// string so different keys of one kind never contend, and the lock domain
-/// stays the existing two-argument `734220100` namespace. `reserve_rate`,
-/// `refund_rate`, and `clear_rate` all take the same lock.
+/// stays the existing two-argument [`neha_sql::advisory_locks::AUTH_RATE_LIMIT_LOCK`]
+/// namespace (bound as `$1`, with `kind` as `$2` and `key` as `$3`).
+/// `reserve_rate`, `refund_rate`, and `clear_rate` all take the same lock.
 #[doc(hidden)]
-pub const RATE_LIMIT_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock(734220100, \
-     (hashtextextended(length($1)::text || ':' || $1 || ':' || $2, 0) % 2147483647)::integer)";
+pub const RATE_LIMIT_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1, \
+     (hashtextextended(length($2)::text || ':' || $2 || ':' || $3, 0) % 2147483647)::integer)";
 
 /// Maximum expired attempt rows deleted by one `sweep` statement.
 const SWEEP_DELETE_BATCH: i64 = 5_000;
@@ -39,6 +40,7 @@ async fn lock_rate_key(
     key: &str,
 ) -> Result<(), AuthStateError> {
     sqlx::query(RATE_LIMIT_LOCK_SQL)
+        .bind(neha_sql::advisory_locks::AUTH_RATE_LIMIT_LOCK)
         .bind(kind)
         .bind(key)
         .execute(&mut **transaction)

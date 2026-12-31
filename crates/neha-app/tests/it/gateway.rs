@@ -875,7 +875,8 @@ fn parse_listening_addr(text: &str, marker: &str) -> Option<SocketAddr> {
 async fn ensure_gateway_role(url: &str) {
     let mut connection = sqlx::postgres::PgConnection::connect(url).await.unwrap();
     let mut setup = connection.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_005)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(neha_sql::advisory_locks::TEST_GATEWAY_ROLE_LOCK)
         .execute(&mut *setup)
         .await
         .unwrap();

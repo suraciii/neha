@@ -1280,7 +1280,10 @@ impl HostStore {
         #[cfg(feature = "postgres")]
         if matches!(&self.pool, StorePool::Postgres { .. }) {
             let transaction = self
-                .lock_lifecycle_change(734_220_103, &space_id.to_string())
+                .lock_lifecycle_change(
+                    neha_sql::advisory_locks::HOST_SPACE_CHANGE_LOCK,
+                    &space_id.to_string(),
+                )
                 .await?;
             return Ok(HostSpaceLifecycleLock::Postgres { transaction });
         }
