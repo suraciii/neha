@@ -67,6 +67,14 @@ WORKFLOW_ONLY_FILES = {
     ".github/zizmor.yml",
 }
 
+# Workflow files whose contracts are asserted by deploy/tests/test_layout.py.
+DEPLOY_WORKFLOW_FILES = {
+    ".github/workflows/distribute-cdn.yml",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/release-promote.yml",
+    ".github/workflows/release.yml",
+}
+
 ANDROID_SCRIPTS = {
     "scripts/android_release.py",
     "scripts/check_android.py",
@@ -211,6 +219,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         if path in WORKFLOW_ONLY_FILES:
             domains["workflows"] = True
+            if path in DEPLOY_WORKFLOW_FILES:
+                domains["deploy"] = True
             continue
 
         if path.startswith(".github/workflows/"):
@@ -262,6 +272,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["platform"] = True
             if path.startswith(("crates/neha-p2p-ffi/", "crates/neha-p2p/", "crates/neha-net/")):
                 domains["android"] = True
+            if path == "crates/neha-computer-daemon/tests/fixtures/desktop-control-events.jsonl":
+                domains["desktop"] = True
             if path.startswith(PLATFORM_RUNTIME_CRATE_PREFIXES):
                 domains["platform_runtime"] = True
             if path in CHAOS_CRATE_FILES or path.startswith(CHAOS_CRATE_PREFIXES):
@@ -281,6 +293,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             if path == "ui/src/shared/styles/tokens.css":
                 domains["android"] = True
                 domains["desktop"] = True
+            if path == "ui/pnpm-workspace.yaml" or path.startswith("ui/patches/"):
+                domains["deploy"] = True
             continue
 
         if path == "apps/desktop/src/generated/endpoints.js":
@@ -375,6 +389,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         if path in DOCS_SCRIPTS:
             domains["docs"] = True
+            if path == "scripts/verify_release_draft.py":
+                domains["deploy"] = True
             continue
 
         # Any unrecognized file fails closed so nothing slips past CI.

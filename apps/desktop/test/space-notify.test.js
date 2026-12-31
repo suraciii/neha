@@ -8,10 +8,28 @@ const { CHANNELS } = require("../src/ipc-channels");
 const { NOTIFY_INTERVAL_MS } = require("../src/notifications");
 const { createTestShell } = require("./support/shell-harness");
 
-function space(main, webContents) {
+const LOCAL_ORIGIN = "http://127.0.0.1:41234";
+
+function makeSender(url = `${LOCAL_ORIGIN}/`, overrides = {}) {
+  const mainFrame = {
+    url,
+    processId: 1,
+    routingId: 1,
+    isDestroyed: () => false,
+  };
+  return {
+    send() {},
+    isDestroyed: () => false,
+    mainFrame,
+    ...overrides,
+  };
+}
+
+function space(main, webContents, origin = LOCAL_ORIGIN) {
   // The shell registers its IPC handlers when the app is ready.
   main.ctx.registerIpc();
-  main.ctx.spaces.set("local", { key: "local", view: { webContents } });
+  main.ctx.localOrigin = origin;
+  main.ctx.spaces.set("local", { key: "local", origin, view: { webContents } });
   const focused = [];
   const opened = [];
   main.ctx.showMainWindow = () => focused.push("main");
@@ -19,15 +37,15 @@ function space(main, webContents) {
   return { focused, opened };
 }
 
-function notify(main, sender, payload) {
+function notify(main, sender, payload, senderFrame = sender.mainFrame) {
   const handler = main.ipc.get(CHANNELS.spaceNotify);
   assert.equal(typeof handler, "function");
-  return handler({ sender }, payload);
+  return handler({ sender, senderFrame }, payload);
 }
 
 test("a Space notice is constructed and shown", (t) => {
   const main = createTestShell(t);
-  const sender = { send() {}, isDestroyed: () => false };
+  const sender = makeSender();
   space(main, sender);
 
   notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" });
@@ -38,13 +56,34 @@ test("a Space notice is constructed and shown", (t) => {
   assert.equal(notice.shown, true, "constructing a Notification never shows it");
 });
 
+test("subframes and wrong-origin frames cannot trigger Space notices", (t) => {
+  const main = createTestShell(t);
+  const sender = makeSender();
+  space(main, sender);
+  const payload = { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" };
+
+  // Missing senderFrame is refused.
+  notify(main, sender, payload, null);
+  // Subframe with a different routingId is refused.
+  notify(main, sender, payload, {
+    url: `${LOCAL_ORIGIN}/`,
+    processId: 1,
+    routingId: 2,
+    isDestroyed: () => false,
+  });
+  // Main frame navigated away from the Space origin is refused.
+  sender.mainFrame.url = "https://evil.example/";
+  notify(main, sender, payload, sender.mainFrame);
+
+  assert.equal(main.notifications.length, 0);
+});
+
 test("choosing the notice focuses the shell, opens the Chat, and names the reply", async (t) => {
   const main = createTestShell(t);
   const calls = [];
-  const sender = {
+  const sender = makeSender(`${LOCAL_ORIGIN}/`, {
     send: (...args) => calls.push(args),
-    isDestroyed: () => false,
-  };
+  });
   const { focused, opened } = space(main, sender);
   notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" });
 
@@ -59,7 +98,10 @@ test("choosing the notice focuses the shell, opens the Chat, and names the reply
 test("choosing a notice never sends to a destroyed Space view", (t) => {
   const main = createTestShell(t);
   let sent = 0;
-  const sender = { send: () => (sent += 1), isDestroyed: () => true };
+  const sender = makeSender(`${LOCAL_ORIGIN}/`, {
+    send: () => (sent += 1),
+    isDestroyed: () => true,
+  });
   space(main, sender);
   notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: null });
 
@@ -69,18 +111,17 @@ test("choosing a notice never sends to a destroyed Space view", (t) => {
 
 test("choosing a notice reopens a recycled Space before naming the Chat", async (t) => {
   const main = createTestShell(t);
-  const sender = { send() {}, isDestroyed: () => false };
+  const sender = makeSender();
   const { focused, opened } = space(main, sender);
   const calls = [];
-  const reopened = {
+  const reopened = makeSender(`${LOCAL_ORIGIN}/`, {
     send: (...args) => calls.push(args),
-    isDestroyed: () => false,
-  };
+  });
   notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" });
   main.ctx.spaces.delete("local");
   main.ctx.showSpace = async (key) => {
     opened.push(key);
-    main.ctx.spaces.set(key, { key, view: { webContents: reopened } });
+    main.ctx.spaces.set(key, { key, origin: LOCAL_ORIGIN, view: { webContents: reopened } });
   };
 
   main.notifications[0].emit("click");
@@ -94,9 +135,16 @@ test("choosing a notice reopens a recycled Space before naming the Chat", async 
 test("choosing a notice leaves the Chat alone when the shell moved to the root view", async (t) => {
   const main = createTestShell(t);
   let sent = 0;
-  const sender = { send: () => (sent += 1), isDestroyed: () => false };
+  const sender = makeSender(`${LOCAL_ORIGIN}/`, {
+    send: () => (sent += 1),
+  });
   main.ctx.registerIpc();
-  main.ctx.spaces.set("local", { key: "local", view: { webContents: sender } });
+  main.ctx.localOrigin = LOCAL_ORIGIN;
+  main.ctx.spaces.set("local", {
+    key: "local",
+    origin: LOCAL_ORIGIN,
+    view: { webContents: sender },
+  });
   main.ctx.showMainWindow = () => {};
   main.ctx.showSpace = async () => {};
   notify(main, sender, { title: "Scout", body: "Scout finished.", chat: "h1", message: "m1" });
@@ -110,7 +158,7 @@ test("choosing a notice leaves the Chat alone when the shell moved to the root v
 
 test("one Chat and title cannot show notices faster than the interval", (t) => {
   const main = createTestShell(t);
-  const sender = { send() {}, isDestroyed: () => false };
+  const sender = makeSender();
   space(main, sender);
   const payload = { title: "Scout", body: "Scout finished.", chat: "h1", message: null };
 
@@ -125,7 +173,7 @@ test("one Chat and title cannot show notices faster than the interval", (t) => {
 
 test("a notice without a title or Chat is never shown", (t) => {
   const main = createTestShell(t);
-  const sender = { send() {}, isDestroyed: () => false };
+  const sender = makeSender();
   space(main, sender);
 
   notify(main, sender, { title: "", body: "Scout finished.", chat: "h1", message: null });
@@ -137,10 +185,9 @@ test("a notice without a title or Chat is never shown", (t) => {
 test("choosing a Thread notice forwards its thread target to the Space page", async (t) => {
   const main = createTestShell(t);
   const calls = [];
-  const sender = {
+  const sender = makeSender(`${LOCAL_ORIGIN}/`, {
     send: (...args) => calls.push(args),
-    isDestroyed: () => false,
-  };
+  });
   space(main, sender);
   notify(main, sender, {
     title: "Launch",
@@ -160,12 +207,18 @@ test("choosing a Thread notice forwards its thread target to the Space page", as
 
 test("multi-Space background notifications append the Space label without affecting active Space, rate limit, or space-monitor", (t) => {
   const main = createTestShell(t);
-  const localSender = { send() {}, isDestroyed: () => false };
-  const remoteSender = { send() {}, isDestroyed: () => false };
+  const localSender = makeSender(`${LOCAL_ORIGIN}/`);
+  const remoteSender = makeSender("https://team.example/");
   main.ctx.registerIpc();
-  main.ctx.spaces.set("local", { key: "local", view: { webContents: localSender } });
+  main.ctx.localOrigin = LOCAL_ORIGIN;
+  main.ctx.spaces.set("local", {
+    key: "local",
+    origin: LOCAL_ORIGIN,
+    view: { webContents: localSender },
+  });
   main.ctx.spaces.set("https://team.example", {
     key: "https://team.example",
+    origin: "https://team.example",
     view: { webContents: remoteSender },
   });
   main.ctx.spaceEntries = () => ({

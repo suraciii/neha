@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path as PathParams, State};
 use axum::http::header::{
-    ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, ORIGIN,
-    REFERRER_POLICY, SET_COOKIE, VARY,
+    ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, REFERRER_POLICY,
+    SET_COOKIE, VARY,
 };
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
@@ -313,14 +313,16 @@ async fn serve_messages(
         .get(HOST)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if let Some(req_origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok())
-        && !super::same_authority(req_origin, host, scheme)
-    {
-        return json_error_response(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "Cross-origin requests are not allowed.",
-        );
+    match neha_net::single_origin(headers) {
+        Ok(None) => {}
+        Ok(Some(req_origin)) if super::same_authority(req_origin, host, scheme) => {}
+        Ok(Some(_)) | Err(_) => {
+            return json_error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Cross-origin requests are not allowed.",
+            );
+        }
     }
     if headers
         .get("sec-fetch-site")
@@ -1598,6 +1600,7 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::Request;
+    use axum::http::header::ORIGIN;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::role::Role;
     use neha::surface::{BotTempChatCreate, BotTempChatRevoke, CommandCall, LabsSet};

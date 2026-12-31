@@ -50,11 +50,13 @@ final class AuthWebViewClient extends WebViewClient {
                 activity.openRoot(rootOrigin, target);
                 return true;
             }
+            if (!request.isForMainFrame()) return true;
             activity.openExternal(url);
             activity.closeAuth();
             return true;
         }
         if (scheme.equals("about")) return false;
+        if (!request.isForMainFrame()) return true;
         activity.openExternal(url);
         activity.closeAuth();
         return true;

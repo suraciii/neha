@@ -212,6 +212,23 @@ def test_ci_changed_maps_domains_and_detects_working_tree_edits() -> None:
         "test",
         "test-default-features",
     ]
+    ffi_paths = ["crates/neha-p2p-ffi/src/lib.rs"]
+    assert recipes_for_domains(
+        classify_paths(ffi_paths), checks_only=True, changed_paths=ffi_paths
+    ) == [
+        "checks-docs",
+        "checks-rust",
+        "checks-android",
+        "check-android-ffi-bindings",
+    ]
+    kt_paths = ["apps/android/android/app/src/main/java/ai/neha/android/p2p/neha_p2p_ffi.kt"]
+    assert recipes_for_domains(
+        classify_paths(kt_paths), checks_only=True, changed_paths=kt_paths
+    ) == [
+        "checks-docs",
+        "checks-android",
+        "check-android-ffi-bindings",
+    ]
 
     with tempfile.TemporaryDirectory() as directory:
         repo = Path(directory)

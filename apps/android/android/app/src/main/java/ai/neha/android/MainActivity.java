@@ -1803,8 +1803,15 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     void openExternal(Uri url) {
+        if (url == null || !ExternalUriPolicy.isAllowed(url.toString())) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, url);
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        intent.setComponent(null);
+        intent.setSelector(null);
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, url));
+            startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException ignored) {
             // No app accepts the address; staying put is the safe answer.
         }

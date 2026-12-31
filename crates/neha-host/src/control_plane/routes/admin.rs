@@ -20,7 +20,7 @@ use super::{
     AdminProviderRefreshedResponse, AdminProviderUpdatedResponse, AdminProvidersResponse,
     AdminSpacesResponse, AdminSystemView, BillingConfigResponse, ExternalProviderView,
     HostApiError, HostAuthed, MailTestResponse, admin_space_json, mail_locale,
-    require_admin_origin, require_origin,
+    require_admin_origin,
 };
 
 use crate::control_plane::{
@@ -98,7 +98,7 @@ pub(super) async fn admin_update_admission(
     authed: HostAuthed,
     Json(request): Json<AdminAdmissionPatch>,
 ) -> Result<Json<super::AdmissionSettings>, HostApiError> {
-    require_origin(&headers, &hosting)?;
+    require_admin_origin(&headers, &hosting)?;
     let settings = hosting
         .update_admission_settings(
             &authed.account,
@@ -860,5 +860,59 @@ mod tests {
 
         let empty: CreditAdjustRequest = serde_json::from_str(r#"{}"#).unwrap();
         assert!(empty.resolve_micro_usd().is_err());
+    }
+
+    #[tokio::test]
+    async fn admin_update_admission_rejects_missing_origin() {
+        use axum::body::Body;
+        use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, ORIGIN};
+        use axum::http::{Method, Request, StatusCode};
+        use serde_json::json;
+
+        use crate::control_plane::test_support::ControlPlaneFixture;
+
+        let fixture = ControlPlaneFixture::hosted().await;
+        let operator = fixture
+            .create_account("operator@example.com", "Operator", true)
+            .await;
+        let cookie = fixture.sign_in(&operator).await;
+
+        // Missing Origin must be refused on PATCH /api/host/admin/admission.
+        let missing_origin = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/host/admin/admission")
+            .header(HOST, "neha.test")
+            .header(COOKIE, &cookie)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "registration_mode": "open" }).to_string(),
+            ))
+            .expect("request without Origin");
+        let response = fixture.send(missing_origin).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            fixture
+                .control
+                .admission_settings()
+                .await
+                .expect("admission settings")
+                .registration_mode,
+            crate::RegistrationMode::InviteOnly
+        );
+
+        // Matching deployment Origin succeeds.
+        let with_origin = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/host/admin/admission")
+            .header(HOST, "neha.test")
+            .header(ORIGIN, "http://neha.test")
+            .header(COOKIE, &cookie)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "registration_mode": "open" }).to_string(),
+            ))
+            .expect("request with matching Origin");
+        let ok = fixture.send(with_origin).await;
+        assert_eq!(ok.status(), StatusCode::OK);
     }
 }

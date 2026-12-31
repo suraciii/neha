@@ -69,7 +69,21 @@ def local_changed_paths(root: Path, base: str | None) -> tuple[str | None, list[
     return resolved_base, sorted(paths)
 
 
-def recipes_for_domains(domains: dict[str, bool], *, checks_only: bool = False) -> list[str]:
+def needs_android_ffi_bindings_check(changed_paths: list[str] | None) -> bool:
+    if not changed_paths:
+        return False
+    return any(
+        path.startswith("crates/neha-p2p-ffi/") or Path(path).name == "neha_p2p_ffi.kt"
+        for path in changed_paths
+    )
+
+
+def recipes_for_domains(
+    domains: dict[str, bool],
+    *,
+    checks_only: bool = False,
+    changed_paths: list[str] | None = None,
+) -> list[str]:
     recipes: list[str] = []
     if domains.get("docs"):
         recipes.append("checks-docs")
@@ -81,6 +95,8 @@ def recipes_for_domains(domains: dict[str, bool], *, checks_only: bool = False) 
         recipes.append("desktop-check")
     if domains.get("android"):
         recipes.append("checks-android")
+    if needs_android_ffi_bindings_check(changed_paths):
+        recipes.append("check-android-ffi-bindings")
     if domains.get("deploy"):
         recipes.append("test-deploy")
     if domains.get("rust") and not checks_only:
@@ -107,7 +123,9 @@ def plan_local_ci(
     else:
         domains = classify_paths(changed)
         reason = f"{len(changed)} changed path(s) relative to {resolved_base}"
-        recipes = recipes_for_domains(domains, checks_only=checks_only)
+        recipes = recipes_for_domains(
+            domains, checks_only=checks_only, changed_paths=changed
+        )
 
     notes: list[str] = []
     if domains.get("chaos"):

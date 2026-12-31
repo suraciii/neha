@@ -382,10 +382,12 @@ check-release-prep:
 check-verify-release-draft:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_verify_release_draft.py -v
 
-# Check the N-1 generator's later-edit, stale-origin, and shallow cases.
+# Check the N-1 generator's later-edit, stale-origin, and shallow cases, and
+# verify the checked-in baseline matches the current schema.
 [group('check')]
 check-chaos-baseline:
     PYTHONDONTWRITEBYTECODE=1 python3 eng/test_chaos_baseline.py -v
+    PYTHONDONTWRITEBYTECODE=1 python3 eng/chaos_baseline.py check --no-fetch
 
 # Documentation, Python, architecture, and CI classifier hygiene; needs no Rust, Node, or Java.
 [group('check')]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Request, State};
-use axum::http::header::{CACHE_CONTROL, HOST, ORIGIN};
+use axum::http::header::{CACHE_CONTROL, HOST};
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -223,10 +223,15 @@ fn refuse_cross_site_browser_request(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     );
-    let origin = request
-        .headers()
-        .get(ORIGIN)
-        .and_then(|value| value.to_str().ok());
+    let origin = match neha_net::single_origin(request.headers()) {
+        Ok(origin) => origin,
+        Err(_) => {
+            tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a request carried a malformed or repeated Origin");
+            return Some(
+                ApiError::forbidden("a browser Origin must name this Space").into_response(),
+            );
+        }
+    };
     let bearer = match neha_net::credentials::request_credential(request.headers()) {
         Ok(credential) => credential.is_some(),
         Err(_) => {
@@ -423,7 +428,8 @@ mod tests {
             assert!(response.headers().get(header::SET_COOKIE).is_none());
         }
 
-        // Every other route keeps the browser rules.
+        // Every other route keeps the browser rules, including failing closed
+        // on repeated or non-UTF-8 Origin headers.
         let cross_site = app
             .clone()
             .oneshot(post(
@@ -434,6 +440,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+        let duplicate_origin = app
+            .clone()
+            .oneshot(post(
+                "/api/me",
+                space_host,
+                &[
+                    ("origin", "https://space.example.com"),
+                    ("origin", "https://evil.example"),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(duplicate_origin.status(), StatusCode::FORBIDDEN);
+        let mut non_utf8_request = post("/api/me", space_host, &[]);
+        non_utf8_request.headers_mut().append(
+            header::ORIGIN,
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+        let non_utf8_origin = app.clone().oneshot(non_utf8_request).await.unwrap();
+        assert_eq!(non_utf8_origin.status(), StatusCode::FORBIDDEN);
         let malformed = app
             .clone()
             .oneshot(post(

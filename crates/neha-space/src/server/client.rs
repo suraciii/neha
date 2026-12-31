@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{CACHE_CONTROL, COOKIE, ETAG, HOST, ORIGIN, VARY};
+use axum::http::header::{CACHE_CONTROL, COOKIE, ETAG, HOST, VARY};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
@@ -577,13 +577,13 @@ pub(crate) fn page_asset(path: &str) -> bool {
 }
 
 pub(super) fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool {
-    let origin = headers.get(ORIGIN).and_then(|value| value.to_str().ok());
+    let Ok(Some(origin)) = neha_net::single_origin(headers) else {
+        return false;
+    };
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
-    origin.is_some_and(|origin| {
-        host.is_some_and(|host| {
-            resolve(server, host).is_some_and(|resolved| {
-                resolved.is_browser() && same_authority(origin, host, resolved.scheme)
-            })
+    host.is_some_and(|host| {
+        resolve(server, host).is_some_and(|resolved| {
+            resolved.is_browser() && same_authority(origin, host, resolved.scheme)
         })
     })
 }

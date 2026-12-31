@@ -20,14 +20,16 @@ function registerSpacesIpc(runtime) {
     isRecoveryPageSender,
     isTrustedUiSender,
     showSpaceNotification,
+    spaceKeyForMainFrame,
   } = runtime;
 
   ipcMain.handle(CHANNELS.hostedRoot, async (/** @type {IpcInvokeEvent} */ event) => {
+    if (spaceKeyForMainFrame(event) === null) return null;
     return ctx.rootForSender(event.sender)?.root ?? null;
   });
 
   ipcMain.handle(CHANNELS.openYourSpaces, async (/** @type {IpcInvokeEvent} */ event) => {
-    const source = ctx.rootForSender(event.sender);
+    const source = spaceKeyForMainFrame(event) === null ? null : ctx.rootForSender(event.sender);
     if (source === null) {
       return {
         ok: false,
@@ -44,12 +46,12 @@ function registerSpacesIpc(runtime) {
   });
 
   ipcMain.handle(CHANNELS.spacesRoot, (/** @type {IpcInvokeEvent} */ event) => {
-    if (!ctx.isTrustedPage(event.sender)) return null;
+    if (!isTrustedUiSender(event)) return null;
     return ctx.pickerRoot()?.root ?? null;
   });
 
   ipcMain.handle(CHANNELS.spacesOpenRoot, async (/** @type {IpcInvokeEvent} */ event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    if (!isTrustedUiSender(event)) return { ok: false };
     const target = ctx.pickerRoot();
     if (target === null) {
       return {
@@ -68,7 +70,7 @@ function registerSpacesIpc(runtime) {
   });
 
   ipcMain.handle(CHANNELS.chooseLocal, async (/** @type {IpcInvokeEvent} */ event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    if (!isTrustedUiSender(event)) return { ok: false };
     try {
       // This machine is the Local Space's execution environment: opening the
       // Space always starts its Local Computer.
@@ -95,7 +97,7 @@ function registerSpacesIpc(runtime) {
   ipcMain.handle(
     CHANNELS.connectRemote,
     async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
-      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      if (!isTrustedUiSender(event)) return { ok: false };
       // A Space whose root has no session signs in through the browser: the
       // shell's own view cannot finish a cross-origin provider redirect.
       return connectRemoteSpace(String(url));
@@ -138,7 +140,7 @@ function registerSpacesIpc(runtime) {
 
   // The trusted pages' list. A Space page never reaches these.
   ipcMain.handle(CHANNELS.spacesList, async (/** @type {IpcInvokeEvent} */ event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { spaces: [], last: null };
+    if (!isTrustedUiSender(event)) return { spaces: [], last: null };
     const answer = ctx.spaceEntries();
     void ctx.syncCatalog().then((/** @type {boolean} */ changed) => {
       if (changed) ctx.refreshSpaceLists();
@@ -149,7 +151,7 @@ function registerSpacesIpc(runtime) {
   ipcMain.handle(
     CHANNELS.spacesOpen,
     async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ key) => {
-      if (!ctx.isTrustedPage(event.sender)) return;
+      if (!isTrustedUiSender(event)) return;
       ctx.closePicker();
       const target = String(key);
       try {
@@ -173,7 +175,7 @@ function registerSpacesIpc(runtime) {
   ipcMain.handle(
     CHANNELS.spacesAdd,
     async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
-      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      if (!isTrustedUiSender(event)) return { ok: false };
       // A request from the picker belongs to that open picker; one from the
       // launcher page keeps the shared path without picker ownership.
       const picker =
@@ -198,7 +200,7 @@ function registerSpacesIpc(runtime) {
   ipcMain.handle(
     CHANNELS.spacesRemove,
     async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ key) => {
-      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      if (!isTrustedUiSender(event)) return { ok: false };
       const result = await ctx.removeSpace(String(key));
       ctx.installMenu();
       return result;
@@ -212,7 +214,7 @@ function registerSpacesIpc(runtime) {
       /** @type {unknown} */ key,
       /** @type {unknown} */ label,
     ) => {
-      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      if (!isTrustedUiSender(event)) return { ok: false };
       const result = ctx.renameSpace(String(key), String(label ?? ""));
       ctx.installMenu();
       return result;
@@ -220,14 +222,14 @@ function registerSpacesIpc(runtime) {
   );
 
   ipcMain.handle(CHANNELS.spacesSync, async (/** @type {IpcInvokeEvent} */ event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+    if (!isTrustedUiSender(event)) return { ok: false };
     const changed = await ctx.syncCatalog(true);
     if (changed) ctx.refreshSpaceLists();
     return { ok: true, changed };
   });
 
   ipcMain.handle(CHANNELS.spacesClose, (/** @type {IpcInvokeEvent} */ event) => {
-    if (!ctx.isTrustedPage(event.sender)) return;
+    if (!isTrustedUiSender(event)) return;
     ctx.closePicker();
   });
 
@@ -273,7 +275,7 @@ function registerSpacesIpc(runtime) {
       /** @type {{ x: number, y: number, height?: number } | null | undefined} */ rect,
       /** @type {unknown} */ locale,
     ) => {
-      const key = ctx.keyOf(event.sender);
+      const key = spaceKeyForMainFrame(event);
       if (key === null) return;
       if (ctx.pickerOpen) {
         ctx.closePicker();
@@ -296,7 +298,7 @@ function registerSpacesIpc(runtime) {
   );
 
   ipcMain.handle(CHANNELS.spaceLabel, (/** @type {IpcInvokeEvent} */ event) => {
-    const key = ctx.keyOf(event.sender);
+    const key = spaceKeyForMainFrame(event);
     if (key === null) return "";
     return ctx.labelFor(key);
   });
@@ -307,7 +309,7 @@ function registerSpacesIpc(runtime) {
   ipcMain.handle(
     CHANNELS.spaceNotify,
     (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ payload) => {
-      const key = ctx.keyOf(event.sender);
+      const key = spaceKeyForMainFrame(event);
       if (key === null) return;
       const multiSpace = (ctx.spaceEntries?.()?.spaces?.length ?? ctx.spaces.size) > 1;
       const spaceLabel =
