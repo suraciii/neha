@@ -434,6 +434,7 @@
     min-width: 0;
     min-height: 24px;
     max-height: 132px;
+    overflow-y: auto;
     padding: 6px var(--sp-1);
     resize: none;
     border: 0;
@@ -1190,23 +1191,26 @@
     }
 
     /* Keep the empty composer on one line. Give the draft its own line only
-       when it truly needs a second one, without remounting the textarea. */
-    .chat--single .composer__pill {
+       when it truly needs a second one, without remounting the textarea.
+       A 1:1 Chat and a Thread share this layout; the main Group composer
+       keeps its own composed row in Composer.group.css. */
+    .composer:not(.composer--group) .composer__pill {
       grid-template-columns: auto minmax(0, 1fr) auto auto;
     }
 
-    .chat--single .composer--multiline .composer__pill,
-    .chat--single .composer__pill:has(.composer__quote, .bot-model__trigger--choose) {
+    .composer:not(.composer--group).composer--multiline .composer__pill,
+    .composer:not(.composer--group)
+      .composer__pill:has(.composer__quote, .bot-model__trigger--choose) {
       --draft-inset: var(--sp-3);
       display: grid;
       border-radius: var(--r-sheet);
     }
 
-    .chat--single .composer__field {
+    .composer:not(.composer--group) .composer__field {
       display: contents;
     }
 
-    .chat--single .composer__input {
+    .composer:not(.composer--group) .composer__input {
       grid-column: 1 / -1;
       grid-row: 1;
       padding-inline: var(--draft-inset, 2px);
@@ -1216,7 +1220,7 @@
     }
 
     /* A long Bot name shouldn't grow an empty draft into multiple lines. */
-    .chat--single .composer__input:placeholder-shown {
+    .composer:not(.composer--group) .composer__input:placeholder-shown {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1239,21 +1243,21 @@
       padding-inline: var(--sp-1);
     }
 
-    .chat--single .composer__mic {
+    .composer:not(.composer--group) .composer__mic {
       grid-column: 3;
     }
 
-    .chat--single .composer__voice {
+    .composer:not(.composer--group) .composer__voice {
       grid-column: 4;
       justify-self: end;
     }
 
-    .chat--single .composer__send {
+    .composer:not(.composer--group) .composer__send {
       grid-column: 4;
     }
 
     /* Read the compact row, never the wider layout that it can trigger. */
-    .chat--single .composer--measuring .composer__pill {
+    .composer:not(.composer--group).composer--measuring .composer__pill {
       display: flex;
       flex-wrap: nowrap;
       --draft-inset: 2px;
@@ -1261,11 +1265,11 @@
 
     /* Fixed to the one-row box so the overflow, not the current autosized
        height, answers whether the draft still fits in the compact row. */
-    .chat--single .composer--measuring .composer__input {
+    .composer:not(.composer--group).composer--measuring .composer__input {
       field-sizing: fixed;
     }
 
-    .chat--single .composer--measuring .composer__quote {
+    .composer:not(.composer--group).composer--measuring .composer__quote {
       /* Out of the measured row; keeping it displayed means its reveal does
          not restart when the measurement ends. */
       position: absolute;

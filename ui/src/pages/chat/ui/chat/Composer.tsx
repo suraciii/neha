@@ -43,7 +43,7 @@ import {
 } from "@/shared/lib/browser";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
-import { createMediaQuery } from "@/shared/lib/interaction";
+import { createMediaQuery, useComposerFit } from "@/shared/lib/interaction";
 import { isVoiceOnlyModel } from "@/shared/lib/models";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
@@ -80,7 +80,6 @@ import { hasMentionToken } from "./groupMentions";
 import type { ChatIdentity } from "./identity";
 import type { ChatStatusView } from "./status";
 import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
-import { useComposerFit } from "./useComposerFit";
 import "./Composer.group.css";
 import "./Composer.css";
 
@@ -261,6 +260,7 @@ export default function Composer(props: ComposerProps) {
     draft: () => view.session.draft(),
     form: fitForm,
     input: fitInput,
+    scope: () => (view.team.group() != null ? "group" : "chat"),
   });
   const [restore, setRestore] = createSignal<DictationRestore | null>(null);
   const [pressActive, setPressActive] = createSignal(false);

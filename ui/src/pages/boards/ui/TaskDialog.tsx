@@ -42,6 +42,7 @@ import {
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
+import { useComposerFit } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -145,6 +146,8 @@ export default function TaskDialog(props: TaskDialogProps) {
   let scrollEl: HTMLDivElement | undefined;
   let moreTrigger: HTMLButtonElement | undefined;
   let replyInput: HTMLTextAreaElement | undefined;
+  const [fitForm, setFitForm] = createSignal<HTMLFormElement>();
+  const [fitInput, setFitInput] = createSignal<HTMLTextAreaElement>();
   let pageTrigger: HTMLElement | null = null;
   let pendingRestore: { targetKey: string; taskId: string; scroll: number } | null = null;
   let suppressCloseClick = false;
@@ -996,6 +999,16 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
   }
 
+  // A phone Task reply follows the shared Chat composer: the draft takes its
+  // own row above the controls only when it wraps or holds a line break.
+  const replyMultiline = useComposerFit({
+    draft: draftValue,
+    form: fitForm,
+    input: fitInput,
+    scope: () => "chat",
+    measuringClass: "task-dialog__composer--measuring",
+  });
+
   // Dictation in the Task reply: the same controller as the Chat composer,
   // inserting at the reply caret and keeping a polished take's raw text one
   // undo away.
@@ -1680,7 +1693,10 @@ export default function TaskDialog(props: TaskDialogProps) {
           }
         >
           <form
-            class="task-dialog__composer"
+            ref={(element) => setFitForm(element)}
+            class={`task-dialog__composer${
+              replyMultiline() ? " task-dialog__composer--multiline" : ""
+            }`}
             onSubmit={(event) => void submitDraft(event)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && dictating()) {
@@ -1814,6 +1830,7 @@ export default function TaskDialog(props: TaskDialogProps) {
                 <textarea
                   ref={(element) => {
                     replyInput = element;
+                    setFitInput(element);
                   }}
                   class="task-dialog__input"
                   name="task_reply"

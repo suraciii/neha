@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Group, MessageRoute, SendOutcome, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { useComposerFit } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import type { ChatQuote } from "../../model/chatQuote";
 import { chatPortsFromFlat } from "./chatPorts.testkit";
@@ -17,7 +18,6 @@ import {
   isImageFile,
   type PendingAttachment,
 } from "./useComposer";
-import { useComposerFit } from "./useComposerFit";
 
 function namedBot(id: string, computer: string, name = id): Bot {
   return { id, name, computer } as unknown as Bot;
@@ -1599,7 +1599,12 @@ describe("useComposerFit", () => {
     render(() => {
       const [formEl, setFormEl] = createSignal<HTMLFormElement>();
       const [inputEl, setInputEl] = createSignal<HTMLTextAreaElement>();
-      multiline = useComposerFit({ draft, form: formEl, input: inputEl });
+      multiline = useComposerFit({
+        draft,
+        form: formEl,
+        input: inputEl,
+        scope: () => "group",
+      });
       return (
         <section class="chat chat--group">
           <form

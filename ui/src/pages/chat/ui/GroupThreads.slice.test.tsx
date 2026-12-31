@@ -2177,6 +2177,49 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     await waitFor(() => expect(threadComposerInput(view.container).value).toBe("Thread reply"));
   });
 
+  it("expands a mobile Thread composer to the multiline sheet for a multi-line draft", async () => {
+    const root = groupMessage("t1", "Draft Thread", "user", "u1");
+    const { view } = await mountGroupThreads({
+      messages: [root],
+      mobile: true,
+      setup: (s) => {
+        s.groupThreads = [
+          {
+            thread: {
+              id: "t1",
+              chat: "g1",
+              author: root.author,
+              preview: root.text,
+              created: root.at,
+              created_seq: root.seq,
+              reply_count: 0,
+              participants: [root.author],
+              last_activity: root.at,
+              last_activity_seq: root.seq,
+            },
+            status: "idle",
+          },
+        ];
+      },
+    });
+    openThreadFromStream(view.container, "t1");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    const input = threadComposerInput(view.container);
+    const form = () => threadComposerForm(view.container);
+    expect(form().classList.contains("composer--group")).toBe(false);
+    expect(form().classList.contains("composer--multiline")).toBe(false);
+
+    flush(() => fireEvent.input(input, { target: { value: "One line" } }));
+    await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(false));
+
+    flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
+    await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(true));
+    expect(form().classList.contains("composer--composed")).toBe(false);
+
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(false));
+  });
+
   it("keeps a Question draft across closing and reopening its Thread", async () => {
     const root = groupMessage("t1", "Question Thread", "user", "u1");
     const questionMessage: Message = {

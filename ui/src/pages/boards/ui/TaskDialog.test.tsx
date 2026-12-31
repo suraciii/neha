@@ -25,6 +25,7 @@ import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type { TaskTarget } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import { element, mobile, useView } from "@/test/view";
 import { VIEW_CARD_KIND } from "@/widgets/answer-cards";
 import type { TaskDialogProps } from "../model/taskDialog";
@@ -689,6 +690,32 @@ describe("TaskDialog", () => {
     expect(element(fixture.view, "button.task-dialog__close")).toBeTruthy();
     expect(element(fixture.view, ".task-dialog__composer")).toBeTruthy();
     expect(dialog.querySelector(".task-dialog__scroll .task-dialog__composer")).toBeNull();
+  });
+
+  it("expands a phone Task reply composer to the stacked sheet for a multi-line draft", async () => {
+    stubMatchMedia({ width: 390, queries: { "(max-width: 560px)": true } });
+    const fixture = renderDialog();
+    const input = await waitFor(() =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: t("boards.threadReply") }),
+    );
+    const form = input.closest("form");
+    if (!form) throw new Error("no Task reply form");
+    expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false);
+
+    flush(() => fireEvent.input(input, { target: { value: "One line" } }));
+    await waitFor(() =>
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false),
+    );
+
+    flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
+    await waitFor(() =>
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(true),
+    );
+
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    await waitFor(() =>
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false),
+    );
   });
 
   it("shows the reader's requests first and keeps another member's wait honest", async () => {
