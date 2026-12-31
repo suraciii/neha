@@ -3309,6 +3309,8 @@ const app = {
   "settings.approvals.rules.author": "Made by {name}",
   "settings.approvals.rules.remove": "Remove",
   "settings.approvals.rules.removeError": "The rule was not removed.",
+  "settings.approvals.rules.removeAskHint":
+    "After removing, {bot} may do this without asking you first.",
   "settings.approvals.rules.removeHint":
     "After removing, {bot} will ask you again next time it tries this.",
   "settings.approvals.rules.removeLabel": "Remove permission for {bot}: {operation}",

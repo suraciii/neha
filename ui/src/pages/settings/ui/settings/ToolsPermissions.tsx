@@ -212,10 +212,13 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
   });
 
   const dirty = () =>
-    formOpen() && (touched() || commandPrefix().trim() !== "" || pathPrefix().trim() !== "");
+    canAdd() &&
+    formOpen() &&
+    (touched() || commandPrefix().trim() !== "" || pathPrefix().trim() !== "");
   const savingState = () => props.busy || saving();
   const botUnavailable = () => botId() !== "" && selectedBot() === null;
-  const computerUnavailable = () => computerId() !== "" && selectedComputer() === null;
+  const computerUnavailable = () =>
+    selectedBot() !== null && computerId() !== "" && selectedComputer() === null;
   const canSave = () =>
     !savingState() && selectedBot() !== null && selectedComputer() !== null && !duplicate();
 
@@ -481,14 +484,11 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
   async function removeItem(item: DisplayedRuleItem) {
     if (props.busy || removingRule() !== null) return;
     setRuleError(null);
+    const key = itemKey(item);
     const items = orderedItems();
-    const index = items.findIndex((known) => itemKey(known) === itemKey(item));
+    const index = items.findIndex((known) => itemKey(known) === key);
     const next = items[index + 1] ?? items[index - 1] ?? null;
-    setFocusAfterRemove({
-      key: next === null ? null : itemKey(next),
-      fallback: canAdd() ? "add" : "back",
-    });
-    setRemovingRule(itemKey(item));
+    setRemovingRule(key);
     let removed = false;
     try {
       removed = await props.onRemoveRules(item.ruleIds);
@@ -497,6 +497,10 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
     } finally {
       setRemovingRule(null);
     }
+    setFocusAfterRemove({
+      key: removed ? (next === null ? null : itemKey(next)) : key,
+      fallback: canAdd() ? "add" : "back",
+    });
     setArmedRule(null);
     if (!removed) setRuleError("settings.approvals.rules.removeError");
   }
@@ -577,7 +581,7 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
           hiddenTrigger
           label={text().removeLabel}
           confirmLabel={t("settings.approvals.rules.remove")}
-          hint={t("settings.approvals.rules.removeHint", { bot: botNameOf(item.rule) })}
+          hint={text().removeHint}
           disabled={props.busy || pending()}
           working={pending()}
           fallback={focusFallback}
@@ -749,26 +753,24 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
                     />
                   </Show>
                 </div>
-                <Show when={hasOwnerBot() && !noComputer()}>
+                <Show when={selectedBot() !== null && !noComputer()}>
                   <div class="approvals-row approvals-form-row">
                     <span class="approvals-row__label">{computerLabel()}</span>
-                    <Show when={targets().length > 0 || computerUnavailable()}>
-                      <PermissionChoice
-                        label={computerLabel()}
-                        name="rule_computer"
-                        value={computerValue()}
-                        options={computerOptions()}
-                        disabled={savingState() || targets().length === 0}
-                        onChange={(value) => {
-                          const bot = selectedBot();
-                          if (botId() === "" && bot !== null) props.form.setBotId(bot.id);
-                          props.form.setComputerId(value);
-                          props.form.setTouched(true);
-                          setFormError(null);
-                        }}
-                        onOpenChange={(open) => choiceLayer("computer", open)}
-                      />
-                    </Show>
+                    <PermissionChoice
+                      label={computerLabel()}
+                      name="rule_computer"
+                      value={computerValue()}
+                      options={computerOptions()}
+                      disabled={savingState()}
+                      onChange={(value) => {
+                        const bot = selectedBot();
+                        if (botId() === "" && bot !== null) props.form.setBotId(bot.id);
+                        props.form.setComputerId(value);
+                        props.form.setTouched(true);
+                        setFormError(null);
+                      }}
+                      onOpenChange={(open) => choiceLayer("computer", open)}
+                    />
                   </div>
                   <div class="approvals-row approvals-form-row">
                     <span class="approvals-row__label">{actionFieldLabel()}</span>
@@ -855,7 +857,7 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
                   {t("settings.approvals.tools.computerGone")}
                 </p>
               </Show>
-              <Show when={hasOwnerBot() && !noComputer()}>
+              <Show when={selectedBot() !== null && !noComputer()}>
                 <div class="approvals-form-foot">
                   <span
                     class={`approvals-form-foot__note${duplicate() ? " is-error" : ""}`}

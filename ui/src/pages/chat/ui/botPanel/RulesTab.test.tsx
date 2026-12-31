@@ -338,14 +338,14 @@ describe("RulesTab rule families", () => {
     );
     const view = renderTab(
       [
-        rule({ rule: "r1", tool: "left_click", screen: true, computer: "p1" }),
-        rule({ rule: "r2", tool: "double_click", screen: true, computer: "p1" }),
+        rule({ rule: "r1", effect: "allow", tool: "left_click", screen: true, computer: "p1" }),
+        rule({ rule: "r2", effect: "allow", tool: "double_click", screen: true, computer: "p1" }),
       ],
       { onRulesRemove, parts: "rules" },
     );
-    expect(view.getByText("Ask first · Screen control")).toBeTruthy();
+    expect(view.getByText("Allow · Screen control")).toBeTruthy();
     const remove = view.getByRole("button", {
-      name: "Remove permission for Scout: Ask first · Screen control · Studio Laptop · Local computer",
+      name: "Remove permission for Scout: Allow · Screen control · Studio Laptop · Local computer",
     });
 
     flush(() => fireEvent.click(remove));
@@ -362,10 +362,53 @@ describe("RulesTab rule families", () => {
     expect(
       (
         view.getByRole("button", {
-          name: "Remove permission for Scout: Ask first · Screen control · Studio Laptop · Local computer",
+          name: "Remove permission for Scout: Allow · Screen control · Studio Laptop · Local computer",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
+  });
+
+  it("shows the ask-rule consequence hint when arming removal of an ask rule", () => {
+    const view = renderTab([rule({ rule: "r1", effect: "ask", tool: "automation_create" })], {
+      parts: "rules",
+    });
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Ask first · Create automation",
+        }),
+      ),
+    );
+    expect(
+      view.getByText("After removing, Scout may do this without asking you first."),
+    ).toBeTruthy();
+  });
+
+  it("keeps keyboard focus on the failed row when rule removal is refused or rejects", async () => {
+    const rules = [
+      rule({ rule: "r1", effect: "ask", tool: "automation_create" }),
+      rule({ rule: "r2", effect: "allow", tool: "shell", command_prefix: "git", computer: "p1" }),
+    ];
+    const onRulesRemove = vi
+      .fn<(ids: string[]) => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("remove failed"));
+    const view = renderTab(rules, { onRulesRemove, parts: "rules" });
+
+    const firstLabel = "Remove permission for Scout: Ask first · Create automation";
+    flush(() => fireEvent.click(view.getByRole("button", { name: firstLabel })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    await waitFor(() => expect(onRulesRemove).toHaveBeenNthCalledWith(1, ["r1"]));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: firstLabel })),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: firstLabel })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    await waitFor(() => expect(onRulesRemove).toHaveBeenNthCalledWith(2, ["r1"]));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: firstLabel })),
+    );
   });
 
   it("shows a family's warning when any underlying rule is not in effect", () => {

@@ -651,22 +651,26 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                         ? t("chat.approval.reason.ambiguous")
                         : approval.rule !== null && approval.rule !== undefined
                           ? t("chat.approval.reason.rule")
-                          : approval.review_context === "automation"
-                            ? t("chat.approval.reason.automation")
-                            : approval.review_context === "automation_external"
-                              ? t("chat.approval.reason.automationExternal")
-                              : approval.script !== null &&
-                                  approval.script !== undefined &&
-                                  approval.lasting_scope === null
-                                ? t("chat.approval.reason.scriptAsk")
-                                : targetComputer()?.kind === "local" &&
-                                    targetComputer()?.execution_policy === "ask_every"
-                                  ? computer !== null
-                                    ? t("chat.approval.reason.localAskEveryNamed", {
-                                        computer,
-                                      })
-                                    : t("chat.approval.reason.localAskEvery")
-                                  : t("chat.approval.reason.generic");
+                          : approval.review_context === "process_wake"
+                            ? t("chat.approval.reason.processWake")
+                            : approval.review_context === "process_wake_external"
+                              ? t("chat.approval.reason.processWakeExternal")
+                              : approval.review_context === "automation"
+                                ? t("chat.approval.reason.automation")
+                                : approval.review_context === "automation_external"
+                                  ? t("chat.approval.reason.automationExternal")
+                                  : approval.script !== null &&
+                                      approval.script !== undefined &&
+                                      approval.lasting_scope === null
+                                    ? t("chat.approval.reason.scriptAsk")
+                                    : targetComputer()?.kind === "local" &&
+                                        targetComputer()?.execution_policy === "ask_every"
+                                      ? computer !== null
+                                        ? t("chat.approval.reason.localAskEveryNamed", {
+                                            computer,
+                                          })
+                                        : t("chat.approval.reason.localAskEvery")
+                                      : t("chat.approval.reason.generic");
   };
 
   // What an Always allow would cover.

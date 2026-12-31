@@ -217,7 +217,12 @@ describe("presentRuleItem", () => {
     ).toMatchObject({
       title: "Weekly report · report.sh",
       prefix: null,
-      scope: null,
+      scope: {
+        kind: "local",
+        id: "c1",
+        name: "Workstation",
+        label: "Workstation · Local computer",
+      },
     });
   });
 
@@ -274,6 +279,57 @@ describe("presentRuleItem", () => {
         }),
       ]).scope,
     ).toBeNull();
+    expect(
+      present([
+        rule({
+          tool: "run_skill_script",
+          skill: "k1",
+          skill_name: "Weekly report",
+          script: "report.sh",
+          computer: "c2",
+        }),
+      ]),
+    ).toMatchObject({
+      title: "Weekly report · report.sh",
+      scope: {
+        kind: "local",
+        id: "c2",
+        name: "My MacBook",
+        label: "My MacBook · Local computer",
+      },
+    });
+    expect(
+      present([
+        rule({
+          tool: "run_skill_script",
+          skill: "k1",
+          skill_name: "Weekly report",
+          script: "report.sh",
+          computer: "c4",
+        }),
+      ]),
+    ).toMatchObject({
+      title: "Weekly report · report.sh",
+      scope: {
+        kind: "hosted",
+        id: "c4",
+        name: "Hosted",
+        label: "Hosted computer",
+      },
+    });
+    expect(
+      present([
+        rule({
+          tool: "skill",
+          skill: "k1",
+          skill_name: "Weekly report",
+          computer: "c2",
+        }),
+      ]),
+    ).toMatchObject({
+      title: "Weekly report",
+      scope: null,
+    });
     expect(present([rule({ tool: "space_create_bot", computer: "c2" })])).toMatchObject({
       title: "Create Bot",
       scope: null,
@@ -317,10 +373,21 @@ describe("presentRuleItem", () => {
           script: "report.sh",
         }),
       ]).removeLabel,
-    ).toBe("Remove permission for Scout: Allow · Weekly report · report.sh");
+    ).toBe(
+      "Remove permission for Scout: Allow · Weekly report · report.sh · Workstation · Local computer",
+    );
     expect(
       present([rule({ tool: "shell", command_prefix: "git", computer: "c2" })]).removeLabel,
     ).toBe("Remove permission for Scout: Allow · Run commands git · My MacBook");
+  });
+
+  it("picks the removal confirmation hint from the rule's effect", () => {
+    expect(present([rule({ effect: "allow" })]).removeHint).toBe(
+      "After removing, Scout will ask you again next time it tries this.",
+    );
+    expect(present([rule({ effect: "ask" })]).removeHint).toBe(
+      "After removing, Scout may do this without asking you first.",
+    );
   });
 
   it("speaks the reader's language", () => {
@@ -333,6 +400,10 @@ describe("presentRuleItem", () => {
     expect(present([rule({ tool: "shell", command_prefix: "git" })])).toMatchObject({
       title: "运行命令",
       prefix: "git",
+      removeHint: "移除后，Scout 再次执行这项操作时会重新向你确认。",
     });
+    expect(present([rule({ effect: "ask" })]).removeHint).toBe(
+      "移除后，Scout 再次执行这项操作时可能不再先向你确认。",
+    );
   });
 });

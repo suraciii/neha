@@ -642,6 +642,10 @@ describe("i18n", () => {
         "已保存 1 项权限与规则。",
         "1 permission or rule saved.",
       ],
+      "settings.approvals.rules.removeAskHint": [
+        "移除后，{bot} 再次执行这项操作时可能不再先向你确认。",
+        "After removing, {bot} may do this without asking you first.",
+      ],
       "settings.approvals.rules.removeHint": [
         "移除后，{bot} 再次执行这项操作时会重新向你确认。",
         "After removing, {bot} will ask you again next time it tries this.",
