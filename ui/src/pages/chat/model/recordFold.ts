@@ -450,6 +450,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       if (groupId !== (host.activeId?.() ?? null)) {
         host.cache?.markDirty(groupId);
         host.threadCache?.markGroupDirty(groupId);
+      } else {
+        host.setChatState?.((draft) => {
+          draft.groupStateVersion += 1;
+        });
       }
       void host.groups.refreshGroups({ coalesce: true });
       void host.groups.refreshGroupApprovals(groupId);

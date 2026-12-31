@@ -145,6 +145,10 @@ export interface ChatState {
   // allowing an open Group Thread to refresh without retaining non-root replies
   // in the Group stream.
   groupMessageVersion: number;
+  // Monotonic tick bumped when `neha.group.state_changed` lands for the active
+  // Group, allowing the Threads directory to refresh even when the Group's
+  // aggregate status and active_runs already settled to the same values.
+  groupStateVersion: number;
   // The visual load state of the open Conversation, aligned with the shared
   // bot-switch-cache contract. `conversationLoaded` is its compatibility
   // boolean, always written through `conversationLoadPatch`.
@@ -333,6 +337,7 @@ export function emptyChatState(): ChatState {
     detachedMessageIds: [],
     loadingEarlierMessages: false,
     groupMessageVersion: 0,
+    groupStateVersion: 0,
     conversationLoadState: "idle",
     conversationLoaded: false,
     conversationRevalidating: false,

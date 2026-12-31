@@ -728,8 +728,10 @@ export default function ChatView(props: ChatViewProps) {
       .join(",");
     return [
       group.id,
+      group.status,
       ports.session.messages().at(-1)?.id ?? "",
       ports.session.status(),
+      ports.session.groupStateVersion?.() ?? 0,
       // A Subagent or Thread Run changing is a change the Group's own status
       // may not carry, so the Thread list reads again for it.
       backgroundKey,

@@ -819,6 +819,7 @@ export default function ChatPage(props: ChatPageProps) {
               onReadQuoteSource: () =>
                 retiring() || group() ? undefined : (message) => readQuoteSource(pane.id, message),
               groupMessageVersion: () => (retiring() ? 0 : chat.groupMessageVersion),
+              groupStateVersion: () => (retiring() ? 0 : chat.groupStateVersion),
               onNoteThreads: () => (retiring() ? undefined : noteThreads),
               runThreadOf,
               computer,

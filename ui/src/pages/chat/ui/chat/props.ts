@@ -107,6 +107,8 @@ export interface ChatSessionPort {
   onReadQuoteSource: Accessor<((message: string) => Promise<void>) | undefined>;
   // Monotonic tick bumped when a live Message lands in the active Conversation.
   groupMessageVersion: Accessor<number | undefined>;
+  // Monotonic tick bumped when `neha.group.state_changed` lands for the active Group.
+  groupStateVersion?: Accessor<number | undefined>;
   // Registers loaded Thread Messages' Runs into the page's Run->Thread table.
   onNoteThreads: Accessor<((messages: Message[]) => void) | undefined>;
   // Looks up the Thread a Run belongs to from live events and Group snapshots.
