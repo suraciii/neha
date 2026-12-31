@@ -1,6 +1,6 @@
 // One package page: the shared feature and homepage sections, connection and
 // Bot summary for an installed package, and collapsed machine details.
-import { fireEvent, render } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,9 +13,9 @@ import type {
   SkillDetail,
   VaultEntry,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { space, stdioServer } from "@/test/fakeSpace";
-import { button, element, maybeButton, useView, type View } from "@/test/view";
+import { button, desktop, element, maybeButton, mobile, useView, type View } from "@/test/view";
 import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailView";
 
 useView();
@@ -555,6 +555,86 @@ describe("PackageDetailView", () => {
     expect(button(view, "Use access token")).toBeTruthy();
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Remove")).toBeNull();
+  });
+
+  it("leads with Connections on a phone so a token-preferred GitHub entry stays in the first screen", async () => {
+    const githubPackage: PluginView = {
+      ...page,
+      plugin: "g-github",
+      name: "github",
+      source: "builtin://official",
+      servers: [
+        {
+          server: "github-mcp",
+          name: "github-mcp",
+          transport: "streamable-http",
+          url: "https://api.githubcopilot.com/mcp/",
+          command: null,
+        },
+      ],
+      skills: [{ skill: "k-github", name: "github", description: "Work with GitHub." }],
+      skipped: [],
+    };
+    const githubServer: McpServer = {
+      ...server,
+      server: "github-mcp",
+      name: "github-mcp",
+      url: "https://api.githubcopilot.com/mcp/",
+      plugin: "g-github",
+      reason: "auth_required",
+    };
+    const onOAuthInfo = vi.fn(async () => ({
+      server: "github-mcp",
+      url: "https://api.githubcopilot.com/mcp/",
+      issuer: "https://github.com/login/oauth",
+      redirect_uri: "http://localhost:7337/api/mcp/oauth/callback",
+      registration_supported: false,
+      scopes_supported: [],
+      sign_in_ready: false,
+      reason: "client_required" as const,
+    }));
+
+    mobile();
+    const phone = renderPage({
+      package: githubPackage,
+      servers: [githubServer],
+      members: 2,
+      scope: "user",
+      onOAuthInfo,
+    });
+    await waitFor(() => expect(phone.view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    const phoneConnections = element(phone.view, '[data-group="connections"]');
+    const phoneFeatures = element(phone.view, '[data-group="features"]');
+    expect(
+      phoneConnections.compareDocumentPosition(phoneFeatures) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      phoneConnections.contains(element(phone.view, 'input[name="connection_token_github-mcp"]')),
+    ).toBe(true);
+    expect(
+      phoneConnections.contains(
+        phone.view.getByRole("link", { name: t("plugins.connection.tokenGuide.githubLink") }),
+      ),
+    ).toBe(true);
+    expect(
+      phone.view.container.querySelectorAll('input[name="connection_token_github-mcp"]'),
+    ).toHaveLength(1);
+    expect(onOAuthInfo).toHaveBeenCalledTimes(1);
+    phone.view.unmount();
+
+    desktop();
+    const wide = renderPage({
+      package: githubPackage,
+      servers: [githubServer],
+      members: 2,
+      scope: "user",
+      onOAuthInfo,
+    });
+    const wideFeatures = element(wide.view, '[data-group="features"]');
+    const wideConnections = element(wide.view, '[data-group="connections"]');
+    expect(
+      wideFeatures.compareDocumentPosition(wideConnections) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("localizes official copy but keeps another source's copy", () => {
