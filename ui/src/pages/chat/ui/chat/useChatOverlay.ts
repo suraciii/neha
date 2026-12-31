@@ -78,6 +78,7 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
 // It is the shell's compact boundary: below it the roster takes a wider share
 // and the conversation has no room for a second pane.
 const PAGE_DOCK_MEDIA = "(min-width: 1080px)";
+const POPSTATE_WAIT_MS = 300;
 
 // The options the Chat view owns for the overlay domain: the sibling signals
 // the overlays open and close, and the view callbacks a closing Thread needs.
@@ -297,20 +298,44 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     openOverlay({ kind: "page", page, ...(thread ? { thread } : {}) });
   }
 
+  // A restored tab at the start of its history can step nowhere: history.back()
+  // leaves the overlay entry in place and never fires popstate. Close the Page
+  // directly and replace the recorded overlay so the next navigation proceeds.
+  function closePageAfterTimeout() {
+    overlayClosing = false;
+    const at = overlayClosers.lastIndexOf(closePageLayer);
+    if (at !== -1) {
+      overlayClosers.splice(at, 1);
+      overlayStack.splice(at, 1);
+    }
+    closePageLayer();
+    currentOverlay = overlayStack.at(-1) ?? null;
+    const conversation = ports.session.conversationId();
+    if (recordedOverlay(conversation) !== null) {
+      history.replaceState({ ...(history.state ?? {}), nehaOverlay: currentOverlay }, "");
+    }
+  }
+
   function waitForPopState(): Promise<void> {
     return new Promise<void>((resolve) => {
+      let timer: number | undefined;
       const done = () => {
+        if (timer !== undefined) window.clearTimeout(timer);
         window.removeEventListener("popstate", done);
         resolve();
       };
       window.addEventListener("popstate", done);
+      timer = window.setTimeout(done, POPSTATE_WAIT_MS);
     });
   }
 
   function closePage(): void | Promise<void> {
     if (openPage() === null) return;
     if (overlayClosing) {
-      return waitForPopState().then(() => closePage());
+      return waitForPopState().then(() => {
+        if (openPage() !== null && overlayClosing) closePageAfterTimeout();
+        return closePage();
+      });
     }
     const at = overlayClosers.lastIndexOf(closePageLayer);
     const recorded = recordedOverlay(ports.session.conversationId());
@@ -325,7 +350,9 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     }
     const closed = waitForPopState();
     closeOverlay(closePageLayer);
-    return closed;
+    return closed.then(() => {
+      if (openPage() !== null) closePageAfterTimeout();
+    });
   }
 
   function openMembers() {

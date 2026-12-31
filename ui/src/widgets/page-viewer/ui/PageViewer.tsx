@@ -61,9 +61,9 @@ interface PageViewerProps {
   // its keyboard and scroll, and the viewer reads the Page again when the
   // record reports a change, so the two stay in step.
   docked?: boolean;
-  // Whether another Page opened from a link swaps this viewer in place
-  // (ChatView and the shell's stray viewer). Independent library overlays pass
-  // false so their own viewer closes before the target opens.
+  // Whether another Page opened from a link swaps this viewer in place.
+  // Defaults to false: an independent viewer awaits onClose() so its host
+  // opens the target; only ChatView passes true to switch in place.
   switchPageInPlace?: boolean;
   onClose: () => void | Promise<void>;
 }
@@ -140,7 +140,7 @@ export default function PageViewer(props: PageViewerProps) {
     resolver: () => entityResolver,
     beforeOpen: async (entity) => {
       if (presenting()) setPresenting(false);
-      if (entity.kind === "page" && props.switchPageInPlace !== false) return;
+      if (entity.kind === "page" && props.switchPageInPlace === true) return;
       await props.onClose();
     },
   });

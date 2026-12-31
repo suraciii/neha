@@ -165,4 +165,88 @@ describe("useChatOverlay closePage history handoff", () => {
       dispose();
     }
   });
+
+  it("resolves closePage on popstate without waiting for the timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.showPage("pg1"));
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+        const closing = overlay.closePage();
+        expect(back).toHaveBeenCalledTimes(1);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+        await closing;
+        expect(overlay.openPage()).toBeNull();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolves closePage after the timeout when history.back steps nowhere", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose, threadId } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.showPage("pg1"));
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+        const closing = overlay.closePage();
+        if (!(closing instanceof Promise)) throw new Error("closePage did not wait for history");
+        expect(back).toHaveBeenCalledTimes(1);
+        let settled = false;
+        void closing.then(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(299);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await closing;
+        expect(overlay.openPage()).toBeNull();
+        flush(() => overlay.openThread("t1"));
+        expect(threadId()).toBe("t1");
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles a closePage waiting on an overlay close when popstate never arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose, threadId } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.showPage("pg1"));
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+        const first = overlay.closePage();
+        const second = overlay.closePage();
+        expect(first).toBeInstanceOf(Promise);
+        expect(second).toBeInstanceOf(Promise);
+        expect(back).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(300);
+        await Promise.all([first, second]);
+        expect(overlay.openPage()).toBeNull();
+        flush(() => overlay.openThread("t1"));
+        expect(threadId()).toBe("t1");
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

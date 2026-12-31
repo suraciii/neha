@@ -154,6 +154,8 @@ function LibraryActionButton(props: {
   );
 }
 
+const POPSTATE_WAIT_MS = 300;
+
 export default function BotLibrary(props: BotLibraryProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<PageLibraryView | null>(null);
@@ -578,19 +580,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     return () => window.removeEventListener("popstate", restore);
   });
 
-  // A refresh can replace or remove the row while its Page covers the Library.
-  function closePage(id: string): void | Promise<void> {
-    if (recordedPage() === id) {
-      return new Promise<void>((resolve) => {
-        const done = () => {
-          window.removeEventListener("popstate", done);
-          resolve();
-        };
-        window.addEventListener("popstate", done);
-        history.back();
-      });
-    }
-    setOpenPage(null);
+  function restorePageFocus(id: string) {
     queueMicrotask(() => {
       if (!root?.isConnected) return;
       const row = [...root.querySelectorAll<HTMLButtonElement>("[data-library-page]")].find(
@@ -599,6 +589,34 @@ export default function BotLibrary(props: BotLibraryProps) {
       const tab = root.closest('[role="tabpanel"]')?.getAttribute("aria-labelledby");
       (row ?? (tab ? document.getElementById(tab) : null))?.focus();
     });
+  }
+
+  // A refresh can replace or remove the row while its Page covers the Library.
+  function closePage(id: string): void | Promise<void> {
+    if (recordedPage() === id) {
+      return new Promise<void>((resolve) => {
+        let timer: number | undefined;
+        const done = () => {
+          if (timer !== undefined) window.clearTimeout(timer);
+          window.removeEventListener("popstate", done);
+          resolve();
+        };
+        window.addEventListener("popstate", done);
+        timer = window.setTimeout(() => {
+          // A restored tab at the start of its history can step nowhere:
+          // history.back() leaves the entry in place and fires no popstate.
+          if (recordedPage() === id) {
+            history.replaceState({ ...(history.state ?? {}), libraryPage: null }, "");
+          }
+          setOpenPage(null);
+          restorePageFocus(id);
+          done();
+        }, POPSTATE_WAIT_MS);
+        history.back();
+      });
+    }
+    setOpenPage(null);
+    restorePageFocus(id);
   }
 
   function pageRow(page: PageSummary) {

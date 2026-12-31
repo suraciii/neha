@@ -2800,6 +2800,7 @@ export default function ChatView(props: ChatViewProps) {
                 publicPagesEnabled={ports.workspace.publicPagesEnabled()}
                 pageEvents={ports.workspace.pageEvents()}
                 docked={pageDocked()}
+                switchPageInPlace
                 onClose={closePage}
               />
             </Loading>
