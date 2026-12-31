@@ -491,12 +491,7 @@ export class Commands {
    * the workspace it can no longer read.
    */
   onUnauthorized: (() => void) | null = null;
-  // The runtime renews its Active lease after every successful hello and stops
-  // reporting while the command connection is gone.
-  onConnectionChange: ((connected: boolean) => void) | null = null;
-  // A second reader of the same connection state, for the reconnect notice. It
-  // is additive: the runtime keeps `onConnectionChange`, which renews its lease.
-  onConnectionState: ((connected: boolean) => void) | null = null;
+  private readonly connectionListeners = new Set<(connected: boolean) => void>();
   // A connected Computer's live capabilities or permissions changed. This is
   // ephemeral and carries no record cursor.
   onComputerChanged: ((computer: string) => void) | null = null;
@@ -637,13 +632,27 @@ export class Commands {
     return this.connectionEpoch[0]();
   }
 
+  /**
+   * Registers a listener for connection state changes (`true` after hello,
+   * `false` on disconnect or close). Returns a cleanup that removes only this
+   * listener.
+   */
+  addConnectionListener(listener: (connected: boolean) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => {
+      this.connectionListeners.delete(listener);
+    };
+  }
+
   private setConnected(connected: boolean): void {
     if (this.connected === connected) return;
     this.connected = connected;
     this.connectionStateSignal[1](connected);
     if (connected) this.connectionEpoch[1]((value) => value + 1);
-    this.onConnectionChange?.(connected);
-    this.onConnectionState?.(connected);
+    for (const listener of [...this.connectionListeners]) {
+      if (!this.connectionListeners.has(listener)) continue;
+      listener(connected);
+    }
   }
 
   /** Whether the command connection is greeted and usable. */

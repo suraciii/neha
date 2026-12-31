@@ -102,7 +102,6 @@ const core = {
   "auth.spaceInvite.alternateName": "Name in this Space",
   "auth.spaceInvite.back": "Back to Neha",
   "auth.spaceInvite.createAccount": "Create Account",
-  "auth.spaceInvite.expired": "This invitation has expired. Ask for a new link.",
   "auth.spaceInvite.externalOnly":
     "This Deployment signs people in with an identity provider. Choose one to join this Space.",
   "auth.spaceInvite.haveAccount": "I already have an Account",
@@ -133,14 +132,12 @@ const core = {
   "auth.spaceInvite.provisionPending":
     "Your account is ready, but the Space is still provisioning. Try again in a moment.",
   "auth.spaceInvite.provisionRetry": "Try again",
-  "auth.spaceInvite.revoked": "This invitation was revoked. Ask for a new link.",
   "auth.spaceInvite.role": "Role",
   "auth.spaceInvite.role.member": "Member",
   "auth.spaceInvite.signedIn": "Signed in as {account}",
   "auth.spaceInvite.switchAccount": "Use another account",
   "auth.spaceInvite.space": "Space",
   "auth.spaceInvite.title": "Join this Space",
-  "auth.spaceInvite.used": "This invitation has already been used. Ask for a new link.",
   "auth.authenticator.action": "Continue",
   "auth.authenticator.back": "Back",
   "auth.authenticator.code": "Six-digit code",

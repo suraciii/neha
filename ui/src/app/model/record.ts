@@ -302,21 +302,16 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibility);
-    const previousConnectionChange = commands.onConnectionChange;
-    const onConnectionChange = (connected: boolean) => {
-      previousConnectionChange?.(connected);
+    const removeConnectionListener = commands.addConnectionListener?.((connected) => {
       if (connected && (commands.connectionRevision?.() ?? 0) > 1) {
         scheduleFailedConversationReload();
       }
-    };
-    commands.onConnectionChange = onConnectionChange;
+    });
     recoveryCleanup = () => {
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibility);
-      if (commands.onConnectionChange === onConnectionChange) {
-        commands.onConnectionChange = previousConnectionChange;
-      }
+      removeConnectionListener?.();
       recoveryCleanup = null;
     };
   }
@@ -445,12 +440,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             queueCalibrate(isInitialWorkspaceSnapshot);
             if (clearSyncError) clearSyncError();
             else updateShell({ syncError: false });
-            // A mid-session resumed snapshot may have missed ephemeral Computer
-            // notices, mute updates, feature flag changes, or Deployment credit
-            // transitions while disconnected. On initial page boot,
-            // `loadWorkspace()` and `startFollowing()` already read those fresh
-            // over this newly-opened socket.
-            if (resumed && !isInitialWorkspaceSnapshot) {
+            // A mid-session reconnect snapshot (resumed or gapped) may have
+            // missed ephemeral Computer notices, mute updates, Board changes,
+            // feature flag changes, or Deployment credit transitions while
+            // disconnected. On initial page boot, `loadWorkspace()` and
+            // `startFollowing()` already read those fresh over this
+            // newly-opened socket.
+            if (!isInitialWorkspaceSnapshot && (resumed || wasInitialHandled)) {
               onResumed?.();
               void refreshAfterResume();
               if (mutesLoadedThisSession) {

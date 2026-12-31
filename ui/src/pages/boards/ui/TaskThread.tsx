@@ -60,8 +60,8 @@ import {
   failureLooksLikeLostComputer,
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
+  isAccessLost,
   messageFor,
-  ProtocolError,
 } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
@@ -223,18 +223,6 @@ export interface TaskThreadProps {
   readBaselineSeq?: string | null;
   unreadThreads?: Record<string, UnreadThreadSummary>;
   onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
-}
-
-function isAccessLost(reason: unknown): boolean {
-  if (reason instanceof ProtocolError) {
-    return reason.code === "forbidden" || reason.code === "not_found";
-  }
-  if (typeof reason === "object" && reason !== null) {
-    const value = reason as { code?: unknown; status?: unknown };
-    if (value.code === "forbidden" || value.code === "not_found") return true;
-    if (value.status === 403 || value.status === 404) return true;
-  }
-  return false;
 }
 
 // One Task's reading body: first the reader's Requests and the current block,
@@ -438,9 +426,9 @@ export default function TaskThread(props: TaskThreadProps) {
         });
       }
     } catch (reason) {
-      if (current !== generation) return;
       if (isAccessLost(reason)) {
         cache?.evictThread(container, thread);
+        if (current !== generation) return;
         settled = false;
         cardsReady = false;
         setMessages([]);
@@ -454,6 +442,7 @@ export default function TaskThread(props: TaskThreadProps) {
         setError(messageFor(reason));
         return;
       }
+      if (current !== generation) return;
       if (hot) cache?.markThreadDirty(container, thread);
       setError(messageFor(reason));
     } finally {
@@ -507,11 +496,13 @@ export default function TaskThread(props: TaskThreadProps) {
   // refusal there only means no Card is shown. A failed list is kept visible
   // with Retry rather than passed off as no request.
   async function loadCards(
-    container = props.containerId,
-    activeRun = props.task.active_run,
-    commands = props.commands,
+    container = untrack(() => props.containerId),
+    activeRun = untrack(() => props.task.active_run),
+    commands = untrack(() => props.commands),
+    thread = untrack(() => props.task.thread),
   ): Promise<void> {
     const current = ++cardsGeneration;
+    const cache = untrack(() => props.threadCache);
     const [approvalRows, questionRows, runRow] = await Promise.all([
       commands.command("approval_list", { chat: container }).then(
         (value) => ({ ok: true as const, value }),
@@ -528,6 +519,25 @@ export default function TaskThread(props: TaskThreadProps) {
             () => ({ ok: true as const, value: null }),
           ),
     ]);
+    const approvalLost = !approvalRows.ok && isAccessLost(approvalRows.reason);
+    const questionLost = !questionRows.ok && isAccessLost(questionRows.reason);
+    if (approvalLost || questionLost) {
+      cache?.evictThread(container, thread);
+      if (current !== cardsGeneration) return;
+      cardsReady = false;
+      setApprovals([]);
+      setQuestions([]);
+      setWait(null);
+      setRunBot(null);
+      const lostReason =
+        approvalLost && !approvalRows.ok
+          ? approvalRows.reason
+          : !questionRows.ok
+            ? questionRows.reason
+            : null;
+      setCardsError(messageFor(lostReason));
+      return;
+    }
     if (current !== cardsGeneration) return;
     const decisions = untrack(() => props.approvalDecisions?.() ?? {});
     const decided = (card: Approval | ApprovalAudienceView) =>
@@ -550,20 +560,9 @@ export default function TaskThread(props: TaskThreadProps) {
     setWait(run?.waiting ?? null);
     setRunBot(run?.bot ?? null);
     setCardsError(failed);
-    const approvalLost = !approvalRows.ok && isAccessLost(approvalRows.reason);
-    const questionLost = !questionRows.ok && isAccessLost(questionRows.reason);
-    if (approvalLost || questionLost) {
-      props.threadCache?.evictThread(container, props.task.thread);
-      cardsReady = false;
-      setApprovals([]);
-      setQuestions([]);
-      setWait(null);
-      setRunBot(null);
-      return;
-    }
     if (failed === null) {
       cardsReady = true;
-      props.threadCache?.saveThreadCards(container, props.task.thread, {
+      cache?.saveThreadCards(container, thread, {
         approvals: untrack(approvals),
         questions: untrack(questions),
         wait: untrack(wait),
@@ -574,7 +573,7 @@ export default function TaskThread(props: TaskThreadProps) {
 
   function retryCards(): void {
     setCardsError(null);
-    void loadCards(props.containerId, props.task.active_run);
+    void loadCards(props.containerId, props.task.active_run, props.commands, props.task.thread);
   }
 
   function retryAll(): void {
@@ -582,7 +581,7 @@ export default function TaskThread(props: TaskThreadProps) {
     setCardsError(null);
     setCardError(null);
     void load(props.containerId, props.task.thread);
-    void loadCards(props.containerId, props.task.active_run);
+    void loadCards(props.containerId, props.task.active_run, props.commands, props.task.thread);
   }
 
   createEffect(
@@ -653,8 +652,18 @@ export default function TaskThread(props: TaskThreadProps) {
         lastEvent = events;
         lastRefresh = refresh;
         lastActiveRun = activeRun;
-        void load(container, thread, props.commands, { hot: cached !== undefined });
-        void loadCards(container, activeRun);
+        void load(
+          container,
+          thread,
+          untrack(() => props.commands),
+          { hot: cached !== undefined },
+        );
+        void loadCards(
+          container,
+          activeRun,
+          untrack(() => props.commands),
+          thread,
+        );
         return;
       }
       if (events !== lastEvent || refresh !== lastRefresh) {
@@ -662,17 +671,17 @@ export default function TaskThread(props: TaskThreadProps) {
         lastRefresh = refresh;
         lastActiveRun = activeRun;
         void load(container, thread);
-        void loadCards(container, activeRun);
+        void loadCards(container, activeRun, undefined, thread);
         return;
       }
       if (activeRun !== lastActiveRun) {
         lastActiveRun = activeRun;
-        void loadCards(container, activeRun);
+        void loadCards(container, activeRun, undefined, thread);
         return;
       }
       if (!settled) {
         void load(container, thread);
-        void loadCards(container, activeRun);
+        void loadCards(container, activeRun, undefined, thread);
       }
     },
   );

@@ -136,6 +136,7 @@ import {
   isSoloOwnerBoard,
   isSoloOwnerContainer,
   projectAttentionGroups,
+  revokedBoardIdForViewer,
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -758,25 +759,16 @@ export default function App() {
     clearSyncError: () => {
       if (shellState.syncError) updateShell({ error: null, syncError: false });
     },
+    markAllGapped: () => {
+      chatRuntime.recordHooks.markAllGapped();
+      boards.detailCache.markAllGapped();
+    },
     applyRecordEvent: (event) => {
       chatRuntime.recordHooks.applyRecordEvent(event);
       // A deleted or revoked Board must not hydrate from its old detail
       // snapshot on the next open.
-      if (event.kind === "neha.board.deleted" || event.kind === "neha.board.grant_revoked") {
-        const data = event.data as Record<string, unknown>;
-        const boardId = typeof data.board === "string" ? data.board : null;
-        const principal =
-          data.principal !== null && typeof data.principal === "object"
-            ? (data.principal as { kind?: unknown; id?: unknown })
-            : null;
-        const accountId = shellState.account?.id ?? null;
-        const revokedForSelf =
-          principal?.kind === "everyone" ||
-          (principal?.kind === "user" && accountId !== null && principal.id === accountId);
-        if (boardId !== null && (event.kind === "neha.board.deleted" || revokedForSelf)) {
-          boards.detailCache.evict(boardId);
-        }
-      }
+      const revokedBoardId = revokedBoardIdForViewer(event, shellState.account?.id);
+      if (revokedBoardId !== null) boards.detailCache.evict(revokedBoardId);
       // Renames, deletions, and archive changes invalidate the resolved-entity
       // cache; hot Bot, Group, Board, Task, and File stores stay live in L0.
       if (entityRefEventInvalidates(event.kind)) invalidateEntityRefs?.();
@@ -816,7 +808,10 @@ export default function App() {
             : { tab: "tasks" },
       });
     },
-    onResumed: () => invalidateEntityRefs?.(),
+    onResumed: () => {
+      invalidateEntityRefs?.();
+      route.setBoardEvents((count) => count + 1);
+    },
   });
   // The one Task card above whichever surface the reader is on. It owns its
   // phone history step and closes on any move to another surface or session.

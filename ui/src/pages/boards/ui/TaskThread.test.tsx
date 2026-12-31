@@ -841,6 +841,77 @@ describe("TaskThread queued Hosted Computer", () => {
     expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
+  it("evicts a cached Task Thread when access is lost after switching to another Task", async () => {
+    const cache = createThreadCache();
+    cache.saveThread("g1", "m1", {
+      messages: [message("m1", "Cached task A")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    const taskA: TaskView = { ...task, task: "task-a", root_message: "m1", thread: "m1" };
+    const taskB: TaskView = { ...task, task: "task-b", root_message: "m9", thread: "m9" };
+    let rejectReadA!: (reason: unknown) => void;
+    const commands = {
+      command: vi.fn((name: string, args?: Record<string, unknown>) => {
+        if (name === "conversation_read") {
+          if (args?.thread === "m1") {
+            return new Promise((_, reject) => {
+              rejectReadA = reject;
+            });
+          }
+          return Promise.resolve({ messages: [message("m9", "Task B")], has_more: false });
+        }
+        if (name === "approval_list" || name === "question_list") return Promise.resolve([]);
+        return Promise.resolve({});
+      }),
+    } as unknown as Commands;
+    const [current, setCurrent] = createSignal(taskA);
+    const view = render(() => (
+      <TaskThread
+        kind="group"
+        containerId="g1"
+        task={current()}
+        threadCache={cache}
+        account={account}
+        users={[]}
+        bots={[]}
+        computers={[]}
+        deletedBots={[]}
+        files={{}}
+        credentials={[]}
+        vaultEntries={[]}
+        commands={commands}
+        events={() => 0}
+        pageEvents={0}
+        soloLocal
+        soloOwner
+        archived={false}
+        canPost
+        tasks={[]}
+        titles={{}}
+        tasksError={null}
+        onRetryTasks={() => {}}
+        refreshKey={0}
+        onVaultChanged={() => {}}
+        onOpenBotChat={() => {}}
+        onOpenPage={() => {}}
+        onOpenTask={() => {}}
+        onChanged={() => {}}
+      />
+    ));
+    await waitFor(() => expect(rejectReadA).toBeTypeOf("function"));
+
+    // Switch to Task B before Task A's read rejects with 404.
+    flush(() => setCurrent(taskB));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-message="m9"]')?.textContent).toContain("Task B"),
+    );
+
+    rejectReadA(new ProtocolError("not_found", "task gone"));
+    await waitFor(() => expect(cache.getThread("g1", "m1")).toBeUndefined());
+    expect(view.container.querySelector('[data-message="m9"]')?.textContent).toContain("Task B");
+  });
+
   it("shows a credential card to a non-owner member with its Bot picture and keeps the dialog open with an inline error on failure", async () => {
     let fail = true;
     const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {

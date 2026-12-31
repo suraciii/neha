@@ -1,4 +1,4 @@
-import type { Account, BoardView, Bot, FileSummary, GroupRole } from "@/shared/api";
+import type { Account, BoardView, Bot, FileSummary, GroupRole, RecordEvent } from "@/shared/api";
 
 // Where a Search result lands inside a standalone Board: the Task Thread a
 // Message lives in, the File Library shows, or the Board's Canvas.
@@ -92,4 +92,34 @@ export function assignableBoardBots(board: BoardView | null | undefined, bots: B
       ? bots.filter((bot) => bot.id === member.member.id)
       : [],
   );
+}
+
+/**
+ * Returns the Board ID whose cached state must be evicted for `accountId`
+ * when a `neha.board.deleted` or `neha.board.grant_revoked` event arrives,
+ * or `null` when the event does not revoke this viewer's access.
+ */
+export function revokedBoardIdForViewer(
+  event: RecordEvent,
+  accountId: string | null | undefined,
+): string | null {
+  if (event.kind === "neha.board.deleted") {
+    return typeof event.data.board === "string" ? event.data.board : null;
+  }
+  if (event.kind === "neha.board.grant_revoked") {
+    const boardId = typeof event.data.board === "string" ? event.data.board : null;
+    if (boardId === null) return null;
+    const principal = event.data.principal as { kind?: unknown; id?: unknown } | null | undefined;
+    if (principal === null || typeof principal !== "object") return null;
+    if (principal.kind === "everyone") return boardId;
+    if (
+      principal.kind === "user" &&
+      typeof accountId === "string" &&
+      accountId !== "" &&
+      principal.id === accountId
+    ) {
+      return boardId;
+    }
+  }
+  return null;
 }

@@ -31,7 +31,7 @@ import {
   taskStateLabelKey,
   taskStateTone,
 } from "@/shared/lib/domain";
-import { messageFor, ProtocolError } from "@/shared/lib/errors";
+import { isAccessLost, messageFor } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createMediaQuery } from "@/shared/lib/interaction";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -138,18 +138,6 @@ type ThreadViewProps = {
 };
 
 type TaskStateTransition = NonNullable<TaskView["state_history"]>[number];
-
-function isAccessLost(reason: unknown): boolean {
-  if (reason instanceof ProtocolError) {
-    return reason.code === "forbidden" || reason.code === "not_found";
-  }
-  if (typeof reason === "object" && reason !== null) {
-    const value = reason as { code?: unknown; status?: unknown };
-    if (value.code === "forbidden" || value.code === "not_found") return true;
-    if (value.status === 403 || value.status === 404) return true;
-  }
-  return false;
-}
 
 // One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
 // the Chat's own timeline and composer so Files, Pages, Apps, Cards, Approvals,
@@ -533,9 +521,9 @@ export default function ThreadView(props: ThreadViewProps) {
       }
       settleLoad();
     } catch (reason) {
-      if (current !== generation) return;
       if (isAccessLost(reason)) {
         cache?.evictThread(conversation, thread);
+        if (current !== generation) return;
         reloadPending = false;
         setMessages([]);
         setHasEarlier(false);
@@ -545,6 +533,7 @@ export default function ThreadView(props: ThreadViewProps) {
         settleLoad();
         return;
       }
+      if (current !== generation) return;
       if (hot) cache?.markThreadDirty(conversation, thread);
       setError(messageFor(reason));
       settleLoad();

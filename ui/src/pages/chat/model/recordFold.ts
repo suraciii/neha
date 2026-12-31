@@ -10,6 +10,7 @@ import {
   readOutgoingDraftValues,
   readQuestionInput,
 } from "@/shared/lib/chat";
+import { revokedBoardIdForViewer } from "@/shared/lib/domain";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { usageFrom } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary, processSessionFromOutput } from "./actionIntent";
@@ -408,25 +409,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         host.threadCache?.markGroupDirty(groupId);
       }
     }
-    if (
-      (event.kind === "neha.board.deleted" || event.kind === "neha.board.grant_revoked") &&
-      typeof event.data.board === "string"
-    ) {
-      const boardId = event.data.board;
-      if (event.kind === "neha.board.deleted") {
-        host.threadCache?.evictThreadsByConversation(boardId);
-      } else if (event.kind === "neha.board.grant_revoked") {
-        const principal = event.data.principal;
-        const everyone =
-          typeof principal === "object" &&
-          principal !== null &&
-          (principal as { kind?: unknown }).kind === "everyone";
-        // Only the reader's own revocation (or revoking everyone) closes
-        // their cached Board Threads; another principal's revocation leaves
-        // them readable, matching the Board detail cache in App.tsx.
-        if (everyone || selfMember(host, principal)) {
-          host.threadCache?.evictThreadsByConversation(boardId);
-        }
+    if (event.kind === "neha.board.deleted" || event.kind === "neha.board.grant_revoked") {
+      const revokedBoardId = revokedBoardIdForViewer(event, host.accountId?.());
+      if (revokedBoardId !== null) {
+        host.threadCache?.evictThreadsByConversation(revokedBoardId);
       }
     }
     if (

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ProtocolError } from "@/shared/api";
 import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
-import { invalidArgumentReason, messageFor, providerWriteError } from "./errors";
+import { invalidArgumentReason, isAccessLost, messageFor, providerWriteError } from "./errors";
 
 afterEach(() => {
   flush(() => setLocale("en-US"));
@@ -211,5 +211,28 @@ describe("actionable protocol and API error mapping", () => {
         "The Space cannot complete this request.",
       );
     }
+  });
+});
+
+describe("isAccessLost", () => {
+  it("detects forbidden/not_found wire codes and 403/404 HTTP statuses", () => {
+    expect(isAccessLost(new ProtocolError("forbidden", "no"))).toBe(true);
+    expect(isAccessLost(new ProtocolError("not_found", "gone"))).toBe(true);
+    expect(isAccessLost(new ApiError(403, "forbidden", "no"))).toBe(true);
+    expect(isAccessLost(new ApiError(404, "not_found", "gone"))).toBe(true);
+    expect(isAccessLost(new ApiError(403, "http_error", "no"))).toBe(true);
+    expect(isAccessLost({ status: 404 })).toBe(true);
+    expect(isAccessLost({ code: "forbidden" })).toBe(true);
+  });
+
+  it("returns false for transient, internal, and non-object failures", () => {
+    expect(isAccessLost(new ProtocolError("unavailable", "down"))).toBe(false);
+    expect(isAccessLost(new ProtocolError("timeout", "slow"))).toBe(false);
+    expect(isAccessLost(new ApiError(500, "internal", "boom"))).toBe(false);
+    expect(isAccessLost(new ApiError(401, "unauthorized", "signed out"))).toBe(false);
+    expect(isAccessLost(new Error("forbidden"))).toBe(false);
+    expect(isAccessLost("forbidden")).toBe(false);
+    expect(isAccessLost(null)).toBe(false);
+    expect(isAccessLost(undefined)).toBe(false);
   });
 });

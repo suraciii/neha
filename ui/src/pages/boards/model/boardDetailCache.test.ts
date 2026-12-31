@@ -138,6 +138,21 @@ describe("the board detail cache", () => {
     expect(cache.get("board1")?.dirty).toBe(true);
   });
 
+  it("marks cached Boards and in-flight fetches dirty on markAllGapped", () => {
+    const cache = createBoardDetailCache();
+    cache.save("board1", draft("board1", { tasks: [task("t1")] }));
+    const inFlight = cache.beginFetch("board2");
+
+    cache.markAllGapped();
+    expect(cache.get("board1")?.dirty).toBe(true);
+    expect(cache.commit("board2", inFlight, draft("board2"))).toBe(true);
+    expect(cache.get("board2")?.dirty).toBe(true);
+
+    const postGap = cache.beginFetch("board2");
+    expect(cache.commit("board2", postGap, draft("board2"))).toBe(true);
+    expect(cache.get("board2")?.dirty).toBe(false);
+  });
+
   it("evicts missing Boards after a readable list read", () => {
     const cache = createBoardDetailCache();
     cache.save("board1", draft("board1"));

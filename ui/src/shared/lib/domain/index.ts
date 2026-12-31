@@ -32,6 +32,7 @@ export {
   canManageBoardTask,
   canPostBoard,
   canReadBoard,
+  revokedBoardIdForViewer,
 } from "./boards";
 export {
   BOT_COLOURS,

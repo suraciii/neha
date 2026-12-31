@@ -122,10 +122,10 @@ export default function ReconnectNotice(props: { commands: Commands; onRetry?: (
   createEffect(
     () => props.commands,
     (commands) => {
-      const onConnectionState = (connected: boolean) => {
+      const removeConnectionListener = commands.addConnectionListener((connected) => {
         if (connected) hide();
         else beginDisconnect();
-      };
+      });
       const onOffline = () => {
         setOffline(true);
         hide();
@@ -135,7 +135,6 @@ export default function ReconnectNotice(props: { commands: Commands; onRetry?: (
         setOffline(false);
         startReconnectFlow();
       };
-      commands.onConnectionState = onConnectionState;
       window.addEventListener("offline", onOffline);
       window.addEventListener("online", onOnline);
       if (!browserOnline()) {
@@ -149,7 +148,7 @@ export default function ReconnectNotice(props: { commands: Commands; onRetry?: (
         clearTimers();
         window.removeEventListener("offline", onOffline);
         window.removeEventListener("online", onOnline);
-        if (commands.onConnectionState === onConnectionState) commands.onConnectionState = null;
+        removeConnectionListener();
       };
     },
   );

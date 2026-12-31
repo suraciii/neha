@@ -11,7 +11,8 @@ import ReconnectNotice from "./ReconnectNotice";
 
 type Connection = {
   connected: boolean;
-  onConnectionState: ((connected: boolean) => void) | null;
+  listeners: Set<(connected: boolean) => void>;
+  addConnectionListener(listener: (connected: boolean) => void): () => void;
   isConnected(): boolean;
   set(connected: boolean): void;
   reconnectNow: Mock;
@@ -19,13 +20,20 @@ type Connection = {
 
 // The little of Commands the notice reads, driven by the test.
 function connection(connected = true): Connection {
+  const listeners = new Set<(connected: boolean) => void>();
   const state: Connection = {
     connected,
-    onConnectionState: null,
+    listeners,
+    addConnectionListener(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     isConnected: () => state.connected,
     set(next) {
       state.connected = next;
-      state.onConnectionState?.(next);
+      for (const listener of [...listeners]) listener(next);
     },
     reconnectNow: vi.fn(),
   };
@@ -132,10 +140,10 @@ describe("the reconnect notice", () => {
     flush();
     expect(shown(container)).toBe(false);
 
-    // The mounted notice owns the connection slot; leaving hands it back.
-    expect(commands.onConnectionState).not.toBeNull();
+    // The mounted notice owns its connection listener; leaving removes it.
+    expect(commands.listeners.size).toBe(1);
     unmount();
-    expect(commands.onConnectionState).toBeNull();
+    expect(commands.listeners.size).toBe(0);
   });
 
   it("never takes the focus the User is using", () => {

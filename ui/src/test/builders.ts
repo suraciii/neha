@@ -59,8 +59,7 @@ export function commandsOf(overrides: CommandHandler | CommandsStubOverrides = {
     : vi.fn<CommandHandler>(raw);
   return {
     onUnauthorized: null,
-    onConnectionChange: null,
-    onConnectionState: null,
+    addConnectionListener: vi.fn(() => () => undefined),
     onComputerChanged: null,
     onBackgroundProcessesChanged: null,
     onReadStateChanged: null,

@@ -138,8 +138,9 @@ function workspaceFeed(options: {
   conversationGeneration?: () => number;
   retryConversationRefresh?: (reconnect?: boolean) => Promise<void>;
   connectionRevision?: () => number;
-  onCommands?: (commands: Commands) => void;
+  onCommands?: (commands: Commands & { emitConnection: (connected: boolean) => void }) => void;
 }) {
+  const listeners = new Set<(connected: boolean) => void>();
   const commands = {
     command: options.command,
     subscribe: options.subscribe ?? vi.fn(),
@@ -147,8 +148,16 @@ function workspaceFeed(options: {
     supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
     supportsLabs: options.supportsLabs ?? (() => false),
     connectionRevision: options.connectionRevision ?? (() => 1),
-    onConnectionChange: null as ((connected: boolean) => void) | null,
-  } as unknown as Commands;
+    addConnectionListener: (listener: (connected: boolean) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emitConnection: (connected: boolean) => {
+      for (const listener of [...listeners]) listener(connected);
+    },
+  } as unknown as Commands & { emitConnection: (connected: boolean) => void };
   options.onCommands?.(commands);
   return createRecordFeed({
     commands,
@@ -701,7 +710,7 @@ describe("failed Conversation recovery and workspace waiters", () => {
     try {
       let state: "failed" | "ready" = "failed";
       let revision = 1;
-      let commands: Commands | undefined;
+      let commands: (Commands & { emitConnection: (connected: boolean) => void }) | undefined;
       const selectConversation = vi.fn(async () => {});
       const feed = workspaceFeed({
         command: async () => [],
@@ -715,18 +724,18 @@ describe("failed Conversation recovery and workspace waiters", () => {
         },
       });
       await feed.startFollowing();
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(selectConversation).not.toHaveBeenCalled();
 
       revision = 2;
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(selectConversation).toHaveBeenCalledTimes(1);
 
       state = "ready";
-      commands?.onConnectionChange?.(false);
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(false);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(selectConversation).toHaveBeenCalledTimes(1);
       feed.resetSession();
@@ -740,7 +749,7 @@ describe("failed Conversation recovery and workspace waiters", () => {
     try {
       let degraded = true;
       let revision = 1;
-      let commands: Commands | undefined;
+      let commands: (Commands & { emitConnection: (connected: boolean) => void }) | undefined;
       const retryConversationRefresh = vi.fn(async () => {});
       const feed = workspaceFeed({
         command: async () => [],
@@ -755,19 +764,19 @@ describe("failed Conversation recovery and workspace waiters", () => {
         },
       });
       await feed.startFollowing();
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(retryConversationRefresh).not.toHaveBeenCalled();
 
       revision = 2;
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(retryConversationRefresh).toHaveBeenCalledTimes(1);
       expect(retryConversationRefresh).toHaveBeenCalledWith(false);
 
       degraded = false;
-      commands?.onConnectionChange?.(false);
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(false);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(retryConversationRefresh).toHaveBeenCalledTimes(1);
       feed.resetSession();
@@ -780,7 +789,7 @@ describe("failed Conversation recovery and workspace waiters", () => {
     vi.useFakeTimers();
     try {
       let revision = 1;
-      let commands: Commands | undefined;
+      let commands: (Commands & { emitConnection: (connected: boolean) => void }) | undefined;
       const retryConversationRefresh = vi.fn(async () => {});
       const feed = workspaceFeed({
         command: async () => [],
@@ -796,7 +805,7 @@ describe("failed Conversation recovery and workspace waiters", () => {
       });
       await feed.startFollowing();
       revision = 2;
-      commands?.onConnectionChange?.(true);
+      commands?.emitConnection(true);
       await vi.advanceTimersByTimeAsync(300);
       expect(retryConversationRefresh).toHaveBeenCalledTimes(1);
       expect(retryConversationRefresh).toHaveBeenCalledWith(false);

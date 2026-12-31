@@ -785,4 +785,106 @@ describe("ChatPage conversation cache slice", () => {
     runtime.resetSession();
     expect(loadStoredDrafts(accountId).drafts).toEqual({});
   });
+
+  it("evicts both conversation and thread caches when a switched-away read fails with 403/404", async () => {
+    const { view, space, runtime, chatState } = await mountCacheChat({
+      setup: (space) => {
+        twoChats(space);
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        space.otherMessages = [message("m3", "h2", "1", "Other chat")];
+      },
+    });
+    await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
+    // Seed a cached thread under h1 so we verify both caches are evicted together.
+    runtime.threadCache.saveThread("h1", "t1", {
+      messages: [message("t1", "h1", "1", "Cached thread")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    await runtime.selectChat(space.otherChat);
+    await waitFor(() => expect(chatState.activeChat?.id).toBe("h2"));
+
+    // Return to h1 (hot hit), hold its core read, switch away back to h2,
+    // then refuse h1's held core read with forbidden.
+    const releaseCore = space.holdCommand("chat_read");
+    try {
+      const pending = runtime.selectChat(space.chat);
+      flush();
+      expect(chatState.activeChat?.id).toBe("h1");
+      await runtime.selectChat(space.otherChat);
+      flush();
+      expect(chatState.activeChat?.id).toBe("h2");
+      space.refuse.chat_read = new ProtocolError("forbidden", "access revoked");
+      releaseCore();
+      await pending;
+      delete space.refuse.chat_read;
+      await drain();
+    } finally {
+      delete space.refuse.chat_read;
+      releaseCore();
+    }
+
+    expect(runtime.threadCache.getThread("h1", "t1")).toBeUndefined();
+    // Re-opening h1 must no longer hydrate the evicted snapshot.
+    const holdCheck = space.holdCommand("chat_read");
+    try {
+      const reopen = runtime.selectChat(space.chat);
+      flush();
+      expect(chatState.conversationLoadState).toBe("loading");
+      holdCheck();
+      await reopen;
+    } finally {
+      holdCheck();
+    }
+  });
+
+  it("evicts both conversation and thread caches when a switched-away aux read returns 403/404", async () => {
+    const { view, space, runtime, chatState } = await mountCacheChat({
+      setup: (space) => {
+        twoChats(space);
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        space.otherMessages = [message("m3", "h2", "1", "Other chat")];
+      },
+    });
+    await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
+    runtime.threadCache.saveThread("h1", "t1", {
+      messages: [message("t1", "h1", "1", "Cached thread")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    await runtime.selectChat(space.otherChat);
+    await waitFor(() => expect(chatState.activeChat?.id).toBe("h2"));
+
+    // Return to h1 (hot hit), hold its aux file_list read, switch away back to h2,
+    // then refuse h1's held aux read with 404.
+    const releaseAux = space.holdCommand("file_list");
+    try {
+      const pending = runtime.selectChat(space.chat);
+      flush();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await runtime.selectChat(space.otherChat);
+      flush();
+      expect(chatState.activeChat?.id).toBe("h2");
+      space.refuse.file_list = new ProtocolError("not_found", "chat gone");
+      releaseAux();
+      await pending;
+      delete space.refuse.file_list;
+      await drain();
+    } finally {
+      delete space.refuse.file_list;
+      releaseAux();
+    }
+
+    expect(runtime.threadCache.getThread("h1", "t1")).toBeUndefined();
+    const holdCheck = space.holdCommand("chat_read");
+    try {
+      const reopen = runtime.selectChat(space.chat);
+      flush();
+      expect(chatState.conversationLoadState).toBe("loading");
+      holdCheck();
+      await reopen;
+    } finally {
+      holdCheck();
+    }
+  });
 });

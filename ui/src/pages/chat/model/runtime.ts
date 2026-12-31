@@ -706,13 +706,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     applyRemoteReadStateChange(setChatState, change);
   };
-  commands.onConnectionChange = (connected) => {
+  const removeConnectionListener = commands.addConnectionListener?.((connected) => {
     presence.connectionChanged(connected);
     if (connected && mutesLoaded()) {
       void Promise.all([notifications.loadMutes(), loadReadState()]);
     }
     digestRuntime?.connectionChanged(connected);
-  };
+  });
   commands.onComputerChanged = (computer) => {
     computerChangeGeneration += 1;
     void refreshComputer(computer);
@@ -1076,14 +1076,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Window-preview frames are ephemeral. A replacement socket cannot replay
   // the ones missed while it was down, so a reconnect re-reads the active Run
   // and merges its snapshot without replacing newer live metadata.
-  const beforePreviewReconnect = commands.onConnectionChange;
-  commands.onConnectionChange = (connected) => {
-    beforePreviewReconnect?.(connected);
+  const removePreviewReconnectListener = commands.addConnectionListener?.((connected) => {
     if (!connected || (commands.connectionRevision?.() ?? 0) <= 1) return;
     if (commands.supportsWindowPreviews?.() !== true) return;
     const chat = activeConversation();
     if (chat) void runRuntime.refreshActive(chat, epochs.run(), { run: true });
-  };
+  });
 
   const composer = createComposer({
     commands,
@@ -2325,7 +2323,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     bots.reset();
     vault.reset();
     runRuntime.dispose();
-    commands.onConnectionChange = null;
+    removeConnectionListener?.();
+    removePreviewReconnectListener?.();
     commands.onComputerChanged = null;
     commands.onWindowPreviewsChanged = null;
     computers.dispose();

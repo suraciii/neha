@@ -9,7 +9,7 @@ import {
 } from "solid-js";
 import type { Message, TaskView, ThreadSummary, UnreadThreadSummary } from "@/shared/api";
 import { noTaskFilter, type TaskFilter } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { isAccessLost, messageFor } from "@/shared/lib/errors";
 import {
   clearGroupViewRequest,
   type GroupMainView,
@@ -238,10 +238,19 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       if (token) threadCache?.commitGroup(group, token, { summaries: list });
       return list;
     } catch (reason) {
+      if (isAccessLost(reason)) {
+        threadCache?.evictGroup(group);
+        threadCache?.evictThreadsByConversation(group);
+      }
       if (current !== summaryGeneration) return null;
+      if (isAccessLost(reason)) {
+        setSummaries([]);
+        setSummariesLoaded(false);
+      } else if (token) {
+        threadCache?.markGroupDirty(group);
+      }
       setSummariesError(messageFor(reason));
       setSummariesLoading(false);
-      if (token) threadCache?.markGroupDirty(group);
       return null;
     }
   }
@@ -321,9 +330,17 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       applyTaskViewPreference(group, loaded);
       if (token) threadCache?.commitGroup(group, token, { tasks: loaded });
     } catch (reason) {
+      if (isAccessLost(reason)) {
+        threadCache?.evictGroup(group);
+        threadCache?.evictThreadsByConversation(group);
+      }
       if (current !== taskGeneration) return;
+      if (isAccessLost(reason)) {
+        setTasks([]);
+      } else if (token) {
+        threadCache?.markGroupDirty(group);
+      }
       setTasksError(messageFor(reason));
-      if (token) threadCache?.markGroupDirty(group);
     }
   }
 
