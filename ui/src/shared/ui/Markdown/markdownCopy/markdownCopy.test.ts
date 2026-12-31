@@ -212,4 +212,37 @@ describe("markdownToClipboard bare entity resolution", () => {
     expect(html).toContain(ids[39] ?? "");
     expect(html).not.toContain("Title 17");
   });
+
+  it("keeps bare UUIDs inside external link labels literal even when allowed in prose", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const source = [
+      `See ${id}.`,
+      "",
+      `[${id}](https://example.com) and [${id}][ref] and [**${id}**](https://example.com/2)`,
+      "",
+      "[ref]: https://example.com/ref",
+    ].join("\n");
+    const { html, plain } = markdownToClipboard(source, undefined, (bare) =>
+      bare === id ? "Design" : undefined,
+    );
+
+    expect(html).toBe(
+      `<p>See Design.</p><p><a href="https://example.com/">${id}</a> and <a href="https://example.com/ref">${id}</a> and <a href="https://example.com/2"><strong>${id}</strong></a></p>`,
+    );
+    expect(plain).toBe(
+      `See Design.\n\n${id} (https://example.com/) and ${id} (https://example.com/ref) and ${id} (https://example.com/2)`,
+    );
+  });
+
+  it("keeps bare UUIDs inside image alt text literal even when allowed in prose", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const { html, plain } = markdownToClipboard(
+      `See ${id} and ![${id}](https://example.com/chart.png)`,
+      undefined,
+      (bare) => (bare === id ? "Design" : undefined),
+    );
+
+    expect(html).toBe(`<p>See Design and ${id}</p>`);
+    expect(plain).toBe(`See Design and ${id}`);
+  });
 });

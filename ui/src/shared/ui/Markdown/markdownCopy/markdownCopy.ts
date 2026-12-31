@@ -45,6 +45,13 @@ interface ClipboardContext {
   allowedBare: ReadonlySet<string>;
 }
 
+const NO_BARE_ENTITY_IDS: ReadonlySet<string> = new Set();
+
+// Matches Markdown.tsx: an external link's label never upgrades bare IDs.
+function externalLinkContext(context: ClipboardContext): ClipboardContext {
+  return { ...context, allowedBare: NO_BARE_ENTITY_IDS };
+}
+
 export function markdownToClipboard(
   text: string,
   resolveEntity?: EntityLabelResolver,
@@ -175,7 +182,7 @@ function blockHtml(node: Nodes, context: ClipboardContext): string {
         return textHtml(entityLinkTitle(plainNodeText(node), entity, context));
       }
       const href = linkHref(node.url);
-      const children = inlineHtml(node.children, context);
+      const children = inlineHtml(node.children, externalLinkContext(context));
       return href === null ? children : `<a href="${escapeHtml(href)}">${children}</a>`;
     }
     case "image":
@@ -190,7 +197,7 @@ function blockHtml(node: Nodes, context: ClipboardContext): string {
           return textHtml(entityLinkTitle(plainNodeText(node), entity, context));
         }
       }
-      const children = inlineHtml(node.children, context);
+      const children = inlineHtml(node.children, externalLinkContext(context));
       const href = url === undefined ? null : linkHref(url);
       return href === null ? children : `<a href="${escapeHtml(href)}">${children}</a>`;
     }
@@ -305,7 +312,7 @@ function blockPlain(node: Nodes, context: ClipboardContext): string {
     case "link": {
       const entity = parseEntityLink(node.url);
       if (entity !== null) return entityLinkTitle(plainNodeText(node), entity, context);
-      return linkPlain(inlinePlain(node.children, context), node.url);
+      return linkPlain(inlinePlain(node.children, externalLinkContext(context)), node.url);
     }
     case "image":
       return imageText(node.alt, node.url, context);
@@ -317,7 +324,7 @@ function blockPlain(node: Nodes, context: ClipboardContext): string {
         const entity = parseEntityLink(url);
         if (entity !== null) return entityLinkTitle(plainNodeText(node), entity, context);
       }
-      const text = inlinePlain(node.children, context);
+      const text = inlinePlain(node.children, externalLinkContext(context));
       return url === undefined ? text : linkPlain(text, url);
     }
     case "break":
