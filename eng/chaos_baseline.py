@@ -28,7 +28,14 @@ SCHEMA_PATHS = (
     Path("crates/neha-space/src/schema.rs"),
 )
 SCHEMA_PATH = SCHEMA_PATHS[0]
-HOST_PATH = Path("crates/neha-host/src/lib.rs")
+# The Host schema constant moved from neha-host into the domain crate. Prefer
+# the newest path; historical baseline commits still carry the older one, so
+# every lookup falls back through the list.
+HOST_PATHS = (
+    Path("crates/neha/src/schema.rs"),
+    Path("crates/neha-host/src/lib.rs"),
+)
+HOST_PATH = HOST_PATHS[0]
 LOCK_PATH = Path("eng/chaos-baseline.lock")
 SCHEMA_RE = re.compile(r"^pub const SCHEMA_VERSION: i64 = (\d+);", re.MULTILINE)
 HOST_RE = re.compile(r"^pub const HOST_SCHEMA_VERSION: i64 = (\d+);", re.MULTILINE)
@@ -109,19 +116,40 @@ def host_schema_from(text: str, path: Path | str) -> int:
 
 
 def current_host_schema() -> int:
-    candidate = ROOT / HOST_PATH
-    try:
-        text = candidate.read_text(encoding="utf-8")
-    except OSError as error:
-        raise BaselineError(f"cannot read {HOST_PATH}: {error}") from error
-    return host_schema_from(text, HOST_PATH)
+    for path in HOST_PATHS:
+        candidate = ROOT / path
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError as error:
+            raise BaselineError(f"cannot read {path}: {error}") from error
+        if HOST_RE.search(text) is not None:
+            return host_schema_from(text, path)
+    raise BaselineError(
+        "cannot read HOST_SCHEMA_VERSION from "
+        + " or ".join(str(path) for path in HOST_PATHS)
+    )
+
+
+def _host_schema_at_ref(rev: str) -> tuple[int, Path] | None:
+    for path in HOST_PATHS:
+        show = run_git("show", f"{rev}:{path.as_posix()}")
+        if show.returncode != 0:
+            continue
+        if HOST_RE.search(show.stdout) is None:
+            continue
+        return host_schema_from(show.stdout, path), path
+    return None
 
 
 def host_schema_at(rev: str) -> int:
     # schema_at has already fetched the baseline on shallow checkouts.
-    return host_schema_from(
-        git("show", f"{rev}:{HOST_PATH.as_posix()}"), f"{rev}:{HOST_PATH}"
-    )
+    found = _host_schema_at_ref(rev)
+    if found is not None:
+        return found[0]
+    paths = ", ".join(f"{rev}:{path.as_posix()}" for path in HOST_PATHS)
+    raise BaselineError(f"cannot read HOST_SCHEMA_VERSION from {paths}")
 
 
 def supported_host_schema(rev: str) -> int:
