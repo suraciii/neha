@@ -949,7 +949,7 @@ async fn agy_deep_step_decoys_never_hide_sessions_or_exhaust_the_baseline() {
     );
     assert_eq!(scan.files.len(), session_count);
     assert!(scan.files.iter().all(|path| {
-        let rendered = path.to_string_lossy();
+        let rendered = path.to_string_lossy().replace('\\', "/");
         rendered.ends_with("/.system_generated/logs/transcript.jsonl")
             && !rendered.contains("/steps/")
     }));
