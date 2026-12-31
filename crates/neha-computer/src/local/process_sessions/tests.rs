@@ -1,6 +1,7 @@
 use super::super::LocalRuntime;
 use super::{
-    Cursors, MAX_SESSIONS_PER_BOT, Owner, ProcessManager, StartRequest, wait_for_exit, wait_for_pid,
+    Cursors, DEFAULT_MAX_BACKGROUND_PER_COMPUTER, MAX_SESSIONS_PER_BOT, Owner, ProcessListReply,
+    ProcessManager, StartRequest, wait_for_exit, wait_for_pid,
 };
 use crate::channel::{ProcessReadView, ProcessSignal};
 use std::time::Duration;
@@ -369,6 +370,272 @@ async fn a_session_past_the_bot_limit_is_refused() {
     for session in sessions {
         let _ = manager.stop(owner, &session, Cursors::default()).await;
     }
+}
+
+/// A background request for one owner, with the optional label the privacy
+/// assertions check never reaches another Bot's refusal.
+fn background_request<'a>(
+    bot: &'a str,
+    run: &'a str,
+    owner_key: &'a str,
+    command: &'a str,
+    label: Option<&'a str>,
+) -> StartRequest<'a> {
+    StartRequest {
+        bot,
+        run,
+        command,
+        cwd: None,
+        pty: false,
+        wait: Duration::ZERO,
+        env: &[],
+        secret_files: &[],
+        background: true,
+        owner_key: Some(owner_key),
+        label,
+        notify_on_exit: false,
+        watch: None,
+        max_ttl: None,
+        unwatched_idle_ttl: None,
+    }
+}
+
+/// Waits until the manager reports one background session ended.
+async fn wait_for_background_exit(manager: &ProcessManager, session: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let exited = manager
+            .background_processes()
+            .iter()
+            .any(|info| info.session == session && info.exited);
+        if exited {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the background session {session} exits"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
+    let (_directory, runtime) = workspace();
+    let manager = ProcessManager::new().with_max_background_per_computer(2);
+    let first = manager
+        .start_now(
+            &runtime,
+            background_request(
+                "bot-alpha",
+                "run-alpha",
+                "owner-alpha",
+                "sleep 30",
+                Some("alpha-secret-label"),
+            ),
+        )
+        .await
+        .expect("the first Bot's background session starts");
+    let _second = manager
+        .start_now(
+            &runtime,
+            background_request(
+                "bot-beta",
+                "run-beta",
+                "owner-beta",
+                "sleep 30",
+                Some("beta-secret-label"),
+            ),
+        )
+        .await
+        .expect("the second Bot's background session starts");
+
+    let refused = manager
+        .start_now(
+            &runtime,
+            background_request("bot-gamma", "run-gamma", "owner-gamma", "sleep 30", None),
+        )
+        .await
+        .expect_err("a third background session crosses the Computer limit");
+    assert!(
+        refused.contains("this Computer already runs 2 background sessions across all Bots"),
+        "{refused}"
+    );
+    assert!(refused.contains("process_stop"), "{refused}");
+    for leaked in [
+        "bot-alpha",
+        "bot-beta",
+        "owner-alpha",
+        "owner-beta",
+        "alpha-secret",
+        "beta-secret",
+        "sleep",
+        first.session.as_str(),
+    ] {
+        assert!(
+            !refused.contains(leaked),
+            "the refusal leaks {leaked:?}: {refused}"
+        );
+    }
+
+    let listed = manager
+        .list_for("bot-alpha", "run-alpha", Some("owner-alpha"), false)
+        .await;
+    assert_eq!(listed.computer_background_limit, Some(2));
+    assert_eq!(manager.shutdown_and_wait().await, 0);
+}
+
+#[tokio::test]
+async fn the_computer_background_limit_reclaims_only_the_requesters_exited_background() {
+    let (_directory, runtime) = workspace();
+    let manager = ProcessManager::new().with_max_background_per_computer(2);
+    let exited = manager
+        .start_now(
+            &runtime,
+            background_request(
+                "bot-alpha",
+                "run-alpha",
+                "owner-alpha",
+                "sleep 0.1",
+                Some("alpha-secret-label"),
+            ),
+        )
+        .await
+        .expect("the first Bot's background session starts");
+    wait_for_background_exit(&manager, &exited.session).await;
+    manager
+        .start_now(
+            &runtime,
+            background_request(
+                "bot-beta",
+                "run-beta",
+                "owner-beta",
+                "sleep 30",
+                Some("beta-secret-label"),
+            ),
+        )
+        .await
+        .expect("the second Bot's background session starts");
+
+    // The retained exit belongs to another Bot, so it keeps its slot and its
+    // wake window: a third Bot is refused and the exited session is untouched.
+    let refused = manager
+        .start_now(
+            &runtime,
+            background_request("bot-gamma", "run-gamma", "owner-gamma", "sleep 30", None),
+        )
+        .await
+        .expect_err("another Bot's retained exit is not reclaimed");
+    assert!(
+        refused.contains("across all Bots"),
+        "the whole-Computer refusal is reported: {refused}"
+    );
+    assert!(
+        manager
+            .background_processes()
+            .iter()
+            .any(|info| info.session == exited.session),
+        "another Bot's retained exit survives capacity pressure"
+    );
+
+    // The requester's own retained exit yields its slot.
+    manager
+        .start_now(
+            &runtime,
+            background_request("bot-alpha", "run-alpha", "owner-alpha", "sleep 30", None),
+        )
+        .await
+        .expect("the requester's own exited background yields its slot");
+    assert_eq!(manager.shutdown_and_wait().await, 0);
+}
+
+#[tokio::test]
+async fn the_computer_background_limit_never_blocks_a_run_bound_session() {
+    let (_directory, runtime) = workspace();
+    let manager = ProcessManager::new().with_max_background_per_computer(1);
+    manager
+        .start_now(
+            &runtime,
+            background_request("bot-1", "run-1", "owner-1", "sleep 30", None),
+        )
+        .await
+        .expect("the background session starts");
+    let refused = manager
+        .start_now(
+            &runtime,
+            background_request("bot-2", "run-2", "owner-2", "sleep 30", None),
+        )
+        .await
+        .expect_err("another background session crosses the Computer limit");
+    assert!(refused.contains("across all Bots"), "{refused}");
+
+    manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: "bot-1",
+                run: "run-1",
+                command: "sleep 30",
+                cwd: None,
+                pty: false,
+                wait: Duration::ZERO,
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("a Run-bound session is not blocked by the background cap");
+    assert_eq!(manager.shutdown_and_wait().await, 0);
+}
+
+#[tokio::test]
+async fn process_list_reply_defaults_old_json_and_reports_the_computer_limit() {
+    let old: ProcessListReply = serde_json::from_str(r#"{"sessions":[]}"#)
+        .expect("a listing from an older Computer still decodes");
+    assert!(old.sessions.is_empty());
+    assert_eq!(old.computer_background_limit, None);
+    let encoded = serde_json::to_string(&ProcessListReply::default()).unwrap();
+    assert!(
+        !encoded.contains("computer_background_limit"),
+        "a listing without a limit omits the key: {encoded}"
+    );
+
+    let (_directory, _runtime) = workspace();
+    let default_manager = ProcessManager::new();
+    assert_eq!(
+        default_manager
+            .list(Owner {
+                bot: "bot-1",
+                run: "run-1",
+            })
+            .await
+            .computer_background_limit,
+        Some(DEFAULT_MAX_BACKGROUND_PER_COMPUTER)
+    );
+
+    let manager = ProcessManager::new().with_max_background_per_computer(7);
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    assert_eq!(manager.list(owner).await.computer_background_limit, Some(7));
+    let listed = manager
+        .list_for("bot-1", "run-1", Some("owner-1"), false)
+        .await;
+    assert_eq!(listed.computer_background_limit, Some(7));
+    let encoded = serde_json::to_string(&listed).unwrap();
+    assert!(
+        encoded.contains(r#""computer_background_limit":7"#),
+        "the current listing carries its Computer limit: {encoded}"
+    );
+    assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
 #[tokio::test]

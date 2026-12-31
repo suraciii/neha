@@ -1716,7 +1716,50 @@ impl RedactingRuntime<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        match serde_json::to_string(&serde_json::json!({"sessions": entries})) {
+        let conversation_background = listed
+            .sessions
+            .iter()
+            .filter(|info| info.background && !info.exited)
+            .count();
+        let running = |rows: Vec<neha_record_sql::store::background::BackgroundProcessRow>| {
+            rows.into_iter()
+                .filter(|row| {
+                    row.status
+                        == neha_record_sql::store::background::BackgroundProcessStatus::Running
+                })
+                .count()
+        };
+        let bot_background = running(
+            self.store
+                .background_processes_for_bot(self.bot)
+                .await
+                .unwrap_or_default(),
+        );
+        let computer_background = running(
+            self.store
+                .background_processes_for_computer(computer)
+                .await
+                .unwrap_or_default(),
+        );
+        let mut computer_capacity = serde_json::json!({"running": computer_background});
+        if let Some(limit) = listed.computer_background_limit {
+            computer_capacity["limit"] = serde_json::json!(limit);
+        }
+        let capacity = serde_json::json!({
+            "conversation_background": {
+                "running": conversation_background,
+                "limit": neha_computer::local::MAX_PROCESS_BACKGROUND_PER_OWNER_PER_BOT,
+            },
+            "bot_background": {
+                "running": bot_background,
+                "limit": neha_computer::local::MAX_PROCESS_BACKGROUND_PER_BOT,
+            },
+            "computer_background": computer_capacity,
+        });
+        match serde_json::to_string(&serde_json::json!({
+            "sessions": entries,
+            "capacity": capacity,
+        })) {
             Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
             Err(error) => {
                 ActionResult::failed(format!("cannot describe the session listing: {error}"))

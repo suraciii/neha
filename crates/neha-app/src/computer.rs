@@ -67,7 +67,11 @@ pub enum PairingOperation {
 /// With `--space`, one Space is served; without it, every paired Space is
 /// served on its own channel, each with its own Workspace, runtime cache, and
 /// reconnect pace. One stop signal ends them all.
-pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()> {
+pub async fn run(
+    space: Option<String>,
+    workspace: Option<PathBuf>,
+    max_background_processes: Option<usize>,
+) -> Result<()> {
     // An older release saved its pairing beside the user's home; it is never
     // migrated, and it must not be ignored now that one file holds every
     // Space.
@@ -75,6 +79,11 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     let pairing_directory = config_directory()?;
     let pairings = Pairings::load()?;
     let mut configs = selected_pairings(&pairings, space.as_deref())?;
+    if let Some(limit) = max_background_processes {
+        for config in &mut configs {
+            config.max_background_processes = limit;
+        }
+    }
     // The desktop shell starts this daemon for the Space it shows. Its
     // environment names that origin as an assertion, not as a selector: the
     // selected pairing must be exactly that origin, and a machine paired with
@@ -1523,6 +1532,7 @@ mod tests {
             computer: computer.to_owned(),
             token: "machine-token".to_owned(),
             workspace: workspace.to_path_buf(),
+            max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
             trust_space_builds: false,
             direct: None,
             bridge: None,

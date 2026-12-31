@@ -442,10 +442,10 @@ pub async fn serve_space_with_work(
     // working-directory change keeps reaching the directory it started in.
     let workspace_history = Arc::new(Mutex::new(HashSet::new()));
     let boot_id = boot_token();
-    let processes: Arc<ProcessManager> = Arc::new(ProcessManager::with_scope(format!(
-        "{}-{boot_id}",
-        config.computer
-    )));
+    let processes: Arc<ProcessManager> = Arc::new(
+        ProcessManager::with_scope(format!("{}-{boot_id}", config.computer))
+            .with_max_background_per_computer(config.max_background_processes),
+    );
     let _process_busy = work.register_busy_probe({
         let processes = Arc::clone(&processes);
         Arc::new(move || processes.run_bound_active())
@@ -960,6 +960,7 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace,
+            max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
             trust_space_builds: false,
             direct: None,
             bridge: None,

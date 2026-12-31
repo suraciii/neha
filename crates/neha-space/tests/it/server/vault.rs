@@ -2813,6 +2813,7 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
                         stdout_cursor: 0,
                         stderr_cursor: 0,
                     }],
+                    computer_background_limit: None,
                 };
                 send_device(
                     &mut local.device,

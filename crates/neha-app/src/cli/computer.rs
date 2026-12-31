@@ -99,6 +99,15 @@ impl From<GeometryValue> for ScreenGeometry {
     }
 }
 
+/// Parses a positive whole number for `--max-background-processes`.
+fn positive_background_processes(value: &str) -> Result<usize, String> {
+    match value.trim().parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(limit) => Ok(limit),
+        Err(_) => Err("must be a positive whole number".to_owned()),
+    }
+}
+
 #[derive(Subcommand)]
 pub(super) enum ComputerCommand {
     /// Pair this machine with a Space, on this machine or another.
@@ -172,6 +181,15 @@ pub(super) enum ComputerCommand {
         /// Spaces, pass --space to choose which one gets it.
         #[arg(long = "working-dir", alias = "workspace")]
         workspace: Option<std::path::PathBuf>,
+        /// The most background processes this Computer may keep across all
+        /// Bots; defaults to 20.
+        #[arg(
+            long = "max-background-processes",
+            env = "NEHA_MAX_BACKGROUND_PROCESSES",
+            value_name = "N",
+            value_parser = positive_background_processes
+        )]
+        max_background_processes: Option<usize>,
     },
     /// Prepare the managed office Python runtime for `neha computer run`.
     ///
@@ -593,8 +611,12 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 }
             }
         }
-        ComputerCommand::Run { space, workspace } => {
-            computer_runtime::run(space, workspace).await?;
+        ComputerCommand::Run {
+            space,
+            workspace,
+            max_background_processes,
+        } => {
+            computer_runtime::run(space, workspace, max_background_processes).await?;
         }
         ComputerCommand::PrepareOffice { json, force } => {
             tokio::task::spawn_blocking(move || prepare_office::run(json, force))
