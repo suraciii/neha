@@ -640,8 +640,7 @@ impl Dictation {
                             session.send_pcm16(&self.pending_stt_audio);
                             self.pending_stt_audio.clear();
                         }
-                        let mut receiver =
-                            std::mem::replace(session.events(), mpsc::unbounded_channel().1);
+                        let mut receiver = std::mem::replace(session.events(), mpsc::channel(1).1);
                         let events = self.events_tx.clone();
                         let forward_generation = self.generation;
                         let task = tokio::spawn(async move {

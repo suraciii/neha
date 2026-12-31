@@ -49,6 +49,27 @@ const DEEPGRAM_KEEPALIVE: Duration = Duration::from_secs(3);
 /// How long a Deepgram Flux stream may stay idle before a WebSocket Ping is
 /// sent; Flux v2 rejects the v1 JSON `KeepAlive` control.
 const FLUX_PING: Duration = Duration::from_secs(20);
+/// How many 16 kHz PCM16 audio chunks may wait in the STT command queue
+/// before `send_pcm16` drops overflow (~5-10 seconds at 20-40 ms frames).
+const STT_AUDIO_QUEUE_CAPACITY: usize = 256;
+/// Reserved STT command slots kept for `Commit` and `Finish` so audio bursts
+/// cannot starve turn boundaries or session shutdown.
+const STT_CONTROL_RESERVE: usize = 8;
+/// Reserved STT command slot dedicated to single-shot `Finish` so repeated
+/// `Commit` calls cannot starve session shutdown.
+const STT_FINISH_RESERVE: usize = 1;
+/// How many STT events may buffer for the caller before the socket reader
+/// applies backpressure.
+const STT_EVENT_QUEUE_CAPACITY: usize = 256;
+/// How many CosyVoice text chunks may wait in the command queue before
+/// `send_text` drops overflow.
+const TTS_TEXT_QUEUE_CAPACITY: usize = 256;
+/// Reserved CosyVoice command slots kept for `Finish` so text bursts cannot
+/// starve task completion.
+const TTS_CONTROL_RESERVE: usize = 8;
+/// How many CosyVoice events (including 24 kHz PCM16 audio frames) may buffer
+/// for the caller before the socket reader applies backpressure.
+const TTS_EVENT_QUEUE_CAPACITY: usize = 256;
 
 /// The realtime transcription protocol a Model speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,9 +196,10 @@ pub enum SttEvent {
 /// The methods queue work for the session's own task and return at once.
 /// Dropping the session closes the socket.
 pub struct RealtimeSttSession {
-    commands: mpsc::UnboundedSender<SttCommand>,
-    events: mpsc::UnboundedReceiver<SttEvent>,
+    commands: mpsc::Sender<SttCommand>,
+    events: mpsc::Receiver<SttEvent>,
     closed: Arc<AtomicBool>,
+    finished: AtomicBool,
     /// The bytes of 16 kHz audio sent since the last commit.
     uncommitted: Arc<AtomicU64>,
 }
@@ -197,28 +219,92 @@ impl RealtimeSttSession {
     ///
     /// Any chunk size is accepted; the session resamples for a Provider that
     /// reads another rate and queues the audio even before `Ready` is read.
-    pub fn send_pcm16(&self, pcm16le_16k: &[u8]) {
-        self.uncommitted
-            .fetch_add(pcm16le_16k.len() as u64, Ordering::SeqCst);
-        self.queue(SttCommand::Audio(pcm16le_16k.to_vec()));
+    /// Returns `false` when the session ended or its bounded audio queue is
+    /// full, dropping the chunk without adding it to the uncommitted duration.
+    pub fn send_pcm16(&self, pcm16le_16k: &[u8]) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        if self.commands.capacity() <= STT_CONTROL_RESERVE {
+            tracing::warn!(
+                target: "neha::model",
+                event = "model.realtime_stt_audio_queue_full",
+                "the realtime transcription audio queue is full; dropping PCM16 frame"
+            );
+            return false;
+        }
+        match self
+            .commands
+            .try_send(SttCommand::Audio(pcm16le_16k.to_vec()))
+        {
+            Ok(()) => {
+                self.uncommitted
+                    .fetch_add(pcm16le_16k.len() as u64, Ordering::SeqCst);
+                true
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    target: "neha::model",
+                    event = "model.realtime_stt_audio_queue_full",
+                    "the realtime transcription audio queue is full; dropping PCM16 frame"
+                );
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+                false
+            }
+        }
     }
 
     /// Ends the utterance in progress; the Provider answers it with a
     /// [`SttEvent::Final`].
+    ///
+    /// Leaves the single dedicated `Finish` slot untouched and preserves
+    /// uncommitted audio bytes if the command queue is full.
     pub fn commit(&self) {
+        if self.is_closed() {
+            return;
+        }
+        if self.commands.capacity() <= STT_FINISH_RESERVE {
+            tracing::warn!(
+                target: "neha::model",
+                event = "model.realtime_stt_command_queue_full",
+                "the realtime transcription command queue is full; dropping commit"
+            );
+            return;
+        }
         let bytes = self.uncommitted.swap(0, Ordering::SeqCst);
-        self.queue(SttCommand::Commit {
+        match self.commands.try_send(SttCommand::Commit {
             milliseconds: bytes / 32,
-        });
+        }) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.uncommitted.fetch_add(bytes, Ordering::SeqCst);
+                tracing::warn!(
+                    target: "neha::model",
+                    event = "model.realtime_stt_command_queue_full",
+                    "the realtime transcription command queue is full; dropping commit"
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     /// Ends the session once the Provider transcribed the committed utterance.
+    ///
+    /// Single-shot: at most one `Finish` is queued into the reserved shutdown
+    /// slot, even if earlier audio and commits saturated the rest of the queue.
     pub fn finish(&self) {
-        self.queue(SttCommand::Finish);
+        if !self.finished.swap(true, Ordering::SeqCst) {
+            self.queue(SttCommand::Finish);
+        }
     }
 
     /// The session's events, oldest first.
-    pub fn events(&mut self) -> &mut mpsc::UnboundedReceiver<SttEvent> {
+    pub fn events(&mut self) -> &mut mpsc::Receiver<SttEvent> {
         &mut self.events
     }
 
@@ -228,8 +314,18 @@ impl RealtimeSttSession {
     }
 
     fn queue(&self, command: SttCommand) {
-        if self.commands.send(command).is_err() {
-            self.closed.store(true, Ordering::SeqCst);
+        match self.commands.try_send(command) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    target: "neha::model",
+                    event = "model.realtime_stt_command_queue_full",
+                    "the realtime transcription command queue is full; dropping control command"
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -315,8 +411,8 @@ pub enum TtsEvent {
 /// The methods queue work for the session's own task and return at once.
 /// Dropping the session closes the socket.
 pub struct CosyVoiceSession {
-    commands: mpsc::UnboundedSender<TtsCommand>,
-    events: mpsc::UnboundedReceiver<TtsEvent>,
+    commands: mpsc::Sender<TtsCommand>,
+    events: mpsc::Receiver<TtsEvent>,
     closed: Arc<AtomicBool>,
 }
 
@@ -332,9 +428,35 @@ impl CosyVoiceSession {
     /// Queues text for the Provider to synthesize after what it has.
     ///
     /// Once a task finished, the next text starts a new task on the same
-    /// socket before it is sent; queued texts keep their order.
-    pub fn send_text(&self, text: &str) {
-        self.queue(TtsCommand::Text(text.to_owned()));
+    /// socket before it is sent; queued texts keep their order. Returns
+    /// `false` when the session ended or its bounded command queue is full.
+    pub fn send_text(&self, text: &str) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        if self.commands.capacity() <= TTS_CONTROL_RESERVE {
+            tracing::warn!(
+                target: "neha::model",
+                event = "model.cosyvoice_command_queue_full",
+                "the CosyVoice command queue is full; dropping text chunk"
+            );
+            return false;
+        }
+        match self.commands.try_send(TtsCommand::Text(text.to_owned())) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    target: "neha::model",
+                    event = "model.cosyvoice_command_queue_full",
+                    "the CosyVoice command queue is full; dropping text chunk"
+                );
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+                false
+            }
+        }
     }
 
     /// Ends the task; the Provider answers with [`TtsEvent::Finished`] once
@@ -345,7 +467,7 @@ impl CosyVoiceSession {
     }
 
     /// The session's events, oldest first.
-    pub fn events(&mut self) -> &mut mpsc::UnboundedReceiver<TtsEvent> {
+    pub fn events(&mut self) -> &mut mpsc::Receiver<TtsEvent> {
         &mut self.events
     }
 
@@ -355,8 +477,18 @@ impl CosyVoiceSession {
     }
 
     fn queue(&self, command: TtsCommand) {
-        if self.commands.send(command).is_err() {
-            self.closed.store(true, Ordering::SeqCst);
+        match self.commands.try_send(command) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    target: "neha::model",
+                    event = "model.cosyvoice_command_queue_full",
+                    "the CosyVoice command queue is full; dropping control command"
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -456,8 +588,8 @@ impl ModelClient {
             dialect = ?request.dialect,
             "the realtime transcription session is configured"
         );
-        let (commands, queued) = mpsc::unbounded_channel();
-        let (events, received) = mpsc::unbounded_channel();
+        let (commands, queued) = mpsc::channel(STT_AUDIO_QUEUE_CAPACITY + STT_CONTROL_RESERVE);
+        let (events, received) = mpsc::channel(STT_EVENT_QUEUE_CAPACITY);
         let closed = Arc::new(AtomicBool::new(false));
         tokio::spawn(stt_task(
             socket,
@@ -472,6 +604,7 @@ impl ModelClient {
             commands,
             events: received,
             closed,
+            finished: AtomicBool::new(false),
             uncommitted: Arc::new(AtomicU64::new(0)),
         })
     }
@@ -525,8 +658,8 @@ impl ModelClient {
             model = %request.model,
             "the first CosyVoice task is started"
         );
-        let (commands, queued) = mpsc::unbounded_channel();
-        let (events, received) = mpsc::unbounded_channel();
+        let (commands, queued) = mpsc::channel(TTS_TEXT_QUEUE_CAPACITY + TTS_CONTROL_RESERVE);
+        let (events, received) = mpsc::channel(TTS_EVENT_QUEUE_CAPACITY);
         let closed = Arc::new(AtomicBool::new(false));
         tokio::spawn(tts_task(
             socket,
@@ -734,8 +867,8 @@ async fn stt_task(
     socket: Socket,
     dialect: SttDialect,
     vad: bool,
-    mut commands: mpsc::UnboundedReceiver<SttCommand>,
-    events: mpsc::UnboundedSender<SttEvent>,
+    mut commands: mpsc::Receiver<SttCommand>,
+    events: mpsc::Sender<SttEvent>,
     closed: Arc<AtomicBool>,
     secrets: SecretSet,
 ) {
@@ -767,182 +900,175 @@ async fn stt_task(
     let mut deepgram_turn = DeepgramTurn::default();
     // The last Flux partial, so repeated Updates do not reach the caller.
     let mut last_flux_partial: Option<String> = None;
-    let _ = events.send(SttEvent::Ready);
-    let outcome = loop {
-        tokio::select! {
-            biased;
-            command = async {
-                match held.take() {
-                    Some(command) => Some(command),
-                    None => commands.recv().await,
-                }
-            } => match command {
-                None => break Ok(()),
-                Some(SttCommand::Audio(bytes)) => {
-                    let mut audio = bytes;
-                    // Audio queued behind this chunk joins one frame; a
-                    // command found among it is handled next.
-                    loop {
-                        match commands.try_recv() {
-                            Ok(SttCommand::Audio(more)) => audio.extend_from_slice(&more),
-                            Ok(other) => {
-                                held = Some(other);
-                                break;
+    let outcome = if events.send(SttEvent::Ready).await.is_err() {
+        Ok(())
+    } else {
+        loop {
+            tokio::select! {
+                biased;
+                command = async {
+                    match held.take() {
+                        Some(command) => Some(command),
+                        None => commands.recv().await,
+                    }
+                } => match command {
+                    None => break Ok(()),
+                    Some(SttCommand::Audio(bytes)) => {
+                        let mut audio = bytes;
+                        // Audio queued behind this chunk joins one frame; a
+                        // command found among it is handled next.
+                        loop {
+                            match commands.try_recv() {
+                                Ok(SttCommand::Audio(more)) => audio.extend_from_slice(&more),
+                                Ok(other) => {
+                                    held = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
                             }
-                            Err(_) => break,
                         }
-                    }
-                    let byte_len = audio.len() as u64;
-                    uncommitted_bytes = uncommitted_bytes.saturating_add(byte_len);
-                    since_final_bytes = since_final_bytes.saturating_add(byte_len);
-                    if vad {
-                        vad_audio_bytes = vad_audio_bytes.saturating_add(byte_len);
-                    }
-                    let deepgram_binary =
-                        matches!(dialect, SttDialect::DeepgramNova | SttDialect::DeepgramFlux);
-                    let deepgram_empty = deepgram_binary && audio.is_empty();
-                    let sent = if deepgram_empty {
-                        // Deepgram receives raw binary audio; never a frame
-                        // with no bytes.
-                        Ok(())
-                    } else {
-                        match dialect {
-                        SttDialect::OpenAi => {
-                            let payload = STANDARD.encode(resampler.push(&audio));
-                            let frame = with_event_id(
-                                dialect,
-                                json!({"type": "input_audio_buffer.append", "audio": payload}),
-                            );
-                            send_json(&mut writer, &frame).await
+                        let byte_len = audio.len() as u64;
+                        uncommitted_bytes = uncommitted_bytes.saturating_add(byte_len);
+                        since_final_bytes = since_final_bytes.saturating_add(byte_len);
+                        if vad {
+                            vad_audio_bytes = vad_audio_bytes.saturating_add(byte_len);
                         }
-                        SttDialect::DashScopeQwen => {
-                            let payload = STANDARD.encode(&audio);
-                            let frame = with_event_id(
-                                dialect,
-                                json!({"type": "input_audio_buffer.append", "audio": payload}),
-                            );
-                            send_json(&mut writer, &frame).await
-                        }
-                        // Deepgram reads raw 16 kHz PCM16LE binary frames.
-                        SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
-                            send_message(&mut writer, Message::binary(audio)).await
-                        }
-                        }
-                    };
-                    if let Err(error) = sent {
-                        break Err(error);
-                    }
-                    if dialect == SttDialect::DeepgramNova && !deepgram_empty {
-                        keepalive_deadline =
-                            Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
-                    }
-                    if dialect == SttDialect::DeepgramFlux && !deepgram_empty {
-                        flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
-                    }
-                }
-                Some(SttCommand::Commit { milliseconds }) => {
-                    committed.push_back(milliseconds);
-                    uncommitted_bytes = 0;
-                    if let Err(error) = commit(&mut writer, dialect).await {
-                        break Err(error);
-                    }
-                    if dialect == SttDialect::DeepgramNova {
-                        keepalive_deadline =
-                            Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
-                    }
-                    if dialect == SttDialect::DeepgramFlux {
-                        flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
-                    }
-                }
-                Some(SttCommand::Finish) => {
-                    let sent_bytes = uncommitted_bytes;
-                    uncommitted_bytes = 0;
-                    let written = match dialect {
-                        // DashScope ends its session; the socket closes on
-                        // `session.finished`.
-                        SttDialect::DashScopeQwen => {
-                            send_json(
-                                &mut writer,
-                                &with_event_id(dialect, json!({"type": "session.finish"})),
-                            )
-                            .await
-                        }
-                        // Deepgram ends the stream after flushing its final
-                        // transcripts; the socket closes or sends CloseStream.
-                        SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
-                            send_json(&mut writer, &json!({"type": "CloseStream"})).await
-                        }
-                        // With turn detection the Provider ends utterances
-                        // itself: Finish must not commit audio it never asked
-                        // for, and no transcript is pending. Without it,
-                        // OpenAI transcribes the buffer committed here, and the
-                        // socket closes after that transcript. A session whose
-                        // audio was already committed (including one whose final
-                        // transcript arrived first) is not committed a second
-                        // time: only audio after the last commit is sent again.
-                        SttDialect::OpenAi if vad || sent_bytes == 0 => Ok(()),
-                        SttDialect::OpenAi => {
-                            committed.push_back(sent_bytes / 32);
-                            commit(&mut writer, dialect).await
-                        }
-                    };
-                    if let Err(error) = written {
-                        break Err(error);
-                    }
-                    close_after_final = true;
-                    deadline = Some(tokio::time::Instant::now() + FINAL_WAIT);
-                    keepalive_deadline = None;
-                    flux_ping_deadline = None;
-                }
-            },
-            frame = reader.next() => match frame {
-                None | Some(Ok(Message::Close(_))) => break Ok(()),
-                Some(Ok(Message::Text(text))) => {
-                    let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
-                        continue;
-                    };
-                    match stt_frame(&value, &secrets) {
-                        Some(SttFrame::SpeechStarted) => {
-                            if dialect == SttDialect::DeepgramFlux {
-                                last_flux_partial = None;
+                        let deepgram_binary =
+                            matches!(dialect, SttDialect::DeepgramNova | SttDialect::DeepgramFlux);
+                        let deepgram_empty = deepgram_binary && audio.is_empty();
+                        let sent = if deepgram_empty {
+                            // Deepgram receives raw binary audio; never a frame
+                            // with no bytes.
+                            Ok(())
+                        } else {
+                            match dialect {
+                            SttDialect::OpenAi => {
+                                let payload = STANDARD.encode(resampler.push(&audio));
+                                let frame = with_event_id(
+                                    dialect,
+                                    json!({"type": "input_audio_buffer.append", "audio": payload}),
+                                );
+                                send_json(&mut writer, &frame).await
                             }
-                            if vad {
-                                speech_starts.push_back(vad_audio_bytes);
+                            SttDialect::DashScopeQwen => {
+                                let payload = STANDARD.encode(&audio);
+                                let frame = with_event_id(
+                                    dialect,
+                                    json!({"type": "input_audio_buffer.append", "audio": payload}),
+                                );
+                                send_json(&mut writer, &frame).await
                             }
-                            let _ = events.send(SttEvent::SpeechStarted);
+                            // Deepgram reads raw 16 kHz PCM16LE binary frames.
+                            SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
+                                send_message(&mut writer, Message::binary(audio)).await
+                            }
+                            }
+                        };
+                        if let Err(error) = sent {
+                            break Err(error);
                         }
-                        Some(SttFrame::SpeechStopped) => {
-                            let _ = events.send(SttEvent::SpeechStopped);
+                        if dialect == SttDialect::DeepgramNova && !deepgram_empty {
+                            keepalive_deadline =
+                                Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
                         }
-                        Some(SttFrame::Partial(text)) => {
-                            let duplicate = dialect == SttDialect::DeepgramFlux
-                                && last_flux_partial.as_deref() == Some(text.as_str());
-                            if !duplicate {
+                        if dialect == SttDialect::DeepgramFlux && !deepgram_empty {
+                            flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
+                        }
+                    }
+                    Some(SttCommand::Commit { milliseconds }) => {
+                        committed.push_back(milliseconds);
+                        uncommitted_bytes = 0;
+                        if let Err(error) = commit(&mut writer, dialect).await {
+                            break Err(error);
+                        }
+                        if dialect == SttDialect::DeepgramNova {
+                            keepalive_deadline =
+                                Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
+                        }
+                        if dialect == SttDialect::DeepgramFlux {
+                            flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
+                        }
+                    }
+                    Some(SttCommand::Finish) => {
+                        let sent_bytes = uncommitted_bytes;
+                        uncommitted_bytes = 0;
+                        let written = match dialect {
+                            // DashScope ends its session; the socket closes on
+                            // `session.finished`.
+                            SttDialect::DashScopeQwen => {
+                                send_json(
+                                    &mut writer,
+                                    &with_event_id(dialect, json!({"type": "session.finish"})),
+                                )
+                                .await
+                            }
+                            // Deepgram ends the stream after flushing its final
+                            // transcripts; the socket closes or sends CloseStream.
+                            SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
+                                send_json(&mut writer, &json!({"type": "CloseStream"})).await
+                            }
+                            // With turn detection the Provider ends utterances
+                            // itself: Finish must not commit audio it never asked
+                            // for, and no transcript is pending. Without it,
+                            // OpenAI transcribes the buffer committed here, and the
+                            // socket closes after that transcript. A session whose
+                            // audio was already committed (including one whose final
+                            // transcript arrived first) is not committed a second
+                            // time: only audio after the last commit is sent again.
+                            SttDialect::OpenAi if vad || sent_bytes == 0 => Ok(()),
+                            SttDialect::OpenAi => {
+                                committed.push_back(sent_bytes / 32);
+                                commit(&mut writer, dialect).await
+                            }
+                        };
+                        if let Err(error) = written {
+                            break Err(error);
+                        }
+                        close_after_final = true;
+                        deadline = Some(tokio::time::Instant::now() + FINAL_WAIT);
+                        keepalive_deadline = None;
+                        flux_ping_deadline = None;
+                    }
+                },
+                frame = reader.next() => match frame {
+                    None | Some(Ok(Message::Close(_))) => break Ok(()),
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
+                            continue;
+                        };
+                        match stt_frame(&value, &secrets) {
+                            Some(SttFrame::SpeechStarted) => {
                                 if dialect == SttDialect::DeepgramFlux {
-                                    last_flux_partial = Some(text.clone());
+                                    last_flux_partial = None;
                                 }
-                                let _ = events.send(SttEvent::Partial(text));
+                                if vad {
+                                    speech_starts.push_back(vad_audio_bytes);
+                                }
+                                if events.send(SttEvent::SpeechStarted).await.is_err() {
+                                    break Ok(());
+                                }
                             }
-                        }
-                        Some(SttFrame::Final(text)) => {
-                            if dialect == SttDialect::DeepgramFlux {
-                                last_flux_partial = None;
+                            Some(SttFrame::SpeechStopped) => {
+                                if events.send(SttEvent::SpeechStopped).await.is_err() {
+                                    break Ok(());
+                                }
                             }
-                            let duration_ms = final_duration(
-                                vad,
-                                &mut committed,
-                                &mut since_final_bytes,
-                                &mut speech_starts,
-                                vad_audio_bytes,
-                            );
-                            let _ = events.send(SttEvent::Final { text, duration_ms });
-                            if close_after_final {
-                                break Ok(());
+                            Some(SttFrame::Partial(text)) => {
+                                let duplicate = dialect == SttDialect::DeepgramFlux
+                                    && last_flux_partial.as_deref() == Some(text.as_str());
+                                if !duplicate {
+                                    if dialect == SttDialect::DeepgramFlux {
+                                        last_flux_partial = Some(text.clone());
+                                    }
+                                    if events.send(SttEvent::Partial(text)).await.is_err() {
+                                        break Ok(());
+                                    }
+                                }
                             }
-                        }
-                        Some(SttFrame::Deepgram(result)) => {
-                            if result.speech_final || result.from_finalize {
-                                let text = deepgram_turn.finish(&result.text);
+                            Some(SttFrame::Final(text)) => {
+                                if dialect == SttDialect::DeepgramFlux {
+                                    last_flux_partial = None;
+                                }
                                 let duration_ms = final_duration(
                                     vad,
                                     &mut committed,
@@ -950,87 +1076,131 @@ async fn stt_task(
                                     &mut speech_starts,
                                     vad_audio_bytes,
                                 );
-                                let _ = events.send(SttEvent::Final { text, duration_ms });
+                                if events
+                                    .send(SttEvent::Final { text, duration_ms })
+                                    .await
+                                    .is_err()
+                                {
+                                    break Ok(());
+                                }
                                 if close_after_final {
                                     break Ok(());
                                 }
-                            } else if result.is_final {
-                                let before = deepgram_turn.text.len();
-                                deepgram_turn.append(&result.text);
-                                if deepgram_turn.text.len() > before {
-                                    let _ = events
-                                        .send(SttEvent::Partial(deepgram_turn.text.clone()));
-                                }
-                            } else {
-                                let partial = deepgram_turn.partial(&result.text);
-                                if !partial.is_empty() {
-                                    let _ = events.send(SttEvent::Partial(partial));
+                            }
+                            Some(SttFrame::Deepgram(result)) => {
+                                if result.speech_final || result.from_finalize {
+                                    let text = deepgram_turn.finish(&result.text);
+                                    let duration_ms = final_duration(
+                                        vad,
+                                        &mut committed,
+                                        &mut since_final_bytes,
+                                        &mut speech_starts,
+                                        vad_audio_bytes,
+                                    );
+                                    if events
+                                        .send(SttEvent::Final { text, duration_ms })
+                                        .await
+                                        .is_err()
+                                    {
+                                        break Ok(());
+                                    }
+                                    if close_after_final {
+                                        break Ok(());
+                                    }
+                                } else if result.is_final {
+                                    let before = deepgram_turn.text.len();
+                                    deepgram_turn.append(&result.text);
+                                    if deepgram_turn.text.len() > before
+                                        && events
+                                            .send(SttEvent::Partial(deepgram_turn.text.clone()))
+                                            .await
+                                            .is_err()
+                                    {
+                                        break Ok(());
+                                    }
+                                } else {
+                                    let partial = deepgram_turn.partial(&result.text);
+                                    if !partial.is_empty()
+                                        && events.send(SttEvent::Partial(partial)).await.is_err()
+                                    {
+                                        break Ok(());
+                                    }
                                 }
                             }
-                        }
-                        Some(SttFrame::DeepgramUtteranceEnd) => {
-                            if !deepgram_turn.text.is_empty() {
-                                let text = deepgram_turn.finish("");
-                                let duration_ms = final_duration(
-                                    vad,
-                                    &mut committed,
-                                    &mut since_final_bytes,
-                                    &mut speech_starts,
-                                    vad_audio_bytes,
-                                );
-                                let _ = events.send(SttEvent::Final { text, duration_ms });
-                                let _ = events.send(SttEvent::SpeechStopped);
-                                if close_after_final {
-                                    break Ok(());
+                            Some(SttFrame::DeepgramUtteranceEnd) => {
+                                if !deepgram_turn.text.is_empty() {
+                                    let text = deepgram_turn.finish("");
+                                    let duration_ms = final_duration(
+                                        vad,
+                                        &mut committed,
+                                        &mut since_final_bytes,
+                                        &mut speech_starts,
+                                        vad_audio_bytes,
+                                    );
+                                    if events
+                                        .send(SttEvent::Final { text, duration_ms })
+                                        .await
+                                        .is_err()
+                                        || events.send(SttEvent::SpeechStopped).await.is_err()
+                                    {
+                                        break Ok(());
+                                    }
+                                    if close_after_final {
+                                        break Ok(());
+                                    }
+                                } else {
+                                    // An empty UtteranceEnd leaves no Final to
+                                    // consume its speech start; drop the orphan so
+                                    // the next Final is not measured from this
+                                    // silence.
+                                    let _ = speech_starts.pop_front();
+                                    if events.send(SttEvent::SpeechStopped).await.is_err() {
+                                        break Ok(());
+                                    }
                                 }
-                            } else {
-                                // An empty UtteranceEnd leaves no Final to
-                                // consume its speech start; drop the orphan so
-                                // the next Final is not measured from this
-                                // silence.
-                                let _ = speech_starts.pop_front();
-                                let _ = events.send(SttEvent::SpeechStopped);
                             }
-                        }
-                        Some(SttFrame::ItemFailed(error)) => {
-                            if vad {
-                                // One item failed; the session and its next
-                                // utterance continue, so no Error/Closed.
-                                speech_starts.pop_front();
-                                let _ = events.send(SttEvent::ItemFailed);
-                            } else {
-                                break Err(error);
+                            Some(SttFrame::ItemFailed(error)) => {
+                                if vad {
+                                    // One item failed; the session and its next
+                                    // utterance continue, so no Error/Closed.
+                                    speech_starts.pop_front();
+                                    if events.send(SttEvent::ItemFailed).await.is_err() {
+                                        break Ok(());
+                                    }
+                                } else {
+                                    break Err(error);
+                                }
                             }
+                            Some(SttFrame::Finished) => break Ok(()),
+                            Some(SttFrame::Failed(error)) => break Err(error),
+                            None => {}
                         }
-                        Some(SttFrame::Finished) => break Ok(()),
-                        Some(SttFrame::Failed(error)) => break Err(error),
-                        None => {}
                     }
-                }
-                Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                Some(Err(error)) => break Err(ws_error(error)),
-            },
-            _ = tokio::time::sleep_until(keepalive_deadline.unwrap_or_else(tokio::time::Instant::now)), if keepalive_deadline.is_some() => {
-                if let Err(error) = send_json(&mut writer, &json!({"type": "KeepAlive"})).await {
-                    break Err(error);
-                }
-                keepalive_deadline = Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
-            },
-            _ = tokio::time::sleep_until(flux_ping_deadline.unwrap_or_else(tokio::time::Instant::now)), if flux_ping_deadline.is_some() => {
-                if let Err(error) = send_message(&mut writer, Message::Ping(Default::default())).await {
-                    break Err(error);
-                }
-                flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
-            },
-            _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => break Ok(()),
+                    Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                    Some(Err(error)) => break Err(ws_error(error)),
+                },
+                _ = tokio::time::sleep_until(keepalive_deadline.unwrap_or_else(tokio::time::Instant::now)), if keepalive_deadline.is_some() => {
+                    if let Err(error) = send_json(&mut writer, &json!({"type": "KeepAlive"})).await {
+                        break Err(error);
+                    }
+                    keepalive_deadline = Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
+                },
+                _ = tokio::time::sleep_until(flux_ping_deadline.unwrap_or_else(tokio::time::Instant::now)), if flux_ping_deadline.is_some() => {
+                    if let Err(error) = send_message(&mut writer, Message::Ping(Default::default())).await {
+                        break Err(error);
+                    }
+                    flux_ping_deadline = Some(tokio::time::Instant::now() + FLUX_PING);
+                },
+                _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => break Ok(()),
+            }
         }
     };
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, writer.close()).await;
-    if let Err(error) = outcome {
-        let _ = events.send(SttEvent::Error(error));
-    }
     closed.store(true, Ordering::SeqCst);
-    let _ = events.send(SttEvent::Closed);
+    if let Err(error) = outcome {
+        let _ = events.send(SttEvent::Error(error)).await;
+    }
+    let _ = events.send(SttEvent::Closed).await;
 }
 
 /// Writes the commit that ends the utterance in progress.
@@ -1131,8 +1301,8 @@ async fn tts_task(
     socket: Socket,
     parameters: TtsParameters,
     task_id: String,
-    mut commands: mpsc::UnboundedReceiver<TtsCommand>,
-    events: mpsc::UnboundedSender<TtsEvent>,
+    mut commands: mpsc::Receiver<TtsCommand>,
+    events: mpsc::Sender<TtsEvent>,
     closed: Arc<AtomicBool>,
     secrets: SecretSet,
 ) {
@@ -1187,7 +1357,9 @@ async fn tts_task(
             frame = reader.next() => match frame {
                 None | Some(Ok(Message::Close(_))) => break Ok(()),
                 Some(Ok(Message::Binary(bytes))) => {
-                    let _ = events.send(TtsEvent::Audio(bytes.to_vec()));
+                    if events.send(TtsEvent::Audio(bytes.to_vec())).await.is_err() {
+                        break Ok(());
+                    }
                 }
                 Some(Ok(Message::Text(text))) => {
                     let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
@@ -1195,7 +1367,9 @@ async fn tts_task(
                     };
                     match tts_frame(&value, &secrets) {
                         Some(TtsFrame::Finished) => {
-                            let _ = events.send(TtsEvent::Finished);
+                            if events.send(TtsEvent::Finished).await.is_err() {
+                                break Ok(());
+                            }
                             // The task ended; the socket stays for the next.
                             task_id = None;
                             deadline = None;
@@ -1203,10 +1377,26 @@ async fn tts_task(
                         Some(TtsFrame::Failed(error)) => break Err(error),
                         Some(TtsFrame::Started) | None => {}
                         Some(TtsFrame::SentenceStarted { index, text }) => {
-                            let _ = events.send(TtsEvent::SentenceStarted { index, text });
+                            if events
+                                .send(TtsEvent::SentenceStarted { index, text })
+                                .await
+                                .is_err()
+                            {
+                                break Ok(());
+                            }
                         }
                         Some(TtsFrame::SentenceEnded { index, text, characters }) => {
-                            let _ = events.send(TtsEvent::SentenceEnded { index, text, characters });
+                            if events
+                                .send(TtsEvent::SentenceEnded {
+                                    index,
+                                    text,
+                                    characters,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                break Ok(());
+                            }
                         }
                     }
                 }
@@ -1217,11 +1407,11 @@ async fn tts_task(
         }
     };
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, writer.close()).await;
-    if let Err(error) = outcome {
-        let _ = events.send(TtsEvent::Error(error));
-    }
     closed.store(true, Ordering::SeqCst);
-    let _ = events.send(TtsEvent::Closed);
+    if let Err(error) = outcome {
+        let _ = events.send(TtsEvent::Error(error)).await;
+    }
+    let _ = events.send(TtsEvent::Closed).await;
 }
 
 /// One Provider frame of a session, mapped onto the shared vocabulary.

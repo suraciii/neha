@@ -1,4 +1,12 @@
-import { createEffect, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   Approval,
@@ -146,6 +154,10 @@ const CAUTION_ICONS: Record<VisibleApprovalCaution, IconName> = {
 
 const SHELL_COMMAND_TOOLS = new Set(["shell", "process_start"]);
 
+const PERMISSION_KEYS_ACCESSIBILITY = ["accessibility"] as const;
+const PERMISSION_KEYS_WITH_SCREEN_RECORDING = ["accessibility", "screen_recording"] as const;
+type PermissionRowKey = (typeof PERMISSION_KEYS_WITH_SCREEN_RECORDING)[number];
+
 function isReadOnlyFirstUse(approval: Approval): boolean {
   if (
     approval.reason !== "first_use_local" ||
@@ -266,7 +278,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const [guideBusy, setGuideBusy] = createSignal(false);
   const [guideFeedback, setGuideFeedback] = createSignal<string | null>(null);
   const [appAccessIntroDismissed, setAppAccessIntroDismissed] = createSignal(false);
+  let guideGeneration = 0;
   let commandElement: HTMLElement | undefined;
+
+  onCleanup(() => {
+    guideGeneration += 1;
+  });
 
   // The stream shows one waiting card at a time, in the same component: reset
   // local fold state when the displayed approval changes.
@@ -274,6 +291,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     () => ({ id: props.approval.approval, openByDefault: defaultOpen() }),
     (next, previous) => {
       if (previous !== undefined && previous.id !== next.id) {
+        guideGeneration += 1;
         setDetailsOpen(next.openByDefault || readApprovalExpandDetails());
         setSettledOpen(false);
         setCopyFailed(false);
@@ -380,23 +398,16 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     (targetComputer()?.permissions ?? []).some(
       (permission) => permission.kind === "screen_recording",
     );
-  const permissionRows = () => {
-    const rows = [
-      {
-        key: "accessibility",
-        label: t("approval.permission.accessibility"),
-        granted: accessibilityGranted(),
-      },
-    ];
-    if (needsScreenRecording()) {
-      rows.push({
-        key: "screen_recording",
-        label: t("approval.permission.screenRecording"),
-        granted: permissionGranted(["screen_recording"]),
-      });
-    }
-    return rows;
-  };
+  const permissionKeys = (): readonly PermissionRowKey[] =>
+    needsScreenRecording() ? PERMISSION_KEYS_WITH_SCREEN_RECORDING : PERMISSION_KEYS_ACCESSIBILITY;
+  const permissionRowLabel = (key: PermissionRowKey) =>
+    t(
+      key === "screen_recording"
+        ? "approval.permission.screenRecording"
+        : "approval.permission.accessibility",
+    );
+  const permissionRowGranted = (key: PermissionRowKey) =>
+    key === "screen_recording" ? permissionGranted(["screen_recording"]) : accessibilityGranted();
   const requiredPermission = (): string | null => {
     if (!accessibilityGranted()) return "accessibility";
     if (needsScreenRecording() && !permissionGranted(["screen_recording"])) {
@@ -436,26 +447,33 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       : t("approval.permission.body.accessibility");
   };
   const requestPermissionGuide = async () => {
+    const approval = props.approval;
     const permission = requiredPermission();
     if (
       permission === null ||
       guideBusy() ||
       props.pending ||
-      !isAnswerable(props.approval) ||
+      !isAnswerable(approval) ||
       !props.onPermissionGuide
     ) {
       return;
     }
+    const approvalId = approval.approval;
+    const generation = ++guideGeneration;
     setGuideBusy(true);
     setGuideFeedback(null);
     try {
-      const message = await props.onPermissionGuide(props.approval, permission);
+      const message = await props.onPermissionGuide(approval, permission);
+      if (generation !== guideGeneration || props.approval.approval !== approvalId) return;
       const trimmed = typeof message === "string" ? message.trim() : "";
       setGuideFeedback(trimmed !== "" ? trimmed : t("computer.permissions.guideOpened"));
     } catch (reason) {
+      if (generation !== guideGeneration || props.approval.approval !== approvalId) return;
       setGuideFeedback(invalidArgumentReason(reason) ?? t("computer.permissions.failed"));
     } finally {
-      setGuideBusy(false);
+      if (generation === guideGeneration && props.approval.approval === approvalId) {
+        setGuideBusy(false);
+      }
     }
   };
 
@@ -1022,20 +1040,23 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   const permissionStatusList = () => (
     <ul class="approval__permissions" aria-label={t("approval.permission.status")}>
-      <For each={permissionRows()}>
-        {(row) => (
-          <li class="approval__permission" data-permission={row.key}>
-            <span class="approval__permission-label">{row.label}</span>
-            <span class="approval__permission-sep">{t("approval.permission.separator")}</span>
-            <span
-              class={`approval__permission-state${
-                row.granted ? " approval__permission-state--granted" : ""
-              }`}
-            >
-              {t(row.granted ? "approval.permission.granted" : "approval.permission.notGranted")}
-            </span>
-          </li>
-        )}
+      <For each={permissionKeys()}>
+        {(key) => {
+          const granted = () => permissionRowGranted(key);
+          return (
+            <li class="approval__permission" data-permission={key}>
+              <span class="approval__permission-label">{permissionRowLabel(key)}</span>
+              <span class="approval__permission-sep">{t("approval.permission.separator")}</span>
+              <span
+                class={`approval__permission-state${
+                  granted() ? " approval__permission-state--granted" : ""
+                }`}
+              >
+                {t(granted() ? "approval.permission.granted" : "approval.permission.notGranted")}
+              </span>
+            </li>
+          );
+        }}
       </For>
     </ul>
   );

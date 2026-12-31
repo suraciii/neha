@@ -1,5 +1,13 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import {
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarScale,
@@ -319,19 +327,24 @@ export default function VoiceDock(props: VoiceDockProps) {
   };
 
   // Permission can be granted by the conversation's own microphone open, so
-  // re-read the inputs once the session is past connecting.
-  createEffect(
-    () => {
-      const phase = props.phase;
-      return phase === "connecting" || phase === "failed" || phase === "closed" ? null : phase;
-    },
-    (phase) => {
-      if (phase === null) return;
-      void listMicrophones()
-        .then((devices) => setMicrophones(devices))
-        .catch(() => undefined);
-    },
-  );
+  // re-read the inputs once the session is past connecting. Memoizing the
+  // boolean keeps later turn phase transitions from re-enumerating devices.
+  const canReadMicrophones = createMemo(() => {
+    const phase = props.phase;
+    return phase !== "connecting" && phase !== "failed" && phase !== "closed";
+  });
+  createEffect(canReadMicrophones, (active) => {
+    if (!active) return;
+    let cancelled = false;
+    void listMicrophones()
+      .then((devices) => {
+        if (!cancelled) setMicrophones(devices);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  });
 
   createEffect(
     () => showMicMenu(),

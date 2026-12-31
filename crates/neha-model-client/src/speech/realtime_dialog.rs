@@ -53,6 +53,15 @@ const DELEGATE_TOOL: &str = "delegate_to_bot";
 /// How many 16 kHz PCM chunks may wait for the socket before input counts as
 /// congested and `send_pcm16` answers `false`.
 const INPUT_QUEUE_CAPACITY: usize = 64;
+/// How many out-of-band control frames may wait for the socket before control
+/// submission reports congestion.
+const CONTROL_QUEUE_CAPACITY: usize = 64;
+/// Reserved slot in the control channel so [`RealtimeDialogSession::close`] can
+/// still enqueue `Close` when earlier control work saturated the queue.
+const CONTROL_CLOSE_RESERVE: usize = 1;
+/// How many dialog events (including 24 kHz PCM16 output audio frames) may
+/// buffer for the caller before the socket reader applies backpressure.
+const EVENT_QUEUE_CAPACITY: usize = 256;
 /// How often the session sends a WebSocket ping to keep an idle socket alive.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// How long the session waits for the Provider's Pong before treating the
@@ -274,7 +283,7 @@ pub trait RealtimeDialogSession: Send {
     fn send_pcm16(&self, pcm16le_16k: &[u8]) -> bool;
 
     /// The session's events, oldest first.
-    fn events(&mut self) -> &mut mpsc::UnboundedReceiver<RealtimeDialogEvent>;
+    fn events(&mut self) -> &mut mpsc::Receiver<RealtimeDialogEvent>;
 
     /// Adds a system context item to the conversation. When `speak` is true
     /// the model is asked to answer it with tools disabled, so injected
@@ -340,9 +349,10 @@ pub trait RealtimeDialogSession: Send {
 struct RealtimeDialogConnection {
     /// Bounded 16 kHz PCM input waiting for the socket.
     audio: mpsc::Sender<Vec<u8>>,
-    /// Out-of-band control work that must not be dropped when input saturates.
-    control: mpsc::UnboundedSender<DialogControl>,
-    events: mpsc::UnboundedReceiver<RealtimeDialogEvent>,
+    /// Bounded out-of-band control work that stays independent of input audio
+    /// congestion and reserves one slot for `Close`.
+    control: mpsc::Sender<DialogControl>,
+    events: mpsc::Receiver<RealtimeDialogEvent>,
     closed: Arc<AtomicBool>,
     /// The wire dialect this session speaks.
     dialect: DialogDialect,
@@ -366,7 +376,7 @@ impl RealtimeDialogSession for RealtimeDialogConnection {
         }
     }
 
-    fn events(&mut self) -> &mut mpsc::UnboundedReceiver<RealtimeDialogEvent> {
+    fn events(&mut self) -> &mut mpsc::Receiver<RealtimeDialogEvent> {
         &mut self.events
     }
 
@@ -420,8 +430,9 @@ impl RealtimeDialogSession for RealtimeDialogConnection {
     }
 
     fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let _ = self.control.send(DialogControl::Close);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let _ = self.control.try_send(DialogControl::Close);
+        }
     }
 
     fn is_closed(&self) -> bool {
@@ -434,15 +445,40 @@ impl RealtimeDialogConnection {
         if self.is_closed() {
             return Err(session_closed_error());
         }
-        self.control.send(control).map_err(|_| {
-            self.closed.store(true, Ordering::SeqCst);
-            session_closed_error()
-        })
+        if self.control.capacity() <= CONTROL_CLOSE_RESERVE {
+            return Err(control_queue_full_error());
+        }
+        match self.control.try_send(control) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => Err(control_queue_full_error()),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+                Err(session_closed_error())
+            }
+        }
     }
 
     fn queue_lossy(&self, control: DialogControl) {
-        if self.control.send(control).is_err() {
-            self.closed.store(true, Ordering::SeqCst);
+        if self.control.capacity() <= CONTROL_CLOSE_RESERVE {
+            tracing::warn!(
+                target: "neha::model",
+                event = "model.realtime_dialog_control_queue_full",
+                "the realtime dialog control queue is full; dropping control frame"
+            );
+            return;
+        }
+        match self.control.try_send(control) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    target: "neha::model",
+                    event = "model.realtime_dialog_control_queue_full",
+                    "the realtime dialog control queue is full; dropping control frame"
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.closed.store(true, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -642,8 +678,9 @@ impl ModelClient {
             "the realtime dialog session is ready"
         );
         let (audio, queued_audio) = mpsc::channel(INPUT_QUEUE_CAPACITY);
-        let (control, queued_control) = mpsc::unbounded_channel();
-        let (events, received) = mpsc::unbounded_channel();
+        let (control, queued_control) =
+            mpsc::channel(CONTROL_QUEUE_CAPACITY + CONTROL_CLOSE_RESERVE);
+        let (events, received) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let closed = Arc::new(AtomicBool::new(false));
         tokio::spawn(dialog_task(
             socket,
@@ -944,8 +981,8 @@ fn qwen_format_is(format: &Value, rate: u64) -> bool {
 async fn dialog_task(
     socket: Socket,
     mut audio: mpsc::Receiver<Vec<u8>>,
-    mut control: mpsc::UnboundedReceiver<DialogControl>,
-    events: mpsc::UnboundedSender<RealtimeDialogEvent>,
+    mut control: mpsc::Receiver<DialogControl>,
+    events: mpsc::Sender<RealtimeDialogEvent>,
     closed: Arc<AtomicBool>,
     secrets: SecretSet,
     dialect: DialogDialect,
@@ -960,63 +997,66 @@ async fn dialog_task(
         tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pong_deadline: Option<tokio::time::Instant> = None;
-    let _ = events.send(RealtimeDialogEvent::Ready);
-    let outcome = loop {
-        let mut pong_received = false;
-        let step = tokio::select! {
-            control = control.recv() => {
-                handle_control(control, &mut writer, &mut state).await
-            }
-            audio = audio.recv() => {
-                handle_audio(audio, &mut writer, &mut resampler, &mut state).await
-            }
-            frame = reader.next() => {
-                let result = handle_frame(
-                    frame,
-                    &mut writer,
-                    &events,
-                    &mut state,
-                    &secrets,
-                    &mut pong_received,
-                )
-                .await;
-                if pong_received {
-                    pong_deadline = None;
+    let outcome = if events.send(RealtimeDialogEvent::Ready).await.is_err() {
+        Ok(())
+    } else {
+        loop {
+            let mut pong_received = false;
+            let step = tokio::select! {
+                control = control.recv() => {
+                    handle_control(control, &mut writer, &mut state).await
                 }
-                result
-            }
-            _ = ping.tick() => {
-                match send_ping(&mut writer).await {
-                    Ok(step) => {
-                        if pong_deadline.is_none() {
-                            pong_deadline =
-                                Some(tokio::time::Instant::now() + PONG_TIMEOUT);
-                        }
-                        Ok(step)
+                audio = audio.recv() => {
+                    handle_audio(audio, &mut writer, &mut resampler, &mut state).await
+                }
+                frame = reader.next() => {
+                    let result = handle_frame(
+                        frame,
+                        &mut writer,
+                        &events,
+                        &mut state,
+                        &secrets,
+                        &mut pong_received,
+                    )
+                    .await;
+                    if pong_received {
+                        pong_deadline = None;
                     }
-                    Err(error) => Err(error),
+                    result
                 }
+                _ = ping.tick() => {
+                    match send_ping(&mut writer).await {
+                        Ok(step) => {
+                            if pong_deadline.is_none() {
+                                pong_deadline =
+                                    Some(tokio::time::Instant::now() + PONG_TIMEOUT);
+                            }
+                            Ok(step)
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                _ = tokio::time::sleep_until(pong_deadline.unwrap_or_else(tokio::time::Instant::now)), if pong_deadline.is_some() => {
+                    Err(timeout_error(
+                        "the realtime dialog Provider stopped answering WebSocket pings",
+                    ))
+                }
+            };
+            match step {
+                Ok(Step::Continue) => {}
+                Ok(Step::Stop) => break Ok(()),
+                Err(error) => break Err(error),
             }
-            _ = tokio::time::sleep_until(pong_deadline.unwrap_or_else(tokio::time::Instant::now)), if pong_deadline.is_some() => {
-                Err(timeout_error(
-                    "the realtime dialog Provider stopped answering WebSocket pings",
-                ))
-            }
-        };
-        match step {
-            Ok(Step::Continue) => {}
-            Ok(Step::Stop) => break Ok(()),
-            Err(error) => break Err(error),
         }
     };
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, writer.close()).await;
+    let was_closed = closed.swap(true, Ordering::SeqCst);
     if let Err(error) = outcome
-        && !closed.load(Ordering::SeqCst)
+        && !was_closed
     {
-        let _ = events.send(RealtimeDialogEvent::Error(error));
+        let _ = events.send(RealtimeDialogEvent::Error(error)).await;
     }
-    closed.store(true, Ordering::SeqCst);
-    let _ = events.send(RealtimeDialogEvent::Closed);
+    let _ = events.send(RealtimeDialogEvent::Closed).await;
 }
 
 /// What one select branch asks the task loop to do next.
@@ -1228,19 +1268,13 @@ impl DialogState {
 
     /// Reports `item_id`'s tool call once its arguments and identity are
     /// complete, and never twice.
-    fn emit_tool_call(
-        &mut self,
-        item_id: &str,
-        events: &mpsc::UnboundedSender<RealtimeDialogEvent>,
-    ) {
-        let Some(tool) = self.tool_calls.get_mut(item_id) else {
-            return;
-        };
+    fn take_tool_call(&mut self, item_id: &str) -> Option<RealtimeDialogEvent> {
+        let tool = self.tool_calls.get_mut(item_id)?;
         if tool.emitted || !tool.finalized {
-            return;
+            return None;
         }
         let (Some(call_id), Some(name)) = (tool.call_id.clone(), tool.name.clone()) else {
-            return;
+            return None;
         };
         let response_id = tool
             .response_id
@@ -1248,13 +1282,13 @@ impl DialogState {
             .or_else(|| self.active_response_id.clone());
         tool.emitted = true;
         let arguments = std::mem::take(&mut tool.arguments);
-        let _ = events.send(RealtimeDialogEvent::ToolCall {
+        Some(RealtimeDialogEvent::ToolCall {
             call_id,
             item_id: item_id.to_owned(),
             response_id,
             name,
             arguments,
-        });
+        })
     }
 
     /// Records a `response.create` for after the active response ends.
@@ -1480,7 +1514,7 @@ async fn send_ping(writer: &mut Writer) -> Result<Step, ModelError> {
 async fn handle_frame(
     frame: Option<Result<Message, tokio_tungstenite::tungstenite::error::Error>>,
     writer: &mut Writer,
-    events: &mpsc::UnboundedSender<RealtimeDialogEvent>,
+    events: &mpsc::Sender<RealtimeDialogEvent>,
     state: &mut DialogState,
     secrets: &SecretSet,
     pong_received: &mut bool,
@@ -1506,7 +1540,7 @@ async fn handle_frame(
 async fn handle_event(
     value: &Value,
     writer: &mut Writer,
-    events: &mpsc::UnboundedSender<RealtimeDialogEvent>,
+    events: &mpsc::Sender<RealtimeDialogEvent>,
     state: &mut DialogState,
     secrets: &SecretSet,
 ) -> Result<Step, ModelError> {
@@ -1612,20 +1646,34 @@ async fn handle_event(
                         text("stash").unwrap_or_default()
                     );
                     let delta = qwen_input_delta(state, &item_id, partial);
-                    if !delta.is_empty() {
-                        let _ = events.send(RealtimeDialogEvent::InputDelta { item_id, delta });
+                    if !delta.is_empty()
+                        && events
+                            .send(RealtimeDialogEvent::InputDelta { item_id, delta })
+                            .await
+                            .is_err()
+                    {
+                        return Ok(Step::Stop);
                     }
-                } else if let Some(delta) = text("delta") {
-                    let _ = events.send(RealtimeDialogEvent::InputDelta {
-                        item_id,
-                        delta: delta.to_owned(),
-                    });
+                } else if let Some(delta) = text("delta")
+                    && events
+                        .send(RealtimeDialogEvent::InputDelta {
+                            item_id,
+                            delta: delta.to_owned(),
+                        })
+                        .await
+                        .is_err()
+                {
+                    return Ok(Step::Stop);
                 }
-            } else {
-                let _ = events.send(RealtimeDialogEvent::InputDelta {
+            } else if events
+                .send(RealtimeDialogEvent::InputDelta {
                     item_id,
                     delta: text("delta").unwrap_or_default().to_owned(),
-                });
+                })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
             }
         }
         "conversation.item.input_audio_transcription.completed" => {
@@ -1635,11 +1683,17 @@ async fn handle_event(
             if state.dialect == DialogDialect::QwenOmni {
                 state.input_partial.clear();
             }
-            let _ = events.send(RealtimeDialogEvent::InputFinished {
-                item_id,
-                text: text_value,
-                duration_ms,
-            });
+            if events
+                .send(RealtimeDialogEvent::InputFinished {
+                    item_id,
+                    text: text_value,
+                    duration_ms,
+                })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
+            }
         }
         "conversation.item.input_audio_transcription.failed" => {
             // Without the user's transcript the turn cannot be recorded, so
@@ -1659,7 +1713,13 @@ async fn handle_event(
             // The user has the floor; a context response waiting for the
             // interrupted response is superseded by the user's turn.
             state.pending_response = None;
-            let _ = events.send(RealtimeDialogEvent::InputStarted { item_id });
+            if events
+                .send(RealtimeDialogEvent::InputStarted { item_id })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
+            }
         }
         "input_audio_buffer.speech_stopped" => {
             state.stop_speech(text("item_id"));
@@ -1680,10 +1740,16 @@ async fn handle_event(
             let tools_disabled =
                 std::mem::take(&mut state.tools_disabled_in_flight) || explicit_none;
             state.active_response_id = (!response_id.is_empty()).then(|| response_id.clone());
-            let _ = events.send(RealtimeDialogEvent::ResponseStarted {
-                response_id,
-                tools_disabled,
-            });
+            if events
+                .send(RealtimeDialogEvent::ResponseStarted {
+                    response_id,
+                    tools_disabled,
+                })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
+            }
         }
         "response.output_item.added" => {
             let Some(item) = value.get("item") else {
@@ -1698,11 +1764,16 @@ async fn handle_event(
             match item.get("type").and_then(Value::as_str) {
                 Some("message") => {
                     state.active_item = Some(item_id.clone());
-                    if state.started_items.insert(item_id.clone()) {
-                        let _ = events.send(RealtimeDialogEvent::OutputStarted {
-                            item_id,
-                            response_id,
-                        });
+                    if state.started_items.insert(item_id.clone())
+                        && events
+                            .send(RealtimeDialogEvent::OutputStarted {
+                                item_id,
+                                response_id,
+                            })
+                            .await
+                            .is_err()
+                    {
+                        return Ok(Step::Stop);
                     }
                 }
                 Some("function_call") => state.record_tool_call(item, Some(response_id.as_str())),
@@ -1731,7 +1802,11 @@ async fn handle_event(
                 tool.arguments = arguments.to_owned();
             }
             tool.finalized = true;
-            state.emit_tool_call(item_id, events);
+            if let Some(event) = state.take_tool_call(item_id)
+                && events.send(event).await.is_err()
+            {
+                return Ok(Step::Stop);
+            }
         }
         "response.output_item.done" => {
             let Some(item) = value.get("item") else {
@@ -1745,22 +1820,33 @@ async fn handle_event(
             let response_id = text("response_id").unwrap_or_default().to_owned();
             match item.get("type").and_then(Value::as_str) {
                 Some("message") => {
-                    if state.started_items.insert(item_id.clone()) {
-                        let _ = events.send(RealtimeDialogEvent::OutputStarted {
-                            item_id: item_id.clone(),
-                            response_id: response_id.clone(),
-                        });
+                    if state.started_items.insert(item_id.clone())
+                        && events
+                            .send(RealtimeDialogEvent::OutputStarted {
+                                item_id: item_id.clone(),
+                                response_id: response_id.clone(),
+                            })
+                            .await
+                            .is_err()
+                    {
+                        return Ok(Step::Stop);
                     }
                     let status = item
                         .get("status")
                         .and_then(Value::as_str)
                         .unwrap_or("completed")
                         .to_owned();
-                    let _ = events.send(RealtimeDialogEvent::OutputFinished {
-                        item_id: item_id.clone(),
-                        response_id,
-                        status,
-                    });
+                    if events
+                        .send(RealtimeDialogEvent::OutputFinished {
+                            item_id: item_id.clone(),
+                            response_id,
+                            status,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        return Ok(Step::Stop);
+                    }
                     if state.active_item.as_deref() == Some(item_id.as_str()) {
                         state.active_item = None;
                     }
@@ -1776,7 +1862,11 @@ async fn handle_event(
                     {
                         tool.arguments = arguments.to_owned();
                     }
-                    state.emit_tool_call(&item_id, events);
+                    if let Some(event) = state.take_tool_call(&item_id)
+                        && events.send(event).await.is_err()
+                    {
+                        return Ok(Step::Stop);
+                    }
                 }
                 _ => {}
             }
@@ -1794,14 +1884,24 @@ async fn handle_event(
             let Ok(bytes) = STANDARD.decode(delta) else {
                 return Err(protocol_error());
             };
-            if state.started_items.insert(item_id.clone()) {
-                let _ = events.send(RealtimeDialogEvent::OutputStarted {
-                    item_id: item_id.clone(),
-                    response_id: text("response_id").unwrap_or_default().to_owned(),
-                });
+            if state.started_items.insert(item_id.clone())
+                && events
+                    .send(RealtimeDialogEvent::OutputStarted {
+                        item_id: item_id.clone(),
+                        response_id: text("response_id").unwrap_or_default().to_owned(),
+                    })
+                    .await
+                    .is_err()
+            {
+                return Ok(Step::Stop);
             }
-            if !bytes.is_empty() {
-                let _ = events.send(RealtimeDialogEvent::OutputAudio { item_id, bytes });
+            if !bytes.is_empty()
+                && events
+                    .send(RealtimeDialogEvent::OutputAudio { item_id, bytes })
+                    .await
+                    .is_err()
+            {
+                return Ok(Step::Stop);
             }
         }
         "response.output_audio_transcript.delta"
@@ -1820,10 +1920,16 @@ async fn handle_event(
             if !state.accept_transcript(&item_id, source) {
                 return Ok(Step::Continue);
             }
-            let _ = events.send(RealtimeDialogEvent::OutputTranscriptDelta {
-                item_id,
-                delta: text("delta").unwrap_or_default().to_owned(),
-            });
+            if events
+                .send(RealtimeDialogEvent::OutputTranscriptDelta {
+                    item_id,
+                    delta: text("delta").unwrap_or_default().to_owned(),
+                })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
+            }
         }
         "response.output_audio_transcript.done"
         | "response.audio_transcript.done"
@@ -1841,13 +1947,19 @@ async fn handle_event(
             if !state.accept_transcript(&item_id, source) {
                 return Ok(Step::Continue);
             }
-            let _ = events.send(RealtimeDialogEvent::OutputTranscriptDone {
-                item_id,
-                transcript: text("transcript")
-                    .or_else(|| text("text"))
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
+            if events
+                .send(RealtimeDialogEvent::OutputTranscriptDone {
+                    item_id,
+                    transcript: text("transcript")
+                        .or_else(|| text("text"))
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
+            }
         }
         "response.done" => {
             state.active_response = false;
@@ -1859,17 +1971,28 @@ async fn handle_event(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            if let Some(usage) = response.get("usage").filter(|usage| usage.is_object()) {
-                let _ = events.send(RealtimeDialogEvent::Usage(realtime_usage(usage)));
+            if let Some(usage) = response.get("usage").filter(|usage| usage.is_object())
+                && events
+                    .send(RealtimeDialogEvent::Usage(realtime_usage(usage)))
+                    .await
+                    .is_err()
+            {
+                return Ok(Step::Stop);
             }
-            let _ = events.send(RealtimeDialogEvent::ResponseFinished {
-                response_id,
-                status: response
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
+            if events
+                .send(RealtimeDialogEvent::ResponseFinished {
+                    response_id,
+                    status: response
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+                .await
+                .is_err()
+            {
+                return Ok(Step::Stop);
+            }
             state.started_items.clear();
             state.tool_calls.clear();
             state.active_item = None;
@@ -1972,6 +2095,14 @@ fn session_closed_error() -> ModelError {
     ModelError::Transport {
         kind: crate::TransportKind::Stream,
         detail: "the realtime dialog session is closed".to_owned(),
+    }
+}
+
+/// The failure of a control operation whose bounded queue is saturated.
+fn control_queue_full_error() -> ModelError {
+    ModelError::Transport {
+        kind: crate::TransportKind::Stream,
+        detail: "the realtime dialog control queue is full".to_owned(),
     }
 }
 
