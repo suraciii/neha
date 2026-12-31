@@ -1743,8 +1743,13 @@ pub struct RunView {
     /// The cursor of the event that started it, when it started.
     #[serde(skip)]
     pub started: Option<Seq>,
-    /// The event time of the start, when it started.
-    #[serde(skip)]
+    /// The event time of the Run's `RunStarted` event; absent while queued.
+    ///
+    /// A Run resumed after a wait keeps its original start time: the record
+    /// carries no resume timestamp or accumulated active time. A client that
+    /// reopens a running Run uses it as the start clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub started_at: Option<Timestamp>,
     /// The event time of the end, when it ended. Not part of the wire view.
     #[serde(skip)]

@@ -123,6 +123,14 @@ pub struct RunShowResult {
     pub delivered: bool,
     /// The cursor of the event that queued it.
     pub seq: Seq,
+    /// The event time of the Run's `RunStarted` event; absent while queued.
+    ///
+    /// A Run resumed after a wait keeps its original start time: the record
+    /// carries no resume timestamp or accumulated active time. A client that
+    /// reopens a running Run uses it as the start clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<Timestamp>,
     /// Its status.
     pub status: RunStatus,
     /// The Bot's reply Message, when it succeeded.

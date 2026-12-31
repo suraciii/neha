@@ -1579,6 +1579,7 @@ mod tests {
             result: None,
             delivered: false,
             seq: neha::seq::Seq::ZERO,
+            started_at: None,
             status: RunStatus::Succeeded,
             reply: None,
             usage: None,

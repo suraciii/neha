@@ -1864,6 +1864,14 @@ delivered: boolean,
  */
 seq: string,
 /**
+ * The event time of the Run's `RunStarted` event; absent while queued.
+ *
+ * A Run resumed after a wait keeps its original start time: the record
+ * carries no resume timestamp or accumulated active time. A client that
+ * reopens a running Run uses it as the start clock.
+ */
+started_at?: string,
+/**
  * Its status.
  */
 status: RunStatus,

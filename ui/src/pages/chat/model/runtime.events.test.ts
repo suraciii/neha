@@ -157,6 +157,11 @@ function event(
   } as unknown as RecordEvent;
 }
 
+async function settleMicrotasks(): Promise<void> {
+  for (let step = 0; step < 20; step += 1) await Promise.resolve();
+  flush();
+}
+
 describe("the runtime's resumed subscription", () => {
   it("refreshes Computer state and notification mutes after a tail resume", async () => {
     const { value, command, readComputers, handlers } = runtime();
@@ -1008,6 +1013,151 @@ describe("the runtime's run_show restore", () => {
       id: "w1",
       window_title: "Old",
       updated_at: "2026-01-01T00:00:01.000Z",
+    });
+  });
+
+  it("starts a restored running Run from its recorded started_at", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:15:00.000Z"));
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      started_at: "2026-01-01T00:00:00.000Z",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [{ title: "Work", state: "doing" }],
+    } as unknown as RunView;
+    const fixture = runtime({ state: { chats: [chat] }, runShow });
+    await fixture.value.selectChat(chat);
+    await settleMicrotasks();
+    expect(fixture.value.shownActivity()).toMatchObject({
+      run: "r1",
+      startedAt: "2026-01-01T00:00:00.000Z",
+    });
+  });
+
+  it("counts from the page load when a restored running Run carries no started_at", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:15:00.000Z"));
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [{ title: "Work", state: "doing" }],
+    } as unknown as RunView;
+    const fixture = runtime({ state: { chats: [chat] }, runShow });
+    await fixture.value.selectChat(chat);
+    await settleMicrotasks();
+    expect(fixture.value.shownActivity()).toMatchObject({
+      run: "r1",
+      startedAt: "2026-01-01T00:15:00.000Z",
+    });
+  });
+
+  it("keeps the local start clock over an earlier recorded started_at", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:15:00.000Z"));
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      started_at: "2026-01-01T00:00:00.000Z",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [{ title: "Work", state: "doing" }],
+    } as unknown as RunView;
+    const fixture = runtime({ state: { chats: [chat] }, runShow });
+    await fixture.value.selectChat(chat);
+    flush();
+    fixture.record().handleRecordEvent({
+      ...event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"),
+      at: "2026-01-01T00:10:00.000Z",
+    });
+    flush();
+    expect(fixture.value.shownActivity()?.startedAt).toBe("2026-01-01T00:10:00.000Z");
+    await fixture.value.refreshConversation();
+    await settleMicrotasks();
+    expect(fixture.value.shownActivity()).toMatchObject({
+      run: "r1",
+      startedAt: "2026-01-01T00:10:00.000Z",
     });
   });
 });
