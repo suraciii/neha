@@ -32,7 +32,12 @@ import {
   visibleApprovalCautions,
   visibleExternalHosts,
 } from "@/shared/lib/chat";
-import { computerDisplayName, computerKind, computerNameOf } from "@/shared/lib/computers";
+import {
+  computerDisplayName,
+  computerKind,
+  computerNameOf,
+  isWindowsComputer,
+} from "@/shared/lib/computers";
 import { invalidArgumentReason } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { selectElementText } from "@/shared/lib/interaction";
@@ -361,16 +366,21 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
   const targetIsSsh = () => targetComputer()?.kind === "ssh";
 
-  // The live permission rows a system-permission card shows. A Computer the
-  // page has not read yet, or a permission it did not report, stays not
-  // granted rather than guessing.
+  // The live permission rows a system-permission card shows. Only show Screen
+  // recording when this action actually requested a screenshot, so an app_act
+  // card never shows a red "Not enabled" row alongside "No guide needed".
   const permissionGranted = (kinds: readonly string[]): boolean =>
     (targetComputer()?.permissions ?? []).some(
       (permission) => kinds.includes(permission.kind) && permission.state === "granted",
     );
   const accessibilityGranted = () => permissionGranted(["accessibility", "atspi"]);
+  const needsScreenRecording = () =>
+    props.approval.tool === "app_observe" &&
+    props.approval.arguments?.screenshot === true &&
+    (targetComputer()?.permissions ?? []).some(
+      (permission) => permission.kind === "screen_recording",
+    );
   const permissionRows = () => {
-    const permissions = targetComputer()?.permissions ?? [];
     const rows = [
       {
         key: "accessibility",
@@ -378,7 +388,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         granted: accessibilityGranted(),
       },
     ];
-    if (permissions.some((permission) => permission.kind === "screen_recording")) {
+    if (needsScreenRecording()) {
       rows.push({
         key: "screen_recording",
         label: t("approval.permission.screenRecording"),
@@ -387,14 +397,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     }
     return rows;
   };
-  // The permission the card actually needs from the system: accessibility
-  // first; screen recording only for a screenshot observation when the
-  // Computer reports that permission. A plain app_act/app_windows card never
-  // asks for screen recording.
-  const needsScreenRecording = () =>
-    props.approval.tool === "app_observe" &&
-    props.approval.arguments?.screenshot === true &&
-    permissionRows().some((row) => row.key === "screen_recording");
   const requiredPermission = (): string | null => {
     if (!accessibilityGranted()) return "accessibility";
     if (needsScreenRecording() && !permissionGranted(["screen_recording"])) {
@@ -402,16 +404,37 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     }
     return null;
   };
-  // A calm inline note when the guide cannot open, either because the surface
-  // has no guide or because every needed permission is already enabled.
+  const targetIsWindows = () => {
+    const known = targetComputer();
+    return known !== null && isWindowsComputer(known);
+  };
+  const showPermissionGuideButton = () => !targetIsWindows() && requiredPermission() !== null;
+  // A calm inline note when the guide cannot open from this surface.
   const permissionGuideNote = (): string | null => {
-    if (props.readOnly) return null;
-    if (requiredPermission() === null) return t("approval.permission.guideNotNeeded");
+    if (props.readOnly || !showPermissionGuideButton()) return null;
     if (!props.onPermissionGuide) return t("approval.permission.guideUnavailable");
     return null;
   };
-  const permissionBody = () =>
-    rawApprovalDetail(props.approval, tool()).trim() || (props.approval.summary ?? "").trim();
+  // Localize the system-permission guide sentence from structured permission
+  // state rather than displaying the server's English fallback sentence verbatim.
+  const permissionBody = () => {
+    const computer = targetName();
+    const missing = requiredPermission();
+    if (missing === null) return t("approval.permission.body.ready");
+    if (targetIsWindows()) {
+      return computer
+        ? t("approval.permission.body.windowsNamed", { computer })
+        : t("approval.permission.body.windows");
+    }
+    if (missing === "screen_recording") {
+      return computer
+        ? t("approval.permission.body.screenRecordingNamed", { computer })
+        : t("approval.permission.body.screenRecording");
+    }
+    return computer
+      ? t("approval.permission.body.accessibilityNamed", { computer })
+      : t("approval.permission.body.accessibility");
+  };
   const requestPermissionGuide = async () => {
     const permission = requiredPermission();
     if (
@@ -1389,30 +1412,46 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     </Show>
                   }
                 >
-                  <Button
-                    variant="primary"
-                    disabled={props.pending || !isAnswerable(props.approval)}
-                    onClick={() => props.onDecide(props.approval, true, false)}
-                  >
-                    {t("approval.permission.continue")}
-                  </Button>
-                  <Button
-                    disabled={
-                      props.pending ||
-                      !isAnswerable(props.approval) ||
-                      guideBusy() ||
-                      requiredPermission() === null ||
-                      !props.onPermissionGuide
+                  <Show
+                    when={showPermissionGuideButton() && props.onPermissionGuide}
+                    fallback={
+                      <>
+                        <Button
+                          variant="primary"
+                          disabled={props.pending || !isAnswerable(props.approval)}
+                          onClick={() => props.onDecide(props.approval, true, false)}
+                        >
+                          {t("approval.permission.continue")}
+                        </Button>
+                        <Show when={showPermissionGuideButton()}>
+                          <Button
+                            disabled
+                            ariaDescribedBy={
+                              permissionGuideNote() !== null ? permissionGuideNoteId : undefined
+                            }
+                          >
+                            {t("approval.permission.guide")}
+                          </Button>
+                        </Show>
+                      </>
                     }
-                    ariaDescribedBy={
-                      permissionGuideNote() !== null ? permissionGuideNoteId : undefined
-                    }
-                    onClick={() => void requestPermissionGuide()}
                   >
-                    {guideBusy()
-                      ? t("approval.permission.guideOpening")
-                      : t("approval.permission.guide")}
-                  </Button>
+                    <Button
+                      variant="primary"
+                      disabled={props.pending || !isAnswerable(props.approval) || guideBusy()}
+                      onClick={() => void requestPermissionGuide()}
+                    >
+                      {guideBusy()
+                        ? t("approval.permission.guideOpening")
+                        : t("approval.permission.guide")}
+                    </Button>
+                    <Button
+                      disabled={props.pending || !isAnswerable(props.approval)}
+                      onClick={() => props.onDecide(props.approval, true, false)}
+                    >
+                      {t("approval.permission.continue")}
+                    </Button>
+                  </Show>
                   <Button
                     variant="quiet"
                     class="approval__deny"

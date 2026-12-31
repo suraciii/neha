@@ -1320,11 +1320,22 @@ pub fn protected_credential_app(
             bundle,
             "com.apple.keychainaccess"
                 | "com.apple.passwords"
+                | "com.apple.securityagent"
                 | "com.bitwarden.desktop"
                 | "org.keepassxc.keepassxc"
+                | "in.sinew.walletx"
+                | "me.proton.pass.electron"
+                | "com.keepersecurity.passwordmanager"
+                | "com.strongboxsafe.strongbox"
+                | "com.siber.roboform"
         ) || bundle.starts_with("com.1password.")
+            || bundle.starts_with("com.agilebits.onepassword")
             || bundle.starts_with("com.dashlane.")
             || bundle.starts_with("com.lastpass.")
+            || bundle.starts_with("com.keepassium.")
+            || bundle.starts_with("ch.protonpass.")
+            || bundle.starts_with("com.nordpass.")
+            || bundle.starts_with("in.sinew.enpass")
     }
     fn protected_executable(executable: &str) -> bool {
         let base = executable.rsplit(['/', '\\']).next().unwrap_or(executable);
@@ -1337,9 +1348,21 @@ pub fn protected_credential_app(
                 | "keepassxc"
                 | "keepass"
                 | "credwiz"
+                | "credentialuibroker"
                 | "dashlane"
                 | "lastpass"
-        )
+                | "seahorse"
+                | "kwalletmanager"
+                | "kwalletmanager5"
+                | "enpass"
+                | "protonpass"
+                | "proton-pass"
+                | "nordpass"
+                | "keeper"
+                | "roboform"
+                | "strongbox"
+                | "keepassium"
+        ) || base.starts_with("1password")
     }
     fn protected_name(name: &str) -> bool {
         let name = name.trim().to_lowercase();
@@ -1347,13 +1370,25 @@ pub fn protected_credential_app(
             name.as_str(),
             "keychain access"
                 | "passwords"
+                | "securityagent"
                 | "1password"
+                | "1password 7"
                 | "bitwarden"
                 | "keepassxc"
                 | "keepass"
                 | "dashlane"
                 | "lastpass"
                 | "credential manager"
+                | "credential ui broker"
+                | "passwords and keys"
+                | "kwalletmanager"
+                | "enpass"
+                | "proton pass"
+                | "nordpass"
+                | "keeper"
+                | "roboform"
+                | "strongbox"
+                | "keepassium"
                 // Localized display names of the same credential apps on a
                 // macOS or Windows whose interface language is Chinese. The
                 // helper-reported bundle id or executable name wins when it
@@ -3744,10 +3779,27 @@ mod tests {
             (Some("com.apple.keychainaccess"), None, "Keychain Access"),
             (Some("com.apple.passwords"), None, "Passwords"),
             (Some("com.1password.1password"), None, "1Password"),
+            (Some("com.agilebits.onepassword7"), None, "Something"),
+            (Some("com.apple.securityagent"), None, "Something"),
+            (Some("ch.protonpass.desktop"), None, "Something"),
+            (Some("com.nordpass.macos.NordPass"), None, "Something"),
+            (
+                Some("com.keepersecurity.passwordmanager"),
+                None,
+                "Something",
+            ),
+            (Some("in.sinew.Enpass-Desktop"), None, "Something"),
             (Some("com.bitwarden.desktop"), None, "Bitwarden"),
             (Some("org.keepassxc.keepassxc"), None, "KeePassXC"),
             (Some("com.dashlane.dashlane"), None, "Dashlane"),
             (Some("com.lastpass.lastpass"), None, "LastPass"),
+            (
+                None,
+                Some(r"C:\Windows\System32\CredentialUIBroker.exe"),
+                "Windows Security",
+            ),
+            (None, Some("/usr/bin/seahorse"), "Passwords and Keys"),
+            (None, Some("/usr/bin/kwalletmanager5"), "KWalletManager"),
             (
                 None,
                 Some(r"C:\Program Files\1Password\1Password.exe"),

@@ -146,7 +146,7 @@ describe("the takeover Card", () => {
     expect(view.container.querySelector(".screen")).toBeTruthy();
   });
 
-  it("keeps same-machine Take control disabled and still offers Not now", async () => {
+  it("resolves a same-machine Local request directly as handled even when remote control is enabled", async () => {
     onlyThisTest();
     space.computer.screen = true;
     space.computer.supports_local_viewing = true;
@@ -156,19 +156,20 @@ describe("the takeover Card", () => {
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
-    const [take, notNow] = cardButtons(view);
-    expect(take?.disabled).toBe(true);
-    expect(notNow?.disabled).toBe(false);
-    expect(card(view)?.textContent).toContain("Use a remote client");
-    take?.click();
-    expect(space.takeovers).toEqual([]);
-    expect(screens.opened).toEqual([]);
+    expect(card(view)?.textContent).toContain("Needs your help");
+    expect(cardButtons(view).map((button) => button.textContent)).toEqual([
+      "I've handled it, continue",
+      "Not now",
+    ]);
 
-    press(view, "Not now");
+    press(view, "I've handled it, continue");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: false }]),
+      expect(space.takeovers).toEqual([
+        { run: "r1", request: "q1", take_control: true, handled: true },
+      ]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
+    expect(screens.opened).toEqual([]);
   });
 
   it("resumes a Local request as handled when the daemon has no screen control", async () => {
@@ -196,7 +197,9 @@ describe("the takeover Card", () => {
 
     press(view, "I've handled it, continue");
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "q1", take_control: true }]),
+      expect(space.takeovers).toEqual([
+        { run: "r1", request: "q1", take_control: true, handled: true },
+      ]),
     );
     await waitFor(() => expect(card(view)).toBeNull());
     expect(screens.opened).toEqual([]);

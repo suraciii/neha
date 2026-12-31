@@ -4109,7 +4109,10 @@ fn a_shared_group_application_answer_mints_no_cross_run_local_consent() {
         state.first_use_allowed.is_empty(),
         "a shared Group never mints cross-Run first use"
     );
-    assert!(!state.local_run_allowed(run));
+    assert!(
+        state.local_run_allowed(run),
+        "answering a merged also_allow_local card still admits this Run without minting cross-Run consent"
+    );
 }
 
 #[test]

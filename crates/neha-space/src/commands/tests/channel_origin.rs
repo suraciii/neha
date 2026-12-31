@@ -532,6 +532,7 @@ async fn a_channel_takeover_answer_carries_the_attribution_and_a_native_answer_d
             run,
             request,
             take_control: false,
+            handled: None,
         },
     )
     .await
@@ -554,6 +555,7 @@ async fn a_channel_takeover_answer_carries_the_attribution_and_a_native_answer_d
             run,
             request,
             take_control: false,
+            handled: None,
         },
     )
     .await

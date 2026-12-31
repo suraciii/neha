@@ -42,6 +42,8 @@ const previews: WindowPreviewView[] = [
   },
 ];
 
+const singlePreview: WindowPreviewView[] = [previews[0]];
+
 const chipPreviews: WindowPreviewView[] = [
   {
     appName: "Finder",
@@ -99,6 +101,19 @@ function App() {
       <section class="fixture__case" data-case="previews">
         <ActivityCard
           activity={activity({ windowPreviews: previews })}
+          expanded={false}
+          onExpandChange={() => {}}
+          botName="Scout"
+          files={{}}
+          failed={false}
+          stopped={false}
+          jobline
+          onOpenRun={() => {}}
+        />
+      </section>
+      <section class="fixture__case" data-case="single-preview">
+        <ActivityCard
+          activity={activity({ windowPreviews: singlePreview })}
           expanded={false}
           onExpandChange={() => {}}
           botName="Scout"

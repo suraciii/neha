@@ -1425,10 +1425,10 @@ describe("ActivityCard window previews", () => {
     const cards = [...group.querySelectorAll<HTMLButtonElement>("[data-window-preview]")];
     expect(cards).toHaveLength(2);
     expect(cards[0]?.querySelector("img")?.getAttribute("src")).toBe(
-      "/api/runs/r1/window-previews/w1",
+      "/api/runs/r1/window-previews/w1?v=2026-01-01T00%3A00%3A00.000Z",
     );
     expect(cards[1]?.querySelector("img")?.getAttribute("src")).toBe(
-      "/api/runs/r1/window-previews/w2",
+      "/api/runs/r1/window-previews/w2?v=2026-01-01T00%3A00%3A00.000Z",
     );
     expect(cards[0]?.textContent).toBe("Notes · Inbox");
     expect(cards[1]?.textContent).toBe("Safari · Docs");
@@ -1498,7 +1498,7 @@ describe("ActivityCard window previews", () => {
       return found;
     });
     expect(dialog.querySelector("img")?.getAttribute("src")).toBe(
-      "/api/runs/r1/window-previews/w1",
+      "/api/runs/r1/window-previews/w1?v=2026-01-01T00%3A00%3A00.000Z",
     );
     expect(dialog.querySelector("a")).toBeNull();
 

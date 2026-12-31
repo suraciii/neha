@@ -1992,7 +1992,9 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(button(view, "I've handled it, continue")));
     delete space.waiting.r1;
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r1", request: "req1", take_control: true }]),
+      expect(space.takeovers).toEqual([
+        { run: "r1", request: "req1", take_control: true, handled: true },
+      ]),
     );
     await waitFor(() =>
       expect(document.querySelector(".task-dialog__requests .control-request")).toBeNull(),

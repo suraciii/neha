@@ -1666,6 +1666,7 @@ async fn follow_run(
                             run,
                             request,
                             take_control: false,
+                            handled: None,
                         },
                     )
                     .await?;

@@ -1155,8 +1155,9 @@ export function normalizeWindowPreviews(
 }
 
 /** The authenticated, same-origin picture route for one Run preview. */
-export function windowPreviewUrl(run: string, preview: string): string {
-  return spaceEndpoints.runsByRunWindowPreviewsByPreview(run, preview);
+export function windowPreviewUrl(run: string, preview: string, version?: string): string {
+  const base = spaceEndpoints.runsByRunWindowPreviewsByPreview(run, preview);
+  return version ? `${base}?v=${encodeURIComponent(version)}` : base;
 }
 
 // The Run the page follows: its steps, its tool actions, its plan, and the

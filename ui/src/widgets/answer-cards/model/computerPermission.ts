@@ -6,7 +6,7 @@ import { t } from "@/shared/i18n";
 
 export async function requestComputerPermissionGuide(
   commands: Commands,
-  approval: Approval,
+  approval: Pick<Approval, "computer">,
   permission: string,
 ): Promise<string | null> {
   const computer = typeof approval.computer === "string" ? approval.computer.trim() : "";

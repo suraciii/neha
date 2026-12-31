@@ -685,7 +685,7 @@ async fn a_preview_reuses_the_model_capture_and_follows_a_successful_act() {
 }
 
 #[tokio::test]
-async fn a_preview_timeout_is_silent_and_the_next_app_windows_reconnects() {
+async fn a_preview_timeout_is_silent_and_keeps_the_helper_session_usable() {
     use super::super::dsh_cua::test_support::FakeHelper;
     use super::super::dsh_cua::{ClientConfig, DshCua, Install, Platform};
     use neha::computer::{AppAction, AppMouseButton};
@@ -746,17 +746,36 @@ async fn a_preview_timeout_is_silent_and_the_next_app_windows_reconnects() {
         1
     );
 
-    // The timed-out SharedConnection was dropped from the Bot entry. The next
-    // inventory opens the queued fresh connection instead of reusing a socket
-    // whose late screenshot reply could corrupt another request.
-    let crate::screen_backend::ScreenOutput::Text(windows) = dsh
-        .perform("bot", &ScreenCommand::AppWindows { query: None })
+    // A best-effort preview timeout records the timed-out request id and skips
+    // its late reply on the next request without dropping the SharedConnection
+    // or wiping live handles, so a follow-up click against the same @obs-1
+    // handle still works!
+    let crate::screen_backend::ScreenOutput::Text(follow_up) = dsh
+        .perform(
+            "bot",
+            &ScreenCommand::AppAct {
+                app: Some("app-1".to_owned()),
+                window: Some("w1".to_owned()),
+                action: AppAction::Click {
+                    target: Some("@obs-1:e4".to_owned()),
+                    x: None,
+                    y: None,
+                    relative: false,
+                    button: AppMouseButton::Left,
+                    count: 1,
+                    modifiers: Vec::new(),
+                },
+                authorized_app_id: Some("com.apple.notes".to_owned()),
+                allow_foreground: false,
+                preview: false,
+            },
+        )
         .await
         .unwrap()
     else {
-        panic!("app_windows reconnected");
+        panic!("the same helper session must survive a best-effort preview timeout");
     };
-    assert!(windows.contains("\"window_id\":\"w1\""), "{windows}");
+    assert_eq!(follow_up, "done");
 }
 
 #[tokio::test]
@@ -1289,12 +1308,12 @@ async fn a_local_permission_guide_maps_kinds_and_requires_the_dsh_helper() {
         .request_permission("accessibility", false)
         .await
         .unwrap();
-    assert!(guide.contains("permission guide"), "{guide}");
+    assert!(guide.is_empty(), "{guide}");
     let settings = screen
         .request_permission("screen_recording", true)
         .await
         .unwrap();
-    assert!(settings.contains("permission settings"), "{settings}");
+    assert!(settings.is_empty(), "{settings}");
     let unsupported = screen.request_permission("atspi", false).await.unwrap_err();
     assert!(
         unsupported.contains("unsupported permission"),

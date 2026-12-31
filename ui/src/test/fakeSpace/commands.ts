@@ -1258,7 +1258,12 @@ export class FakeCommands {
         return { run: stopped.run, status: "cancelled" } satisfies CommandResultMap["run_stop"];
       }
       case "control_decide": {
-        const decided = args as { run: string; request: string; take_control: boolean };
+        const decided = args as {
+          run: string;
+          request: string;
+          take_control: boolean;
+          handled?: boolean;
+        };
         space.takeovers.push(decided);
         const hold = space.controlRequestDelay;
         if (hold) await hold();
@@ -1272,7 +1277,7 @@ export class FakeCommands {
           } satisfies CommandResultMap["control_decide"];
         }
         const current = space.waiting[decided.run];
-        if (decided.take_control) {
+        if (decided.take_control && decided.handled !== true) {
           // Accepting records the answer and keeps the request apparent; the
           // claim, which this fake Space does not model, would convert it.
           const waiting: RunWait = {

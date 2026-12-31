@@ -18,6 +18,7 @@ import {
   isCurrentComputer,
   localComputerCanControl,
   localComputerCanWatch,
+  localComputerNeedsDirectAssistance,
   sshStatusText,
 } from "@/shared/lib/computers";
 import { isComputerTool } from "@/shared/lib/tools";
@@ -28,6 +29,7 @@ export {
   isComputerTool,
   localComputerCanControl,
   localComputerCanWatch,
+  localComputerNeedsDirectAssistance,
 };
 
 // The account, host, and port the Space signs in to an SSH Computer with. The

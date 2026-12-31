@@ -163,11 +163,19 @@ fn record_app_result(
     let Some(kind) = kind else {
         return;
     };
-    if result.status != neha_computer::ActionStatus::Succeeded || result.output.truncated {
+    if result.status != neha_computer::ActionStatus::Succeeded {
         return;
     }
     match kind {
-        AppResultKind::Windows => link.record_app_windows(bot, &result.output.text),
+        // `app_windows` returns a JSON array that cannot be parsed when cut.
+        AppResultKind::Windows => {
+            if !result.output.truncated {
+                link.record_app_windows(bot, &result.output.text);
+            }
+        }
+        // `app_observe` always prints its `app: ... window: ... snapshot: obs-N`
+        // header on line 1, so large trees that truncate still register their
+        // observation handle for downstream `app_act` calls.
         AppResultKind::Observe => link.record_app_observe(bot, &result.output.text),
     }
 }
@@ -573,14 +581,37 @@ impl RedactingRuntime<'_> {
         target: Option<Id>,
         action: neha_computer::Action,
     ) -> neha_computer::ActionResult {
-        self.run_action_inner(target, action, None).await
+        self.run_action_with_preview_state(target, action, None, None)
+            .await
+    }
+
+    pub(super) async fn run_action_with_preview_state(
+        &self,
+        target: Option<Id>,
+        action: neha_computer::Action,
+        secret_screen: Option<(Id, SecretText)>,
+        preview_state_override: Option<WindowPreviewState>,
+    ) -> neha_computer::ActionResult {
+        self.run_action_inner_with_preview(target, action, secret_screen, preview_state_override)
+            .await
     }
 
     pub(super) async fn run_action_inner(
         &self,
         target: Option<Id>,
+        action: neha_computer::Action,
+        secret_screen: Option<(Id, SecretText)>,
+    ) -> neha_computer::ActionResult {
+        self.run_action_inner_with_preview(target, action, secret_screen, None)
+            .await
+    }
+
+    async fn run_action_inner_with_preview(
+        &self,
+        target: Option<Id>,
         mut action: neha_computer::Action,
         secret_screen: Option<(Id, SecretText)>,
+        preview_state_override: Option<WindowPreviewState>,
     ) -> neha_computer::ActionResult {
         let target = target.unwrap_or(self.computer);
         if self.is_closed() {
@@ -804,7 +835,7 @@ impl RedactingRuntime<'_> {
                 command:
                     neha_computer::ScreenCommand::AppObserve { .. }
                     | neha_computer::ScreenCommand::AppAct { .. },
-            } => Some(
+            } => Some(preview_state_override.unwrap_or(
                 if matches!(
                     &action,
                     neha_computer::Action::Screen {
@@ -815,7 +846,7 @@ impl RedactingRuntime<'_> {
                 } else {
                     WindowPreviewState::Acted
                 },
-            ),
+            )),
             _ => None,
         };
         let app_preview_target = match &action {
@@ -848,8 +879,7 @@ impl RedactingRuntime<'_> {
         let result = self
             .finalize_result_with_extra(target, result, &selection, &extra)
             .await;
-        let preview_success =
-            result.status == neha_computer::ActionStatus::Succeeded && !result.output.truncated;
+        let preview_success = result.status == neha_computer::ActionStatus::Succeeded;
         let preview_user_active =
             window_preview_state == Some(WindowPreviewState::Acted) && user_active_refusal(&result);
         if let Some(state) = window_preview_state

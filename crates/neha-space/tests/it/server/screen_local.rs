@@ -1667,6 +1667,7 @@ async fn a_control_capable_local_owner_chat_offers_and_completes_takeover() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;

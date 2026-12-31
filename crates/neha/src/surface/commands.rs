@@ -1110,6 +1110,13 @@ pub enum CommandCall {
         /// continues the run without them; after an acceptance it withdraws
         /// the request and continues the run the same way.
         take_control: bool,
+        /// Explicit same-machine Local assistance completion: when true on a
+        /// Local Computer the owner is sitting in front of, records that the
+        /// User handled the request directly and resumes without waiting for a
+        /// remote screen claim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        handled: Option<bool>,
     },
     /// Gives back control of one Bot's screen.
     ///

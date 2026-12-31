@@ -150,6 +150,19 @@ pub(crate) async fn approval_decide(
         lasting = false;
     }
     check_answer_shape(&view, account.id, computer_owner, allow, lasting)?;
+    if lasting && app_grant_scope(&view)?.is_some() {
+        let writable = context
+            .core
+            .store
+            .computer_app_policy_writable()
+            .await
+            .map_err(store_error)?;
+        if !writable {
+            return Err(ApiError::unavailable(
+                "application grants require all Space readers to be upgraded first",
+            ));
+        }
+    }
 
     // The read of the Bot's grants and the events this answer writes must not
     // interleave with a run start's read and start event: hold the Bot's admit

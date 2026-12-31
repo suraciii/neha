@@ -2076,6 +2076,7 @@ fn legacy_command_and_field_aliases_decode() {
             run,
             request,
             take_control: true,
+            handled: None,
         }
     );
 

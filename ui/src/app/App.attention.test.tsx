@@ -567,7 +567,9 @@ describe("the Space-wide waiting sheet", () => {
     expect(item(view, "q2").textContent).not.toContain("Use a remote client");
     flush(() => fireEvent.click(buttonIn(item(view, "q2"), "I've handled it, continue")));
     await waitFor(() =>
-      expect(space.takeovers).toEqual([{ run: "r2", request: "q2", take_control: true }]),
+      expect(space.takeovers).toEqual([
+        { run: "r2", request: "q2", take_control: true, handled: true },
+      ]),
     );
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-settled-item="q2"]')).toBeTruthy(),

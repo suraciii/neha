@@ -57,6 +57,7 @@ export function approvalNoticeKind(
     card.owner_only === true ||
     (card.owner_only === undefined &&
       (card.reason === "first_use_local" ||
+        card.reason === "computer_permission" ||
         card.reason === "app_access" ||
         card.reason === "app_foreground"))
   )
@@ -1281,6 +1282,21 @@ function localizeRawDetailClauses(tool: string, text: string, external: boolean)
     out = out.replace(/type secret "([^"]+)"/g, (_match, entry: string) =>
       t("tool.summary.typeSecret", { entry }),
     );
+  }
+  if (!external && (tool === "app_act" || tool === "app_observe")) {
+    const formatMode = (key: MessageKey) => {
+      const label = t(key);
+      return label.startsWith("（") ? label : ` ${label}`;
+    };
+    out = out
+      .replace(/ \(background\)(?=$| · )/, () => formatMode("tool.summary.mode.background"))
+      .replace(/ \(foreground\)(?=$| · )/, () => formatMode("tool.summary.mode.foreground"))
+      .replace(/ \(with screenshot\)(?=$| · )/, () =>
+        formatMode("tool.summary.mode.withScreenshot"),
+      )
+      .replace(/ \(background view\)(?=$| · )/, () =>
+        formatMode("tool.summary.mode.backgroundView"),
+      );
   }
   return localizeAppActionFallback(tool, out, external) ?? out;
 }

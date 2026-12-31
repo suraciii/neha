@@ -35,7 +35,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
-import { localComputerId as readLocalComputerId } from "@/shared/desktop";
+import { localSpacePage, localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   approvalIntent,
@@ -50,6 +50,7 @@ import {
   computerDisplayName,
   createQueueSettle,
   hostedWorkerState,
+  localComputerNeedsDirectAssistance,
   onlineLocalComputer,
   type QueueHintKind,
   queueHintKind,
@@ -835,10 +836,15 @@ export default function TaskThread(props: TaskThreadProps) {
   };
   const canControl = () =>
     computerCanControl(taskComputer(), taskBot(), props.account.id, localComputerId());
-  const localAssistance = () => {
-    const computer = taskComputer();
-    return computer?.kind === "local" && !canControl() && computer.supports_local_control !== true;
-  };
+  const localAssistance = () =>
+    localComputerNeedsDirectAssistance(
+      taskComputer(),
+      taskBot(),
+      props.account.id,
+      localComputerId(),
+      localSpacePage(),
+      takeover()?.accepted === true,
+    );
   const waitingCards = () =>
     waitingApprovals().length +
       waitingQuestions().length +
@@ -1063,9 +1069,11 @@ export default function TaskThread(props: TaskThreadProps) {
         run: current.run,
         request: current.request,
         take_control: takeControl,
+        ...(localAssistance && takeControl ? { handled: true } : {}),
       });
-      if (localAssistance && takeControl && decision.status === "taking_control") {
-        throw new Error(t("chat.controlRequest.unavailable"));
+      if (localAssistance && takeControl && decision.status !== "declined") {
+        const stale = decision.status === "stale_request" || decision.status === "already_resolved";
+        throw new Error(t(stale ? "chat.controlRequest.stale" : "chat.controlRequest.unavailable"));
       }
       if (visit !== visitGeneration) return;
       await loadCards(props.containerId, props.task.active_run, props.commands);
@@ -1398,6 +1406,10 @@ export default function TaskThread(props: TaskThreadProps) {
                         }
                         pending={pending()}
                         draftEditable={draftEditable()}
+                        computers={props.computers}
+                        onPermissionGuide={(card, permission) =>
+                          requestComputerPermissionGuide(props.commands, card, permission)
+                        }
                         onDecide={(card, allow, outgoingDraft, lasting) =>
                           void decideApproval(card, allow, lasting === true, outgoingDraft)
                         }

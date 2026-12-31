@@ -76,6 +76,8 @@ export default function MessageCardSlot(props: {
             viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             draftEditable={draftEditable()}
+            computer={chat.session.computer()}
+            computers={chat.session.computers()}
           />
         )}
       </Show>
