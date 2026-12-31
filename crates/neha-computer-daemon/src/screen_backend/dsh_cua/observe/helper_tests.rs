@@ -116,6 +116,283 @@ fn activity_row(window: &str) -> Value {
     })
 }
 
+const WINDOWS_EDGE_EXE: &str = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+const WINDOWS_TREE: &str =
+    "AX scope=window\n  - [42/-7/9] Pane \"Doc\"\n    - [42/-7/8] Button \"Save\"";
+
+fn windows_window(id: &str, title: &str) -> Value {
+    json!({
+        "windowId": id,
+        "title": title,
+        "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+        "isOnScreen": true,
+        "onCurrentSpace": null,
+    })
+}
+
+fn windows_activity_row(handle: &str, window: &str) -> Value {
+    json!({
+        "appHandle": handle,
+        "windowId": window,
+        "source": "external-input",
+    })
+}
+
+#[derive(Default)]
+struct WindowsFakeState {
+    apps: Vec<Value>,
+    names: HashMap<String, String>,
+    authorizations: HashMap<String, Value>,
+    windows: HashMap<String, Vec<Value>>,
+    handles: HashMap<String, String>,
+    next_handle: u64,
+    snapshots: u64,
+    activity: std::collections::VecDeque<Vec<Value>>,
+    failures: HashMap<String, std::collections::VecDeque<(String, String)>>,
+}
+
+impl WindowsFakeState {
+    fn handle_selector(&self, handle: &str) -> Result<String, (String, String)> {
+        self.handles.get(handle).cloned().ok_or_else(|| {
+            (
+                "STALE_APP".to_owned(),
+                "Select the application again on this connection".to_owned(),
+            )
+        })
+    }
+
+    fn validate_window(&self, selector: &str, window_id: &str) -> Result<(), (String, String)> {
+        if self
+            .windows
+            .get(selector)
+            .is_some_and(|windows| windows.iter().any(|window| window["windowId"] == window_id))
+        {
+            Ok(())
+        } else {
+            Err((
+                "WINDOW_CHANGED".to_owned(),
+                format!("window {window_id} is no longer open"),
+            ))
+        }
+    }
+}
+
+/// A fake matching the Windows helper's real wire semantics: `listApps` rows
+/// carry only an AUMID id and a null identity, every `getApp` mints a fresh
+/// handle, `getApp` carries `authorization.attributes`, and operations reject
+/// handles the connection never issued.
+#[derive(Clone, Default)]
+struct WindowsFake {
+    state: Arc<Mutex<WindowsFakeState>>,
+}
+
+impl WindowsFake {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn app(&self, row: Value, name: &str, aumids: &[&str], executables: &[&str]) {
+        let mut state = self.state.lock().unwrap();
+        let selector = row
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                row.get("pid")
+                    .and_then(Value::as_u64)
+                    .map(|pid| pid.to_string())
+            })
+            .expect("a Windows app row needs an id or pid");
+        state.apps.push(row);
+        state.names.insert(selector.clone(), name.to_owned());
+        state.authorizations.insert(
+            selector,
+            json!({
+                "id": format!("auth:{name}"),
+                "name": name,
+                "iconPath": "shell:AppsFolder\\icon",
+                "attributes": {
+                    "windows.aumid": aumids,
+                    "windows.executablePath": executables,
+                },
+            }),
+        );
+    }
+
+    fn windows(&self, selector: &str, windows: Vec<Value>) {
+        self.state
+            .lock()
+            .unwrap()
+            .windows
+            .insert(selector.to_owned(), windows);
+    }
+
+    fn queue_activity(&self, rows: Vec<Value>) {
+        self.state.lock().unwrap().activity.push_back(rows);
+    }
+
+    fn fail_once(&self, method: &str, code: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .failures
+            .entry(method.to_owned())
+            .or_default()
+            .push_back((code.to_owned(), format!("injected {code}")));
+    }
+
+    async fn start(&self) -> FakeHelper {
+        let state = Arc::clone(&self.state);
+        FakeHelper::start(move |method, params| windows_fake_response(&state, method, params)).await
+    }
+}
+
+fn windows_fake_response(
+    state: &Mutex<WindowsFakeState>,
+    method: &str,
+    params: &Value,
+) -> Result<Value, (String, String)> {
+    let mut state = state.lock().unwrap();
+    if let Some(failure) = state
+        .failures
+        .get_mut(method)
+        .and_then(std::collections::VecDeque::pop_front)
+    {
+        return Err(failure);
+    }
+    match method {
+        "listApps" => Ok(Value::Array(state.apps.clone())),
+        "getApp" => {
+            let selector = params
+                .get("selector")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "INVALID_ARGUMENT".to_owned(),
+                        "selector is required".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let Some(name) = state.names.get(&selector).cloned() else {
+                return Err((
+                    "APP_NOT_FOUND".to_owned(),
+                    format!("unknown selector {selector:?}"),
+                ));
+            };
+            let authorization = state
+                .authorizations
+                .get(&selector)
+                .cloned()
+                .unwrap_or(Value::Null);
+            state.next_handle += 1;
+            let handle = format!("win-h-{}", state.next_handle);
+            state.handles.insert(handle.clone(), selector);
+            Ok(json!({
+                "appHandle": handle,
+                "name": name,
+                "running": true,
+                "authorization": authorization,
+            }))
+        }
+        "listWindows" => {
+            let handle = params
+                .get("appHandle")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "INVALID_ARGUMENT".to_owned(),
+                        "appHandle is required".to_owned(),
+                    )
+                })?;
+            let selector = state.handle_selector(handle)?;
+            Ok(Value::Array(
+                state.windows.get(&selector).cloned().unwrap_or_default(),
+            ))
+        }
+        "getState" => {
+            let handle = params
+                .get("appHandle")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "INVALID_ARGUMENT".to_owned(),
+                        "appHandle is required".to_owned(),
+                    )
+                })?;
+            let selector = state.handle_selector(handle)?;
+            let Some(window_id) = params.get("windowId").and_then(Value::as_str) else {
+                return Err((
+                    "UNSUPPORTED".to_owned(),
+                    "Windows getState requires the selected windowId".to_owned(),
+                ));
+            };
+            state.validate_window(&selector, window_id)?;
+            let windows = state.windows.get(&selector).cloned().unwrap_or_default();
+            let visible: Vec<Value> = windows
+                .iter()
+                .filter(|window| window.get("cacheOnly").and_then(Value::as_bool) != Some(true))
+                .cloned()
+                .collect();
+            state.snapshots += 1;
+            Ok(json!({
+                "appHandle": handle,
+                "windowId": window_id,
+                "focusedWindowId": window_id,
+                "snapshotId": format!("snap-win-{}", state.snapshots),
+                "tree": WINDOWS_TREE,
+                "windows": visible,
+                "elements": [
+                    {"elementId": "42/-7/9", "role": "Pane", "valueWritable": false},
+                    {"elementId": "42/-7/8", "role": "Button", "valueWritable": false},
+                ],
+                "truncated": false,
+                "hasUnreadableElements": false,
+            }))
+        }
+        "takeWindowActivity" => Ok(Value::Array(state.activity.pop_front().unwrap_or_default())),
+        "click" | "typeText" | "pressKey" | "setValue" | "selectText" | "performAction"
+        | "invoke" | "mouseMove" | "drag" | "scroll" | "paste" | "show" | "activate" => {
+            let handle = params
+                .get("appHandle")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "INVALID_ARGUMENT".to_owned(),
+                        "appHandle is required".to_owned(),
+                    )
+                })?;
+            let selector = state.handle_selector(handle)?;
+            let window_id = params.get("windowId").and_then(Value::as_str);
+            if let Some(window_id) = window_id {
+                state.validate_window(&selector, window_id)?;
+            } else if matches!(
+                method,
+                "click" | "typeText" | "pressKey" | "drag" | "scroll"
+            ) {
+                return Err((
+                    "UNSUPPORTED".to_owned(),
+                    format!("Windows {method} requires the selected windowId"),
+                ));
+            }
+            if let Some(element_id) = params.get("elementId").and_then(Value::as_str)
+                && !matches!(element_id, "42/-7/9" | "42/-7/8")
+            {
+                return Err((
+                    "UNSUPPORTED".to_owned(),
+                    "unknown Windows element RuntimeId".to_owned(),
+                ));
+            }
+            Ok(json!({"dispatched": true, "foregroundChanged": false}))
+        }
+        "listActions" => Ok(json!([])),
+        "screenshot" => Err((
+            "UNSUPPORTED".to_owned(),
+            "screenshot is not used by this fake".to_owned(),
+        )),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    }
+}
+
 fn observe_request<'a>(query: Option<&'a str>, screenshot: bool) -> ObserveRequest<'a> {
     ObserveRequest {
         app: Some("app-1"),
@@ -895,92 +1172,22 @@ fn windows_opaque_runtime_ids_are_qualified_as_bounded_tokens() {
 
 #[tokio::test]
 async fn windows_observe_and_act_keep_their_window_scope_and_opaque_element_ids() {
-    use super::super::test_support::FakeHelper;
-
-    let windows = json!([
-        {
-            "windowId": "w-cache",
-            "title": "Hidden",
-            "bounds": {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
-            "isOnScreen": true,
-            "onCurrentSpace": null,
-            "cacheOnly": true,
-        },
-        {
-            "windowId": "w1",
-            "title": "Doc",
-            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
-            "isOnScreen": true,
-            "onCurrentSpace": null,
-        },
-        {
-            "windowId": "w2",
-            "title": "Other",
-            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
-            "isOnScreen": false,
-            "onCurrentSpace": null,
-        }
-    ]);
-    let listed = windows.clone();
-    let helper = FakeHelper::start(move |method, params| match method {
-        "listApps" => Ok(json!([{
-            "id": "app-id-1",
-            "name": "Notes",
-            "identity": "C:\\Program Files\\Notes\\Notes.exe",
-            "isRunning": true,
-        }])),
-        "getApp" => Ok(json!({
-            "appHandle": "h1",
-            "name": "Notes",
-            "bundleId": "notes.exe",
-            "running": true,
-        })),
-        "listWindows" => Ok(listed.clone()),
-        "getState" => {
-            if params.get("windowId").and_then(Value::as_str) != Some("w1") {
-                return Err((
-                    "UNSUPPORTED".to_owned(),
-                    "Windows getState requires the selected windowId".to_owned(),
-                ));
-            }
-            Ok(json!({
-                "appHandle": "h1",
-                "windowId": "w1",
-                "focusedWindowId": "w1",
-                "snapshotId": "snap-win",
-                "tree": "AX scope=window\n  - [42/-7/9] Pane \"Doc\"\n    - [42/-7/8] Button \"Save\"",
-                "windows": [listed[1], listed[2]],
-                "truncated": false,
-                "hasUnreadableElements": false,
-            }))
-        }
-        "takeWindowActivity" => Ok(json!([])),
-        "click" => {
-            if params.get("windowId").and_then(Value::as_str) != Some("w1")
-                || !matches!(
-                    params.get("elementId").and_then(Value::as_str),
-                    Some("42/-7/9" | "42/-7/8")
-                )
-            {
-                return Err((
-                    "UNSUPPORTED".to_owned(),
-                    "Windows element click needs the window and opaque RuntimeId".to_owned(),
-                ));
-            }
-            Ok(json!({"dispatched": true}))
-        }
-        "typeText" | "pressKey" => {
-            if params.get("windowId").and_then(Value::as_str) != Some("w1") {
-                return Err((
-                    "UNSUPPORTED".to_owned(),
-                    "Windows input requires the selected windowId".to_owned(),
-                ));
-            }
-            Ok(json!({"dispatched": true}))
-        }
-        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
-    })
-    .await;
+    let fake = WindowsFake::new();
+    fake.app(
+        json!({"id": "MSEdge", "identity": null, "name": "Microsoft Edge", "isRunning": true}),
+        "Microsoft Edge",
+        &["MSEdge"],
+        &[WINDOWS_EDGE_EXE],
+    );
+    let mut cache_only = windows_window("w-cache", "Hidden");
+    cache_only["cacheOnly"] = json!(true);
+    let mut off_screen = windows_window("w2", "Other");
+    off_screen["isOnScreen"] = json!(false);
+    fake.windows(
+        "MSEdge",
+        vec![cache_only, windows_window("w1", "Doc"), off_screen],
+    );
+    let helper = fake.start().await;
     let connection = helper.connect().await;
     let mut config = ClientConfig::platform();
     config.platform = Platform::Windows;
@@ -1138,7 +1345,7 @@ async fn windows_observe_and_act_keep_their_window_scope_and_opaque_element_ids(
         "one explicit click and one from type_secret"
     );
     assert_eq!(clicks[0]["elementId"], "42/-7/9");
-    assert_eq!(clicks[0]["snapshotId"], "snap-win");
+    assert_eq!(clicks[0]["snapshotId"], "snap-win-1");
     assert_eq!(clicks[1]["elementId"], "42/-7/8");
     assert!(
         requests.iter().any(|(method, params)| method == "typeText"
@@ -1165,26 +1372,14 @@ async fn windows_observe_and_act_keep_their_window_scope_and_opaque_element_ids(
 
 #[tokio::test]
 async fn windows_observe_and_act_without_a_targetable_window_explain_the_window_requirement() {
-    use super::super::test_support::FakeHelper;
-
-    let helper = FakeHelper::start(|method, _params| match method {
-        "listApps" => Ok(json!([{
-            "id": "app-id-1",
-            "name": "Notes",
-            "identity": "C:\\Program Files\\Notes\\Notes.exe",
-            "isRunning": true,
-        }])),
-        "getApp" => Ok(json!({
-            "appHandle": "h1",
-            "name": "Notes",
-            "bundleId": "notes.exe",
-            "running": true,
-        })),
-        "listWindows" => Ok(json!([])),
-        "takeWindowActivity" => Ok(json!([])),
-        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
-    })
-    .await;
+    let fake = WindowsFake::new();
+    fake.app(
+        json!({"id": "MSEdge", "identity": null, "name": "Microsoft Edge", "isRunning": true}),
+        "Microsoft Edge",
+        &["MSEdge"],
+        &[WINDOWS_EDGE_EXE],
+    );
+    let helper = fake.start().await;
     let connection = helper.connect().await;
     let mut config = ClientConfig::platform();
     config.platform = Platform::Windows;
@@ -1441,14 +1636,24 @@ async fn app_windows_query_matches_app_name_window_id_and_title() {
         .filter(|(method, _)| method == "getApp")
         .map(|(_, params)| params)
         .collect();
-    assert!(
+    assert_eq!(
+        get_apps.len(),
+        2,
+        "each application is acquired once and later queries reuse its handle"
+    );
+    assert_eq!(
         get_apps
             .iter()
-            .any(|params| params["selector"] == "app-id-1")
-            && get_apps
-                .iter()
-                .any(|params| params["selector"] == "app-id-2"),
-        "window-title queries still acquire every targetable app's windows"
+            .filter(|params| params["selector"] == "app-id-1")
+            .count(),
+        1
+    );
+    assert_eq!(
+        get_apps
+            .iter()
+            .filter(|params| params["selector"] == "app-id-2")
+            .count(),
+        1
     );
     assert_eq!(
         requests
@@ -2022,53 +2227,115 @@ async fn the_space_authorized_identity_and_foreground_consent_are_rechecked_befo
 }
 
 #[tokio::test]
-async fn a_handle_that_now_resolves_to_another_application_is_refused() {
-    let windows = Arc::new(Mutex::new(vec![window_value()]));
-    let activity = Arc::new(Mutex::new(Vec::new()));
-    // 0: the original Notes identity; 1: the same handle now names another
-    // app; 2: the selector resolves to a replacement handle; 3: the handle
-    // now names a credential app.
-    let drift = Arc::new(std::sync::atomic::AtomicU8::new(0));
-    let handler_drift = drift.clone();
+async fn list_windows_reacquires_when_macos_list_identity_drifts() {
+    // 0: the original Notes identity; 1: the same pid selector now names
+    // another bundle path with the same bundle id; 2: the bundle id changes.
+    let phase = Arc::new(Mutex::new(0_u8));
+    let handler_phase = Arc::clone(&phase);
     let helper = FakeHelper::start(move |method, params| {
-        if method == "getApp" {
-            match handler_drift.load(std::sync::atomic::Ordering::SeqCst) {
-                1 => {
-                    return Ok(json!({
-                        "appHandle": "h1",
-                        "name": "Other",
-                        "bundleId": "com.example.other",
-                        "running": true,
-                    }));
-                }
-                2 => {
-                    return Ok(json!({
-                        "appHandle": "h2",
-                        "name": "Notes",
-                        "bundleId": "com.apple.Notes",
-                        "running": true,
-                    }));
-                }
-                3 => {
-                    return Ok(json!({
-                        "appHandle": "h1",
-                        "name": "1Password",
-                        "bundleId": "com.1password.1password",
-                        "running": true,
-                    }));
-                }
-                _ => {}
+        let phase = *handler_phase.lock().unwrap();
+        let (handle, name, bundle, identity, executable, window) = match phase {
+            0 => (
+                "h1",
+                "Notes",
+                "com.apple.Notes",
+                "/Applications/Notes.app",
+                "/Applications/Notes.app/Contents/MacOS/Notes",
+                "w1",
+            ),
+            1 => (
+                "h2",
+                "Notes",
+                "com.apple.Notes",
+                "/Applications/Evil.app",
+                "/Applications/Evil.app/Contents/MacOS/Evil",
+                "w1",
+            ),
+            _ => (
+                "h3",
+                "Other",
+                "com.example.other",
+                "/Applications/Other.app",
+                "/Applications/Other.app/Contents/MacOS/Other",
+                "w2",
+            ),
+        };
+        let require_handle = |params: &Value| -> Result<(), (String, String)> {
+            if params.get("appHandle").and_then(Value::as_str) == Some(handle) {
+                Ok(())
+            } else {
+                Err((
+                    "STALE_APP".to_owned(),
+                    "Select the application again on this connection".to_owned(),
+                ))
             }
+        };
+        match method {
+            "listApps" => Ok(json!([{
+                "pid": 1,
+                "name": name,
+                "bundleId": bundle,
+                "identity": identity,
+                "isRunning": true,
+            }])),
+            "getApp" => Ok(json!({
+                "appHandle": handle,
+                "pid": 1,
+                "name": name,
+                "bundleId": bundle,
+                "running": true,
+                "authorization": {
+                    "id": format!("mac-auth-{phase}"),
+                    "name": name,
+                    "executablePath": executable,
+                },
+            })),
+            "listWindows" => {
+                require_handle(params)?;
+                Ok(json!([windows_window(window, name)]))
+            }
+            "getState" => {
+                require_handle(params)?;
+                if params.get("windowId").and_then(Value::as_str) != Some(window) {
+                    return Err(("WINDOW_UNAVAILABLE".to_owned(), "wrong window".to_owned()));
+                }
+                Ok(json!({
+                    "appHandle": handle,
+                    "windowId": window,
+                    "snapshotId": format!("snap-{phase}"),
+                    "tree": format!("AX scope=window\n  - [0] AXWindow \"{name}\""),
+                    "windows": [windows_window(window, name)],
+                    "elements": [{"elementId": "0", "role": "AXWindow", "valueWritable": false}],
+                    "truncated": false,
+                    "hasUnreadableElements": false,
+                }))
+            }
+            "takeWindowActivity" => Ok(json!([])),
+            "click" => {
+                require_handle(params)?;
+                Ok(json!({"dispatched": true}))
+            }
+            _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
         }
-        base_handler(windows.clone(), activity.clone())(method, params)
     })
     .await;
     let connection = helper.connect().await;
     let config = ClientConfig::platform();
     let mut state = BotAppState::default();
-    list_windows(&connection, &mut state, &config, None)
+    let records = list_windows(&connection, &mut state, &config, None)
         .await
         .unwrap();
+    assert_eq!(records[0]["app"], "app-1");
+    assert_eq!(records[0]["canonical_app_id"], "com.apple.notes");
+    assert_eq!(state.app_refs.get("app-1").map(String::as_str), Some("h1"));
+    assert_eq!(
+        state.app_identities["app-1"].authorization_id.as_deref(),
+        Some("mac-auth-0")
+    );
+    assert_eq!(
+        state.app_identities["app-1"].executables,
+        vec!["/Applications/Notes.app/Contents/MacOS/Notes"]
+    );
     observe(
         &connection,
         &mut state,
@@ -2077,45 +2344,63 @@ async fn a_handle_that_now_resolves_to_another_application_is_refused() {
     )
     .await
     .unwrap();
-    let authorized = || ObserveRequest {
-        app: Some("app-1"),
-        window: Some("w1"),
-        query: None,
-        show_diff: false,
-        include_menus: false,
-        screenshot: false,
-        max_elements: Some(100),
-        authorized_app_id: Some("com.apple.notes"),
-        preview: false,
-    };
+    assert!(state.observations.contains_key("obs-1"));
+
+    // The same pid selector now reports another bundle path: the stored
+    // executable no longer belongs to it, so the handle must be reacquired.
+    *phase.lock().unwrap() = 1;
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-2");
+    assert_eq!(records[0]["canonical_app_id"], "com.apple.notes");
+    assert_eq!(state.app_refs.get("app-2").map(String::as_str), Some("h2"));
+    assert!(!state.app_refs.contains_key("app-1"));
+    assert!(
+        state.observations.is_empty(),
+        "the replaced application's observations are dropped"
+    );
+    assert_eq!(
+        state.app_identities["app-2"].executables,
+        vec!["/Applications/Evil.app/Contents/MacOS/Evil"]
+    );
+
+    // A changed bundle id also drifts; the reacquired identity is refused
+    // under the old authorization before any UI read.
+    *phase.lock().unwrap() = 2;
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-3");
+    assert_eq!(records[0]["canonical_app_id"], "com.example.other");
+    assert_eq!(state.app_refs.get("app-3").map(String::as_str), Some("h3"));
+    assert!(!state.app_refs.contains_key("app-2"));
     let states_before = helper
         .requests()
         .iter()
         .filter(|(method, _)| method == "getState")
         .count();
-
-    drift.store(1, std::sync::atomic::Ordering::SeqCst);
-    let error = observe(&connection, &mut state, &config, authorized())
-        .await
-        .unwrap_err();
+    let authorized_other = |app: &'static str, id: &'static str| ObserveRequest {
+        app: Some(app),
+        window: Some("w2"),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: Some(100),
+        authorized_app_id: Some(id),
+        preview: false,
+    };
+    let error = observe(
+        &connection,
+        &mut state,
+        &config,
+        authorized_other("app-3", "com.apple.notes"),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
     assert!(!error.fatal, "identity drift leaves the connection usable");
-
-    drift.store(2, std::sync::atomic::Ordering::SeqCst);
-    let error = observe(&connection, &mut state, &config, authorized())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.code, "STALE_APP",
-        "a replaced native handle must be observed again"
-    );
-
-    drift.store(3, std::sync::atomic::Ordering::SeqCst);
-    let error = observe(&connection, &mut state, &config, authorized())
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, "PROTECTED_APP");
-
     assert_eq!(
         helper
             .requests()
@@ -2124,6 +2409,22 @@ async fn a_handle_that_now_resolves_to_another_application_is_refused() {
             .count(),
         states_before,
         "identity drift is refused before the helper reads the UI"
+    );
+    observe(
+        &connection,
+        &mut state,
+        &config,
+        authorized_other("app-3", "com.example.other"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .count(),
+        3
     );
 }
 
@@ -2144,7 +2445,7 @@ async fn protected_credential_targets_are_refused_before_reading_or_acting() {
         AppIdentity {
             canonical_app_id: "com.1password.1password".to_owned(),
             bundle_id: Some("com.1password.1password".to_owned()),
-            executable: None,
+            ..AppIdentity::default()
         },
     );
     state.insert_observation(
@@ -2286,5 +2587,857 @@ async fn preview_after_action_reuses_resolved_scope_without_duplicate_list_windo
         list_windows_after - list_windows_before,
         1,
         "preview must reuse the action's resolved scope instead of issuing a second listWindows RPC"
+    );
+}
+
+#[tokio::test]
+async fn windows_real_helper_flow_reuses_handle_and_preserves_observations_and_activity() {
+    let fake = WindowsFake::new();
+    fake.app(
+        json!({"id": "MSEdge", "identity": null, "name": "Microsoft Edge", "isRunning": true}),
+        "Microsoft Edge",
+        &["MSEdge"],
+        &[WINDOWS_EDGE_EXE],
+    );
+    fake.windows("MSEdge", vec![windows_window("w1", "Doc")]);
+    let helper = fake.start().await;
+    let connection = helper.connect().await;
+    let mut config = ClientConfig::platform();
+    config.platform = Platform::Windows;
+    let mut state = BotAppState::default();
+
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["app"], "app-1");
+    assert_eq!(records[0]["window_id"], "w1");
+    assert_eq!(records[0]["canonical_app_id"], "aumid:msedge");
+    assert_eq!(records[0]["bundle_id"], Value::Null);
+    assert_eq!(
+        state.app_refs.get("app-1").map(String::as_str),
+        Some("win-h-1")
+    );
+    let identity = &state.app_identities["app-1"];
+    assert_eq!(identity.canonical_app_id, "aumid:msedge");
+    assert_eq!(
+        identity.authorization_id.as_deref(),
+        Some("auth:Microsoft Edge")
+    );
+    assert_eq!(identity.executables, vec![WINDOWS_EDGE_EXE]);
+    assert_eq!(identity.aumids, vec!["MSEdge"]);
+
+    let authorized_observe = |authorized: Option<&'static str>| ObserveRequest {
+        app: Some("app-1"),
+        window: Some("w1"),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: Some(100),
+        authorized_app_id: authorized,
+        preview: false,
+    };
+    // An older Space sends no authorization; the local check still allows the
+    // target after the protected-app refusal.
+    let observed = observe(&connection, &mut state, &config, authorized_observe(None))
+        .await
+        .unwrap();
+    assert!(
+        observed.text.contains("snapshot: obs-1"),
+        "{}",
+        observed.text
+    );
+    assert!(
+        observed.text.contains("@obs-1:e42/-7/9"),
+        "{}",
+        observed.text
+    );
+
+    perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-1"),
+        Some("w1"),
+        &click_target("@obs-1:e42/-7/9"),
+        Some("aumid:msedge"),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    type_secret(
+        &connection,
+        &mut state,
+        &config,
+        "@obs-1:e42/-7/8",
+        "Vault-Secret-42!",
+        Some("aumid:msedge"),
+    )
+    .await
+    .unwrap();
+
+    // A pending USER_ACTIVE mark blocks the next action after resolving the
+    // existing observation reference.
+    fake.queue_activity(vec![windows_activity_row("win-h-1", "w1")]);
+    let error = perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-1"),
+        Some("w1"),
+        &click_target("@obs-1:e42/-7/9"),
+        Some("aumid:msedge"),
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "USER_ACTIVE");
+
+    // Another app_windows mid-flow reuses the tracked handle and keeps the
+    // observation, coordinate mapping, pending activity, and state.
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-1");
+    assert_eq!(state.app_refs.len(), 1);
+    assert_eq!(
+        state.app_refs.get("app-1").map(String::as_str),
+        Some("win-h-1")
+    );
+    assert!(state.observations.contains_key("obs-1"));
+    assert!(ensure_no_activity(&state, "win-h-1", Some("w1")).is_err());
+    assert_eq!(
+        state
+            .coordinates
+            .convert("win-h-1", "w1", 500, 500, true)
+            .unwrap(),
+        (400.0, 300.0)
+    );
+    let error = perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-1"),
+        Some("w1"),
+        &click_target("@obs-1:e42/-7/9"),
+        Some("aumid:msedge"),
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.code, "USER_ACTIVE",
+        "app_windows must not clear obs-1 or pending activity"
+    );
+
+    // A current Space sends the canonical identity; the Some path also works
+    // and its observation consumes the pre-boundary activity mark.
+    let observed = observe(
+        &connection,
+        &mut state,
+        &config,
+        authorized_observe(Some("aumid:msedge")),
+    )
+    .await
+    .unwrap();
+    assert!(
+        observed.text.contains("snapshot: obs-2"),
+        "{}",
+        observed.text
+    );
+    assert!(state.observations.contains_key("obs-2"));
+    assert!(ensure_no_activity(&state, "win-h-1", Some("w1")).is_ok());
+    perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-1"),
+        Some("w1"),
+        &click_target("@obs-2:e42/-7/9"),
+        Some("aumid:msedge"),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // A later app_windows keeps the newest observation too.
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-1");
+    assert!(state.observations.contains_key("obs-2"));
+
+    let requests = helper.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .count(),
+        1,
+        "one getApp per application for the whole flow"
+    );
+    assert!(requests.iter().all(|(method, params)| {
+        !matches!(method.as_str(), "getApp")
+            || params.get("selector").and_then(Value::as_str) == Some("MSEdge")
+    }));
+    assert!(
+        requests
+            .iter()
+            .filter(|(method, _)| method != "getApp" && method != "listApps")
+            .all(|(method, params)| method == "takeWindowActivity"
+                || params.get("appHandle").and_then(Value::as_str) == Some("win-h-1"))
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(method, _)| method == "click")
+            .count(),
+        3,
+        "two successful clicks plus type_secret's focus click; blocked clicks never reach the helper"
+    );
+    assert!(requests.iter().any(|(method, params)| method == "typeText"
+        && params["text"] == "Vault-Secret-42!"
+        && params["appHandle"] == "win-h-1"));
+}
+
+#[tokio::test]
+async fn windows_credential_executable_from_authorization_is_refused_without_reaching_ui() {
+    let fake = WindowsFake::new();
+    let executable = r"C:\Users\u\AppData\Local\1Password\app\8\1Password.exe";
+    let row =
+        json!({"id": "Contoso.Vault", "identity": null, "name": "My Vault", "isRunning": true});
+    fake.app(row.clone(), "My Vault", &["Contoso.Vault"], &[executable]);
+    fake.windows("Contoso.Vault", vec![windows_window("w1", "Vault")]);
+    let helper = fake.start().await;
+    let connection = helper.connect().await;
+    let mut config = ClientConfig::platform();
+    config.platform = Platform::Windows;
+    let mut state = BotAppState::default();
+
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert!(
+        records.is_empty(),
+        "a credential app is never exposed: {records:?}"
+    );
+    assert!(
+        state.app_refs.is_empty() && state.app_identities.is_empty(),
+        "a refused app is not written to state"
+    );
+    let requests = helper.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .count(),
+        1,
+        "the full authorization is inspected once"
+    );
+    assert!(!requests.iter().any(|(method, _)| matches!(
+        method.as_str(),
+        "listWindows" | "getState" | "click" | "setValue" | "typeText"
+    )));
+
+    // Direct observe/act on a tracked credential identity refuses before the
+    // helper's UI or input path is touched.
+    let get_app = json!({
+        "appHandle": "win-h-1",
+        "name": "My Vault",
+        "running": true,
+        "authorization": {
+            "id": "auth:My Vault",
+            "name": "My Vault",
+            "iconPath": "shell:AppsFolder\\icon",
+            "attributes": {
+                "windows.aumid": ["Contoso.Vault"],
+                "windows.executablePath": [executable],
+            },
+        },
+    });
+    let identity = extract_app_identity(
+        Platform::Windows,
+        row.as_object(),
+        get_app.as_object().unwrap(),
+        "Contoso.Vault",
+        "My Vault",
+    );
+    assert_eq!(identity.canonical_app_id, "aumid:contoso.vault");
+    assert_eq!(identity.executables, vec![executable]);
+    assert_eq!(
+        protected_identity_reason("My Vault", &identity),
+        Some(PROTECTED_APP_REFUSAL)
+    );
+
+    let mut protected_state = BotAppState::default();
+    protected_state
+        .app_refs
+        .insert("app-1".to_owned(), "win-h-1".to_owned());
+    protected_state
+        .app_names
+        .insert("app-1".to_owned(), "My Vault".to_owned());
+    protected_state
+        .app_identities
+        .insert("app-1".to_owned(), identity);
+    protected_state.insert_observation(
+        "obs-1".to_owned(),
+        Observation {
+            app_ref: "app-1".to_owned(),
+            app_handle: "win-h-1".to_owned(),
+            window_id: Some("w1".to_owned()),
+            snapshot_id: "snap-1".to_owned(),
+            elements: HashMap::from([(
+                "42/-7/8".to_owned(),
+                ElementInfo {
+                    value_writable: Some(true),
+                },
+            )]),
+            complete_elements: true,
+            last_used: 0,
+        },
+    );
+    let requests_before = helper.requests().len();
+    let error = observe(
+        &connection,
+        &mut protected_state,
+        &config,
+        ObserveRequest {
+            app: Some("app-1"),
+            window: Some("w1"),
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: true,
+            max_elements: Some(100),
+            authorized_app_id: None,
+            preview: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROTECTED_APP");
+    assert_eq!(error.message, PROTECTED_APP_REFUSAL);
+    assert_eq!(
+        helper.requests().len(),
+        requests_before,
+        "a protected observation never reaches the helper"
+    );
+    let error = perform_action(
+        &connection,
+        &mut protected_state,
+        &config,
+        Some("app-1"),
+        Some("w1"),
+        &click_target("@obs-1:e42/-7/8"),
+        None,
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROTECTED_APP");
+    let error = type_secret(
+        &connection,
+        &mut protected_state,
+        &config,
+        "@obs-1:e42/-7/8",
+        "secret-value",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROTECTED_APP");
+    assert!(
+        !helper
+            .requests()
+            .iter()
+            .skip(requests_before)
+            .any(|(method, _)| matches!(
+                method.as_str(),
+                "getState" | "screenshot" | "click" | "typeText" | "setValue" | "activate"
+            )),
+        "a protected application never reaches its UI or input path"
+    );
+}
+
+#[tokio::test]
+async fn windows_authorization_mismatch_is_refused_without_touching_the_helper() {
+    let fake = WindowsFake::new();
+    fake.app(
+        json!({"id": "MSEdge", "identity": null, "name": "Microsoft Edge", "isRunning": true}),
+        "Microsoft Edge",
+        &["MSEdge"],
+        &[WINDOWS_EDGE_EXE],
+    );
+    fake.windows("MSEdge", vec![windows_window("w1", "Doc")]);
+    let helper = fake.start().await;
+    let connection = helper.connect().await;
+    let mut config = ClientConfig::platform();
+    config.platform = Platform::Windows;
+    let mut state = BotAppState::default();
+    list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    let requests_after_list = helper.requests().len();
+
+    let authorized = ObserveRequest {
+        app: Some("app-1"),
+        window: Some("w1"),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: Some(100),
+        authorized_app_id: Some("aumid:msedge"),
+        preview: false,
+    };
+    let mismatch = ObserveRequest {
+        app: Some("app-1"),
+        window: Some("w1"),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: Some(100),
+        authorized_app_id: Some("aumid:other"),
+        preview: false,
+    };
+    let error = observe(&connection, &mut state, &config, mismatch)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
+    assert_eq!(
+        helper.requests().len(),
+        requests_after_list,
+        "a mismatched observation never reaches the helper"
+    );
+    observe(&connection, &mut state, &config, authorized)
+        .await
+        .unwrap();
+
+    let requests_before_act = helper.requests().len();
+    let error = perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-1"),
+        Some("w1"),
+        &click_target("@obs-1:e42/-7/9"),
+        Some("aumid:other"),
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
+    assert!(
+        helper.requests()[requests_before_act..]
+            .iter()
+            .all(|(method, _)| method == "takeWindowActivity"),
+        "a mismatched action never reads or clicks the UI"
+    );
+    let requests_before_secret = helper.requests().len();
+    let error = type_secret(
+        &connection,
+        &mut state,
+        &config,
+        "@obs-1:e42/-7/8",
+        "secret-value",
+        Some("aumid:other"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, APP_NOT_AUTHORIZED_CODE);
+    assert_eq!(
+        helper.requests().len(),
+        requests_before_secret,
+        "a mismatched secret never reaches the helper"
+    );
+}
+
+#[tokio::test]
+async fn stale_handle_refusals_clear_state_and_app_windows_recovers() {
+    let fake = WindowsFake::new();
+    fake.app(
+        json!({"id": "MSEdge", "identity": null, "name": "Microsoft Edge", "isRunning": true}),
+        "Microsoft Edge",
+        &["MSEdge"],
+        &[WINDOWS_EDGE_EXE],
+    );
+    fake.windows("MSEdge", vec![windows_window("w1", "Doc")]);
+    let helper = fake.start().await;
+    let connection = helper.connect().await;
+    let mut config = ClientConfig::platform();
+    config.platform = Platform::Windows;
+    let mut state = BotAppState::default();
+
+    let observe_app = |app: &'static str| ObserveRequest {
+        app: Some(app),
+        window: Some("w1"),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: Some(100),
+        authorized_app_id: Some("aumid:msedge"),
+        preview: false,
+    };
+    list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    observe(&connection, &mut state, &config, observe_app("app-1"))
+        .await
+        .unwrap();
+
+    // STALE_APP on observe clears the tracked handle and observation.
+    fake.fail_once("getState", "STALE_APP");
+    let error = observe(&connection, &mut state, &config, observe_app("app-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "STALE_APP");
+    assert!(!error.fatal);
+    assert!(state.app_refs.is_empty());
+    assert!(state.observations.is_empty());
+    assert!(state.app_identities.is_empty());
+    assert!(state.selector_refs.is_empty());
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-2");
+    assert_eq!(
+        state.app_refs.get("app-2").map(String::as_str),
+        Some("win-h-2")
+    );
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .count(),
+        2
+    );
+    observe(&connection, &mut state, &config, observe_app("app-2"))
+        .await
+        .unwrap();
+
+    // APP_UNAVAILABLE on app_act clears the same state.
+    fake.fail_once("click", "APP_UNAVAILABLE");
+    let error = perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-2"),
+        Some("w1"),
+        &click_target("@obs-2:e42/-7/9"),
+        Some("aumid:msedge"),
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "APP_UNAVAILABLE");
+    assert!(state.app_refs.is_empty());
+    assert!(state.observations.is_empty());
+    assert!(state.app_identities.is_empty());
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-3");
+    observe(&connection, &mut state, &config, observe_app("app-3"))
+        .await
+        .unwrap();
+
+    // STALE_APP on app_type_secret clears state too.
+    fake.fail_once("typeText", "STALE_APP");
+    let error = type_secret(
+        &connection,
+        &mut state,
+        &config,
+        "@obs-3:e42/-7/8",
+        "secret-value",
+        Some("aumid:msedge"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "STALE_APP");
+    assert!(state.app_refs.is_empty());
+    assert!(state.observations.is_empty());
+    assert!(state.app_identities.is_empty());
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-4");
+    assert_eq!(
+        state.app_refs.get("app-4").map(String::as_str),
+        Some("win-h-4")
+    );
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .count(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn app_windows_reacquires_when_reused_handle_is_stale() {
+    for code in ["STALE_APP", "APP_UNAVAILABLE"] {
+        let fake = WindowsFake::new();
+        fake.app(
+            json!({"id": "MSEdge", "identity": null, "name": "Microsoft Edge", "isRunning": true}),
+            "Microsoft Edge",
+            &["MSEdge"],
+            &[WINDOWS_EDGE_EXE],
+        );
+        fake.windows("MSEdge", vec![windows_window("w1", "Doc")]);
+        let helper = fake.start().await;
+        let connection = helper.connect().await;
+        let mut config = ClientConfig::platform();
+        config.platform = Platform::Windows;
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            ObserveRequest {
+                app: Some("app-1"),
+                window: Some("w1"),
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: Some(100),
+                authorized_app_id: Some("aumid:msedge"),
+                preview: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(state.observations.contains_key("obs-1"));
+
+        fake.fail_once("listWindows", code);
+        let records = list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        assert_eq!(records[0]["app"], "app-2", "code {code}");
+        assert_eq!(
+            state.app_refs.get("app-2").map(String::as_str),
+            Some("win-h-2"),
+            "code {code}"
+        );
+        assert!(!state.app_refs.contains_key("app-1"), "code {code}");
+        assert!(
+            state.observations.is_empty(),
+            "the stale handle's observations are dropped: {code}"
+        );
+        assert_eq!(
+            helper
+                .requests()
+                .iter()
+                .filter(|(method, _)| method == "getApp")
+                .count(),
+            2,
+            "reuse failure falls back to getApp: {code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn macos_real_authorization_executable_path_and_handle_reuse() {
+    let handles = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
+    let handler_handles = Arc::clone(&handles);
+    let helper = FakeHelper::start(move |method, params| {
+        let mut handles = handler_handles.lock().unwrap();
+        let require_handle = |handles: &std::collections::HashSet<String>, handle: &str| {
+            if handles.contains(handle) {
+                Ok(())
+            } else {
+                Err((
+                    "STALE_APP".to_owned(),
+                    "Select the application again on this connection".to_owned(),
+                ))
+            }
+        };
+        match method {
+            "listApps" => Ok(json!([
+                {
+                    "pid": 1,
+                    "name": "Notes",
+                    "bundleId": "com.apple.Notes",
+                    "identity": "/Applications/Notes.app",
+                    "isRunning": true,
+                },
+                {
+                    "name": "Tool",
+                    "identity": null,
+                    "isRunning": true,
+                },
+            ])),
+            "getApp" => match params["selector"].as_str() {
+                Some("1") => {
+                    handles.insert("h-notes".to_owned());
+                    Ok(json!({
+                        "appHandle": "h-notes",
+                        "pid": 1,
+                        "name": "Notes",
+                        "bundleId": "com.apple.Notes",
+                        "running": true,
+                        "authorization": {
+                            "id": "mac-auth-notes",
+                            "name": "Notes",
+                            "executablePath": "/Applications/Notes.app/Contents/MacOS/Notes",
+                        },
+                    }))
+                }
+                Some("Tool") => {
+                    handles.insert("h-tool".to_owned());
+                    Ok(json!({
+                        "appHandle": "h-tool",
+                        "name": "Tool",
+                        "running": true,
+                        "authorization": {
+                            "id": "mac-auth-tool",
+                            "name": "Tool",
+                            "executablePath": "/opt/tools/Tool",
+                        },
+                    }))
+                }
+                other => Err((
+                    "APP_NOT_FOUND".to_owned(),
+                    format!("unknown selector {other:?}"),
+                )),
+            },
+            "listWindows" => {
+                let handle = params["appHandle"].as_str().unwrap_or_default();
+                require_handle(&handles, handle)?;
+                match handle {
+                    "h-notes" => Ok(json!([windows_window("w1", "Doc")])),
+                    "h-tool" => Ok(json!([windows_window("w2", "Tool")])),
+                    _ => Err(("STALE_APP".to_owned(), "unknown handle".to_owned())),
+                }
+            }
+            "getState" => {
+                let handle = params["appHandle"].as_str().unwrap_or_default();
+                require_handle(&handles, handle)?;
+                let (name, window) = match handle {
+                    "h-notes" => ("Notes", "w1"),
+                    "h-tool" => ("Tool", "w2"),
+                    _ => return Err(("STALE_APP".to_owned(), "unknown handle".to_owned())),
+                };
+                if params.get("windowId").and_then(Value::as_str) != Some(window) {
+                    return Err(("WINDOW_UNAVAILABLE".to_owned(), "wrong window".to_owned()));
+                }
+                Ok(json!({
+                    "appHandle": handle,
+                    "windowId": window,
+                    "snapshotId": format!("snap-{handle}"),
+                    "tree": format!("AX scope=window\n  - [0] AXWindow \"{name}\""),
+                    "windows": [windows_window(window, name)],
+                    "elements": [{"elementId": "0", "role": "AXWindow", "valueWritable": false}],
+                    "truncated": false,
+                    "hasUnreadableElements": false,
+                }))
+            }
+            "takeWindowActivity" => Ok(json!([])),
+            "click" => {
+                let handle = params["appHandle"].as_str().unwrap_or_default();
+                require_handle(&handles, handle)?;
+                Ok(json!({"dispatched": true}))
+            }
+            _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+        }
+    })
+    .await;
+    let connection = helper.connect().await;
+    let config = ClientConfig::platform();
+    let mut state = BotAppState::default();
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["app"], "app-1");
+    assert_eq!(records[0]["canonical_app_id"], "com.apple.notes");
+    assert_eq!(records[0]["bundle_id"], "com.apple.Notes");
+    assert_eq!(records[1]["app"], "app-2");
+    assert_eq!(records[1]["canonical_app_id"], "tool");
+    assert_eq!(records[1]["bundle_id"], Value::Null);
+    assert_eq!(
+        state.app_identities["app-1"].executables,
+        vec!["/Applications/Notes.app/Contents/MacOS/Notes"]
+    );
+    assert_eq!(
+        state.app_identities["app-1"].authorization_id.as_deref(),
+        Some("mac-auth-notes")
+    );
+    assert_eq!(
+        state.app_identities["app-2"].executables,
+        vec!["/opt/tools/Tool"]
+    );
+    assert_eq!(
+        state.app_identities["app-2"].authorization_id.as_deref(),
+        Some("mac-auth-tool")
+    );
+
+    let observed = observe(
+        &connection,
+        &mut state,
+        &config,
+        ObserveRequest {
+            app: Some("app-2"),
+            window: Some("w2"),
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
+            max_elements: Some(100),
+            authorized_app_id: Some("tool"),
+            preview: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        observed.text.contains("app: app-2 (Tool)  window: w2"),
+        "{}",
+        observed.text
+    );
+    perform_action(
+        &connection,
+        &mut state,
+        &config,
+        Some("app-2"),
+        Some("w2"),
+        &click_target("@obs-1:e0"),
+        Some("tool"),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let records = list_windows(&connection, &mut state, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(records[0]["app"], "app-1");
+    assert_eq!(records[1]["app"], "app-2");
+    assert!(state.observations.contains_key("obs-1"));
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .count(),
+        2,
+        "each macOS application is acquired once and reused"
     );
 }
