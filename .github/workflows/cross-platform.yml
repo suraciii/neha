@@ -271,11 +271,50 @@ jobs:
 
       - name: Test the Windows computer runtime
         if: needs.preflight.outputs.platform == 'true'
-        run: cargo nextest run --locked -p neha-computer --lib --test it --all-features --no-tests=fail
+        run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
 
       - name: Test the Windows daemon runtime
         if: needs.preflight.outputs.platform == 'true'
-        run: cargo nextest run --locked -p neha-computer-daemon --lib --test it --all-features --no-tests=fail
+        run: cargo nextest run --locked -p neha-computer-daemon --test it --all-features --no-tests=fail
+
+      - name: Exercise the Windows platform runtime unit tests
+        if: needs.preflight.outputs.platform == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $filterset = '(package(neha-computer) & (test(/^local::(windows_fs|clixml|coding_transcript|fs|output_spill|toolchain_path|office_runtime|shell::windows_command)::/) | (test(/^local::(process_sessions|mcp)::/) & test(/windows|cmd_batch/)))) | (package(neha-computer-daemon) & (test(/^screen_backend::(windows|dsh_cua)::/) | test(/^daemon::(desktop_events|lock)::/)))'
+          $listed = Join-Path $env:RUNNER_TEMP 'windows-nextest.json'
+          cargo nextest list --locked -p neha-computer -p neha-computer-daemon --lib --all-features -E $filterset --message-format json | Out-File -Encoding utf8 $listed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          @'
+          import json
+          import sys
+          from pathlib import Path
+
+          listed = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
+          counts = {}
+          for suite in listed["rust-suites"].values():
+              matched = sum(
+                  test["filter-match"]["status"] == "matches" and not test["ignored"]
+                  for test in suite.get("testcases", {}).values()
+              )
+              if matched:
+                  counts[suite["package-name"]] = matched
+          missing = [
+              package
+              for package in ("neha-computer", "neha-computer-daemon")
+              if not counts.get(package)
+          ]
+          if missing:
+              sys.exit("no Windows unit tests matched for: " + ", ".join(missing))
+          print(
+              "matched Windows unit tests: "
+              + ", ".join(f"{package}={counts[package]}" for package in sorted(counts))
+          )
+          '@ | python - $listed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo nextest run --locked -p neha-computer -p neha-computer-daemon --lib --all-features --no-tests=fail -E $filterset
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Probe and request a frame in noninteractive Session 0
         if: needs.preflight.outputs.platform == 'true' && needs.preflight.outputs.platform_runtime == 'true'
