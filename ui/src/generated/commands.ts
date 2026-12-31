@@ -6,7 +6,7 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalApp, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
+import type { ActionStatus, ApprovalApp, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, SummonKind, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel, WindowPreviewView } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
@@ -360,7 +360,20 @@ digest_seen_at?: string | null,
  * Only the caller's own Local Computers appear. Empty omits the field,
  * so an older reader keeps decoding the answer unchanged.
  */
-computer_updates?: Array<ComputerUpdateNotice>, };
+computer_updates?: Array<ComputerUpdateNotice>,
+/**
+ * Soft summons and blocked-Task requests that wait for the caller.
+ */
+summons?: Array<SummonAttentionItem>,
+/**
+ * Blocked or failed Tasks that wait for the caller.
+ */
+task_requests?: Array<TaskRequestAttentionItem>,
+/**
+ * The caller's unmuted, undismissed T1 request count, excluding Computer
+ * updates. Absent on an older Space.
+ */
+waiting_requests?: number, };
 
 /**
  * The Automation a creation added.
@@ -5257,6 +5270,76 @@ status: RunStatus,
 runs?: Array<string>, };
 
 /**
+ * One soft summon attached to a Bot's final Message.
+ */
+export type SummonAttentionItem = {
+/**
+ * The summon identity.
+ */
+summon: string,
+/**
+ * The final Bot Message the summon is attached to.
+ */
+message: string,
+/**
+ * The Chat, Group, or Board that holds it.
+ */
+conversation: string,
+/**
+ * Whether `conversation` names a Chat, Group, or standalone Board.
+ */
+conversation_kind: AttentionConversationKind,
+/**
+ * The Thread holding the Message, when it is in a Thread.
+ */
+thread?: string | null,
+/**
+ * The Bot that asked.
+ */
+bot: string,
+/**
+ * The Run that wrote the Message.
+ */
+run: string,
+/**
+ * What the Bot asks; absent for a blocked Task without `ping_user`.
+ */
+kind?: SummonKind | null,
+/**
+ * A short reason shown in the app.
+ */
+reason: string,
+/**
+ * Explicit target Users; empty targets the blocked Task owners.
+ */
+users?: Array<string>,
+/**
+ * Tasks blocked by the same turn, merged with this summon.
+ */
+tasks?: Array<string>,
+/**
+ * The User the request primarily waits for.
+ */
+waiting_on: string,
+/**
+ * When the summon was recorded.
+ */
+created_at: string,
+/**
+ * The record position of the summon event.
+ */
+seq: string, };
+
+/**
+ * The answer of `summon_dismiss`.
+ */
+export type SummonDismissResult = {
+/**
+ * The summon or blocked Task that was dismissed.
+ */
+dismissed: string, };
+
+/**
  * What a bulk archive of one container's completed Tasks did.
  */
 export type TaskArchiveCompletedResult = {
@@ -5321,6 +5404,68 @@ state: TaskState, };
  * What a `task_promote` answered: a new Task, or the one already there.
  */
 export type TaskPromoteResult = TaskCreateResult | TaskView;
+
+/**
+ * One blocked or failed Task that waits for the caller.
+ */
+export type TaskRequestAttentionItem = {
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * The Board or Group that holds it.
+ */
+board: string,
+/**
+ * Whether `board` names a Group or standalone Board.
+ */
+conversation_kind: AttentionConversationKind,
+/**
+ * The name a reader shows for the Board or Group.
+ */
+board_name: string,
+/**
+ * The Task's Thread.
+ */
+thread: string,
+/**
+ * The Task's title, when it has one.
+ */
+title?: string | null,
+/**
+ * Whether the Task is blocked or failed.
+ */
+kind: TaskRequestKind,
+/**
+ * Its lifecycle state.
+ */
+state: TaskState,
+/**
+ * Why it is blocked or failed, when the record carries one.
+ */
+reason?: string | null,
+/**
+ * The Bot working or assigned to it, when one is known.
+ */
+bot?: string | null,
+/**
+ * The User it belongs to.
+ */
+waiting_on: string,
+/**
+ * When it entered this request state.
+ */
+created_at: string,
+/**
+ * The record position that last changed it.
+ */
+seq: string, };
+
+/**
+ * Why a Task is in the attention list.
+ */
+export type TaskRequestKind = "blocked" | "failed";
 
 /**
  * The Task a state change ended at.
@@ -5896,6 +6041,7 @@ export type CommandResultMap = {
   subagent_show: SubagentShowResult;
   subagent_stop: SubagentStopResult;
   attention_list: AttentionListResult;
+  summon_dismiss: SummonDismissResult;
   chat_suggestions: ChatSuggestionsResult;
   digest_snapshot: DigestSnapshotResult;
   digest_ack: DigestAckResult;

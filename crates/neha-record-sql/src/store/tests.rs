@@ -1141,6 +1141,30 @@ fn draft(kind: EventKind) -> EventDraft {
                 "enabled": true,
             }),
         ),
+        EventKind::SummonAdded => EventDraft::new(
+            kind,
+            Author::Bot(Id::new()),
+            serde_json::json!({
+                "summon": Id::new(),
+                "message": Id::new(),
+                "chat": Id::new(),
+                "bot": Id::new(),
+                "run": Id::new(),
+                "acting": user,
+                "kind": "decision",
+                "reason": "Pick one",
+            }),
+        )
+        .acting(user),
+        EventKind::SummonDismissed => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "summon": Id::new(),
+                "user": user,
+                "chat": Id::new(),
+            }),
+        ),
     }
 }
 

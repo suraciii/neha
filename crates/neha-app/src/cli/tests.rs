@@ -5145,6 +5145,7 @@ fn cli_exposes_every_user_facing_command_call() {
             ComputerSetUpdatePolicy { .. } => "owner-only Computer update policy lives in Settings; no CLI surface",
             DeferredWakeList(_) => "UI status bar reads pending per-Chat/Thread deferred self-wakes; no CLI surface",
             DeferredWakeCancel(_) => "UI status bar cancels a pending deferred self-wake in place; no CLI surface",
+            SummonDismiss { .. } => "Attention request dismissal is a client row action in the app; no CLI surface",
         ],
     }
 

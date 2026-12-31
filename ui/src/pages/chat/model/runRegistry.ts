@@ -23,6 +23,7 @@ export interface RunRegistry {
 
   chatOf(run: string): string | undefined;
   botOf(run: string): string | undefined;
+  originOf?(run: string): string | undefined;
   titleOf(run: string): string | undefined;
   threadOf(run: string): string | undefined;
   noteRootRun(run: string): void;
@@ -61,6 +62,7 @@ export function createRunRegistry(): RunRegistry {
   const messageThreads = new Map<string, string>();
   const messageChats = new Map<string, string>();
   const runBots = new Map<string, string>();
+  const runOrigins = new Map<string, string>();
   const runTitles = new Map<string, string>();
   const runReviewContexts = new Map<string, ApprovalReviewContext>();
   const pendingExternalPageReads = new Map<string, Set<string>>();
@@ -77,6 +79,7 @@ export function createRunRegistry(): RunRegistry {
       if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
     },
     noteRunContext: (run, origin, externalTaint) => {
+      if (typeof origin === "string") runOrigins.set(run, origin);
       const external = externalTaint === true;
       let context: ApprovalReviewContext | undefined;
       if (origin === "process_event") {
@@ -142,6 +145,7 @@ export function createRunRegistry(): RunRegistry {
 
     chatOf: (run) => runChats.get(run),
     botOf: (run) => runBots.get(run),
+    originOf: (run) => runOrigins.get(run),
     titleOf: (run) => runTitles.get(run),
     threadOf: (run) => {
       threadVersion();
@@ -203,6 +207,7 @@ export function createRunRegistry(): RunRegistry {
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
       runBots.delete(run);
+      runOrigins.delete(run);
       if (hadThread || hadRoot) bumpThreads();
     },
     forgetTitle: (run) => {
@@ -243,6 +248,7 @@ export function createRunRegistry(): RunRegistry {
           const hadRoot = rootRuns.delete(run);
           if (hadThread || hadRoot) removedThread = true;
           runBots.delete(run);
+          runOrigins.delete(run);
         }
       }
       for (const [run, conversation] of runThreadChats) {
@@ -270,6 +276,7 @@ export function createRunRegistry(): RunRegistry {
       messageThreads.clear();
       messageChats.clear();
       runBots.clear();
+      runOrigins.clear();
       runTitles.clear();
       runReviewContexts.clear();
       pendingExternalPageReads.clear();

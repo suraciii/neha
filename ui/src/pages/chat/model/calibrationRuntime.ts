@@ -400,6 +400,10 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // The Space's answer names the recent unread Board Task outcomes; an
         // older Space omits the field and the page treats it as none.
         draft.recentOutcomes = attention.recent_outcomes ?? [];
+        // Soft summons and blocked/failed Task requests join the authoritative
+        // T1 request count; older Spaces omit both lists.
+        draft.attentionSummons = attention.summons ?? [];
+        draft.attentionTaskRequests = attention.task_requests ?? [];
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

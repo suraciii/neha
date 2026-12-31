@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
 
+const { messages } = require("../src/i18n");
 const selection = require("../src/selection");
 const {
   ACTIVE_POLL_MS,
@@ -10,6 +11,7 @@ const {
   STAGGER_MS,
   backoffDelayMs,
   createSpaceMonitor,
+  formatMonitorNotification,
   parseAttentionPayload,
 } = require("../src/space-monitor");
 const createWindows = require("../src/windows");
@@ -170,6 +172,7 @@ test("parseAttentionPayload validates schema and backoffDelayMs caps at 5 minute
     ),
     {
       waitingBots: 2,
+      waitingRequests: null,
       items: [
         { id: "w1", kind: "approval", botName: "Scout", conversation: "c1", muted: false },
         { id: "w2", kind: "vault", botName: "Pilot", conversation: "c2", muted: true },
@@ -187,6 +190,102 @@ test("parseAttentionPayload validates schema and backoffDelayMs caps at 5 minute
   assert.equal(backoffDelayMs(10, ACTIVE_POLL_MS), MAX_BACKOFF_MS);
 });
 
+test("parseAttentionPayload parses waiting_requests and new request kinds, clamping invalid counts", () => {
+  const parsed = parseAttentionPayload(
+    JSON.stringify({
+      waiting_bots: 1,
+      waiting_requests: 7,
+      items: [
+        { id: "s1", kind: "summon_decision", bot_name: "Scout", conversation: "c1", muted: false },
+        { id: "s2", kind: "summon_advice", bot_name: "Scout", conversation: "c1", muted: true },
+        { id: "s3", kind: "summon_material", bot_name: "Scout", conversation: "c1", muted: false },
+        { id: "s4", kind: "summon_review", bot_name: "Scout", conversation: "c1", muted: false },
+        { id: "s5", kind: "summon", bot_name: "Scout", conversation: "c1", muted: false },
+        { id: "t1", kind: "blocked", bot_name: "Ops", conversation: "b1", muted: false },
+        { id: "t2", kind: "failed", bot_name: "Ops", conversation: "b1", muted: false },
+        { id: "", kind: "approval", bot_name: "Scout", conversation: "c1", muted: false },
+        { id: "bad-kind", kind: "future", bot_name: "Scout", conversation: "c1", muted: false },
+      ],
+    }),
+  );
+  assert.equal(parsed?.waitingBots, 1);
+  assert.equal(parsed?.waitingRequests, 7);
+  assert.deepEqual(
+    parsed?.items.map((item) => [item.id, item.kind, item.muted]),
+    [
+      ["s1", "summon_decision", false],
+      ["s2", "summon_advice", true],
+      ["s3", "summon_material", false],
+      ["s4", "summon_review", false],
+      ["s5", "summon", false],
+      ["t1", "blocked", false],
+      ["t2", "failed", false],
+    ],
+  );
+
+  const waitingRequests = (raw) => parseAttentionPayload(raw)?.waitingRequests;
+  assert.equal(
+    waitingRequests(JSON.stringify({ waiting_bots: 2, waiting_requests: -1, items: [] })),
+    0,
+  );
+  assert.equal(waitingRequests('{"waiting_bots":2,"waiting_requests":1e400,"items":[]}'), 0);
+  assert.equal(
+    waitingRequests(JSON.stringify({ waiting_bots: 2, waiting_requests: "3", items: [] })),
+    null,
+  );
+});
+
+test("formatMonitorNotification keeps legacy kinds and localizes new request kinds without content", () => {
+  const english = messages("en-US");
+  const chinese = messages("zh-CN");
+  const item = (/** @type {any} */ kind, botName = "Scout") => ({
+    id: "i1",
+    kind,
+    botName,
+    conversation: "c1",
+    muted: false,
+  });
+
+  const legacyCases = [
+    ["approval", "Scout needs your approval.", "Scout 需要你的审批。"],
+    ["question", "Scout has a question for you.", "Scout 有问题想问你。"],
+    ["vault", "Scout needs a credential.", "Scout 需要你提供凭证。"],
+    ["control_request", "Scout is waiting for you to take control.", "Scout 请求你控制屏幕。"],
+  ];
+  for (const [kind, englishBody, chineseBody] of legacyCases) {
+    assert.equal(
+      formatMonitorNotification("Space", item(kind), english, "en-US").body,
+      englishBody,
+      kind,
+    );
+    assert.equal(
+      formatMonitorNotification("Space", item(kind), chinese, "zh-CN").body,
+      chineseBody,
+      kind,
+    );
+  }
+
+  const summonCases = [
+    ["summon_decision", "Needs your decision.", "需要你的决定。"],
+    ["summon_advice", "Wants your input.", "想听听你的意见。"],
+    ["summon_material", "Needs information from you.", "需要你提供资料。"],
+    ["summon_review", "Ready for your review.", "请你查看确认。"],
+    ["summon", "Waiting for your reply.", "在等你回复。"],
+    ["blocked", "Waiting for your reply.", "在等你回复。"],
+    ["failed", "Could not finish.", "未能完成。"],
+  ];
+  for (const [kind, englishBody, chineseBody] of summonCases) {
+    const en = formatMonitorNotification("Space", item(kind), english, "en-US");
+    const zh = formatMonitorNotification("", item(kind), chinese, "zh-CN");
+    assert.equal(en.body, englishBody, kind);
+    assert.equal(zh.body, chineseBody, kind);
+    assert.equal(en.title, "Space");
+    assert.equal(zh.title, "Scout");
+    assert.equal(en.chat, "c1");
+    assert.equal(en.message, null);
+  }
+});
+
 test("evicted Space inherits waiting count, baselines seen IDs without duplicate popup, and notifies on new unmuted items", async () => {
   const key = "https://space-five.example";
   let pollNumber = 0;
@@ -197,6 +296,7 @@ test("evicted Space inherits waiting count, baselines seen IDs without duplicate
     if (pollNumber === 1) {
       return makeResponse(200, {
         waiting_bots: 1,
+        waiting_requests: 1,
         items: [
           {
             id: "old-1",
@@ -210,10 +310,18 @@ test("evicted Space inherits waiting count, baselines seen IDs without duplicate
     }
     return makeResponse(200, {
       waiting_bots: 2,
+      waiting_requests: 3,
       items: [
         { id: "old-1", kind: "approval", bot_name: "Scout", conversation: "chat-1", muted: false },
         { id: "new-2", kind: "question", bot_name: "Pilot", conversation: "chat-2", muted: false },
-        { id: "muted-3", kind: "vault", bot_name: "Muted", conversation: "chat-3", muted: true },
+        {
+          id: "new-3",
+          kind: "summon_decision",
+          bot_name: "Scout",
+          conversation: "chat-4",
+          muted: false,
+        },
+        { id: "muted-4", kind: "vault", bot_name: "Muted", conversation: "chat-3", muted: true },
       ],
     });
   });
@@ -234,20 +342,52 @@ test("evicted Space inherits waiting count, baselines seen IDs without duplicate
   assert.equal(h.notifications.length, 0);
   assert.deepEqual(h.monitor.stateFor(key), { waiting: 1, online: true });
 
-  // Second poll: notifies ONLY for new-2 (unmuted), skips old-1 and muted-3.
+  // Second poll: uses waiting_requests (3, unmuted) over waiting_bots (2), and
+  // notifies ONLY for new-2 and new-3 (unmuted), skipping old-1 and muted-4.
   await h.clock.advance(ACTIVE_POLL_MS);
   assert.equal(requests.length, 2);
-  assert.deepEqual(h.monitor.stateFor(key), { waiting: 2, online: true });
-  assert.equal(h.notifications.length, 1);
-  assert.deepEqual(h.notifications[0], {
-    key,
-    payload: {
-      title: "Space 1",
-      body: "Pilot has a question for you.",
-      chat: "chat-2",
-      message: null,
+  assert.deepEqual(h.monitor.stateFor(key), { waiting: 3, online: true });
+  assert.deepEqual(h.notifications, [
+    {
+      key,
+      payload: {
+        title: "Space 1",
+        body: "Pilot has a question for you.",
+        chat: "chat-2",
+        message: null,
+      },
     },
+    {
+      key,
+      payload: {
+        title: "Space 1",
+        body: "Needs your decision.",
+        chat: "chat-4",
+        message: null,
+      },
+    },
+  ]);
+
+  h.monitor.stop();
+});
+
+test("monitor prefers waiting_requests when present and falls back to waiting_bots on N-1 Spaces", async () => {
+  const key = "https://counts.example";
+  let polls = 0;
+  const h = createHarness([key], async () => {
+    polls += 1;
+    if (polls === 1) return makeResponse(200, { waiting_bots: 2, waiting_requests: 5, items: [] });
+    if (polls === 2) return makeResponse(200, { waiting_bots: 2, items: [] });
+    return makeResponse(200, { waiting_bots: 2, waiting_requests: 0, items: [] });
   });
+
+  h.monitor.start();
+  await h.clock.advance(10);
+  assert.deepEqual(h.monitor.stateFor(key), { waiting: 5, online: true });
+  await h.clock.advance(ACTIVE_POLL_MS);
+  assert.deepEqual(h.monitor.stateFor(key), { waiting: 2, online: true });
+  await h.clock.advance(ACTIVE_POLL_MS);
+  assert.deepEqual(h.monitor.stateFor(key), { waiting: 0, online: true });
 
   h.monitor.stop();
 });

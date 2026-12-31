@@ -37,7 +37,7 @@ use super::approval::{self, ApprovalPlan};
 use super::approval_card::{
     ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
     allow_for_approval, record_approval_requested, record_arguments, run_auto_review,
-    unattended_expired_wait_refusal,
+    scrub_display_text, unattended_expired_wait_refusal,
 };
 use super::compaction::{
     Compactor, append_compacted_references, cap_mid_run_cut, mid_run_cut, summary_message,
@@ -713,6 +713,75 @@ impl RunRecorder<'_, '_> {
             chain.as_ref(),
             allowed.as_ref(),
         ))
+    }
+    /// Records the answer of one `ping_user` call, refusing Subagents and
+    /// targets that cannot read the Conversation.
+    async fn ping_user(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        _kind: neha::record::SummonKind,
+        reason: &str,
+        users: &[Id],
+    ) -> Result<ToolOutput, LoopError> {
+        let _write = self.log.locks().approvals().await;
+        if let Some(recorded) = self.recorded_answer(step, call)? {
+            return Ok(ToolOutput::full(recorded));
+        }
+        let refusal = |message: &str| {
+            format!(
+                "{} {message}",
+                crate::run::execute::PING_USER_REFUSAL_PREFIX
+            )
+        };
+        let answer = 'answer: {
+            let Some(cleaned_reason) = scrub_display_text(
+                self.reasoning_redactor,
+                reason,
+                neha::record::MAX_SUMMON_REASON_CHARS,
+            )
+            .await
+            else {
+                break 'answer refusal("the reason could not be recorded");
+            };
+            if cleaned_reason.trim().is_empty() {
+                break 'answer refusal("the reason could not be recorded");
+            }
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&self.log.run) else {
+                break 'answer refusal("the Run is gone");
+            };
+            if run.subagent.is_some() || run.origin == neha::record::RunOrigin::Subagent {
+                break 'answer refusal("Subagents cannot summon Users");
+            }
+            let chat = run.chat;
+            if let Some(one_to_one) = state.chats.get(&chat) {
+                if let Some(user) = users.iter().find(|user| **user != one_to_one.owner) {
+                    break 'answer refusal(&format!(
+                        "a 1:1 Chat can only summon its owner, not {user}"
+                    ));
+                }
+            } else {
+                for user in users {
+                    if !state.users.contains_key(user) {
+                        break 'answer refusal("ping_user names an unknown User");
+                    }
+                    if !state.reads_conversation(chat, *user) {
+                        break 'answer refusal(
+                            "ping_user names a User who cannot read this Conversation",
+                        );
+                    }
+                }
+            }
+            "Recorded. The User will see this request when you finish.".to_owned()
+        };
+        let draft = self.memory_answered(step, call, &answer)?;
+        self.log.append(vec![draft]).await?;
+        Ok(ToolOutput::full(answer))
     }
 }
 
@@ -2595,6 +2664,16 @@ impl Recorder for RunRecorder<'_, '_> {
             MemoryCall::CanvasRead { .. } | MemoryCall::CanvasEdit(_)
         ) {
             return crate::run::canvas::answer(&self.log, step, call, request).await;
+        }
+        // `ping_user` records only its answer here; the final completion
+        // attaches the summon to the Message it belongs to.
+        if let MemoryCall::PingUser {
+            kind,
+            reason,
+            users,
+        } = request
+        {
+            return self.ping_user(step, call, *kind, reason, users).await;
         }
         // The history, Group, and Library tools read the record instead of
         // writing memory, and their answer needs the record reader, not the

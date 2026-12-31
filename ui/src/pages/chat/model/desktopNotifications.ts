@@ -19,12 +19,15 @@ import {
   windowIsWatched,
 } from "@/shared/lib/browser";
 
+type BoardListEntry = Pick<BoardView, "board" | "name"> &
+  Partial<Pick<BoardView, "owner" | "members" | "everyone">>;
+
 export interface DesktopNotificationsDeps {
   accountId: () => string | null;
   bots: () => Bot[];
   chats?: () => Pick<Chat, "id" | "bot" | "bot_name">[];
   groups?: () => Group[];
-  boards?: () => Pick<BoardView, "board" | "name">[];
+  boards?: () => BoardListEntry[];
   tasks?: () => Pick<TaskView, "task" | "group" | "thread" | "root_message" | "owner">[];
   users?: () => User[];
   chatOf: (run: string) => string | undefined;
@@ -38,6 +41,8 @@ export interface DesktopNotificationsDeps {
   isSubagent: (run: string) => boolean;
   isQuiet?: (run: string) => boolean;
   isTaskBoundRun?: (run: string) => boolean;
+  originOf?: (run: string) => string | undefined;
+  hasPendingFollowUp?: (run: string) => boolean;
   muted: (scope: NotificationScope) => boolean;
 }
 
@@ -53,10 +58,46 @@ type TaskRoute = {
   owner?: string;
 };
 
+type SummonData = {
+  summon?: string;
+  message?: string;
+  chat?: string;
+  thread?: string;
+  bot?: string;
+  run?: string;
+  acting?: string;
+  kind?: string;
+  reason?: string;
+  users?: string[];
+  tasks?: string[];
+};
+
+type SummonBodyKey =
+  | "notify.native.summonDecision"
+  | "notify.native.summonAdvice"
+  | "notify.native.summonMaterial"
+  | "notify.native.summonReview"
+  | "notify.native.summonFallback";
+
 function cleanName(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function summonBodyKey(kind: string | undefined): SummonBodyKey {
+  switch (kind) {
+    case "decision":
+      return "notify.native.summonDecision";
+    case "advice":
+      return "notify.native.summonAdvice";
+    case "material":
+      return "notify.native.summonMaterial";
+    case "review":
+      return "notify.native.summonReview";
+    default:
+      return "notify.native.summonFallback";
+  }
 }
 
 export function createDesktopNotifications(deps: DesktopNotificationsDeps): DesktopNotifications {
@@ -66,6 +107,10 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
   const VIEW_CARD_LIMIT = 128;
   const taskRoutes = new Map<string, TaskRoute>();
   const TASK_ROUTE_LIMIT = 256;
+  // Runs that already raised a T1 notice in this turn: a later RunFinished for
+  // the same Run stays silent instead of reporting the same wait twice.
+  const t1Runs = new Set<string>();
+  const T1_RUN_LIMIT = 128;
 
   function rememberNotice(key: string): void {
     notified.add(key);
@@ -88,6 +133,18 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     if (taskRoutes.size <= TASK_ROUTE_LIMIT) return;
     const oldest = taskRoutes.keys().next().value;
     if (oldest !== undefined) taskRoutes.delete(oldest);
+  }
+
+  function rememberT1Run(run: string): void {
+    t1Runs.delete(run);
+    t1Runs.add(run);
+    if (t1Runs.size <= T1_RUN_LIMIT) return;
+    const oldest = t1Runs.values().next().value;
+    if (oldest !== undefined) t1Runs.delete(oldest);
+  }
+
+  function isT1Run(run: string): boolean {
+    return t1Runs.has(run);
   }
 
   function resolveTaskRoute(taskId: string | undefined): TaskRoute | null {
@@ -209,6 +266,49 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     return deps.activeThread?.() === thread;
   }
 
+  function collectReaders(
+    owner: string | undefined,
+    members: Group["members"] | undefined,
+    everyone: unknown,
+  ): Set<string> | null {
+    const readers = new Set<string>();
+    if (typeof owner === "string" && owner !== "") readers.add(owner);
+    for (const member of members ?? []) {
+      const ref = member?.member;
+      if (ref?.kind === "user" && typeof ref.id === "string") readers.add(ref.id);
+    }
+    if (everyone != null) {
+      const users = deps.users?.();
+      if (users === undefined) return null;
+      for (const user of users) readers.add(user.id);
+    }
+    return readers;
+  }
+
+  function containerReaders(chat: string): Set<string> | null {
+    const group = deps.groups?.().find((entry) => entry.id === chat);
+    if (group !== undefined) {
+      return collectReaders(group.owner, group.members, group.everyone);
+    }
+    const board = deps.boards?.().find((entry) => entry.board === chat);
+    if (board !== undefined) {
+      return collectReaders(board.owner, board.members, board.everyone);
+    }
+    return null;
+  }
+
+  function canReceiveAnnouncement(chat: string, accountId: string): boolean {
+    const group = deps.groups?.().find((entry) => entry.id === chat);
+    if (group !== undefined) {
+      if (group.owner === accountId) return true;
+      if (group.everyone != null) return true;
+      return (group.members ?? []).some(
+        (member) => member.member?.kind === "user" && member.member.id === accountId,
+      );
+    }
+    return deps.boards?.().some((entry) => entry.board === chat) === true;
+  }
+
   function notify(event: RecordEvent): void {
     if (event.kind === "neha.task.created") {
       const data = event.data as {
@@ -232,7 +332,24 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     }
 
     if (!nativeNotificationsAvailable()) return;
+
+    if (
+      event.kind === "neha.message.added" &&
+      event.data.run != null &&
+      (event.data.card?.kind === "view" || event.data.card?.kind === "widget") &&
+      typeof event.data.message === "string" &&
+      event.data.message !== ""
+    ) {
+      rememberViewCard(event.data.run, event.data.message);
+    }
+    let cardMessage: string | null = null;
+    if (event.kind === "neha.run.finished") {
+      cardMessage = viewCardByRun.get(event.data.run) ?? null;
+      viewCardByRun.delete(event.data.run);
+    }
+
     const accountId = deps.accountId();
+    if (accountId === null) return;
     const muted = (chat: string | null, bot: string | null): boolean => {
       if (deps.muted({ kind: "space" })) return true;
       // Chat, Group, and Board ids are globally unique, so a mute saved for
@@ -247,22 +364,20 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     };
 
     if (event.kind === "neha.message.added") {
-      if (
-        event.data.run != null &&
-        (event.data.card?.kind === "view" || event.data.card?.kind === "widget") &&
-        typeof event.data.message === "string" &&
-        event.data.message !== ""
-      ) {
-        rememberViewCard(event.data.run, event.data.message);
-      }
-      if (accountId === null) return;
-      const own = event.author.kind === "user" && event.author.id === accountId;
+      // A Bot's free-text `@` never pushes a User; structured summons are the
+      // only Bot-to-User call. Fail closed on any Bot-authored mention.
+      if (event.author.kind !== "user") return;
+      const own = event.author.id === accountId;
       if (own) return;
-      const mentions = Array.isArray(event.data.mentions) ? event.data.mentions : [];
-      if (!mentions.includes(accountId)) return;
       const chat = typeof event.data.chat === "string" ? event.data.chat : null;
       const message = typeof event.data.message === "string" ? event.data.message : null;
       if (chat === null || message === null) return;
+      const mentions = Array.isArray(event.data.mentions) ? event.data.mentions : [];
+      const allBots = event.data.all_bots === true;
+      const readers = allBots ? null : containerReaders(chat);
+      const broadcast =
+        allBots ||
+        (readers !== null && readers.size > 1 && [...readers].every((id) => mentions.includes(id)));
       const rawData = event.data as Record<string, unknown>;
       const rawThread =
         typeof rawData.thread_id === "string" && rawData.thread_id !== message
@@ -275,10 +390,34 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       const runThread =
         typeof event.data.run === "string" ? effectiveThreadOfRun(event.data.run) : null;
       const thread = rawThread ?? replyThread ?? runThread;
-      if (isViewingTarget(chat, thread)) return;
-      const bot = event.author.kind === "bot" ? event.author.id : null;
-      if (muted(chat, bot)) return;
-      const key = `mention:${message}`;
+
+      if (broadcast) {
+        if (!canReceiveAnnouncement(chat, accountId)) return;
+        if (windowIsWatched()) return;
+        if (muted(chat, null)) return;
+        const key = `announce:${message}`;
+        if (notified.has(key)) return;
+        rememberNotice(key);
+        const container = resolveContainerName(chat) ?? "Neha";
+        const actor = resolveActorName(event, chat);
+        showNativeNotification({
+          title: container,
+          body:
+            actor !== null
+              ? t("notify.native.announcement", { actor })
+              : t("notify.native.announcementFallback"),
+          chat,
+          ...(thread !== null ? { thread } : {}),
+          message,
+        });
+        return;
+      }
+
+      if (!mentions.includes(accountId)) return;
+      if (typeof event.data.run === "string") rememberT1Run(event.data.run);
+      if (windowIsWatched()) return;
+      if (muted(chat, null)) return;
+      const key = `t1:mention:${message}`;
       if (notified.has(key)) return;
       rememberNotice(key);
       const container = resolveContainerName(chat) ?? "Neha";
@@ -296,15 +435,50 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       return;
     }
 
-    let cardMessage: string | null = null;
-    if (event.kind === "neha.run.finished") {
-      cardMessage = viewCardByRun.get(event.data.run) ?? null;
-      viewCardByRun.delete(event.data.run);
+    if (event.kind === "neha.summon.added") {
+      const data = event.data as unknown as SummonData;
+      if (
+        typeof data.summon !== "string" ||
+        typeof data.message !== "string" ||
+        typeof data.chat !== "string" ||
+        typeof data.bot !== "string" ||
+        typeof data.run !== "string" ||
+        typeof data.acting !== "string"
+      ) {
+        return;
+      }
+      const users = Array.isArray(data.users) ? data.users : [];
+      const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      if (users.length > 0) {
+        if (!users.includes(accountId)) return;
+      } else if (tasks.length > 0) {
+        const ownsTask =
+          deps.tasks?.().some((task) => tasks.includes(task.task) && task.owner === accountId) ??
+          false;
+        if (data.acting !== accountId && !ownsTask) return;
+      } else if (data.acting !== accountId) {
+        return;
+      }
+      rememberT1Run(data.run);
+      if (windowIsWatched()) return;
+      if (muted(data.chat, data.bot)) return;
+      const key = `t1:summon:${data.summon}`;
+      if (notified.has(key)) return;
+      rememberNotice(key);
+      const botName = resolveBotName(data.bot, data.chat);
+      const containerName = resolveContainerName(data.chat);
+      const thread = typeof data.thread === "string" && data.thread !== "" ? data.thread : null;
+      showNativeNotification({
+        title: formatSubjectTitle(botName, containerName),
+        body: t(summonBodyKey(data.kind)),
+        chat: data.chat,
+        ...(thread !== null ? { thread } : {}),
+        message: data.message,
+      });
+      return;
     }
-    if (accountId === null) return;
 
     if (event.kind === "neha.task.state_changed") {
-      if (windowIsWatched()) return;
       const data = event.data as {
         task?: string;
         state?: string;
@@ -313,11 +487,17 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
         group?: string;
         thread?: string;
       };
-      if (data.state !== "completed" && data.state !== "failed") return;
-      if (event.acting !== accountId) return;
-      if (event.author.kind !== "bot" && typeof data.bot !== "string") return;
+      // Default Group/Board Task completion is T3a; only a failed Task is T1.
+      if (data.state !== "failed") return;
       const route = resolveTaskRoute(data.task);
-      if (route?.owner && route.owner !== accountId) return;
+      if (event.author.kind !== "bot" && typeof data.bot !== "string") return;
+      // The server addresses a failed Task to its owner; `acting` only fills
+      // in when the Task's route or owner is unknown.
+      if (route?.owner) {
+        if (route.owner !== accountId) return;
+      } else if (event.acting !== accountId) {
+        return;
+      }
       const chat =
         typeof data.group === "string"
           ? data.group
@@ -332,8 +512,10 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
             : typeof data.run === "string"
               ? (deps.botOf(data.run) ?? null)
               : null;
+      if (typeof data.run === "string") rememberT1Run(data.run);
+      if (windowIsWatched()) return;
       if (muted(chat, bot)) return;
-      const key = `task:${data.task ?? ""}:${data.state}`;
+      const key = `t1:task:${data.task ?? ""}:failed`;
       if (notified.has(key)) return;
       rememberNotice(key);
       const thread =
@@ -341,11 +523,7 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
           ? data.thread
           : (route?.thread ??
             (typeof data.run === "string" ? effectiveThreadOfRun(data.run) : null));
-      const { title, body } = formatOutcome(
-        data.state === "failed" ? "failed" : "finished",
-        bot,
-        chat,
-      );
+      const { title, body } = formatOutcome("failed", bot, chat);
       showNativeNotification({
         title,
         body,
@@ -357,6 +535,7 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     }
 
     if (event.kind === "neha.automation.stopped") {
+      if (windowIsWatched()) return;
       const data = event.data as {
         work?: string;
         creator?: string;
@@ -365,10 +544,10 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       };
       if (data.creator !== accountId) return;
       const chat = typeof data.conversation === "string" ? data.conversation : null;
-      if (chat === null || isViewingTarget(chat, null)) return;
+      if (chat === null) return;
       const bot = typeof data.bot === "string" ? data.bot : null;
       if (muted(chat, bot)) return;
-      const key = `automation-stopped:${data.work ?? chat}`;
+      const key = `t1:automation-stopped:${data.work ?? chat}`;
       if (notified.has(key)) return;
       rememberNotice(key);
       showNativeNotification({
@@ -381,7 +560,6 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     }
 
     if (event.kind === "neha.run.finished") {
-      if (windowIsWatched()) return;
       const data = event.data;
       // An older record may carry a `quiet` key the current payload no longer
       // names; only a boolean quiet or a quiet Run tracked at queue time hides
@@ -397,35 +575,58 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       ) {
         return;
       }
+      const failed = data.status === "failed";
+      const succeeded = data.status === "succeeded";
+      if (!failed && !succeeded) return;
       const owner = deps.chatOf(data.run);
       if (owner === undefined) return;
       const bot = resolveBotForRun(data.run, owner, event);
-      // The finished event names no Chat; the page remembered it from the
-      // queue event or Chat snapshot, so every mute scope the User saved still applies.
-      if (muted(owner, bot)) return;
-      const failed = data.status === "failed";
-      const key = `run:${data.run}`;
-      if (notified.has(key)) return;
-      // A failed Run may have no reply Message, so its finish event alone names
-      // the failure; a successful Run opens its reply Message, or a view Card
-      // it presented when it finished without prose.
-      let message: string | null = null;
-      if (data.status === "succeeded") {
-        const reply = data.reply ?? cardMessage;
-        if (reply === null) return;
-        message = reply;
-      } else if (!failed) {
+      const origin = deps.originOf?.(data.run);
+      if (origin === "subagent" || (failed && origin === "board_task")) return;
+      if (isT1Run(data.run)) return;
+      if (failed) {
+        rememberT1Run(data.run);
+        if (windowIsWatched()) return;
+        if (muted(owner, bot)) return;
+        const key = `t1:run:${data.run}:failed`;
+        if (notified.has(key)) return;
+        rememberNotice(key);
+        const thread = effectiveThreadOfRun(data.run);
+        const { title, body } = formatOutcome("failed", bot, owner);
+        showNativeNotification({
+          title,
+          body,
+          chat: owner,
+          ...(thread !== null ? { thread } : {}),
+          message: null,
+        });
         return;
       }
+      // A successful Run is a T2 result only for a final 1:1 Chat reply (or an
+      // Automation result); Group/Board turns, process-event follow-ups,
+      // pending follow-ups, and silent NO_REPLY finishes stay in the app.
+      if (windowIsWatched()) return;
+      if (muted(owner, bot)) return;
+      const reply = data.reply ?? cardMessage;
+      if (reply === null) return;
+      if (origin === "process_event" || origin === "board_task") return;
+      if (data.subagents_pending === true) return;
+      if (deps.hasPendingFollowUp?.(data.run) === true) return;
+      if (origin !== "automation") {
+        const chats = deps.chats?.();
+        if (chats !== undefined && !chats.some((chat) => chat.id === owner)) return;
+      }
+      const key = `t2:run:${data.run}`;
+      if (notified.has(key)) return;
       rememberNotice(key);
       const thread = effectiveThreadOfRun(data.run);
-      const { title, body } = formatOutcome(failed ? "failed" : "finished", bot, owner);
+      const { title, body } = formatOutcome("finished", bot, owner);
       showNativeNotification({
         title,
         body,
         chat: owner,
         ...(thread !== null ? { thread } : {}),
-        message,
+        message: reply,
       });
       return;
     }
@@ -443,11 +644,12 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       if (deps.isSubagent(run)) return;
       const owner = deps.chatOf(run);
       if (owner === undefined) return;
+      rememberT1Run(run);
       const thread = effectiveThreadOfRun(run);
       if (isViewingTarget(owner, thread)) return;
       const bot = resolveBotForRun(run, owner, event);
       if (muted(owner, bot)) return;
-      const key = `wait:${data.request ?? run}`;
+      const key = `t1:wait:control_request:${data.request ?? run}`;
       if (notified.has(key)) return;
       rememberNotice(key);
       const { title, body } = formatWaiting("control_request", bot, owner);
@@ -499,12 +701,13 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       return;
     }
     if (chat === null || acting !== accountId) return;
+    if (runId !== null) rememberT1Run(runId);
     const thread = runId ? effectiveThreadOfRun(runId) : null;
     if (isViewingTarget(chat, thread)) return;
     const resolvedBot =
       bot ?? (runId ? (deps.botOf(runId) ?? null) : null) ?? deps.botOfChat?.(chat) ?? null;
     if (muted(chat, resolvedBot)) return;
-    const key = `wait:${waiting}`;
+    const key = `t1:wait:${waitKind}:${waiting}`;
     if (notified.has(key)) return;
     rememberNotice(key);
     const { title, body } = formatWaiting(waitKind, resolvedBot, chat);

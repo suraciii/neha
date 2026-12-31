@@ -27,6 +27,14 @@ const COPY = {
     control_request: "Waiting for you to take control.",
     automation_stopped: "An Automation you created stopped.",
     computer_update: "A Computer needs an update.",
+    summon_decision: "Needs your decision.",
+    summon_advice: "Wants your input.",
+    summon_material: "Needs information from you.",
+    summon_review: "Ready for your review.",
+    summon: "Waiting for your reply.",
+    summon_aggregate: "{N} more items need you.",
+    summon_aggregate_one: "1 more item needs you.",
+    announcement: "Someone mentioned everyone.",
     title: {
       automation_stopped: "Automation stopped",
       computer_update: "Computer update",
@@ -41,6 +49,13 @@ const COPY = {
     control_request: "请求你控制屏幕。",
     automation_stopped: "你创建的自动化已停止。",
     computer_update: "有一台电脑需要更新。",
+    summon_decision: "需要你的决定。",
+    summon_advice: "想听听你的意见。",
+    summon_material: "需要你提供资料。",
+    summon_review: "请你查看确认。",
+    summon: "在等你回复。",
+    summon_aggregate: "还有 {N} 项等你处理。",
+    announcement: "有人提到了所有人。",
     title: {
       automation_stopped: "自动化已停止",
       computer_update: "电脑更新",
@@ -48,7 +63,7 @@ const COPY = {
   },
 };
 
-function notificationBody(kind, actor) {
+function notificationBody(kind, actor, count) {
   const language = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
   if (kind === "message") {
     const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
@@ -60,8 +75,22 @@ function notificationBody(kind, actor) {
     if (name === null) return COPY[language].computer_update;
     return language === "zh" ? `${name} 需要更新 Neha。` : `${name} needs a Neha update.`;
   }
+  if (kind === "announcement") {
+    const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
+    if (name === null) return COPY[language].announcement;
+    return language === "zh" ? `${name} 提到了所有人。` : `${name} mentioned everyone.`;
+  }
+  if (kind === "summon_aggregate") {
+    const total =
+      typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
+    if (language === "en" && total === 1) return COPY.en.summon_aggregate_one;
+    return COPY[language].summon_aggregate.replace("{N}", String(total));
+  }
   const normalized = kind === "takeover" ? "control_request" : kind;
-  return COPY[language][normalized] || "";
+  const copy = COPY[language][normalized];
+  if (typeof copy === "string") return copy;
+  if (typeof kind === "string" && kind.startsWith("summon")) return COPY[language].summon;
+  return "";
 }
 
 // A Host root page belongs to a multi-Space Control Plane origin rather than a
@@ -423,7 +452,7 @@ self.addEventListener("push", (event) => {
     (typeof payload.title === "string" && payload.title ? payload.title : "Neha");
   const url = typeof payload.url === "string" && payload.url.startsWith("/") ? payload.url : "/";
   const options = {
-    body: notificationBody(kind, payload.actor),
+    body: notificationBody(kind, payload.actor, payload.count),
     data: { url },
     icon: "/icons/icon-192.png",
     badge: "/icons/badge-192.png",

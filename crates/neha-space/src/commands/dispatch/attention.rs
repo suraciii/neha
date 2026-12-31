@@ -12,10 +12,15 @@ use super::super::*;
 pub(super) async fn dispatch(
     context: &AttentionEnv<'_>,
     account: &Account,
+    command_id: Id,
+    fingerprint: String,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
     match command {
         CommandCall::AttentionList => attention::attention_list_command(context, account).await,
+        CommandCall::SummonDismiss { summon } => {
+            attention::summon_dismiss(context, account, command_id, fingerprint, summon).await
+        }
         CommandCall::ChatSuggestions { bot, locale } => {
             suggestions::chat_suggestions(context, account, bot, locale.as_deref()).await
         }

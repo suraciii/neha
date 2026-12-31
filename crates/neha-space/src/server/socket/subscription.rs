@@ -1459,6 +1459,8 @@ mod tests {
             EventKind::AutomationAutoPaused,
             EventKind::AutomationStopped,
             EventKind::NotificationMuted,
+            EventKind::SummonAdded,
+            EventKind::SummonDismissed,
             EventKind::UserInFlightMode,
             EventKind::UserApprovalMode,
             EventKind::UserWebSearchSet,

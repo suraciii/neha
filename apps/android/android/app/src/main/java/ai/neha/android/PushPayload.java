@@ -16,6 +16,8 @@ final class PushPayload {
 
     static final int MAX_PAYLOAD_CHARS = 16 * 1024;
     static final int MAX_URL_LENGTH = 2048;
+    static final String CHANNEL_SUMMON = "neha_summon";
+    static final String CHANNEL_UPDATES = "neha_updates";
     private static final int MAX_JSON_DEPTH = 16;
 
     private final String kind;
@@ -23,13 +25,15 @@ final class PushPayload {
     private final String url;
     private final String tag;
     private final String actor;
+    private final int count;
 
-    private PushPayload(String kind, String title, String url, String tag, String actor) {
+    private PushPayload(String kind, String title, String url, String tag, String actor, int count) {
         this.kind = kind;
         this.title = title;
         this.url = url;
         this.tag = tag;
         this.actor = actor;
+        this.count = count;
     }
 
     String kind() {
@@ -53,6 +57,29 @@ final class PushPayload {
         return actor;
     }
 
+    /** The optional folded-notice count for {@code summon_aggregate}, or 0 when absent. */
+    int count() {
+        return count;
+    }
+
+    /** Whether this notice waits for the user's attention immediately (T1). */
+    boolean isSummon() {
+        return "approval".equals(kind)
+            || "question".equals(kind)
+            || "credential".equals(kind)
+            || "control_request".equals(kind)
+            || "takeover".equals(kind)
+            || "failed".equals(kind)
+            || "automation_stopped".equals(kind)
+            || "message".equals(kind)
+            || kind.startsWith("summon");
+    }
+
+    /** Android notification channel ID for this payload's tier. */
+    String channelId() {
+        return isSummon() ? CHANNEL_SUMMON : CHANNEL_UPDATES;
+    }
+
     /**
      * Parses a decrypted JSON push payload into a validated {@link PushPayload}.
      *
@@ -70,6 +97,7 @@ final class PushPayload {
             String rawUrl = null;
             String tag = null;
             String actor = null;
+            int count = 0;
             parser.whitespace();
             if (!parser.consume('}')) {
                 do {
@@ -87,6 +115,11 @@ final class PushPayload {
                         tag = parser.nullableString();
                     } else if ("actor".equals(key)) {
                         actor = parser.nullableString();
+                    } else if ("count".equals(key)) {
+                        Long value = parser.nullableLong();
+                        if (value != null && value > 0) {
+                            count = value > Integer.MAX_VALUE ? Integer.MAX_VALUE : value.intValue();
+                        }
                     } else {
                         parser.skipValue(0);
                     }
@@ -98,7 +131,7 @@ final class PushPayload {
             if (safeUrl == null) safeUrl = "/";
             String cleanTag = tag != null && !tag.isEmpty() ? tag : null;
             String cleanActor = actor != null && !actor.trim().isEmpty() ? actor.trim() : null;
-            return new PushPayload(kind, title, safeUrl, cleanTag, cleanActor);
+            return new PushPayload(kind, title, safeUrl, cleanTag, cleanActor, count);
         } catch (IllegalArgumentException invalid) {
             return null;
         }
@@ -202,6 +235,34 @@ final class PushPayload {
                 return chinese ? "有人提到了你。" : "Someone mentioned you.";
             }
             return chinese ? actor + " 提到了你。" : actor + " mentioned you.";
+        }
+        if ("announcement".equals(kind)) {
+            if (actor == null) {
+                return chinese ? "有人提到了所有人。" : "Someone mentioned everyone.";
+            }
+            return chinese ? actor + " 提到了所有人。" : actor + " mentioned everyone.";
+        }
+        if ("summon_aggregate".equals(kind)) {
+            int total = count > 0 ? count : 1;
+            if (chinese) {
+                return "还有 " + total + " 项等你处理。";
+            }
+            return total == 1 ? "1 more item needs you." : total + " more items need you.";
+        }
+        if ("summon_decision".equals(kind)) {
+            return chinese ? "需要你的决定。" : "Needs your decision.";
+        }
+        if ("summon_advice".equals(kind)) {
+            return chinese ? "想听听你的意见。" : "Wants your input.";
+        }
+        if ("summon_material".equals(kind)) {
+            return chinese ? "需要你提供资料。" : "Needs information from you.";
+        }
+        if ("summon_review".equals(kind)) {
+            return chinese ? "请你查看确认。" : "Ready for your review.";
+        }
+        if (kind.startsWith("summon")) {
+            return chinese ? "在等你回复。" : "Waiting for your reply.";
         }
         return "";
     }

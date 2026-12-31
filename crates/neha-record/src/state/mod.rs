@@ -2029,6 +2029,15 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                 approval_exceptions::apply_toggled(state, event, data)?
             }
             EventData::LabsFlagSet(data) => labs::apply_set(state, event, data)?,
+            EventData::SummonAdded(_) => {}
+            EventData::SummonDismissed(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a summon dismissal is written by a User".to_owned());
+                };
+                if author != data.user || state.user(&author).is_none() {
+                    return Err("a User dismisses only their own summon".to_owned());
+                }
+            }
             EventData::UserPrimaryBotSet(data) => {
                 let Author::User(author) = event.author else {
                     return Err("a Primary Bot is chosen by a User".to_owned());

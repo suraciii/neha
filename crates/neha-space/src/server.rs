@@ -2208,6 +2208,11 @@ pub mod test_support {
             .set_address_policy_for_test(crate::push::AddressPolicy::with_loopback());
     }
 
+    /// Shortens the T1 storm folding window for a deterministic test.
+    pub fn set_push_storm_window_for_test(running: &Running, window: std::time::Duration) {
+        running.server.push.set_t1_storm_window_for_test(window);
+    }
+
     /// Stores or updates one browser push subscription.
     pub async fn subscribe_push(
         running: &Running,

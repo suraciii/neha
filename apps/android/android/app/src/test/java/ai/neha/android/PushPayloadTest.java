@@ -101,6 +101,145 @@ public final class PushPayloadTest {
     }
 
     @Test
+    public void formatsSummonAndAnnouncementCopyMatchingServiceWorker() {
+        PushPayload decision = PushPayload.parse("{\"kind\":\"summon_decision\",\"title\":\"Neha\"}");
+        assertEquals("Needs your decision.", decision.notificationBody(false));
+        assertEquals("需要你的决定。", decision.notificationBody(true));
+
+        PushPayload advice = PushPayload.parse("{\"kind\":\"summon_advice\",\"title\":\"Neha\"}");
+        assertEquals("Wants your input.", advice.notificationBody(false));
+        assertEquals("想听听你的意见。", advice.notificationBody(true));
+
+        PushPayload material = PushPayload.parse("{\"kind\":\"summon_material\",\"title\":\"Neha\"}");
+        assertEquals("Needs information from you.", material.notificationBody(false));
+        assertEquals("需要你提供资料。", material.notificationBody(true));
+
+        PushPayload review = PushPayload.parse("{\"kind\":\"summon_review\",\"title\":\"Neha\"}");
+        assertEquals("Ready for your review.", review.notificationBody(false));
+        assertEquals("请你查看确认。", review.notificationBody(true));
+
+        PushPayload summon = PushPayload.parse("{\"kind\":\"summon\",\"title\":\"Neha\"}");
+        assertEquals("Waiting for your reply.", summon.notificationBody(false));
+        assertEquals("在等你回复。", summon.notificationBody(true));
+
+        PushPayload blocked = PushPayload.parse("{\"kind\":\"summon_blocked\",\"title\":\"Neha\"}");
+        assertEquals("Waiting for your reply.", blocked.notificationBody(false));
+        assertEquals("在等你回复。", blocked.notificationBody(true));
+
+        PushPayload aggregate = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"url\":\"/?requests=1\",\"tag\":\"summon:batch\",\"count\":3}"
+        );
+        assertEquals("Neha", aggregate.notificationTitle(false));
+        assertEquals("Neha", aggregate.notificationTitle(true));
+        assertEquals("3 more items need you.", aggregate.notificationBody(false));
+        assertEquals("还有 3 项等你处理。", aggregate.notificationBody(true));
+        assertEquals(3, aggregate.count());
+        assertEquals("summon:batch", aggregate.tag());
+
+        PushPayload aggregateOne = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"count\":1}"
+        );
+        assertEquals("1 more item needs you.", aggregateOne.notificationBody(false));
+        assertEquals("还有 1 项等你处理。", aggregateOne.notificationBody(true));
+
+        PushPayload aggregateWithoutCount = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\"}"
+        );
+        assertEquals("1 more item needs you.", aggregateWithoutCount.notificationBody(false));
+        assertEquals("还有 1 项等你处理。", aggregateWithoutCount.notificationBody(true));
+
+        PushPayload aggregateZeroCount = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"count\":0}"
+        );
+        assertEquals("1 more item needs you.", aggregateZeroCount.notificationBody(false));
+        assertEquals("还有 1 项等你处理。", aggregateZeroCount.notificationBody(true));
+
+        PushPayload announcement = PushPayload.parse(
+            "{\"kind\":\"announcement\",\"title\":\"Design\",\"actor\":\"Ava\"}"
+        );
+        assertEquals("Ava mentioned everyone.", announcement.notificationBody(false));
+        assertEquals("Ava 提到了所有人。", announcement.notificationBody(true));
+
+        PushPayload announcementNoActor = PushPayload.parse(
+            "{\"kind\":\"announcement\",\"title\":\"Design\",\"actor\":\"   \"}"
+        );
+        assertEquals("Someone mentioned everyone.", announcementNoActor.notificationBody(false));
+        assertEquals("有人提到了所有人。", announcementNoActor.notificationBody(true));
+    }
+
+    @Test
+    public void parsesOptionalCountAndToleratesExtraFields() {
+        PushPayload counted = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"count\":3,\"extra\":{\"nested\":[1,true,null]}}"
+        );
+        assertNotNull(counted);
+        assertEquals(3, counted.count());
+        assertEquals("3 more items need you.", counted.notificationBody(false));
+
+        PushPayload absent = PushPayload.parse("{\"kind\":\"summon_aggregate\",\"title\":\"Neha\"}");
+        assertNotNull(absent);
+        assertEquals(0, absent.count());
+
+        PushPayload nullCount = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"count\":null}"
+        );
+        assertNotNull(nullCount);
+        assertEquals(0, nullCount.count());
+
+        PushPayload nonAggregate = PushPayload.parse(
+            "{\"kind\":\"finished\",\"title\":\"Scout\",\"count\":2}"
+        );
+        assertNotNull(nonAggregate);
+        assertEquals(2, nonAggregate.count());
+        assertEquals("Finished.", nonAggregate.notificationBody(false));
+    }
+
+    @Test
+    public void routesSummonAndUpdateKindsToSeparateChannels() {
+        String[] summonKinds = {
+            "approval",
+            "question",
+            "credential",
+            "control_request",
+            "takeover",
+            "failed",
+            "automation_stopped",
+            "message",
+            "summon",
+            "summon_decision",
+            "summon_advice",
+            "summon_material",
+            "summon_review",
+            "summon_aggregate",
+            "summon_blocked",
+        };
+        for (String kind : summonKinds) {
+            PushPayload payload = PushPayload.parse(
+                "{\"kind\":\"" + kind + "\",\"title\":\"Neha\"}"
+            );
+            assertNotNull(kind, payload);
+            assertTrue(kind, payload.isSummon());
+            assertEquals(kind, "neha_summon", payload.channelId());
+        }
+
+        String[] updateKinds = {
+            "finished",
+            "announcement",
+            "computer_update",
+            "custom",
+            "",
+        };
+        for (String kind : updateKinds) {
+            PushPayload payload = PushPayload.parse(
+                "{\"kind\":\"" + kind + "\",\"title\":\"Neha\"}"
+            );
+            assertNotNull(kind, payload);
+            assertFalse(kind, payload.isSummon());
+            assertEquals(kind, "neha_updates", payload.channelId());
+        }
+    }
+
+    @Test
     public void rejectsExternalAndProtocolRelativeUrls() {
         assertNull(PushPayload.parseRelativeUrl(null));
         assertNull(PushPayload.parseRelativeUrl(""));

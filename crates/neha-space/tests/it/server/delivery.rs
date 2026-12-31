@@ -719,7 +719,7 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reply_only_group_finish_uses_the_replied_bot_projection() {
+async fn a_reply_only_group_finish_is_silent_and_keeps_its_sql_projection() {
     const P256DH: &str =
         "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
     const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
@@ -857,7 +857,7 @@ async fn a_reply_only_group_finish_uses_the_replied_bot_projection() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let device = tokio::spawn(async move {
+    let mut device = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut request = Vec::new();
         loop {
@@ -918,11 +918,11 @@ async fn a_reply_only_group_finish_uses_the_replied_bot_projection() {
         .unwrap();
     let finished = appended.events.last().unwrap().seq;
     neha_space::test_support::server::wait_push_processed(&running, finished).await;
-    let request = tokio::time::timeout(std::time::Duration::from_secs(5), device)
-        .await
-        .expect("the reply-only Group finish reached the device")
-        .unwrap();
-    assert!(request.contains("authorization: vapid t="), "{request}");
-    assert!(request.contains("content-encoding: aes128gcm"), "{request}");
+    let request = tokio::time::timeout(std::time::Duration::from_millis(300), &mut device).await;
+    assert!(
+        request.is_err(),
+        "an ordinary succeeded Group RunFinished is T3a and must not reach the device"
+    );
+    device.abort();
     running.shutdown().await;
 }

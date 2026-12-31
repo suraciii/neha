@@ -6,7 +6,7 @@
 // (inheriting cookies, proxy, and TLS policy) so badges, menu counts, and
 // native OS notifications stay live without keeping extra renderers alive.
 
-const { messages: desktopMessages } = require("./i18n");
+const { messages: desktopMessages, normalizeLocale } = require("./i18n");
 const { spaceEndpoints } = require("./generated/endpoints");
 
 const ACTIVE_POLL_MS = 20_000;
@@ -16,11 +16,49 @@ const FETCH_TIMEOUT_MS = 5_000;
 const STAGGER_MS = 1_000;
 const MAX_CONCURRENT = 2;
 const MAX_ATTENTION_BYTES = 64 * 1024;
-const VALID_KINDS = new Set(["approval", "question", "vault", "control_request"]);
+const VALID_KINDS = new Set([
+  "approval",
+  "question",
+  "vault",
+  "control_request",
+  "summon_decision",
+  "summon_advice",
+  "summon_material",
+  "summon_review",
+  "summon",
+  "blocked",
+  "failed",
+]);
+
+// Content-free copy for the summon and Task request kinds newer Spaces report.
+// The i18n message table owns the legacy wait kinds; these stay local until
+// the desktop message table grows keys for them.
+const SUMMON_NOTIFICATION_BODIES = Object.freeze({
+  "en-US": Object.freeze({
+    summon_decision: "Needs your decision.",
+    summon_advice: "Wants your input.",
+    summon_material: "Needs information from you.",
+    summon_review: "Ready for your review.",
+    summon: "Waiting for your reply.",
+    blocked: "Waiting for your reply.",
+    failed: "Could not finish.",
+  }),
+  "zh-CN": Object.freeze({
+    summon_decision: "需要你的决定。",
+    summon_advice: "想听听你的意见。",
+    summon_material: "需要你提供资料。",
+    summon_review: "请你查看确认。",
+    summon: "在等你回复。",
+    blocked: "在等你回复。",
+    failed: "未能完成。",
+  }),
+});
 
 /**
- * @typedef {{ id: string, kind: "approval" | "question" | "vault" | "control_request", botName: string, conversation: string, muted: boolean }} AttentionItemSummary
- * @typedef {{ waitingBots: number, items: AttentionItemSummary[] }} AttentionSnapshot
+ * @typedef {"summon_decision" | "summon_advice" | "summon_material" | "summon_review" | "summon" | "blocked" | "failed"} SummonAttentionKind
+ * @typedef {"approval" | "question" | "vault" | "control_request" | SummonAttentionKind} AttentionKind
+ * @typedef {{ id: string, kind: AttentionKind, botName: string, conversation: string, muted: boolean }} AttentionItemSummary
+ * @typedef {{ waitingBots: number, waitingRequests: number | null, items: AttentionItemSummary[] }} AttentionSnapshot
  * @typedef {{
  *   key: string,
  *   origin: string,
@@ -35,6 +73,20 @@ const VALID_KINDS = new Set(["approval", "question", "vault", "control_request"]
  *   controller: AbortController | null,
  * }} MonitoredEntry
  */
+
+/**
+ * Parses the optional unmuted T1 request count from a newer Space.
+ * Returns null when absent or not a number so callers fall back to the legacy
+ * Bot count; negative and non-finite numbers clamp to 0.
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function parseWaitingRequests(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number") return null;
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
 
 /**
  * Validates and normalizes a `/api/space/attention` JSON payload.
@@ -70,7 +122,7 @@ function parseAttentionPayload(raw) {
     const rawKind = item.kind === "takeover" ? "control_request" : item.kind;
     const kind =
       typeof rawKind === "string" && VALID_KINDS.has(rawKind)
-        ? /** @type {"approval" | "question" | "vault" | "control_request"} */ (rawKind)
+        ? /** @type {AttentionKind} */ (rawKind)
         : null;
     if (kind === null) continue;
     items.push({
@@ -83,6 +135,7 @@ function parseAttentionPayload(raw) {
   }
   return {
     waitingBots: Math.floor(record.waiting_bots),
+    waitingRequests: parseWaitingRequests(record.waiting_requests),
     items,
   };
 }
@@ -103,8 +156,9 @@ function backoffDelayMs(failures, baseMs = ACTIVE_POLL_MS) {
  * @param {string} spaceLabel
  * @param {AttentionItemSummary} item
  * @param {ReturnType<typeof desktopMessages>} copy
+ * @param {unknown} [locale]
  */
-function formatMonitorNotification(spaceLabel, item, copy) {
+function formatMonitorNotification(spaceLabel, item, copy, locale) {
   const title = spaceLabel || item.botName || "Neha";
   let body;
   switch (item.kind) {
@@ -120,6 +174,17 @@ function formatMonitorNotification(spaceLabel, item, copy) {
     case "control_request":
       body = copy.monitorWaitControlRequest(item.botName);
       break;
+    case "summon_decision":
+    case "summon_advice":
+    case "summon_material":
+    case "summon_review":
+    case "summon":
+    case "blocked":
+    case "failed": {
+      const bodies = SUMMON_NOTIFICATION_BODIES[normalizeLocale(locale)];
+      body = bodies[item.kind];
+      break;
+    }
     default:
       body = copy.monitorWaitDefault(item.botName);
       break;
@@ -472,10 +537,11 @@ function createSpaceMonitor({ ctx, electron, lib }) {
         }
         const snapshot = parseAttentionPayload(body);
         if (snapshot !== null) {
+          const waiting = snapshot.waitingRequests ?? snapshot.waitingBots;
           entry.failures = 0;
-          if (!entry.online || entry.waiting !== snapshot.waitingBots) {
+          if (!entry.online || entry.waiting !== waiting) {
             entry.online = true;
-            entry.waiting = snapshot.waitingBots;
+            entry.waiting = waiting;
             changed = true;
           }
           const nextSeen = new Set();
@@ -483,14 +549,15 @@ function createSpaceMonitor({ ctx, electron, lib }) {
             entry.suppressFirstPoll = false;
             for (const item of snapshot.items) nextSeen.add(item.id);
           } else {
-            const copy = desktopMessages(ctx.effectiveLocale());
+            const locale = ctx.effectiveLocale();
+            const copy = desktopMessages(locale);
             const spaceLabel = ctx.labelFor(entry.key);
             for (const item of snapshot.items) {
               nextSeen.add(item.id);
               if (!entry.seenIds.has(item.id) && !item.muted) {
                 ctx.showSpaceNotification?.(
                   entry.key,
-                  formatMonitorNotification(spaceLabel, item, copy),
+                  formatMonitorNotification(spaceLabel, item, copy, locale),
                 );
               }
             }
@@ -574,5 +641,6 @@ module.exports = {
   STAGGER_MS,
   backoffDelayMs,
   createSpaceMonitor,
+  formatMonitorNotification,
   parseAttentionPayload,
 };

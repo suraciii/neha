@@ -1441,6 +1441,9 @@ async fn the_next_send_rechecks_mute_and_the_subscription() {
         url: "/?chat=1".to_owned(),
         tag: "chat-1".to_owned(),
         run: None,
+        source_run: None,
+        tier: NoticeTier::T2,
+        count: None,
     };
     assert!(matches!(
         push.readiness(&notice, &first, &live, false).await,
@@ -1489,6 +1492,9 @@ async fn a_revoked_session_receives_no_notice() {
         url: "/?chat=1".to_owned(),
         tag: "chat-1".to_owned(),
         run: None,
+        source_run: None,
+        tier: NoticeTier::T2,
+        count: None,
     };
     let dead = std::collections::HashSet::new();
     assert!(
@@ -1778,7 +1784,7 @@ async fn a_credential_request_names_its_chat_and_card() {
         format!("/?chat={chat}&credential={request}"),
         "the link opens the Chat where the User answers"
     );
-    assert_eq!(notice.tag, format!("chat-{chat}"));
+    assert_eq!(notice.tag, format!("summon:{chat}"));
 }
 
 #[tokio::test]
@@ -1954,10 +1960,10 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
         owner,
         serde_json::json!({"run": run, "status": "succeeded"}),
     );
-    let notices = push.notices(&finished, &state);
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].account, owner);
-    assert!(notices[0].url.contains(&format!("chat={group}")));
+    assert!(
+        push.notices(&finished, &state).is_empty(),
+        "an ordinary Group RunFinished is T3a"
+    );
     let source_id = state.runs[&run].message;
     let mut source = state
         .cold()
@@ -1976,7 +1982,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     state.cold_mut().push_message(replied);
     source.reply_to = Some(bot_reply);
     state.cold_mut().push_message(source);
-    assert_eq!(push.notices(&finished, &state)[0].account, owner);
+    assert!(push.notices(&finished, &state).is_empty());
 
     let mut mentioned_message = state
         .cold()
@@ -2006,13 +2012,58 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, other);
     assert_eq!(notices[0].kind, "message");
+    assert_eq!(notices[0].tag, format!("summon:{group}:{mentioned_id}"));
 
     let mut all = mentioned.clone();
     all.data["text"] = serde_json::json!("@all look");
     all.data["mentions"] = serde_json::json!([owner, other]);
     let notices = push.notices(&all, &state);
-    assert_eq!(notices.len(), 2);
-    assert!(notices.iter().all(|notice| notice.kind == "message"));
+    assert_eq!(notices.len(), 1, "@all is a T2 broadcast to other readers");
+    assert_eq!(notices[0].account, other);
+    assert_eq!(notices[0].kind, "announcement");
+    assert_eq!(notices[0].tag, format!("update:{group}"));
+    assert_eq!(
+        notices[0].attention,
+        crate::presence::NoticeKind::Result,
+        "a T2 announcement is suppressed by any active desktop lease"
+    );
+    let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
+    let presence = crate::presence::Presence::with_clock(clock);
+    let session = Id::new();
+    let connection = Id::new();
+    presence.connect(other, session, connection, None);
+    presence.report(other, connection, true, Some(Id::new()));
+    assert!(
+        presence.suppresses_thread(
+            other,
+            notices[0].attention,
+            notices[0].conversation,
+            notices[0].thread,
+        ),
+        "a lease on another conversation suppresses @all"
+    );
+
+    let mut direct_all = mentioned.clone();
+    direct_all.data["text"] = serde_json::json!("@all direct");
+    direct_all.data["all_bots"] = serde_json::json!(true);
+    direct_all.data["mentions"] = serde_json::json!([]);
+    let notices = push.notices(&direct_all, &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "all_bots broadcasts directly without naming every reader in mentions"
+    );
+    assert_eq!(notices[0].account, other);
+    assert_eq!(notices[0].kind, "announcement");
+
+    let mut self_mention = mentioned.clone();
+    self_mention.data["text"] = serde_json::json!("@Ada note");
+    self_mention.data["mentions"] = serde_json::json!([owner]);
+    assert!(
+        push.notices(&self_mention, &state).is_empty(),
+        "a non-broadcast mention never notifies its own author"
+    );
+
     all.data["text"] = serde_json::json!("ordinary post");
     all.data["mentions"] = serde_json::json!([]);
     assert!(push.notices(&all, &state).is_empty());
@@ -2240,13 +2291,15 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     let mut finished = event(
         EventKind::RunFinished,
         owner,
-        serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+        serde_json::json!({"run": run, "status": "failed", "reply": reply}),
     );
     finished.author = Author::Bot(bot);
     let notice = super::finished(&finished, &state, &projections_from_state(&state)).unwrap();
     assert_eq!(notice.account, owner);
     assert_eq!(notice.title, "Scout · Team");
     assert!(matches!(notice.scope, NotificationScope::Group { group: id } if id == group));
+    assert_eq!(notice.kind, "failed");
+    assert_eq!(notice.tag, format!("summon:{group}:{thread}"));
     assert_eq!(
         notice.url,
         format!("/?chat={group}&thread={thread}&message={reply}")
@@ -2833,10 +2886,17 @@ fn task_event(bot: Id, acting: Id, task: Id, state: &str) -> Event {
 #[tokio::test]
 async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() {
     let (mut state, owner, bot, board, _run, _root) = board_state();
-    let task = state.tasks().next().expect("the Task").task;
+    let task_view = state.tasks().next().expect("the Task").clone();
+    let task = task_view.task;
     let (_directory, push) = push().await;
     let completed = task_event(bot, owner, task, "completed");
-    let notices = push.notices(&completed, &state);
+    assert!(
+        push.notices(&completed, &state).is_empty(),
+        "a default completed Board Task is T3a"
+    );
+
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices(&failed, &state);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, owner);
     assert_eq!(notices[0].scope, NotificationScope::Board { board });
@@ -2844,20 +2904,20 @@ async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() 
         notices[0].title,
         format!("{} · {}", state.bots[&bot].name, state.boards[&board].name)
     );
-    assert_eq!(notices[0].kind, "finished");
+    assert_eq!(notices[0].kind, "failed");
+    assert_eq!(
+        notices[0].tag,
+        format!("summon:{board}:{}", task_view.thread),
+        "a blocking Task failure uses the T1 summon tag"
+    );
     assert!(notices[0].url.contains(&format!("chat={board}")));
 
-    let failed = task_event(bot, owner, task, "failed");
-    let notices = push.notices(&failed, &state);
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].kind, "failed");
-
-    // A Board Mute silences the result, and the notice follows the Board Grant
+    // A Board Mute silences the failure, and the notice follows the Board Grant
     // rather than the Bot's usability.
     state
         .notification_mutes
         .insert((owner, NotificationScope::Board { board }), true);
-    assert!(push.notices(&completed, &state).is_empty());
+    assert!(push.notices(&failed, &state).is_empty());
 }
 
 #[tokio::test]
@@ -2890,15 +2950,15 @@ async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs(
             "subagents_pending": false,
         }),
     );
-    let completed = task_event(bot, owner, task, "completed");
-    let notices = push.notices_for(&[claim_end, delivery_end, completed], &state);
-    assert_eq!(notices.len(), 1, "one claim reports one completion");
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices_for(&[claim_end, delivery_end, failed], &state);
+    assert_eq!(notices.len(), 1, "one claim reports one failure");
     assert_eq!(notices[0].account, owner);
-    assert_eq!(notices[0].kind, "finished");
+    assert_eq!(notices[0].kind, "failed");
 }
 
 #[tokio::test]
-async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
+async fn a_board_task_failure_survives_a_reopen_in_the_same_batch() {
     let (mut state, owner, bot, _board, run, _root) = board_state();
     let task = state.tasks().next().expect("the Task").task;
     state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Ready;
@@ -2908,7 +2968,7 @@ async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
         owner,
         serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
     );
-    let completed = task_event(bot, owner, task, "completed");
+    let failed = task_event(bot, owner, task, "failed");
     let mut reopened = event(
         EventKind::TaskStateChanged,
         owner,
@@ -2916,14 +2976,14 @@ async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
     );
     reopened.author = Author::User(owner);
     reopened.acting = None;
-    let notices = push.notices_for(&[finished, completed, reopened], &state);
+    let notices = push.notices_for(&[finished, failed, reopened], &state);
     assert_eq!(
         notices.len(),
         1,
-        "the completion event earns its notice before the reopen"
+        "the failure event earns its notice before the reopen"
     );
     assert_eq!(notices[0].account, owner);
-    assert_eq!(notices[0].kind, "finished");
+    assert_eq!(notices[0].kind, "failed");
 }
 
 #[tokio::test]
@@ -3044,15 +3104,15 @@ async fn a_legacy_group_tasks_claim_and_delivery_runs_report_one_completion() {
             "subagents_pending": false,
         }),
     );
-    let completed = task_event(bot, owner, task, "completed");
-    let notices = push.notices_for(&[claim_end, delivery_end, completed], &state);
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices_for(&[claim_end, delivery_end, failed], &state);
     assert_eq!(
         notices.len(),
         1,
-        "the Task transition is the only completion notice"
+        "the Task transition is the only failure notice"
     );
     assert_eq!(notices[0].account, owner);
-    assert_eq!(notices[0].kind, "finished");
+    assert_eq!(notices[0].kind, "failed");
 }
 
 #[tokio::test]
@@ -3083,13 +3143,17 @@ async fn a_task_root_keeps_the_group_notice_for_ordinary_runs_and_deliveries() {
             serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
         );
         let notices = push.notices(&finished, &state);
-        assert_eq!(
-            notices.len(),
-            1,
-            "an ordinary {origin:?} Run on a Task Root keeps the Group notice"
+        assert!(
+            notices.is_empty(),
+            "an ordinary succeeded {origin:?} Run on a Task Root is T3a"
         );
+        let mut failed = finished.clone();
+        failed.data["status"] = serde_json::json!("failed");
+        let notices = push.notices(&failed, &state);
+        assert_eq!(notices.len(), 1, "a failed {origin:?} Run is T1");
         assert_eq!(notices[0].account, owner);
         assert_eq!(notices[0].scope, NotificationScope::Group { group });
+        assert_eq!(notices[0].kind, "failed");
     }
 }
 
@@ -3192,10 +3256,17 @@ fn a_process_wake_notifies_only_when_it_answers() {
         user,
         serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
     );
-    let notice = super::finished(&answered, &state, &projections_from_state(&state))
-        .expect("an answered wake notifies its User");
+    assert!(
+        super::finished(&answered, &state, &projections_from_state(&state)).is_none(),
+        "a succeeded ProcessEvent follow-up is T3a"
+    );
+    let mut failed = answered.clone();
+    failed.data["status"] = serde_json::json!("failed");
+    let notice = super::finished(&failed, &state, &projections_from_state(&state))
+        .expect("a failed wake is T1");
     assert_eq!(notice.account, user);
     assert_eq!(notice.bot, Some(bot));
+    assert_eq!(notice.kind, "failed");
 }
 
 #[test]
@@ -3218,12 +3289,11 @@ fn a_process_wake_answers_in_a_board_thread_without_addressing_the_bot() {
         owner,
         serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
     );
-    let notice = super::finished(&answered, &state, &projections_from_state(&state))
-        .expect("the acting User is notified in the Board Thread");
-    assert_eq!(notice.account, owner);
     assert!(
-        matches!(notice.scope, NotificationScope::Board { board: notified } if notified == board)
+        super::finished(&answered, &state, &projections_from_state(&state)).is_none(),
+        "a succeeded ProcessEvent Run in a Board Thread is T3a"
     );
+    let _ = (owner, board);
 }
 
 #[tokio::test]
@@ -3374,10 +3444,10 @@ async fn a_card_only_process_wake_notifies_after_hot_eviction() {
         owner,
         serde_json::json!({"run": run, "status": "succeeded"}),
     );
-    let notice = super::finished(&finished_event, &state, &projections)
-        .expect("a card-only ProcessEvent Run still notifies after Hot eviction");
-    assert_eq!(notice.account, owner);
-    assert_eq!(notice.kind, "finished");
+    assert!(
+        super::finished(&finished_event, &state, &projections).is_none(),
+        "a succeeded ProcessEvent Run is T3a even after Hot eviction"
+    );
 }
 
 #[tokio::test]
@@ -3947,6 +4017,10 @@ fn cross_runtime_push_payload_goldens_match_the_serialized_wire_shape() {
             url: value["url"].as_str().expect("url"),
             tag: value["tag"].as_str().expect("tag"),
             actor: value.get("actor").and_then(serde_json::Value::as_str),
+            count: value
+                .get("count")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|count| u32::try_from(count).ok()),
         };
         assert_eq!(
             serde_json::to_value(&payload).expect("serialize payload"),
@@ -3954,4 +4028,271 @@ fn cross_runtime_push_payload_goldens_match_the_serialized_wire_shape() {
             "push payload golden drifted: {golden}"
         );
     }
+}
+
+#[test]
+fn summon_added_maps_every_kind_to_a_tier_one_tagged_notice() {
+    let (state, user, bot, chat, run) = state();
+    let cases = [
+        (Some("decision"), "summon_decision"),
+        (Some("advice"), "summon_advice"),
+        (Some("material"), "summon_material"),
+        (Some("review"), "summon_review"),
+        (None, "summon"),
+    ];
+    for (kind, expected) in cases {
+        let summon = Id::new();
+        let message = Id::new();
+        let event = event(
+            EventKind::SummonAdded,
+            user,
+            serde_json::json!({
+                "summon": summon,
+                "message": message,
+                "chat": chat,
+                "thread": null,
+                "bot": bot,
+                "run": run,
+                "acting": user,
+                "kind": kind,
+                "reason": "PRIVATE REASON DO NOT LEAK",
+                "users": [user],
+                "tasks": [],
+            }),
+        );
+        let notice = super::summon(&event, &state, &projections_from_state(&state))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("{expected} notice"));
+        assert_eq!(notice.kind, expected);
+        assert_eq!(notice.account, user);
+        assert_eq!(notice.title, "Scout");
+        assert_eq!(notice.tag, format!("summon:{chat}"));
+        assert_eq!(notice.url, format!("/?chat={chat}&message={message}"));
+        assert_eq!(notice.tier, NoticeTier::T1);
+        assert_eq!(notice.scope, NotificationScope::Bot { bot });
+        assert_eq!(
+            notice.attention,
+            crate::presence::NoticeKind::Result,
+            "a soft summon is suppressed by any active desktop lease"
+        );
+        assert!(!notice.title.contains("PRIVATE"));
+        assert!(!notice.url.contains("PRIVATE"));
+        let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
+        let presence = crate::presence::Presence::with_clock(clock);
+        let session = Id::new();
+        let connection = Id::new();
+        presence.connect(user, session, connection, None);
+        presence.report(user, connection, true, Some(Id::new()));
+        assert!(
+            presence.suppresses_thread(user, notice.attention, notice.conversation, notice.thread),
+            "a lease on another conversation suppresses the soft summon"
+        );
+    }
+}
+
+#[test]
+fn a_blocked_task_without_ping_user_targets_its_owners_and_acting_user() {
+    let (mut state, owner, bot, board, _run, _root) = board_state();
+    let task = state.tasks().next().expect("the Task").task;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Blocked;
+    let event = event(
+        EventKind::SummonAdded,
+        owner,
+        serde_json::json!({
+            "summon": Id::new(),
+            "message": Id::new(),
+            "chat": board,
+            "thread": null,
+            "bot": bot,
+            "run": Id::new(),
+            "acting": owner,
+            "kind": null,
+            "reason": "Needs details",
+            "users": [],
+            "tasks": [task],
+        }),
+    );
+    let notices = super::summon(&event, &state, &projections_from_state(&state));
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "summon");
+    assert_eq!(notices[0].title, "Scout · Launch");
+    assert_eq!(notices[0].tier, NoticeTier::T1);
+    assert!(matches!(notices[0].scope, NotificationScope::Board { board: id } if id == board));
+}
+
+#[test]
+fn a_bot_authored_mention_never_pushes_a_user() {
+    let (state, user, bot, chat, run) = state();
+    let message = state.runs[&run].reply.expect("the reply");
+    let mut event = event(
+        EventKind::MessageAdded,
+        user,
+        serde_json::json!({
+            "message": message,
+            "chat": chat,
+            "text": "@Ada look",
+            "mentions": [user],
+            "all_bots": false,
+        }),
+    );
+    event.author = Author::Bot(bot);
+    assert!(
+        super::mentions(&event, &state, &projections_from_state(&state)).is_empty(),
+        "a Bot free-text mention is recorded but never pushes a User"
+    );
+}
+
+#[test]
+fn a_follow_up_suppresses_the_one_to_one_finished_notice() {
+    let (state, user, _bot, chat, run) = state();
+    let reply = state.runs[&run].reply.expect("the reply");
+    let finished = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({
+            "run": run,
+            "status": "succeeded",
+            "reply": reply,
+            "subagents_pending": false,
+        }),
+    );
+    let projections = projections_from_state(&state);
+    let notice = super::finished(&finished, &state, &projections).expect("T2 finished");
+    assert_eq!(notice.kind, "finished");
+    assert_eq!(notice.tier, NoticeTier::T2);
+    assert_eq!(notice.tag, format!("update:{chat}"));
+
+    let mut pending = finished.clone();
+    pending.data["subagents_pending"] = serde_json::json!(true);
+    assert!(super::finished(&pending, &state, &projections).is_none());
+
+    let mut background = projections.clone();
+    background.runs.get_mut(&run).unwrap().background_running = true;
+    assert!(super::finished(&finished, &state, &background).is_none());
+
+    let mut deferred = projections;
+    deferred.runs.get_mut(&run).unwrap().deferred_pending = true;
+    assert!(super::finished(&finished, &state, &deferred).is_none());
+}
+
+fn storm_notice(account: Id, tag: &str, run: Option<Id>) -> Notice {
+    Notice {
+        account,
+        actor: None,
+        bot: None,
+        conversation: Id::new(),
+        thread: None,
+        scope: NotificationScope::Space,
+        attention: crate::presence::NoticeKind::Waiting,
+        title: "Scout".to_owned(),
+        kind: "approval",
+        url: "/".to_owned(),
+        tag: tag.to_owned(),
+        run,
+        source_run: run,
+        tier: NoticeTier::T1,
+        count: None,
+    }
+}
+
+#[test]
+fn storm_folds_later_t1_into_one_aggregate_without_reopening() {
+    let account = Id::new();
+    let now = tokio::time::Instant::now();
+    let window = Duration::from_secs(15);
+    let mut storm = Storm::default();
+    assert!(!storm.has_window(account));
+    storm.open_window(account, now, window);
+    assert!(storm.has_window(account));
+    storm.push_pending(storm_notice(account, "summon:a", None));
+    storm.push_pending(storm_notice(account, "summon:b", None));
+    assert!(storm.flush_due(now + Duration::from_secs(14)).is_empty());
+    let due = storm.flush_due(now + window);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].0, account);
+    assert_eq!(due[0].1.len(), 2);
+    assert!(!storm.has_window(account));
+    let aggregate = aggregate_notice(account, &due[0].1).expect("aggregate");
+    assert_eq!(aggregate.kind, "summon_aggregate");
+    assert_eq!(aggregate.title, "Neha");
+    assert_eq!(aggregate.url, "/?requests=1");
+    assert_eq!(aggregate.tag, "summon:batch");
+    assert_eq!(aggregate.count, Some(2));
+    assert_eq!(aggregate.tier, NoticeTier::T2);
+    assert!(aggregate_notice(account, &[]).is_none());
+
+    // An empty window closes without sending anything.
+    storm.open_window(account, now + window, window);
+    assert!(storm.flush_due(now + window + window).is_empty());
+    assert!(!storm.has_window(account));
+}
+
+struct SuppressingHost;
+
+impl PushHost for SuppressingHost {
+    fn live_session_ids(&self, _account: Id) -> BoxFuture<'_, HashSet<Id>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn session_exists(&self, _account: Id, _session: Id) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+
+    fn suppresses(
+        &self,
+        _account: Id,
+        _kind: NoticeKind,
+        _conversation: Id,
+        _thread: Option<Id>,
+    ) -> bool {
+        true
+    }
+}
+
+#[test]
+fn aggregate_notice_is_not_dropped_by_a_lease_on_the_first_conversation() {
+    let (state, account, _bot, chat, _run) = state();
+    let host = SuppressingHost;
+    let mut aggregate = storm_notice(account, "summon:batch", None);
+    aggregate.kind = "summon_aggregate";
+    aggregate.conversation = chat;
+    aggregate.attention = NoticeKind::Waiting;
+    aggregate.tier = NoticeTier::T2;
+    assert!(
+        !super::notice_suppressed(&host, state.hot(), &aggregate),
+        "flush_storm already filtered every member; the aggregate itself must survive"
+    );
+    let mut waiting = aggregate.clone();
+    waiting.kind = "approval";
+    assert!(super::notice_suppressed(&host, state.hot(), &waiting));
+    let mut summon = storm_notice(account, "summon:x", None);
+    summon.kind = "summon_decision";
+    summon.attention = NoticeKind::Result;
+    assert!(super::notice_suppressed(&host, state.hot(), &summon));
+}
+
+#[test]
+fn shape_notices_suppresses_same_run_finished_and_keeps_newest_t1_tag() {
+    let account = Id::new();
+    let run = Id::new();
+    let t1 = storm_notice(account, "summon:x", Some(run));
+    let finished = Notice {
+        kind: "finished",
+        tag: "update:x".to_owned(),
+        tier: NoticeTier::T2,
+        source_run: Some(run),
+        ..t1.clone()
+    };
+    let shaped = shape_notices(vec![t1.clone(), finished]);
+    assert_eq!(shaped.len(), 1);
+    assert_eq!(shaped[0].kind, "approval");
+
+    let older = storm_notice(account, "summon:same", None);
+    let mut newer = storm_notice(account, "summon:same", None);
+    newer.url = "/newer".to_owned();
+    let shaped = shape_notices(vec![older, newer]);
+    assert_eq!(shaped.len(), 1);
+    assert_eq!(shaped[0].url, "/newer");
 }

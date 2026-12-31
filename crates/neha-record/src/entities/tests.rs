@@ -811,6 +811,7 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
     const AUTOMATION: &str = "01900000-0000-7000-8000-000000000026";
     const QUESTION: &str = "01900000-0000-7000-8000-000000000027";
     const COMMAND: &str = "01900000-0000-7000-8000-000000000028";
+    const SUMMON: &str = "01900000-0000-7000-8000-000000000029";
     const SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     vec![
@@ -1808,6 +1809,25 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
             json!({"user": OWNER, "scope": {"kind": "space"}, "muted": true}),
         ),
         (
+            EventKind::SummonAdded,
+            "neha.summon.added",
+            json!({
+                "summon": SUMMON,
+                "message": MESSAGE,
+                "chat": CHAT,
+                "bot": BOT,
+                "run": RUN,
+                "acting": OWNER,
+                "kind": "decision",
+                "reason": "Pick the launch day",
+            }),
+        ),
+        (
+            EventKind::SummonDismissed,
+            "neha.summon.dismissed",
+            json!({"summon": SUMMON, "user": OWNER, "chat": CHAT}),
+        ),
+        (
             EventKind::UserInFlightMode,
             "neha.user.in_flight_mode",
             json!({"user": OWNER, "in_flight_mode": "steer"}),
@@ -1925,7 +1945,7 @@ fn every_event_kind_decodes_its_historical_payload_fixture() {
     );
     assert_eq!(
         EventKind::ALL.len(),
-        139,
+        141,
         "update the historical payload fixture table when EventKind changes"
     );
     assert_eq!(

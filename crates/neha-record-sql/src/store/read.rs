@@ -459,6 +459,8 @@ impl FromDbRow for PushRun {
             subagent_parent: optional_id(row.get_opt_str("subagent_parent")?)?,
             reply: optional_id(row.get_opt_str("reply_id")?)?,
             presented_view_card: boolean(row.get_int("presented_view_card")?)?,
+            background_running: boolean(row.get_int("background_running")?)?,
+            deferred_pending: boolean(row.get_int("deferred_pending")?)?,
         })
     }
 }

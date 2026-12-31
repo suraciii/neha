@@ -20,6 +20,61 @@ pub async fn read_projection_snapshot_with_batch(
     batch_rows: usize,
 ) -> Result<ReadResponse, StoreError> {
     match request {
+        ReadRequest::SummonEvents { since_micros } => {
+            let mut q = exec.sql();
+            q.push(EVENTS)
+                .push(" WHERE ")
+                .where_space()
+                .push("kind IN ('neha.summon.added', 'neha.summon.dismissed') AND at >= ")
+                .bind(since_micros)
+                .push(" ORDER BY seq ASC");
+            let rows = exec.fetch_all(q).await?;
+            let mut events = Vec::with_capacity(rows.len());
+            for row in &rows {
+                if let Some(event) = event_from_row(row)? {
+                    events.push(event);
+                }
+            }
+            Ok(ReadResponse::SummonEvents(events))
+        }
+        ReadRequest::LatestFailedRuns { pairs } => {
+            let mut unique = pairs;
+            unique.sort_unstable();
+            unique.dedup();
+            let mut marks: HashMap<(Id, Id), FailedRunMark> = HashMap::new();
+            for chunk in unique.chunks(COLD_READ_PAIR_CHUNK) {
+                let mut q = exec.sql();
+                q.push("SELECT chat_id, thread_id, finished_at, seq, usage_seq FROM runs WHERE ")
+                    .where_space()
+                    .push(
+                        "status = 'failed' AND subagent IS NULL AND finished_at IS NOT NULL \
+                     AND (chat_id, thread_id) IN (",
+                    );
+                for (index, (chat, thread)) in chunk.iter().enumerate() {
+                    if index > 0 {
+                        q.push(", ");
+                    }
+                    q.push("(").bind(*chat).push(", ").bind(*thread).push(")");
+                }
+                q.push(") ORDER BY finished_at DESC, usage_seq DESC, seq DESC");
+                for row in exec.fetch_all(q).await? {
+                    let chat = required_id(row.get_str("chat_id")?)?;
+                    let thread = required_id(row.get_str("thread_id")?)?;
+                    let finished_at = Timestamp::from_microseconds(row.get_i64("finished_at")?)
+                        .ok_or_else(|| corrupt("failed Run finished_at is out of range"))?;
+                    let seq = row.get_i64("seq")?;
+                    let usage_seq = row.get_i64("usage_seq")?;
+                    let failure_seq = if usage_seq > 0 { usage_seq } else { seq };
+                    let failure_seq = Seq::from_i64(failure_seq)
+                        .ok_or_else(|| corrupt("failed Run seq is out of range"))?;
+                    marks.entry((chat, thread)).or_insert(FailedRunMark {
+                        at: finished_at,
+                        seq: failure_seq,
+                    });
+                }
+            }
+            Ok(ReadResponse::LatestFailedRuns(marks))
+        }
         ReadRequest::Messages {
             chat,
             thread,
@@ -373,6 +428,9 @@ pub async fn read_projection_snapshot_with_batch(
                     }
                     TaskListFilter::InProgress => {
                         q.push(" AND state IN ('claimed', 'in_progress')");
+                    }
+                    TaskListFilter::BlockedUnbound => {
+                        q.push(" AND state = 'blocked' AND active_run_id IS NULL");
                     }
                 }
                 match archived {

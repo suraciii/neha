@@ -58,7 +58,8 @@ pub use review::{
     AttentionListResult, BoardTaskOutcome, ChatSuggestionsResult, ControlDecision,
     ControlDecisionStatus, ControlReleaseResult, DigestAckResult, DigestSnapshotResult,
     DigestSummarySource, OutcomeFile, OutcomePage, QuestionDecideResult, QuestionDecideStatus,
-    Rule, RuleAddResult, RuleRemoveResult,
+    Rule, RuleAddResult, RuleRemoveResult, SummonAttentionItem, SummonDismissResult,
+    TaskRequestAttentionItem, TaskRequestKind,
 };
 pub use runs::{
     MessagePage, RunShowAction, RunShowResult, RunStopResult, RunStopStatus, SubagentListItem,
@@ -262,6 +263,7 @@ macro_rules! with_command_results {
             "subagent_show" => $crate::responses::SubagentShowResult,
             "subagent_stop" => $crate::responses::SubagentStopResult,
             "attention_list" => $crate::responses::AttentionListResult,
+            "summon_dismiss" => $crate::responses::SummonDismissResult,
             "chat_suggestions" => $crate::responses::ChatSuggestionsResult,
             "digest_snapshot" => $crate::responses::DigestSnapshotResult,
             "digest_ack" => $crate::responses::DigestAckResult,

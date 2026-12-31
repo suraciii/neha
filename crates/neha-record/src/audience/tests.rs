@@ -668,6 +668,8 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::FileAdded
         | EventKind::FileDeleted
         | EventKind::ChatCompacted
+        | EventKind::SummonAdded
+        | EventKind::SummonDismissed
         | EventKind::ThreadArchived => Kind::ConversationStream,
         EventKind::PageCreated
         | EventKind::PageSaved
@@ -759,7 +761,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 139);
+    assert_eq!(EventKind::ALL.len(), 141);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

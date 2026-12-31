@@ -28,7 +28,7 @@ final class PushNotifications {
     static final String EXTRA_PUSH_ORIGIN = "ai.neha.android.extra.PUSH_ORIGIN";
     static final String EXTRA_PUSH_PATH = "ai.neha.android.extra.PUSH_PATH";
 
-    private static final String CHANNEL_ID = "neha_space_push";
+    private static final String LEGACY_CHANNEL_ID = "neha_space_push";
 
     private PushNotifications() {}
 
@@ -69,7 +69,7 @@ final class PushNotifications {
         ) {
             return;
         }
-        ensureChannel(context);
+        ensureChannels(context);
 
         boolean chinese = isChineseLocale();
         String title = payload.notificationTitle(chinese);
@@ -92,7 +92,7 @@ final class PushNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, payload.channelId())
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(title)
             .setContentText(body)
@@ -107,17 +107,30 @@ final class PushNotifications {
         }
     }
 
-    private static void ensureChannel(Context context) {
+    private static void ensureChannels(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
-        NotificationChannel channel = new NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.push_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT
+
+        NotificationChannel summon = new NotificationChannel(
+            PushPayload.CHANNEL_SUMMON,
+            context.getString(R.string.push_channel_summon_name),
+            NotificationManager.IMPORTANCE_HIGH
         );
-        channel.setDescription(context.getString(R.string.push_channel_description));
-        manager.createNotificationChannel(channel);
+        summon.setDescription(context.getString(R.string.push_channel_summon_description));
+        manager.createNotificationChannel(summon);
+
+        NotificationChannel updates = new NotificationChannel(
+            PushPayload.CHANNEL_UPDATES,
+            context.getString(R.string.push_channel_updates_name),
+            NotificationManager.IMPORTANCE_LOW
+        );
+        updates.setDescription(context.getString(R.string.push_channel_updates_description));
+        manager.createNotificationChannel(updates);
+
+        // Old installs created one default-importance channel; remove it so it
+        // does not linger in system settings beside the two new channels.
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_ID);
     }
 
     static boolean isChineseLocale() {

@@ -13,6 +13,7 @@ import {
   type Group,
   isGroup,
   type Message,
+  type NotificationScope,
   type PlanEntry,
   type PlanProgress,
   type RunActivity,
@@ -247,6 +248,8 @@ export interface ChatSelectorInputs {
   isRootRun?: (run: string) => boolean;
   // The Run a queued follow works behind, when the Chat still has one.
   workingPredecessor: Accessor<string | null>;
+  // Whether one notification scope is muted for the signed-in User.
+  muted?: (scope: NotificationScope) => boolean;
 }
 
 export function createChatSelectors({
@@ -265,6 +268,7 @@ export function createChatSelectors({
   runThreadOf,
   isRootRun,
   workingPredecessor,
+  muted,
 }: ChatSelectorInputs) {
   const uncertain = connectionUncertain ?? (() => false);
   // While the page is out of touch, a local Run it cannot confirm must not be
@@ -503,6 +507,65 @@ export function createChatSelectors({
     return waiting.size;
   });
 
+  // The unmuted, undismissed T1 request item count the window title and Dock
+  // badge show: every hard wait, soft summon, and blocked/failed Task request
+  // counts once; Computer updates stay out. The Space already applies
+  // visibility and dismissal, while mutes are filtered here from the same
+  // four-level scope table the push layer uses.
+  const waitingRequests = createMemo(() => {
+    const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
+    if (isMuted({ kind: "space" })) return 0;
+    const seen = new Set<string>();
+    let count = 0;
+    for (const entry of attentionEntries()) {
+      const id = attentionId(entry);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const conversationId = entry.conversationId ?? entry.conversation?.id ?? null;
+      if (conversationId !== null) {
+        const isGroup = chatState.groups.some((group) => group.id === conversationId);
+        const isChat = chatState.chats.some((chat) => chat.id === conversationId);
+        if (isGroup && isMuted({ kind: "group", group: conversationId })) continue;
+        if (!isGroup && !isChat && isMuted({ kind: "board", board: conversationId })) continue;
+      }
+      if (entry.bot !== null && isMuted({ kind: "bot", bot: entry.bot })) continue;
+      count += 1;
+    }
+    for (const item of chatState.attentionSummons) {
+      const id = `summon:${item.summon}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (
+        item.conversation_kind === "group" &&
+        isMuted({ kind: "group", group: item.conversation })
+      ) {
+        continue;
+      }
+      if (
+        item.conversation_kind === "board" &&
+        isMuted({ kind: "board", board: item.conversation })
+      ) {
+        continue;
+      }
+      if (isMuted({ kind: "bot", bot: item.bot })) continue;
+      count += 1;
+    }
+    for (const item of chatState.attentionTaskRequests) {
+      const id = `task:${item.task}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (item.conversation_kind === "group" && isMuted({ kind: "group", group: item.board })) {
+        continue;
+      }
+      if (item.conversation_kind === "board" && isMuted({ kind: "board", board: item.board })) {
+        continue;
+      }
+      if (item.bot != null && isMuted({ kind: "bot", bot: item.bot })) continue;
+      count += 1;
+    }
+    return count;
+  });
+
   const chatStatus = (): ChatStatus => {
     const current = activeConversation();
     return current ? effectiveStatus(statusOf(chatState, current, isSubagentRun)) : "idle";
@@ -670,6 +733,7 @@ export function createChatSelectors({
     shownActivities,
     shownActivity,
     waitingBots,
+    waitingRequests,
     waitingOf,
     waitingRunOf,
   };

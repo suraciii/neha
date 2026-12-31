@@ -274,6 +274,12 @@ function foldBoardMessageUnread(
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (host.notifications.applyEvent(event)) return;
   host.desktop.notify(event);
+  // A summon arrives or leaves for this User: the Space's attention list owns
+  // the count in the title and Dock, so the page reads it again.
+  if (event.kind === "neha.summon.added" || event.kind === "neha.summon.dismissed") {
+    host.scheduler.queueAttentionRefresh();
+    return;
+  }
   if (
     event.kind.startsWith("neha.run.") ||
     event.kind.startsWith("neha.approval.") ||
@@ -336,6 +342,17 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     "run" in event.data && typeof event.data.run === "string" ? event.data.run : null;
   const groupId =
     "group" in event.data && typeof event.data.group === "string" ? event.data.group : null;
+  // A Message in a Conversation that holds an active summon can settle it
+  // (auto-dismiss, User reply, same-Bot advance): read the Space's attention
+  // list again so the title and Dock count follow without a reload. This
+  // precedes the Board and Group branches so their Messages trigger it too.
+  if (
+    event.kind === "neha.message.added" &&
+    chat !== null &&
+    host.chat.attentionSummons?.some((item) => item.conversation === chat) === true
+  ) {
+    host.scheduler.queueAttentionRefresh();
+  }
   // Run events change a cached Conversation's Run projection and activity:
   // mark the inactive cache dirty and retire an activity a finished Run owned.
   if (event.kind.startsWith("neha.run.")) {
