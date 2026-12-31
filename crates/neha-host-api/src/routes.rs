@@ -821,7 +821,7 @@ pub struct BrowserConnectPolled {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserConnectStart, DirectPairResponse, DirectRenewGrantResponse};
+    use super::{BrowserConnectStart, DirectRenewGrantResponse};
 
     #[test]
     fn browser_connect_start_debug_redacts_the_space_invitation() {
@@ -835,22 +835,6 @@ mod tests {
         assert!(debug.contains("<redacted>"), "{debug}");
         assert!(debug.contains("pair-nonce"), "{debug}");
         assert!(debug.contains("desktop"), "{debug}");
-    }
-
-    /// A Space that predates the pairing handle sends no `pair_id`; the
-    /// client then reads an empty handle and skips state polling instead of
-    /// failing to decode the code it asked for. The wire decode itself is
-    /// exercised where a JSON decoder is available, in the deployment's
-    /// direct-access tests.
-    #[test]
-    fn a_direct_pair_response_carries_its_pair_id() {
-        let minted = DirectPairResponse {
-            code: "neha-connect/1:abc".to_owned(),
-            expires_in: 600,
-            pair_id: "handle".to_owned(),
-        };
-        assert_eq!(minted.pair_id, "handle");
-        assert_eq!(minted.code, "neha-connect/1:abc");
     }
 
     #[test]

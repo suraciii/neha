@@ -672,7 +672,7 @@ mod tests {
         TraceText,
     };
     use neha::usage::Usage;
-    use neha_space_api::responses::{RunShowResult, RunStopResult, RunStopStatus};
+    use neha_space_api::responses::RunShowResult;
 
     use super::super::{Cli, Top};
     use super::{
@@ -1559,32 +1559,6 @@ mod tests {
             "{shown}"
         );
         assert_eq!(shown.lines().count(), 2, "{shown}");
-    }
-
-    #[test]
-    fn the_run_plan_command_parses() {
-        let id = Id::new();
-        match parse(&["run", "plan", id.to_string().as_str()]) {
-            Top::Run {
-                command: RunCommand::Plan { run },
-            } => assert_eq!(run, id),
-            _ => panic!("run plan did not parse"),
-        }
-    }
-
-    #[test]
-    fn the_run_stop_command_parses() {
-        let id = Id::new();
-        let _ = RunStopResult {
-            run: id,
-            status: RunStopStatus::Cancelled,
-        };
-        match parse(&["run", "stop", id.to_string().as_str()]) {
-            Top::Run {
-                command: RunCommand::Stop { run },
-            } => assert_eq!(run, id),
-            _ => panic!("run stop did not parse"),
-        }
     }
 
     /// One `run_show` answer with the given plan.

@@ -178,12 +178,19 @@ ui-browser-deps: ui-deps
     pnpm --dir scripts/e2e install --frozen-lockfile
 
 # Install the browser gate's locked dependencies and run its deterministic
-# real-Chromium Board lanes matrix. Kept out of `ui-check` / `ci` so a local
-# default gate does not require a Playwright browser download.
+# real-Chromium Board lanes and UI geometry gates against one shared Vite build.
+# Kept out of `ui-check` / `ci` so a local default gate does not require a
+# Playwright browser download.
 [group('check')]
 ui-browser-check: ui-browser-deps
-    node scripts/e2e/board-lanes.mjs
-    node scripts/e2e/ui-geometry.mjs
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="${TMPDIR:-/tmp}"
+    dist="$(mktemp -d "${base%/}/neha-browser-gate-dist.XXXXXX")"
+    trap 'rm -rf "$dist"' EXIT
+    NEHA_BROWSER_GATE_DIST="$dist" pnpm --dir ui exec vite build --config vite.browser.config.ts
+    NEHA_BROWSER_GATE_PREBUILT_DIST="$dist" node scripts/e2e/board-lanes.mjs
+    NEHA_BROWSER_GATE_PREBUILT_DIST="$dist" node scripts/e2e/ui-geometry.mjs
 
 # Install the desktop shell's locked dependencies.
 [group('check')]
@@ -354,13 +361,24 @@ check-chaos-baseline:
 [group('check')]
 checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-release-prep check-chaos-baseline
 
-# Fast Rust formatting, architecture boundaries, dependency policy, and clippy
-# lint checks under both the all-features matrix and the default-feature
-# desktop release configuration.
+# All-features Rust formatting, architecture boundaries, dependency policy, and
+# clippy checks (used by CI's `Rust lint` job while `Rust default features`
+# runs `clippy-default-features` alongside its unit tests).
 # `check-arch-metadata` runs every `check-arch` rule plus `--with-metadata`; `Preflight`
 # already runs `check-arch-tests` + `check-arch` + `check-test-hygiene`.
 [group('check')]
-checks-rust-lint: fmt check-arch-metadata check-test-hygiene deny clippy clippy-default-features
+checks-rust-lint-all-features: fmt check-arch-metadata check-test-hygiene deny clippy
+
+# Fast Rust formatting, architecture boundaries, dependency policy, and clippy
+# lint checks under both the all-features matrix and the default-feature
+# desktop release configuration.
+[group('check')]
+checks-rust-lint: checks-rust-lint-all-features clippy-default-features
+
+# Default-feature desktop release clippy and unit tests (used by CI's
+# `Rust default features` job).
+[group('check')]
+checks-rust-default-features: clippy-default-features test-default-features
 
 # Rust feature-matrix build check, wire type drift check, and rustdoc check.
 [group('check')]
@@ -412,32 +430,103 @@ test:
     export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     export RUST_MIN_STACK=8388608
     cargo nextest run --locked --workspace --all-features
-    # Only pay the rustdoc --test pass across 32 crates when at least one
-    # runnable Rust doc test may exist (fail-closed on block/attr/indented docs).
-    if python3 -c 'import pathlib, re, sys
-    skip = {"text","plain","json","toml","yaml","yml","sh","bash","zsh","sql","console","ignore","mermaid","html","css","js","ts","tsx","markdown","md","diff","xml","http","ini","dockerfile"}
-    doc_line = re.compile(r"^\s*//[/!](.*)$")
-    fence_pat = re.compile(r"^\s*(?:[>\-\*]\s*)*(`{3,}|~{3,})(.*)$")
-    indented_code = re.compile(r"^\s*//[/!] {5,}\S")
-    block_or_attr = re.compile(r"^\s*(?:/\*[*!]|#!?\[doc\s*=)")
-    for p in pathlib.Path("crates").rglob("*.rs"):
-        in_fence = None
-        for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if block_or_attr.match(line): sys.exit(0)
-            dm = doc_line.match(line)
-            if not dm: in_fence = None; continue
-            fm = fence_pat.match(dm.group(1))
-            if fm:
-                marker, info = fm.group(1), fm.group(2)
-                if in_fence is not None:
-                    if marker[0] == in_fence[0] and len(marker) >= len(in_fence) and not info.strip(): in_fence = None
-                else:
-                    in_fence = marker
-                    tags = {t.strip().lower() for t in info.replace(",", " ").split() if t.strip()}
-                    if not (tags & skip): sys.exit(0)
-            elif in_fence is None and indented_code.match(line):
+    # Only pay the rustdoc --test pass across library crates when at least one
+    # runnable Rust doc test may exist (skips binary-only crates/main.rs,
+    # ignores doc-like tokens inside string literals, and stays fail-closed on
+    # real block/attr/fenced/indented doc tests).
+    if python3 - <<'PY'; then
+    import pathlib, re, sys
+    SKIP = {"text","plain","json","toml","yaml","yml","sh","bash","zsh","sql","console","ignore","mermaid","html","css","js","ts","tsx","markdown","md","diff","xml","http","ini","dockerfile"}
+    QUICK = re.compile(r'```|~~~|/\*[*!]|#!?\[\s*(?:doc\s*=|cfg_attr\b[^\]]*\bdoc\s*=)|//[/!](?: {5,}|\t)\S')
+    TOK = re.compile(r'(?<![A-Za-z0-9_])[bc]?r(#*)"|"(?:\\(?:\r\n|[\s\S])|[^"\\])*"|\'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\'\\\n])\'|//[^\n]*|/\*|#!?\[\s*(?:doc\s*=|cfg_attr\b[^\]]*\bdoc\s*=)')
+    FENCE = re.compile(r'^\s*(?:[>\-\*]\s*)*(`{3,}|~{3,})(.*)$')
+    ATTR_DOC_CODE = re.compile(r'```|~~~|include_str!|(?:^|[\n\\]n|")(?: {4,}|\t)\S', re.MULTILINE)
+    INDENTED = re.compile(r'^(?: {5,}|\t)\S')
+    def has_doctest(text):
+        if not QUICK.search(text):
+            return False
+        pos, n, in_fence, last_doc_end = 0, len(text), None, -1
+        while pos < n:
+            m = TOK.search(text, pos)
+            if not m:
+                return False
+            tok = m.group(0)
+            if tok.endswith('"') and tok[0] in 'bcr':
+                end = text.find('"' + m.group(1), m.end())
+                if end < 0:
+                    return True
+                pos = end + 1 + len(m.group(1))
+            elif tok[0] in '"\'':
+                pos = m.end()
+            elif tok.startswith('//'):
+                pos = m.end()
+                if not ((tok.startswith('///') and not tok.startswith('////')) or tok.startswith('//!')):
+                    continue
+                gap = text[last_doc_end:m.start()] if last_doc_end >= 0 else None
+                if gap is None or gap.count('\n') != 1 or gap.strip():
+                    in_fence = None
+                last_doc_end = pos
+                body = tok[3:]
+                fm = FENCE.match(body)
+                if fm:
+                    marker, info = fm.group(1), fm.group(2)
+                    if in_fence is not None:
+                        if marker[0] == in_fence[0] and len(marker) >= len(in_fence) and not info.strip():
+                            in_fence = None
+                    else:
+                        in_fence = marker
+                        tags = {t.strip().lower() for t in info.replace(',', ' ').split() if t.strip()}
+                        if not (tags & SKIP):
+                            return True
+                elif in_fence is None and INDENTED.match(body):
+                    return True
+            elif tok == '/*':
+                start = m.start()
+                if (text.startswith('/**', start) and not text.startswith('/***', start) and not text.startswith('/**/', start)) or text.startswith('/*!', start):
+                    return True
+                depth, i = 1, m.end()
+                while i < n and depth > 0:
+                    if text.startswith('/*', i): depth += 1; i += 2
+                    elif text.startswith('*/', i): depth -= 1; i += 2
+                    else: i += 1
+                pos = i
+            else:
+                depth, i = 1, m.end()
+                while i < n and depth > 0:
+                    c = text[i]
+                    if c == '"':
+                        i += 1
+                        while i < n and text[i] != '"':
+                            i += 2 if text[i] == '\\' else 1
+                        i += 1
+                    elif c in 'bcr' and (i == 0 or not (text[i-1].isalnum() or text[i-1] == '_')):
+                        rm = re.match(r'[bc]?r(#*)"', text[i:])
+                        if rm:
+                            end = text.find('"' + rm.group(1), i + rm.end())
+                            if end < 0:
+                                return True
+                            i = end + 1 + len(rm.group(1))
+                        else:
+                            i += 1
+                    elif c == '[': depth += 1; i += 1
+                    elif c == ']': depth -= 1; i += 1
+                    else: i += 1
+                if ATTR_DOC_CODE.search(text[m.end():i]):
+                    return True
+                pos = i
+        return False
+    for crate in pathlib.Path("crates").iterdir():
+        src = crate / "src"
+        if not (src / "lib.rs").is_file():
+            continue
+        for p in src.rglob("*.rs"):
+            rel = p.relative_to(src)
+            if rel == pathlib.Path("main.rs") or (rel.parts and rel.parts[0] == "bin"):
+                continue
+            if has_doctest(p.read_text(encoding="utf-8", errors="ignore")):
                 sys.exit(0)
-    sys.exit(1)'; then
+    sys.exit(1)
+    PY
         cargo test --locked --workspace --all-features --doc
     fi
     leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' ! -name 'neha-test-pg-verified-*.stamp' -print)"

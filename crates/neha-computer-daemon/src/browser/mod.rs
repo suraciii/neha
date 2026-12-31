@@ -17,7 +17,8 @@ pub mod snapshot;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use neha::computer::{
     BrowserAction, MAX_BROWSER_KEY_BYTES, MAX_BROWSER_PATH_BYTES, MAX_BROWSER_SELECT_CHARS,

@@ -4396,7 +4396,7 @@ async fn a_webhook_delivery_authenticates_deduplicates_and_taints_its_run() {
     )
     .await;
     let url = webhook_url(&fixture.running, work);
-    let client = reqwest::Client::new();
+    let client = http_client();
 
     // Before a secret is generated every credential is refused.
     let unconfigured = client
@@ -4584,7 +4584,7 @@ async fn a_webhook_queue_waits_for_the_active_run_and_drains_in_order() {
     .await;
     let secret = issue_webhook_secret(&mut socket, work).await;
     let url = webhook_url(&fixture.running, work);
-    let client = reqwest::Client::new();
+    let client = http_client();
     let send = |key: &'static str, body: &'static str| {
         let client = client.clone();
         let url = url.clone();
@@ -4675,7 +4675,7 @@ async fn standard_webhooks_verifies_signatures_and_rejects_replays() {
     let secret = issue_webhook_secret(&mut socket, work).await;
     assert!(secret.starts_with("whsec_"));
     let url = webhook_url(&fixture.running, work);
-    let client = reqwest::Client::new();
+    let client = http_client();
     let body = r#"{"event":"signed"}"#;
     let now = unix_seconds(&fixture.clock);
     let signed = sign_webhook(&secret, "msg-1", now, body);
@@ -4754,7 +4754,7 @@ async fn webhook_ingress_hides_itself_when_paused_or_disabled_and_limits_the_bod
     .await;
     let secret = issue_webhook_secret(&mut socket, work).await;
     let url = webhook_url(&fixture.running, work);
-    let client = reqwest::Client::new();
+    let client = http_client();
     let bearer = format!("Bearer {secret}");
 
     let unknown = client
@@ -5101,7 +5101,7 @@ async fn a_sixth_delivery_in_the_minute_is_rate_limited_with_retry_after() {
     .await;
     let secret = issue_webhook_secret(&mut socket, work).await;
     let url = webhook_url(&fixture.running, work);
-    let client = reqwest::Client::new();
+    let client = http_client();
     for index in 1..=5 {
         let response = client
             .post(&url)
@@ -5221,7 +5221,7 @@ async fn switching_webhook_auth_mode_clears_before_listing_and_remove_clears_imm
     )
     .await;
     let old_token = post_webhook(
-        &reqwest::Client::new(),
+        http_client(),
         &webhook_url(&fixture.running, work),
         &old_bearer,
         "old-token",
@@ -5394,7 +5394,7 @@ async fn disabling_webhook_triggers_refuses_run_now_but_keeps_rows_and_history_r
 #[tokio::test(flavor = "multi_thread")]
 async fn hooks_namespace_fallbacks_are_json_404_and_wrong_method_is_json_405() {
     let fixture = fixture(vec![]).await;
-    let client = reqwest::Client::new();
+    let client = http_client();
     let base = fixture.running.url();
     for (method, path) in [
         ("POST", "/hooks/v1/"),

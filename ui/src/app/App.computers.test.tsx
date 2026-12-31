@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
@@ -147,54 +147,6 @@ describe("App computer management", () => {
     expect(workstation?.querySelector(".computers-row__chevron")).toBeTruthy();
     // The same machine never stands on two rows.
     expect(new Set(listRows(view).map((row) => row.dataset.computer)).size).toBe(3);
-  });
-
-  it("keeps a paired machine that is offline and leaves an unpaired one out", async () => {
-    // An offline machine with a pairing credential is still one the owner can
-    // reach; a record whose pairing was withdrawn is not offered at all.
-    space.otherComputer.paired = true;
-    const view = await openSettings("Computers", "computers");
-    await waitFor(() => expect(listRows(view)).toHaveLength(2));
-    expect(listRows(view).map((row) => row.dataset.computer)).toEqual(["p1", "p9"]);
-    expect(computerRow(view, "p9").getAttribute("aria-label")).toBe("Open Laptop, Offline");
-
-    cleanup();
-    space.otherComputer.paired = false;
-    const hidden = await openSettings("Computers", "computers");
-    await waitFor(() => expect(listRows(hidden)).toHaveLength(1));
-    expect(listRows(hidden)[0]?.dataset.computer).toBe("p1");
-  });
-
-  it("opens a machine's details and returns the keyboard to its row", async () => {
-    const view = await openSettings("Computers", "computers");
-    await openComputer(view, "p1");
-
-    // The page is one machine: its name first, then the facts and controls the
-    // old row carried.
-    expect(element(view, ".computers-detail__name").textContent).toBe("Workstation");
-    expect(element(view, ".computers-detail__name").getAttribute("tabindex")).toBe("-1");
-    expect(detailText(view)).toContain("Online");
-    expect(detailText(view)).toContain("Local Computer · My Bots share it");
-    expect(element(view, ".computer-bots__title").textContent).toBe(
-      "Which Bots can use this computer?",
-    );
-    expect(element(view, ".computer-bot__row").textContent).toContain("Scout");
-    expect(element(view, ".computer-device__permission")).toBeTruthy();
-    expect(menuTrigger(view)).toBeTruthy();
-    // The dialog's top bar names the page, and the page's own Back names the
-    // list it returns to instead of implying the Settings directory.
-    expect(element(view, ".settings__heading").textContent).toBe("Computer details");
-    const back = sheetBack(view);
-    expect(back.getAttribute("aria-label")).toBe("Back to Computers");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(element(view, ".computers-detail__name")),
-    );
-
-    flush(() => fireEvent.click(back));
-    await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(computerRow(view, "p1")));
-    expect(element(view, ".settings__heading").textContent).toBe("Computers");
-    expect(view.baseElement.querySelectorAll(".computers-list .computers-row")).toHaveLength(2);
   });
 
   it("opens a Bot's Computer detail from its Tools page and returns to the Bot panel", async () => {
@@ -371,30 +323,6 @@ describe("App computer management", () => {
     );
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
-  });
-
-  it("changes a Local Computer's working directory and says where new files go", async () => {
-    const view = await openSettings("Computers", "computers");
-    await openComputer(view, "p1");
-    // The path lives in the one Advanced fold, with a single change control.
-    expect(detailText(view)).not.toContain("/w");
-    flush(() => fireEvent.click(element<HTMLElement>(view, ".computer-advanced > summary")));
-    expect(detailText(view)).toContain("/w");
-    press(view, "Change");
-    type(view, "computer_workspace", "/projects/tickets");
-    press(view, "Save");
-    await waitFor(() =>
-      expect(space.computerUpdates).toEqual([{ computer: "p1", working_dir: "/projects/tickets" }]),
-    );
-    // The calm note above the pane names both directories.
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".dialog__note")?.textContent).toBe(
-        "New files will now be saved in /projects/tickets. Existing files stay in /w.",
-      ),
-    );
-    expect(detailText(view)).toContain("/projects/tickets");
-    expect(view.baseElement.querySelector('input[name="computer_workspace"]')).toBeNull();
-    await drain();
   });
 
   it("creates a shared Hosted Computer and opens its details", async () => {

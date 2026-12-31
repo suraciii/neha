@@ -749,20 +749,25 @@ describe("BotAvatar", () => {
     const baseEngine = AVATAR_ENGINES[0];
     expect(baseEngine).toBeDefined();
     if (!baseEngine) return;
-    const BrokenRender = lazy(() => Promise.reject(new Error("avatar chunk failed")));
-    const brokenEngine: AnyAvatarEngine = {
-      ...baseEngine,
-      Render: BrokenRender,
-    };
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const BrokenRender = lazy(() => Promise.reject(new Error("avatar chunk failed")));
+      const brokenEngine: AnyAvatarEngine = {
+        ...baseEngine,
+        Render: BrokenRender,
+      };
 
-    const view = render(() => (
-      <BotAvatar name="Scout" picture={baseEngine.derive("Scout")} engines={[brokenEngine]} />
-    ));
+      const view = render(() => (
+        <BotAvatar name="Scout" picture={baseEngine.derive("Scout")} engines={[brokenEngine]} />
+      ));
 
-    await waitFor(() => {
-      const root = view.container.firstElementChild;
-      expect(root?.getAttribute("data-avatar-engine")).toBe(baseEngine.id);
-      expect(root?.firstElementChild?.tagName).toBe("SPAN");
-    });
+      await waitFor(() => {
+        const root = view.container.firstElementChild;
+        expect(root?.getAttribute("data-avatar-engine")).toBe(baseEngine.id);
+        expect(root?.firstElementChild?.tagName).toBe("SPAN");
+      });
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

@@ -1087,6 +1087,7 @@ fn has_valid_cachedir_tag(path: &Path) -> io::Result<bool> {
 fn is_excluded_cache_dir(relative: &Path) -> bool {
     [
         ".cache",
+        ".window-manager",
         ".pnpm-store",
         "__pycache__",
         ".pytest_cache",

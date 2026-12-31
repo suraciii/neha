@@ -1,18 +1,41 @@
 // The client's copy is split by surface and by language so each entry point
-// downloads only what it renders. A test renders whatever surfaces the case
-// needs, so it starts with both languages fully loaded and switches locale the
-// same way a page does.
-import { cleanup, configure } from "@solidjs/testing-library";
+// downloads only what it renders. A DOM test renders whatever surfaces the case
+// needs, so it starts with both languages fully loaded (cached once per Vitest
+// vmForks worker process) and switches locale the same way a page does. Pure
+// Node tests (`@vitest-environment node`) skip DOM and catalog setup so Solid's
+// server build never sees a setup-time signal write (`[SERVER_WRITE]`).
 import { OBSERVE } from "solid-js";
 import { afterAll, beforeEach } from "vitest";
-import { loadAllCatalogs } from "@/shared/i18n";
+import type { Locale, MessageKey } from "@/shared/i18n";
 
-await Promise.all([loadAllCatalogs("en-US"), loadAllCatalogs("zh-CN")]);
+type CachedCatalogs = Record<Locale, Readonly<Partial<Record<MessageKey, string>>>>;
 
-// Cold pages load their code chunks on first open. Tests wait for the surface
-// to paint after that chunk evaluates, so the async query window covers the
-// first-open transform instead of failing on a loaded CI host.
-configure({ asyncUtilTimeout: 8000 });
+const CATALOG_CACHE_KEY = Symbol.for("neha.test.i18nCatalogs");
+
+let domCleanup: (() => void) | null = null;
+
+if (typeof document !== "undefined") {
+  const [{ cleanup, configure }, { catalogs, loadAllCatalogs, seedTestCatalogs }] =
+    await Promise.all([import("@solidjs/testing-library"), import("@/shared/i18n")]);
+  domCleanup = cleanup;
+
+  const sharedProcess = process as unknown as Record<symbol, CachedCatalogs | undefined>;
+  const cached = sharedProcess[CATALOG_CACHE_KEY];
+  if (cached) {
+    seedTestCatalogs(cached["en-US"], cached["zh-CN"]);
+  } else {
+    await Promise.all([loadAllCatalogs("en-US"), loadAllCatalogs("zh-CN")]);
+    sharedProcess[CATALOG_CACHE_KEY] = Object.freeze({
+      "en-US": Object.freeze({ ...catalogs["en-US"] }),
+      "zh-CN": Object.freeze({ ...catalogs["zh-CN"] }),
+    });
+  }
+
+  // Cold pages load their code chunks on first open. Tests wait for the surface
+  // to paint after that chunk evaluates, so the async query window covers the
+  // first-open transform instead of failing on a loaded CI host.
+  configure({ asyncUtilTimeout: 8000 });
+}
 
 // Tests must stub or spy on `fetch` (or the owning `api` method) instead of
 // hitting real sockets or triggering fetchWithRetry backoff timers.
@@ -65,7 +88,7 @@ function assertClean(phase: string): void {
 function cleanupAndAssertClean(phase: string): void {
   let cleanupError: unknown;
   try {
-    cleanup();
+    domCleanup?.();
   } catch (error) {
     cleanupError = error;
   }

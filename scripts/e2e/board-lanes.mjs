@@ -1125,6 +1125,7 @@ async function main() {
   let browser;
   let server;
   let buildDir;
+  let ownsBuildDir = false;
   let exitCode = 1;
   try {
     let chromium;
@@ -1158,31 +1159,45 @@ async function main() {
       proof.playwrightVersion = null;
     }
 
-    const vite = join(repository, "ui/node_modules/vite/bin/vite.js");
-    if (!existsSync(vite)) {
-      throw new Error("Vite is not installed. Run: pnpm --dir ui install --frozen-lockfile");
-    }
-    buildDir = mkdtempSync(join(tmpdir(), "neha-board-lanes-build-"));
-    proof.build = { directory: buildDir, log: "build.log" };
-    const buildStarted = Date.now();
-    log(
-      `building real BoardView and AllTasksView${options.baseline ? " with baseline BoardLanes" : ""}`,
-    );
-    const build = await run(
-      process.execPath,
-      [vite, "build", "--config", join(repository, "ui/vite.browser.config.ts")],
-      {
-        cwd: join(repository, "ui"),
-        env: {
-          ...process.env,
-          NEHA_BROWSER_GATE_DIST: buildDir,
-          NEHA_BROWSER_GATE_BASELINE: options.baseline ? "1" : "0",
+    const prebuiltDist =
+      !options.baseline && process.env.NEHA_BROWSER_GATE_PREBUILT_DIST
+        ? resolve(process.env.NEHA_BROWSER_GATE_PREBUILT_DIST)
+        : "";
+    if (prebuiltDist) {
+      if (!existsSync(prebuiltDist)) {
+        throw new Error(`prebuilt browser gate dist does not exist: ${prebuiltDist}`);
+      }
+      buildDir = prebuiltDist;
+      proof.build = { directory: buildDir, prebuilt: true, durationMs: 0 };
+      log(`using prebuilt browser gate dist ${buildDir}`);
+    } else {
+      const vite = join(repository, "ui/node_modules/vite/bin/vite.js");
+      if (!existsSync(vite)) {
+        throw new Error("Vite is not installed. Run: pnpm --dir ui install --frozen-lockfile");
+      }
+      buildDir = mkdtempSync(join(tmpdir(), "neha-board-lanes-build-"));
+      ownsBuildDir = true;
+      proof.build = { directory: buildDir, log: "build.log" };
+      const buildStarted = Date.now();
+      log(
+        `building real BoardView and AllTasksView${options.baseline ? " with baseline BoardLanes" : ""}`,
+      );
+      const build = await run(
+        process.execPath,
+        [vite, "build", "--config", join(repository, "ui/vite.browser.config.ts")],
+        {
+          cwd: join(repository, "ui"),
+          env: {
+            ...process.env,
+            NEHA_BROWSER_GATE_DIST: buildDir,
+            NEHA_BROWSER_GATE_BASELINE: options.baseline ? "1" : "0",
+          },
         },
-      },
-    );
-    writeFileSync(join(options.outDir, "build.log"), `${build.stdout}\n${build.stderr}`);
-    proof.build.durationMs = Date.now() - buildStarted;
-    log(`build completed in ${proof.build.durationMs}ms`);
+      );
+      writeFileSync(join(options.outDir, "build.log"), `${build.stdout}\n${build.stderr}`);
+      proof.build.durationMs = Date.now() - buildStarted;
+      log(`build completed in ${proof.build.durationMs}ms`);
+    }
 
     server = await startStaticServer(buildDir);
     const origin = `http://127.0.0.1:${server.address().port}`;
@@ -1274,8 +1289,8 @@ async function main() {
   } finally {
     if (server) await closeServer(server).catch(() => {});
     if (browser) await browser.close().catch(() => {});
-    if (buildDir && !options.keep) rmSync(buildDir, { recursive: true, force: true });
-    else if (buildDir) log(`kept build ${buildDir}`);
+    if (buildDir && ownsBuildDir && !options.keep) rmSync(buildDir, { recursive: true, force: true });
+    else if (buildDir && ownsBuildDir) log(`kept build ${buildDir}`);
     writeProof();
   }
   log(`proof ${join(options.outDir, "proof.json")}`);

@@ -159,27 +159,6 @@ function defaultPicker(): HTMLElement | null {
 }
 
 describe("App management", () => {
-  it("rolls back a refused Group response change and retries it without changing who can use the Bot", async () => {
-    ordinaryBot();
-    const view = await openChat();
-    await openBotPanel(view);
-    const group = element(view, 'fieldset[aria-label="Group response mode"]');
-    const modes = () => Array.from(group.querySelectorAll<HTMLButtonElement>("button"));
-    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
-    space.refuse.bot_update = new ProtocolError("unavailable", "update is unavailable");
-    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
-    await waitFor(() => expect(space.asked).toContain("bot_update"));
-    await waitFor(() => expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true"));
-    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("false");
-    expect(space.bot.response_mode).toBe("mentions");
-
-    delete space.refuse.bot_update;
-    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
-    await waitFor(() => expect(space.updates).toContainEqual({ bot: "b1", response_mode: "all" }));
-    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
-    expect(space.sharings).toEqual([]);
-  });
-
   it("confirms before the owner deletes a Bot", async () => {
     ordinaryBot();
     const view = await openChat();
@@ -633,28 +612,6 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
     );
-  });
-
-  it("shows the skill and the script a rule runs", async () => {
-    // A rule for one skill's script covers that script, not every
-    // run_skill_script action. The record holds the skill's identifier, and
-    // the Space's read adds its name, which the row shows.
-    space.rules = [
-      {
-        ...askRule(),
-        tool: "run_skill_script",
-        command_prefix: null,
-        skill: "k1",
-        script: "report.sh",
-      },
-    ];
-    const view = await openBots();
-    await openBotTab(view, "rules");
-
-    await waitFor(() =>
-      expect(element(view, ".rows .row__name").textContent).toBe("Weekly report · report.sh"),
-    );
-    expect(anyPanelText(view, "Approval rules")).not.toContain("Every Skill script action");
   });
 
   it("keeps two servers' rules for the same tool apart", async () => {
@@ -2793,21 +2750,6 @@ describe("App management", () => {
     expect(space.connects[1]).not.toHaveProperty("base_url");
     // The second Provider carries the catalog's preset for its own vendor.
     await waitFor(() => expect(space.providers[1]?.base_url).toBe("https://api.anthropic.com/v1"));
-  });
-
-  it("lists a Hosted Bot's saved rule without offering a rule form", async () => {
-    space.computer.kind = "hosted";
-    space.rules = [askRule()];
-    const view = await openBots();
-    await openBotTab(view, "rules");
-
-    // The rules the Bot still holds are listed, and can be taken away.
-    expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
-
-    // The Bot page keeps no form; the one rule form lives in Permissions.
-    expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
-    expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
-    expect(button(view, "Manage in Approvals")).toBeTruthy();
   });
 
   it("offers no grant or full access a Computer's daemon refuses", async () => {

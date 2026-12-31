@@ -1345,11 +1345,13 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "ALTER TABLE messages DROP COLUMN automation_json",
         ),
     ] {
-        let mut opened = connection().await;
-        migrate(&mut opened).await.unwrap();
-        sqlx::query(statement).execute(&mut opened).await.unwrap();
+        sqlx::query("SAVEPOINT probe")
+            .execute(&mut current)
+            .await
+            .unwrap();
+        sqlx::query(statement).execute(&mut current).await.unwrap();
 
-        let error = verify_current_reader(&mut opened).await.unwrap_err();
+        let error = verify_current_reader(&mut current).await.unwrap_err();
         assert!(
             error.to_string().contains(needle)
                 && error
@@ -1357,11 +1359,21 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
                     .contains("missing required auxiliary objects"),
             "{needle}: {error}"
         );
-        let error = migrate(&mut opened).await.unwrap_err();
+        let error = migrate(&mut current).await.unwrap_err();
         assert!(error.to_string().contains(needle), "{needle}: {error}");
-        assert_eq!(user_version(&mut opened).await, SCHEMA_VERSION);
-        assert_eq!(min_reader_version(&mut opened).await, SCHEMA_VERSION);
+        assert_eq!(user_version(&mut current).await, SCHEMA_VERSION);
+        assert_eq!(min_reader_version(&mut current).await, SCHEMA_VERSION);
+
+        sqlx::query("ROLLBACK TO probe")
+            .execute(&mut current)
+            .await
+            .unwrap();
+        sqlx::query("RELEASE probe")
+            .execute(&mut current)
+            .await
+            .unwrap();
     }
+    assert!(verify_current_reader(&mut current).await.unwrap());
 
     // A missing reader gate is not recorded over a damaged current schema.
     let mut opened = connection().await;
@@ -2110,7 +2122,7 @@ async fn a_schema_79_sqlite_source_reads_hot_settings_without_limits_json() {
 
     let directory = tempfile::tempdir().unwrap();
     let db_path = directory.path().join("space.db");
-    let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+    let store = std::sync::Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
     let projected = store.open_projected().await.unwrap();
     let owner = Id::new();
     projected
@@ -2303,7 +2315,7 @@ async fn a_schema_81_sqlite_source_reads_hot_computers_without_app_policy_column
 
     let directory = tempfile::tempdir().unwrap();
     let db_path = directory.path().join("space.db");
-    let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+    let store = std::sync::Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
     let projected = store.open_projected().await.unwrap();
     let owner = Id::new();
     let computer = Id::new();
@@ -3646,7 +3658,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
     for release in [79_i64, 80_i64, 81_i64] {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
-        let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+        let store = std::sync::Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
         let projected = store.open_projected().await.unwrap();
         {
             // Simulate the previous release's rolling reader gate before the
@@ -3786,7 +3798,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         }
         drop(connection);
 
-        let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+        let store = std::sync::Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
         let projected = store.open_projected().await.unwrap();
         let hydrated = projected.shared_state().read().unwrap().clone();
         neha_record::entities::verify_hot_state_parity(&hydrated, &expected).unwrap();

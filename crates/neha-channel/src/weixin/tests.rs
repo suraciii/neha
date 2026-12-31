@@ -154,7 +154,7 @@ async fn raw_server(head: String, body: Vec<u8>, hold_open: bool) -> RawServer {
         let _ = socket.flush().await;
         if hold_open {
             // The client's request timeout must fire first.
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            std::future::pending::<()>().await;
         }
     });
     RawServer {

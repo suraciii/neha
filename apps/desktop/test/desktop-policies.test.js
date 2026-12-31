@@ -44,19 +44,30 @@ test("remote-access: parseRelayToken validates visible ASCII, length, spaces, an
   assert.equal(nonString.ok, false);
   assert.equal(nonString.code, "remote_access.token_invalid");
 
-  const empty = parseRelayToken("   ");
-  assert.equal(empty.ok, false);
-  assert.equal(empty.code, "remote_access.token_empty");
+  for (const emptyInput of ["", "   "]) {
+    const empty = parseRelayToken(emptyInput);
+    assert.equal(empty.ok, false, JSON.stringify(emptyInput));
+    assert.equal(empty.code, "remote_access.token_empty", JSON.stringify(emptyInput));
+  }
 
-  const withNewline = parseRelayToken("secret-line-1\nsecret-line-2");
-  assert.equal(withNewline.ok, false);
-  assert.equal(withNewline.code, "remote_access.token_invalid");
-  assert.equal(withNewline.message.includes("secret-line"), false);
+  for (const control of [
+    "secret-line-1\nsecret-line-2",
+    "secret\u001btoken",
+    "secret\u007ftoken",
+  ]) {
+    const result = parseRelayToken(control);
+    assert.equal(result.ok, false, JSON.stringify(control));
+    assert.equal(result.code, "remote_access.token_invalid", JSON.stringify(control));
+    assert.equal(result.message.includes("secret"), false);
+  }
 
-  const nonAscii = parseRelayToken("secret-\u00e9");
-  assert.equal(nonAscii.ok, false);
-  assert.equal(nonAscii.code, "remote_access.token_invalid");
-  assert.equal(nonAscii.message.includes("secret-"), false);
+  for (const nonAsciiInput of ["secret-\u00e9", "邀请码"]) {
+    const nonAscii = parseRelayToken(nonAsciiInput);
+    assert.equal(nonAscii.ok, false, nonAsciiInput);
+    assert.equal(nonAscii.code, "remote_access.token_invalid", nonAsciiInput);
+    assert.equal(nonAscii.message.includes("secret-"), false);
+    assert.equal(nonAscii.message.includes("邀请码"), false);
+  }
 
   const withSpace = parseRelayToken("secret token");
   assert.equal(withSpace.ok, false);
@@ -66,6 +77,7 @@ test("remote-access: parseRelayToken validates visible ASCII, length, spaces, an
   const tooLong = parseRelayToken("a".repeat(RELAY_TOKEN_MAX + 1));
   assert.equal(tooLong.ok, false);
   assert.equal(tooLong.code, "remote_access.token_invalid");
+  assert.equal(tooLong.message.includes("a".repeat(8)), false);
 });
 
 test("remote-access: probeReasonClass and relay token problem helpers map known classes", () => {
@@ -91,33 +103,94 @@ test("windows: external link, loopback, mailto, and internal-link allowlists enf
     assert.equal(isLoopbackHostname(host), false, host);
   }
 
+  const base = "https://example.com/";
+  const maxLength = base + "a".repeat(4096 - base.length);
   for (const allowed of [
     "https://example.com/docs",
+    "https://example.com/a?b=c",
     "http://localhost:7337/chat",
     "http://127.0.0.1:7337/",
     "http://[::1]:7337/",
     "http://neha-0123456789abcdef.localhost:7337/",
+    "http://preview.localhost:3000/",
     "mailto:ada@example.com",
+    "mailto:ada@example.com?subject=Hello",
+    "mailto:a@b?subject=x",
     "mailto:ada@example.com,grace@example.com?subject=Hi",
+    "mailto:a@b%2Cc@d",
     "mailto:?subject=Share",
+    maxLength,
   ]) {
     assert.equal(isAllowedExternalLink(allowed), true, allowed);
   }
   for (const denied of [
-    "",
-    null,
-    "http://example.com/",
-    "https://user:pass@example.com/",
-    "file:///etc/passwd",
     "javascript:alert(1)",
+    "data:text/html,hi",
+    "file:///etc/passwd",
+    "vbscript:msgbox(1)",
+    "blob:https://example.com/a",
     "neha://ui/desktop.html",
-    "https://example.com/\nfoo",
-    `https://example.com/${"a".repeat(4100)}`,
-    "mailto:ada@example.com%0d%0aBcc:evil@example.com",
-    "mailto:-flag@example.com",
-    "mailto:/etc/passwd",
+    "cmd:calc",
+    "ms-msdt:/id",
+    "search-ms:query=x",
+    "smb://server/share",
+    "ftp://example.com/a",
+    "ssh://host",
+    "tel:+123",
+    "http://example.com/a",
+    "http://192.168.1.5/",
+    "http://[::]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://0.0.0.0/",
+    "http://127.0.0.2/",
+    "http://.localhost/",
+    "http://localhost./",
+    "http://foo.localhost.evil.com/",
+    "http://localhost@evil.com/",
+    "http://user:pass@localhost/",
+    "https://user:pass@example.com/",
+    "https://",
+    "mailto:",
+    "mailto:user",
     "mailto:not-an-address",
+    "mailto:user name@example.com",
+    "mailto://evil.com",
+    "mailto://evil.com?subject=x",
     "mailto://host/ada@example.com",
+    "mailto:///evil.com",
+    "mailto:/etc/passwd",
+    "mailto:/foo",
+    "mailto:\\foo",
+    "mailto:-foo",
+    "mailto:-flag@example.com",
+    "mailto:a@b,-x@y",
+    "mailto:%2Dx@y?subject=1",
+    "mailto:-x@y?subject=1",
+    "mailto:a@b,//x@y",
+    "mailto:a@b,",
+    "mailto:a@b%2C-evil@x",
+    "mailto:a@b%2c-evil@x?subject=1",
+    "mailto:a@b%2C",
+    "mailto:a@b%2C%2Ftmp@x",
+    "mailto:a@b%ZZ",
+    "mailto:a@b%2",
+    "mailto:ada@example.com%0d%0aBcc:evil@example.com",
+    "mailto:user@example.com%0aBcc:x@y.com",
+    "mailto:user@example.com%0DBcc:x@y.com",
+    "mailto:user@example.com%00",
+    "mailto:us%09er@example.com",
+    "https://example.com/\n",
+    "https://example.com/\nfoo",
+    "https://example.com/\x7f",
+    "https://example.com/\x00",
+    "a".repeat(4097),
+    `https://example.com/${"a".repeat(4100)}`,
+    "",
+    "not a url",
+    "//example.com/a",
+    "///example.com",
+    null,
+    7,
   ]) {
     assert.equal(isAllowedExternalLink(denied), false, String(denied));
   }

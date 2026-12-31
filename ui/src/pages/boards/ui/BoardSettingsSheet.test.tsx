@@ -326,9 +326,13 @@ describe("BoardSettingsSheet", () => {
     document.body.replaceChildren();
 
     // An archived Board still opens its management sheet for an Admin manager,
-    // but the Host refuses an invitation landing on it.
+    // with a neutral info notice and no invitation link.
     const archivedSheet = renderSheet(boardOf({ archived: true }), { initialTab: "share" });
     expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    const archivedNote = within(document.body).getByRole("status");
+    expect(archivedNote.textContent).toContain(t("boards.archivedManage"));
+    expect(archivedNote.classList.contains("banner--info")).toBe(true);
+    expect(archivedNote.classList.contains("banner--error")).toBe(false);
     archivedSheet.view.unmount();
   });
 

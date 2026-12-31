@@ -6,6 +6,21 @@ use neha::config::{S3Storage, Storage};
 use super::{BlobRange, BlobStream, Blobs, BlobsError, DerivedKind, Id, test_s3};
 use bytes::Bytes;
 
+/// One process-wide loopback HTTP client for fake-S3 tests.
+///
+/// Using an empty root cert store avoids reloading `/etc/ssl/certs` per test
+/// while still failing closed on any HTTPS request.
+#[cfg(feature = "test-support")]
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .tls_certs_only(std::iter::empty())
+            .build()
+            .expect("loopback HTTP client")
+    });
+    &CLIENT
+}
+
 #[test]
 fn s3_space_purge_removes_only_the_scoped_prefix_and_is_idempotent() {
     async fn seed_space(base: &S3Storage, root: &Path, space_id: Id) -> Vec<(String, u64)> {
@@ -692,7 +707,7 @@ fn workspace_archive_keys_presign_headers_head_and_delete() {
 
         // PUT through the presigned URL with its signed headers, then HEAD
         // and DELETE through the Space's operator.
-        let client = reqwest::Client::new();
+        let client = http_client();
         let mut put = client.put(&write.uri).body(b"compressed".to_vec());
         for (name, value) in &write.headers {
             put = put.header(name, value);
@@ -3070,7 +3085,7 @@ fn s3_multipart_upload_paginates_lists_completes_and_reads_an_open_range() {
         assert_eq!(store.pending_uploads(), 1);
 
         let chunks: [&[u8]; 5] = [b"first", b"second-part", b"third", b"fourth-part", b"fifth"];
-        let client = reqwest::Client::new();
+        let client = http_client();
         for (index, chunk) in chunks.iter().enumerate() {
             let part = blobs
                 .presign_upload_part(
@@ -3234,7 +3249,7 @@ fn s3_complete_200_xml_error_is_not_success() {
             .presign_upload_part(&key, &upload_id, 1, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
             .await
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = http_client();
         let mut request = client.put(&part.uri).body(b"payload".to_vec());
         for (name, value) in &part.headers {
             request = request.header(name, value);

@@ -2898,10 +2898,9 @@ async fn typing_desktop(
     let browser = script(
         &root.join("browser.sh"),
         &format!(
-            // The window manager must be serving before the client creates
-            // its window: a client that maps while the manager initializes is
-            // never reparented or shown on this X server.
-            "#!/bin/sh\nsleep 1\nLANG=C.UTF-8\nexport LANG\nexec xterm -e '{}'\n",
+            // `Desktops::spawn` already waits for the window manager before
+            // starting the browser, so the terminal can map immediately.
+            "#!/bin/sh\nLANG=C.UTF-8\nexport LANG\nexec xterm -e '{}'\n",
             receiver.display()
         ),
     );
